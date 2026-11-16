@@ -177,9 +177,21 @@ using System.Runtime.InteropServices;
 public class CraftProbeLayered {
     [DllImport("user32.dll")] static extern IntPtr GetWindowLongPtrW(IntPtr hWnd, int index);
     [DllImport("user32.dll")] static extern bool GetLayeredWindowAttributes(IntPtr hWnd, out uint key, out byte alpha, out uint flags);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
     const int GWL_EXSTYLE = -20;
     const uint WS_EX_LAYERED = 0x00080000;
     const uint LWA_ALPHA = 0x2;
+    /// The pid that owns the foreground window, or 0 when the desktop has none
+    /// -- a locked or disconnected session. `AppActivate` reports success there
+    /// and nothing comes to the front, so this is what the verdict reads.
+    public static uint ForegroundPid() {
+        IntPtr h = GetForegroundWindow();
+        if (h == IntPtr.Zero) return 0;
+        uint pid;
+        GetWindowThreadProcessId(h, out pid);
+        return pid;
+    }
     public static string Describe(IntPtr hwnd) {
         long style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE).ToInt64();
         bool layered = (style & WS_EX_LAYERED) != 0;
@@ -210,7 +222,18 @@ while ((Get-Date) -lt $deadline) {
     # The focused half of the sample needs the window in front; do it once.
     if (-not $activated -and $title -like '*RESTORED*') {
         $activated = $true
-        (New-Object -ComObject WScript.Shell).AppActivate($proc.Id) | Out-Null
+        # AppActivate cannot raise a window on a desktop that has no foreground
+        # window at all (a locked or disconnected session). Recording the answer
+        # is what lets the verdict below tell "the probe could not measure this"
+        # apart from "getFocused is broken".
+        $activateWorked = (New-Object -ComObject WScript.Shell).AppActivate($proc.Id)
+        # AppActivate is happy to report success on a desktop with no foreground
+        # window, so ask the OS who is in front and give it a moment to settle.
+        $settle = (Get-Date).AddSeconds(3)
+        while ((Get-Date) -lt $settle -and [CraftProbeLayered]::ForegroundPid() -ne $proc.Id) {
+            Start-Sleep -Milliseconds 150
+        }
+        if ([CraftProbeLayered]::ForegroundPid() -ne $proc.Id) { $activateWorked = $false }
     }
     # Sample the OS state while the page is holding opacity at 0.5.
     if (-not $layeredAtHalf -and $title -like '*OPACITY05*') {
@@ -246,6 +269,10 @@ if (Test-Path $resultPath) {
 }
 
 $failures = @()
+# What the desktop made impossible to measure. Not a failure of the product, and
+# not a pass either: the runner reports it as a skip so nobody reads silence as
+# agreement.
+$inconclusive = @()
 if ($title -notlike '*ALLDONE*') { $failures += 'the page never finished; a read probably never answered' }
 if (-not (Test-Path $resultPath)) { $failures += 'the page never wrote its results' }
 foreach ($marker in 'WINERR', 'CLIPERR') {
@@ -291,7 +318,13 @@ $seq = Get-Value 'FOCUSSEQ'
 if (-not $seq) { $failures += 'getFocused was never sampled' }
 else {
     if ($seq -notmatch 'null') { $failures += "getFocused never answered null while minimised: '$seq'" }
-    if ($seq -notmatch 'main') { $failures += "getFocused never answered the window name once activated: '$seq'" }
+    if (-not $activateWorked) {
+        # Without a foreground window nothing can be in front, so the activated
+        # half of the sample proves nothing either way.
+        $inconclusive += "AppActivate failed: the desktop has no foreground window, so getFocused could not be measured once the window was up (it answered '$seq')"
+    } elseif ($seq -notmatch 'main') {
+        $failures += "getFocused never answered the window name once activated: '$seq'"
+    }
     if ($seq -match 'obj') { $failures += "getFocused answered a non-string, non-null value: '$seq'" }
 }
 if ((Get-Value 'CLIP') -ne 'same') { $failures += "clipboard round trip: '$(Get-Value 'CLIP')'" }
@@ -325,6 +358,11 @@ if ($failures.Count -gt 0) {
     foreach ($f in $failures) { Write-Host "  $f" -ForegroundColor Red }
     if (Test-Path $logErr) { Get-Content $logErr | Select-Object -Last 10 | ForEach-Object { "  log: $_" } }
     exit 1
+}
+if ($inconclusive.Count -gt 0) {
+    Write-Host 'SKIP: part of this could not be measured on this desktop' -ForegroundColor Yellow
+    foreach ($i in $inconclusive) { Write-Host "  $i" -ForegroundColor Yellow }
+    exit 2
 }
 Write-Host 'PASS: geometry, state flags, title and clipboard all read back what was written' -ForegroundColor Green
 exit 0

@@ -222,6 +222,7 @@ not by inspection alone.
 | `menu` | `WM_COMMAND` delivered `{"id":"probeItem"}`; the `Ctrl+Shift+9` accelerator matched |
 | `timers` | a 400ms deadline resolved in 394-409ms; aborting a 5000ms one rejected with `AbortError`; a 200ms and a 600ms deadline armed together landed at ~200ms and ~605ms; a later 150ms deadline reused the freed slot |
 | `dialog` | `showAlert` answered `{"buttonIndex":0}`; `showConfirm` answered `{"ok":true}` and `{"ok":false}` for the first and last button; `saveFile` with a `defaultName` returned `{"canceled":false,"filePath":"...\\picked-probe.txt"}`; a folder pick returned the folder it opened in; cancelling an open returned `{"canceled":true,"filePaths":[]}`. Picking a name by hand in `openFile` was **not** reachable: the shell dialog keeps the filename in its own state, so a path written into its edit box from another process leaves the OK button a no-op -- measured with `SetWindowTextW` on the edit and the `ComboBoxEx32` parent, `WM_COMMAND`/`BM_CLICK`/`WM_KEYDOWN`, and the `CBN_EDITCHANGE` notification. The pick itself is covered by `saveFile` and `openFolder`, which return through the same `slot_get_result` code; `openFiles`' array path (`slot_get_results`) is the one branch no probe reaches |
+| `window` (page half) | `executeJavaScript('1+1')` returned `2`; a global set by one call was still there for the next (`42`); `null` stayed `null`; a throwing script rejected; `center()` landed the window on the work-area centre; `setFullscreen(true)` and back gave the full screen size and then the original bounds; after `loadHTML` and then `loadURL` the new document still found `craft` and answered `7*6` / `2+2`, and the title set before the navigation survived |
 
 ### Automated check
 
@@ -246,6 +247,7 @@ The probes it runs:
 | `scripts/probe-windows-single-instance.ps1` | a second launch handing off its arguments and deep link |
 | `scripts/probe-windows-multiwindow.ps1` | a page opening a second window, and closing it leaving one |
 | `scripts/probe-windows-window-state.ps1` | geometry, always-on-top, resizable, title, getState, getFocused, opacity, an oversized title, and the clipboard |
+| `scripts/probe-windows-page.ps1` | evaluate and read back, a value that has to survive between two calls, a `null` result, a throwing script, `center`, fullscreen both ways, and the bridge being there after `loadHTML` and `loadURL` |
 | `scripts/probe-windows-notification.ps1` | the toast path runs, and a title or body cannot become PowerShell |
 | `scripts/probe-windows-fs.ps1` | write, append, copy, move, delete, recursive rmdir -- each read back |
 | `scripts/probe-windows-fs-watch.ps1` | a watch speaks about what changed and stays quiet about what it does not own, in both directions; a root that is deleted or renamed is reported once |
@@ -339,6 +341,16 @@ and was validated the same way: with the filter bypassed it reports
 
 ### Known gaps
 
+- **A script that throws tells the caller nothing.** `executeJavaScript` rejects
+  with `NATIVE_CALL_FAILED` and the generic "Native API call failed", so a
+  developer injecting a script that throws has no way to see what it threw.
+  WebView2 does report it, but through `ICoreWebView2ExecuteScriptResult::get_Exception`
+  -- an `ICoreWebView2ScriptException` **object**, whose `get_Message` and
+  `get_ToJson` are further vtable slots. A first attempt at reading it as a string
+  landed on the wrong slot and segfaulted the process (`0x7ff800000010`), so it is
+  left alone rather than guessed at: both interfaces would have to be declared
+  slot by slot and confirmed against a working call, because the documented member
+  order is not the vtable order.
 - **A toast needs an application id that nothing documented or shipped.**
   `notification.show` reads `craft-notification-id.txt` from beside the
   executable and refuses without it -- and because `show` is a fire-and-forget
