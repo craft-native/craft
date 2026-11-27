@@ -8368,3 +8368,111 @@ final class NativeHealthBackgroundUnitTests: XCTestCase {
         XCTAssertThrowsError(try file.load())
     }
 }
+
+/// The interactive row swipe HQ Habits asked for (`swipeReveal`): the content
+/// follows the finger, springs open or closed, and the page hears only the
+/// settles the user caused.
+final class RowSwipeRevealUnitTests: XCTestCase {
+    private func find(_ id: String, in view: UIView) -> UIView? {
+        if view.accessibilityIdentifier == id { return view }
+        for child in view.subviews { if let hit = find(id, in: child) { return hit } }
+        return nil
+    }
+
+    private func row(reveal: Any = 88, open: Bool = false) -> [String: Any] {
+        ["id": "row", "type": "View", "style": ["overflow": "hidden", "height": 60, "width": 390], "children": [
+            ["id": "content", "type": "View", "props": ["swipeReveal": reveal, "swipeOpen": open, "testID": "swipe-content"],
+             "events": ["onSwipeSettle": "settled"],
+             "style": ["height": 60, "width": 390, "backgroundColor": "#ffffff"], "children": [
+                ["type": "Text", "children": ["Habit"]],
+                ["id": "actions", "type": "View", "props": ["testID": "swipe-actions"],
+                 "style": ["position": "absolute", "top": 0, "bottom": 0, "right": -88, "width": 88, "backgroundColor": "#ff3b30"],
+                 "children": [["type": "Button", "props": ["title": "Remove", "testID": "swipe-remove"], "events": ["onPress": "remove"]]]],
+             ]],
+        ]]
+    }
+
+    func testTheContentFollowsThePanSpringsOpenAndReportsOnlyTheUsersSettles() throws {
+        let host = CraftNativeScreenController(config: CraftConfig())
+        host.loadViewIfNeeded()
+        defer { host.viewDidDisappear(false) }
+        host.view.frame = CGRect(x: 0, y: 0, width: 390, height: 300)
+        host.evaluateScript("""
+            globalThis.__events = [];
+            globalThis.__stxNativeCallback = function(json) {
+                const message = JSON.parse(json);
+                if (message.type === 'EVENT') __events.push(message.payload.handlerName + ':' + JSON.stringify(message.payload.nativeEvent));
+            };
+        """)
+        host.render(row())
+        host.view.layoutIfNeeded()
+        let content = try XCTUnwrap(find("swipe-content", in: host.view))
+        let swipe = try XCTUnwrap(host.rowSwipeReveal(for: content), "swipeReveal installs the interactive swipe")
+        XCTAssertEqual(content.transform.tx, 0)
+        func events() -> String {
+            let deadline = Date().addingTimeInterval(1)
+            while Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+            return host.evaluateScript("__events.join('|')")?.toString() ?? ""
+        }
+
+        // 1:1, none past closed, a rubber band past the actions' width.
+        swipe.track(.began, translationX: 0, velocityX: -100)
+        swipe.track(.changed, translationX: -40, velocityX: -100)
+        XCTAssertEqual(content.transform.tx, -40, accuracy: 0.01, "the content follows the finger")
+        swipe.track(.changed, translationX: 30, velocityX: 100)
+        XCTAssertEqual(content.transform.tx, 0, accuracy: 0.01, "nothing past closed")
+        swipe.track(.changed, translationX: -200, velocityX: -100)
+        XCTAssertLessThan(content.transform.tx, -88)
+        XCTAssertGreaterThan(content.transform.tx, -140, "resistance past the actions")
+
+        // A slow release past half opens, and says so once.
+        swipe.track(.changed, translationX: -60, velocityX: -50)
+        swipe.track(.ended, translationX: -60, velocityX: -50)
+        XCTAssertEqual(content.transform.tx, -88, accuracy: 0.01)
+        XCTAssertTrue(swipe.open)
+        XCTAssertEqual(events(), "settled:{\"open\":true}")
+
+        // Open: the actions ride in and take their taps; the content does not.
+        let remove = try XCTUnwrap(find("swipe-remove", in: host.view))
+        let onRemove = remove.convert(CGPoint(x: remove.bounds.midX, y: remove.bounds.midY), to: host.view)
+        let hit = try XCTUnwrap(host.view.hitTest(onRemove, with: nil))
+        XCTAssertTrue(hit === remove || hit.isDescendant(of: remove), "a tap on the open tray reaches Remove")
+        let shield = try XCTUnwrap(find("craft-swipe-close", in: content))
+        XCTAssertTrue(host.view.hitTest(content.convert(CGPoint(x: 100, y: 30), to: host.view), with: nil) === shield,
+                      "a tap on the content closes the row instead of reaching it")
+
+        // A tap on the content closes it, reported; the page's own change is not.
+        swipe.shieldTapped()
+        XCTAssertEqual(content.transform.tx, 0, accuracy: 0.01)
+        XCTAssertNil(find("craft-swipe-close", in: content))
+        XCTAssertEqual(events(), "settled:{\"open\":true}|settled:{\"open\":false}")
+        host.render(row(open: true))
+        host.view.layoutIfNeeded()
+        XCTAssertEqual(content.transform.tx, -88, accuracy: 0.01, "swipeOpen opens it")
+        host.render(row(open: false))
+        XCTAssertEqual(content.transform.tx, 0, accuracy: 0.01)
+        XCTAssertEqual(events(), "settled:{\"open\":true}|settled:{\"open\":false}", "a change the page made is not echoed")
+
+        // A fling opens from a short drag; one back closes.
+        swipe.track(.began, translationX: 0, velocityX: -900)
+        swipe.track(.changed, translationX: -20, velocityX: -900)
+        swipe.track(.ended, translationX: -20, velocityX: -900)
+        XCTAssertTrue(swipe.open, "a leftward fling opens")
+        swipe.track(.began, translationX: 0, velocityX: 900)
+        swipe.track(.changed, translationX: 10, velocityX: 900)
+        swipe.track(.ended, translationX: 10, velocityX: 900)
+        XCTAssertFalse(swipe.open, "a rightward fling closes")
+    }
+
+    func testAWidthThatIsNotAFiniteNumberTurnsTheSwipeOff() throws {
+        let host = CraftNativeScreenController(config: CraftConfig())
+        host.loadViewIfNeeded()
+        defer { host.viewDidDisappear(false) }
+        for reveal in [Double.nan, Double.infinity, -10, 0] {
+            host.render(row(reveal: reveal))
+            let content = try XCTUnwrap(find("swipe-content", in: host.view))
+            XCTAssertNil(host.rowSwipeReveal(for: content), "swipeReveal \(reveal)")
+            XCTAssertEqual(content.transform.tx, 0)
+        }
+    }
+}

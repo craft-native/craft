@@ -25,6 +25,10 @@
   let solidChanges = 0
   let pageIndex = 0
   let checkpointMode = false
+  // The interactive row swipe (swipeReveal): HQ Habits' Remove row.
+  let swipeMode = false
+  let swipeOpen = false
+  let swipeLog = 'closed'
   let pickerMode = globalThis.__stxNativeRoute === 'picker-retry'
   let pickerAnswers = 0
   let pickerRequest = ''
@@ -96,6 +100,26 @@
     }))
   }
 
+  function renderSwipe() {
+    globalThis.craftNativePostMessage(JSON.stringify({
+      id: `render-${++nextMessage}`, type: 'RENDER',
+      payload: { document: { type: 'ScrollView', props: { testID: 'swipe-scroll' }, style: { flex: 1 }, children: [
+        { id: 'swipe-status', type: 'Text', props: { testID: 'swipe-status' }, style: { padding: 16 }, children: [swipeLog] },
+        { id: 'swipe-row', type: 'View', props: { testID: 'swipe-row' }, style: { overflow: 'hidden', height: 64 }, children: [
+          { id: 'swipe-content', type: 'View', props: { testID: 'swipe-content', swipeReveal: 88, swipeOpen },
+            events: { onSwipeSettle: 'swipeSettled' },
+            style: { height: 64, backgroundColor: '#ffffff', paddingHorizontal: 16, justifyContent: 'center' }, children: [
+              { type: 'Text', style: { color: '#111111' }, children: ['Drink water'] },
+              { id: 'swipe-actions', type: 'View', props: { testID: 'swipe-actions' },
+                style: { position: 'absolute', top: 0, bottom: 0, right: -88, width: 88, backgroundColor: '#ff3b30', justifyContent: 'center', alignItems: 'center' },
+                children: [{ id: 'swipe-remove', type: 'Button', props: { testID: 'swipe-remove' }, events: { onPress: 'swipeRemove' }, children: ['Remove'] }] },
+            ] },
+        ] },
+        { type: 'View', style: { height: 1400 }, children: [{ type: 'Text', children: ['Filler so the list scrolls'] }] },
+      ] } },
+    }))
+  }
+
   function renderAgreement() {
     globalThis.craftNativePostMessage(JSON.stringify({
       id: `render-${++nextMessage}`, type: 'RENDER',
@@ -161,6 +185,7 @@
       return
     }
     if (agreementMode) { renderAgreement(); return }
+    if (swipeMode) { renderSwipe(); return }
     if (pickerMode) {
       globalThis.craftNativePostMessage(JSON.stringify({
         id: `render-${++nextMessage}`, type: 'RENDER',
@@ -295,6 +320,7 @@
               ...['native', 'solid'].map(kind => ({ type: 'Button', props: { key: `open-agreement-${kind}` }, events: { onPress: `open-agreement-${kind}` }, children: [`Agree ${kind}`] })),
             ] },
             { type: 'Button', props: { key: 'open-checkpoint' }, events: { onPress: 'openCheckpoint' }, children: ['Checkpoint recovery'] },
+            { type: 'Button', props: { key: 'open-swipe' }, events: { onPress: 'openSwipe' }, children: ['Swipe row'] },
             { type: 'Button', props: { key: 'open-picker' }, events: { onPress: 'openPicker' }, children: ['Document picker lifecycle'] },
             { type: 'Button', props: { key: 'open-form' }, events: { onPress: 'openForm' }, children: ['Scrolling form'] },
           ],
@@ -334,6 +360,15 @@
       mutate([{ op: 'updateNode', id: 'overflow-wrapper', patch: { style: { overflow: message.payload.handlerName === 'clipOverflow' ? 'hidden' : 'visible' } } }])
       return
     }
+    if (message.payload.handlerName === 'openSwipe') { swipeMode = true; render(); return }
+    if (message.payload.handlerName === 'swipeSettled') {
+      // The host already moved the row; follow it without echoing it back.
+      swipeOpen = message.payload.nativeEvent.open === true
+      swipeLog = swipeOpen ? 'open' : 'closed'
+      render()
+      return
+    }
+    if (message.payload.handlerName === 'swipeRemove') { swipeOpen = false; swipeLog = 'removed'; render(); return }
     if (message.payload.handlerName.startsWith('open-agreement-')) {
       agreementMode = true
       agreementSolid = message.payload.handlerName.endsWith('-solid')

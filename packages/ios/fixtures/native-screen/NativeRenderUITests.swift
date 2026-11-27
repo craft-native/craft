@@ -35,6 +35,46 @@ final class NativeRenderUITests: XCTestCase {
         XCTAssertEqual(app.webViews.count, 0)
     }
 
+    /// The interactive row swipe with a real finger: a horizontal drag opens
+    /// it and the tray takes its tap; a vertical drag scrolls the list and
+    /// leaves the row alone; a tap on the open content closes it.
+    func testARowSwipeFollowsARealDragAndLeavesVerticalScrollingToTheList() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        XCTAssertTrue(app.buttons["open-swipe"].waitForExistence(timeout: 10), app.debugDescription)
+        app.buttons["open-swipe"].tap()
+        let content = app.descendants(matching: .any).matching(identifier: "swipe-content").firstMatch
+        let status = app.staticTexts["swipe-status"]
+        XCTAssertTrue(content.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(status.label, "closed")
+
+        // Vertical first: the list scrolls and the row stays shut.
+        let rowTop = content.frame.minY
+        content.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)))
+        XCTAssertLessThan(content.frame.minY, rowTop - 20, "a vertical drag scrolls the list")
+        XCTAssertEqual(status.label, "closed", "a vertical drag must not open the row")
+        app.descendants(matching: .any).matching(identifier: "swipe-scroll").firstMatch.swipeDown()
+
+        // A leftward drag opens it, and the page hears it once.
+        content.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)).press(forDuration: 0.05, thenDragTo: content.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5)))
+        XCTAssertTrue(waitForLabel(status, "open"), app.debugDescription)
+        let remove = app.buttons["swipe-remove"]
+        XCTAssertTrue(remove.isHittable, "the open tray's button takes taps")
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "Row swipe open"; shot.lifetime = .keepAlways; add(shot)
+
+        // A tap on the content closes it instead of reaching it.
+        content.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5)).tap()
+        XCTAssertTrue(waitForLabel(status, "closed"), app.debugDescription)
+
+        // Open again and remove.
+        content.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)).press(forDuration: 0.05, thenDragTo: content.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5)))
+        XCTAssertTrue(waitForLabel(status, "open"), app.debugDescription)
+        remove.tap()
+        XCTAssertTrue(waitForLabel(status, "removed"), app.debugDescription)
+    }
+
     func testFloatingActionOutsideNestedEmptyWrappersRemainsAccessible() {
         continueAfterFailure = false
         let app = XCUIApplication()

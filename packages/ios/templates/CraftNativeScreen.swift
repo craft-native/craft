@@ -7894,6 +7894,8 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
     private var tapRecognizers: [ObjectIdentifier: UITapGestureRecognizer] = [:]
     private var rowSwipeHandlers: [ObjectIdentifier: String] = [:]
     private var rowSwipeRecognizers: [ObjectIdentifier: CraftNativeRowSwipe] = [:]
+    /// Interactive row swipes (`swipeReveal`), by the view that slides.
+    private var rowSwipeReveals: [ObjectIdentifier: CraftRowSwipeReveal] = [:]
     private var longPressRecognizers: [ObjectIdentifier: UILongPressGestureRecognizer] = [:]
     private var pressFeedbackRecognizers: [ObjectIdentifier: UILongPressGestureRecognizer] = [:]
     /// Views that show something under the finger: every pressable one that
@@ -8566,7 +8568,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
 
     private func scriptInputs() -> ScriptInputs {
         // `displayP3Colors`: a style colour may be `color(display-p3 …)` (#579).
-        let capabilities = CraftNativeActions.capabilities(config: config) + (CraftNativeRenderSurfaceView.available ? ["renderSurface"] : []) + ["displayP3Colors"]
+        let capabilities = CraftNativeActions.capabilities(config: config) + (CraftNativeRenderSurfaceView.available ? ["renderSurface"] : []) + ["displayP3Colors", "interactiveSwipe"]
         let capabilityData = try? JSONSerialization.data(withJSONObject: capabilities)
         return ScriptInputs(
             capabilityJSON: capabilityData.flatMap { String(data: $0, encoding: .utf8) } ?? "[]",
@@ -11810,7 +11812,10 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         // A menu owns the hold when both are authored; never open an action
         // sheet from onLongPress underneath UIKit's menu.
         updateLongPressHandler(menuDisabled || hasMenu ? nil : events["onLongPress"], for: result)
-        updateRowSwipeHandler(menuDisabled || (props["swipeEnabled"] as? Bool) == false ? nil : events["onSwipe"], direction: props["swipeDirection"] as? String, for: result)
+        let swipeReveal = styleNumber(props["swipeReveal"]).flatMap { $0.isFinite && $0 > 0 ? CGFloat(min($0, 1000)) : nil }
+        // An interactive swipe replaces the one-shot one on the same view.
+        updateRowSwipeHandler(menuDisabled || swipeReveal != nil || (props["swipeEnabled"] as? Bool) == false ? nil : events["onSwipe"], direction: props["swipeDirection"] as? String, for: result)
+        updateRowSwipeReveal(menuDisabled ? nil : swipeReveal, open: props["swipeOpen"] as? Bool ?? false, handler: nonEmptyHandler(events["onSwipeSettle"]), for: result)
         if type != "Button" && type != "Link" && type != "Checkbox" && type != "TextInput" && type != "Picker" && type != "SegmentedControl" && type != "DatePicker" && type != "Modal" && type != "Switch" && type != "Slider" && type != "ActivityIndicator" && type != "StatusBar" && type != "RefreshControl" && type != "Map" {
             let disabled = props["disabled"] as? Bool == true
             updatePressHandler(disabled ? nil : nonEmptyHandler(events["onPress"]) ?? nonEmptyHandler(events["onClick"]), for: result)
@@ -12707,6 +12712,35 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         let recognizer = CraftNativeRowSwipe(directions: directions, target: self, action: #selector(viewSwiped(_:)))
         view.addGestureRecognizer(recognizer)
         rowSwipeRecognizers[id] = recognizer
+    }
+
+    /// The interactive swipe on `view`, if it has one. For tests.
+    func rowSwipeReveal(for view: UIView) -> CraftRowSwipeReveal? { rowSwipeReveals[ObjectIdentifier(view)] }
+
+    /// `swipeReveal`: the view follows a horizontal pan to reveal what rides
+    /// past its trailing edge, and springs open or closed on release
+    /// (`CraftRowSwipeReveal`). `swipeOpen` is the state the page wants; a
+    /// user's own settle is reported through `onSwipeSettle` as `{ open }`.
+    private func updateRowSwipeReveal(_ reveal: CGFloat?, open: Bool, handler: String?, for view: UIView) {
+        let id = ObjectIdentifier(view)
+        guard let reveal else {
+            rowSwipeReveals.removeValue(forKey: id)?.detach()
+            return
+        }
+        let swipe = rowSwipeReveals[id] ?? {
+            let made = CraftRowSwipeReveal(view: view)
+            rowSwipeReveals[id] = made
+            return made
+        }()
+        swipe.reveal = reveal
+        swipe.onSettle = { [weak self] open in
+            guard let handler else { return }
+            self?.send(type: "EVENT", payload: ["handlerName": handler, "nativeEvent": ["open": open]])
+        }
+        // A render restyles the view, which resets its transform: put the
+        // swipe's translation back on top of whatever the style asked for.
+        swipe.restyled()
+        swipe.set(open: open)
     }
 
     @objc private func viewSwiped(_ sender: CraftNativeRowSwipe) {
@@ -14817,5 +14851,176 @@ final class CraftTopEdgeFadeView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         fade.frame = bounds
+    }
+}
+
+/// An interactive row swipe (`swipeReveal`), as Mail's trailing actions: the
+/// row's content follows a horizontal pan 1:1 and reveals the actions that
+/// ride past its trailing edge; on release it springs open or closed by
+/// where it is and how fast it was going.
+///
+/// - Only a clearly horizontal pan starts it, so an enclosing list scrolls as
+///   before; from closed only toward the actions, so a pan the other way is
+///   left to the back swipe.
+/// - A little rubber band past the actions' width, none past closed.
+/// - While open, a tap on the content (eaten, as Mail does) or the list
+///   starting to scroll closes it.
+/// - `set(open:)` animates to what the page asked for and reports nothing;
+///   a settle the user caused is reported once, through `onSettle`.
+/// - Reduce Motion swaps the spring for a short ease.
+/// - The actions stay reachable: a flow view hit-tests children drawn past its
+///   bounds, and VoiceOver reaches them through the page's own controls.
+final class CraftRowSwipeReveal: NSObject, UIGestureRecognizerDelegate {
+    private weak var view: UIView?
+    var reveal: CGFloat = 0 {
+        didSet { if open, !panning { apply(reveal) } }
+    }
+    var onSettle: ((Bool) -> Void)?
+    private(set) var open = false
+    /// How far the actions are revealed, in points: 0 closed, `reveal` open.
+    private(set) var revealed: CGFloat = 0
+    private let pan = UIPanGestureRecognizer()
+    private var shield: UIView?
+    private weak var scroll: UIScrollView?
+    private var panning = false
+    private var startRevealed: CGFloat = 0
+    /// The style's own transform, under the swipe's translation.
+    private var base = CGAffineTransform.identity
+    private var composed: CGAffineTransform?
+
+    init(view: UIView) {
+        self.view = view
+        super.init()
+        pan.addTarget(self, action: #selector(panned(_:)))
+        pan.delegate = self
+        view.addGestureRecognizer(pan)
+    }
+
+    func detach() {
+        view?.layer.removeAllAnimations()
+        if let view { view.removeGestureRecognizer(pan) }
+        scroll?.panGestureRecognizer.removeTarget(self, action: #selector(scrolled(_:)))
+        shield?.removeFromSuperview()
+        apply(0)
+    }
+
+    /// Content moves toward the leading edge to show trailing actions.
+    private var sign: CGFloat { view?.effectiveUserInterfaceLayoutDirection == .rightToLeft ? 1 : -1 }
+
+    private func apply(_ amount: CGFloat) {
+        revealed = amount
+        let next = base.concatenating(CGAffineTransform(translationX: sign * amount, y: 0))
+        composed = next
+        view?.transform = next
+    }
+
+    /// After a render: if the style replaced the transform, that is the new base.
+    func restyled() {
+        guard let view else { return }
+        if composed == nil || view.transform != composed { base = view.transform }
+        if scroll == nil { attachScroll() }
+        apply(revealed)
+    }
+
+    private func attachScroll() {
+        var ancestor = view?.superview
+        while let candidate = ancestor, !(candidate is UIScrollView) { ancestor = candidate.superview }
+        guard let found = ancestor as? UIScrollView else { return }
+        scroll = found
+        found.panGestureRecognizer.addTarget(self, action: #selector(scrolled(_:)))
+    }
+
+    func set(open target: Bool) {
+        guard !panning, target != open || revealed != (target ? reveal : 0) else { return }
+        settle(open: target, velocity: 0, byUser: false)
+    }
+
+    func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+        guard recognizer === pan, let view, reveal > 0 else { return true }
+        let velocity = pan.velocity(in: view.superview)
+        guard abs(velocity.x) > abs(velocity.y) * 1.2 else { return false }
+        return open || sign * velocity.x > 0
+    }
+
+    @objc private func panned(_ recognizer: UIPanGestureRecognizer) {
+        guard let host = view?.superview else { return }
+        track(recognizer.state, translationX: recognizer.translation(in: host).x, velocityX: recognizer.velocity(in: host).x)
+    }
+
+    /// One step of the pan, in the row's own coordinates. The recognizer feeds
+    /// it; tests drive it directly.
+    func track(_ phase: UIGestureRecognizer.State, translationX: CGFloat, velocityX: CGFloat) {
+        guard let view else { return }
+        switch phase {
+        case .began:
+            panning = true
+            // Catch an animation in flight where it is on screen.
+            if let shown = view.layer.presentation()?.affineTransform() {
+                view.layer.removeAllAnimations()
+                apply(max(0, sign * (shown.tx - base.tx)))
+            }
+            startRevealed = revealed
+        case .changed:
+            var amount = startRevealed + sign * translationX
+            if amount < 0 { amount = 0 }
+            if amount > reveal {
+                // iOS's own rubber band: resistance that grows with distance.
+                let excess = amount - reveal
+                amount = reveal + reveal * (1 - 1 / (excess / reveal * 0.55 + 1))
+            }
+            apply(amount)
+        case .ended, .cancelled, .failed:
+            panning = false
+            let speed = sign * velocityX
+            let target = speed > 400 ? true : speed < -400 ? false : revealed > reveal / 2
+            settle(open: target, velocity: speed, byUser: true)
+        default:
+            break
+        }
+    }
+
+    @objc private func scrolled(_ recognizer: UIPanGestureRecognizer) {
+        if recognizer.state == .began, open, !panning { settle(open: false, velocity: 0, byUser: true) }
+    }
+
+    @objc func shieldTapped() {
+        settle(open: false, velocity: 0, byUser: true)
+    }
+
+    private func settle(open target: Bool, velocity: CGFloat, byUser: Bool) {
+        let changed = target != open
+        open = target
+        updateShield()
+        let destination: CGFloat = target ? reveal : 0
+        let distance = abs(destination - revealed)
+        let finish = { self.apply(destination) }
+        if UIAccessibility.isReduceMotionEnabled || view?.window == nil {
+            UIView.animate(withDuration: view?.window == nil ? 0 : 0.15, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction], animations: finish)
+        } else {
+            let spring = distance > 0 ? min(30, abs(velocity) / distance) : 0
+            UIView.animate(withDuration: 0.3, delay: 0, usingSpringWithDamping: 0.85, initialSpringVelocity: spring,
+                           options: [.beginFromCurrentState, .allowUserInteraction], animations: finish)
+        }
+        if byUser, changed { onSettle?(target) }
+    }
+
+    /// While open, a tap on the content closes the row instead of reaching
+    /// it. The shield covers only the content's bounds, so the actions past
+    /// them stay tappable.
+    private func updateShield() {
+        guard let view else { return }
+        if open, shield == nil {
+            let cover = UIView(frame: view.bounds)
+            cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            cover.backgroundColor = .clear
+            cover.isAccessibilityElement = false
+            cover.accessibilityIdentifier = "craft-swipe-close"
+            cover.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(shieldTapped)))
+            view.addSubview(cover)
+            shield = cover
+        } else if !open {
+            shield?.removeFromSuperview()
+            shield = nil
+        }
     }
 }

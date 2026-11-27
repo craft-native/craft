@@ -36,7 +36,7 @@ final class HostileNumbersUnitTests: XCTestCase {
         "scale", "scrollEnabled", "scrollTarget", "secureTextEntry", "selectable", "selectedDetent",
         "selectedValue", "selectionColor", "sheetDetents", "showsCompass", "showsHorizontalScrollIndicator",
         "showsScale", "showsUserLocation", "showsVerticalScrollIndicator", "size", "source", "src", "step",
-        "stickyHeaderIndices", "stroke", "strokeWidth", "surface", "swipeDirection", "swipeEnabled",
+        "stickyHeaderIndices", "stroke", "strokeWidth", "surface", "swipeDirection", "swipeEnabled", "swipeOpen", "swipeReveal",
         "symbol", "testID", "textAnchor",
         "textContentType", "threshold", "thumbColor", "thumbTintColor", "tileOverlay", "tintColor", "title",
         "titleColor", "trackColor", "transitionID", "transparent", "underlayColor", "value", "viewBox", "visible",
