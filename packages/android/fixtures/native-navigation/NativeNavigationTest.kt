@@ -4218,6 +4218,113 @@ class NativeNavigationTest {
         }
     }
 
+    /**
+     * HQ Habits' swipe-to-remove (`swipeReveal`), on the row views themselves:
+     * the content follows the drag, settles open with one report, the open
+     * tray takes its tap through the row although it lies past the content's
+     * bounds, a tap on the content closes it, and `swipeOpen` from the page
+     * animates without a report. (Rendered into the fixture's live page, the
+     * fixture navigated away under the test.)
+     */
+    @Test
+    fun interactiveRowSwipeFollowsTheDragAndTheOpenTrayTakesItsTap() {
+        val scenario = androidx.test.core.app.ActivityScenario.launch(MainActivity::class.java)
+        try {
+            lateinit var activity: MainActivity
+            scenario.onActivity { activity = it }
+            awaitView(activity, "navigation-home-state")
+            val density = activity.resources.displayMetrics.density
+            val width = (300 * density).toInt()
+            val height = (64 * density).toInt()
+            val tray = (88 * density).toInt()
+            lateinit var row: CraftNativeFlexLayout
+            lateinit var content: CraftNativeFlexLayout
+            lateinit var remove: View
+            val settles = mutableListOf<Boolean>()
+            var removed = 0
+            instrumentation.runOnMainSync {
+                row = CraftNativeFlexLayout(activity)
+                content = CraftNativeFlexLayout(activity)
+                remove = View(activity).apply { setOnClickListener { removed++ } }
+                content.addView(remove)
+                row.addView(content)
+                val host = android.widget.FrameLayout(activity)
+                host.addView(row, android.widget.FrameLayout.LayoutParams(width, height))
+                (activity.window.decorView as ViewGroup).addView(host, ViewGroup.LayoutParams(width, height * 3))
+                content.configureReveal(88f, false) { settles += it }
+            }
+            instrumentation.waitForIdleSync()
+            // The tray rides just past the content's trailing edge, as stx lays it out.
+            fun place() {
+                row.layout(0, height, width, height * 2)
+                content.layout(0, 0, width, height)
+                remove.layout(width, 0, width + tray, height)
+            }
+            fun touch(target: View, x: Float, y: Float) {
+                val down = android.os.SystemClock.uptimeMillis()
+                listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP).forEach { action ->
+                    val event = MotionEvent.obtain(down, down + 10, action, x, y, 0)
+                    target.dispatchTouchEvent(event)
+                    event.recycle()
+                }
+            }
+            instrumentation.runOnMainSync {
+                place()
+                assertEquals(0f, content.translationX, 0.5f)
+                content.trackReveal(MotionEvent.ACTION_DOWN, 0f)
+                content.trackReveal(MotionEvent.ACTION_MOVE, -40 * density)
+                assertEquals("the content follows the drag", -40 * density, content.translationX, 1f)
+                content.trackReveal(MotionEvent.ACTION_MOVE, 30 * density)
+                assertEquals("nothing past closed", 0f, content.translationX, 0.5f)
+                content.trackReveal(MotionEvent.ACTION_MOVE, -200 * density)
+                assertTrue("resistance past the actions", content.translationX < -88 * density && content.translationX > -140 * density)
+                content.trackReveal(MotionEvent.ACTION_MOVE, -60 * density)
+                content.trackReveal(MotionEvent.ACTION_UP, -60 * density, -50f)
+            }
+            fun settled(open: Boolean) {
+                val target = if (open) -88 * density else 0f
+                val deadline = android.os.SystemClock.uptimeMillis() + 3000
+                while (android.os.SystemClock.uptimeMillis() < deadline) {
+                    var done = false
+                    instrumentation.runOnMainSync { done = content.revealOpen == open && kotlin.math.abs(content.translationX - target) < 1f }
+                    if (done) return
+                    android.os.SystemClock.sleep(20)
+                }
+                throw AssertionError("the row did not settle ${if (open) "open" else "closed"}: translationX=${content.translationX} revealOpen=${content.revealOpen}")
+            }
+            settled(true)
+            assertEquals("one report for the user's open", listOf(true), settles)
+
+            // The tray, in the row's coordinates: past the content, slid in by
+            // the reveal. A view runs its click after the touch, from the looper.
+            instrumentation.runOnMainSync { touch(row, width - tray / 2f, height / 2f) }
+            instrumentation.waitForIdleSync()
+            assertEquals("the open tray takes its tap through the row", 1, removed)
+            // A tap on the content closes the row instead of reaching it.
+            instrumentation.runOnMainSync { touch(row, 40 * density, height / 2f) }
+            settled(false)
+            assertEquals(listOf(true, false), settles)
+            assertEquals("the content tap did not reach the tray", 1, removed)
+
+            // The page's own change animates and is not reported.
+            instrumentation.runOnMainSync { content.configureReveal(88f, true) { settles += it } }
+            settled(true)
+            instrumentation.runOnMainSync { content.configureReveal(88f, false) { settles += it } }
+            settled(false)
+            assertEquals(listOf(true, false), settles)
+
+            // Turned off, the row goes back to where its style put it.
+            instrumentation.runOnMainSync {
+                content.configureReveal(88f, true) { settles += it }
+                content.configureReveal(null, false, null)
+                assertEquals(0f, content.translationX, 0.5f)
+                assertFalse(content.revealOpen)
+            }
+        } finally {
+            scenario.close()
+        }
+    }
+
     @Test
     fun backAndDismissalUseTheRenderedOverlayOrder() {
         val scenario = androidx.test.core.app.ActivityScenario.launch(MainActivity::class.java)

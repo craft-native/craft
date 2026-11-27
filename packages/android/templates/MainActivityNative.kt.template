@@ -1591,8 +1591,218 @@ internal class CraftNativeFlexLayout(context: Context) : LinearLayout(context) {
         return true
     }
 
+    // ---- Interactive row swipe (`swipeReveal`) ----------------------------
+    // The content follows a horizontal drag 1:1 and reveals the actions that
+    // ride past its trailing edge, then settles open or closed by where it is
+    // and how fast it was going. Matches the iOS host's CraftRowSwipeReveal:
+    // horizontal-only starts, from closed only toward the actions, a rubber
+    // band past them and none past closed; while open a tap on the content or
+    // the list scrolling closes it. `swipeOpen` animates without an event;
+    // a settle the user caused is reported once through `onSwipeSettle`.
+    private var revealWidth = 0f
+    internal var revealOpen = false
+        private set
+    /** How far the actions are revealed, in pixels: 0 closed, `revealWidth` open. */
+    internal var revealed = 0f
+        private set
+    private var revealSettle: ((Boolean) -> Unit)? = null
+    private var revealCandidate = false
+    private var revealClaimed = false
+    private var revealStartX = 0f
+    private var revealStartY = 0f
+    private var revealStart = 0f
+    private var revealVelocity: android.view.VelocityTracker? = null
+    private var revealScrollListener: android.view.ViewTreeObserver.OnScrollChangedListener? = null
+    /** Content moves toward the leading edge to show trailing actions. */
+    private val revealSign: Float get() = if (layoutDirection == View.LAYOUT_DIRECTION_RTL) 1f else -1f
+
+    fun configureReveal(widthDp: Float?, open: Boolean, callback: ((Boolean) -> Unit)?) {
+        if (widthDp == null || !widthDp.isFinite() || widthDp <= 0f) {
+            if (revealWidth > 0f) {
+                animate().cancel()
+                // Back to the style's own translation, while the width still counts.
+                setRevealed(0f)
+                revealWidth = 0f
+                revealOpen = false
+                watchRevealScroll(false)
+            }
+            revealSettle = null
+            return
+        }
+        val width = minOf(widthDp, 1000f) * resources.displayMetrics.density
+        if (width != revealWidth && revealOpen && !revealClaimed) setRevealed(width)
+        revealWidth = width
+        revealSettle = callback
+        if (!revealClaimed && open != revealOpen) settleReveal(open, 0f, byUser = false)
+    }
+
+    /** The swipe's share of `translationX`, which `applyTransform` adds to the style's. */
+    internal val revealTranslation: Float get() = if (revealWidth > 0f) revealSign * revealed else 0f
+    private var revealBase = 0f
+
+    private fun setRevealed(amount: Float) {
+        // The style's own translation sits under the swipe's.
+        revealBase = translationX - revealTranslation
+        revealed = amount
+        translationX = revealBase + revealSign * amount
+    }
+
+    /** One step of a drag, in pixels from where it began. Tests drive it directly. */
+    internal fun trackReveal(phase: Int, dx: Float, velocityX: Float = 0f) {
+        when (phase) {
+            MotionEvent.ACTION_DOWN -> { animate().cancel(); revealStart = revealed }
+            MotionEvent.ACTION_MOVE -> {
+                var amount = revealStart + revealSign * dx
+                if (amount < 0f) amount = 0f
+                if (amount > revealWidth) {
+                    val excess = amount - revealWidth
+                    amount = revealWidth + revealWidth * (1f - 1f / (excess / revealWidth * 0.55f + 1f))
+                }
+                setRevealed(amount)
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                val speed = revealSign * velocityX
+                val density = resources.displayMetrics.density
+                val target = when {
+                    speed > 400 * density -> true
+                    speed < -400 * density -> false
+                    else -> revealed > revealWidth / 2
+                }
+                settleReveal(target, speed, byUser = true)
+            }
+        }
+    }
+
+    internal fun settleReveal(open: Boolean, velocity: Float, byUser: Boolean) {
+        val changed = open != revealOpen
+        revealOpen = open
+        watchRevealScroll(open)
+        val target = if (open) revealWidth else 0f
+        animate().cancel()
+        if (!android.animation.ValueAnimator.areAnimatorsEnabled() || !isAttachedToWindow) {
+            setRevealed(target)
+        } else {
+            val base = translationX - revealTranslation
+            animate().translationX(base + revealSign * target).setDuration(if (velocity == 0f) 300L else 260L)
+                .setInterpolator(android.view.animation.DecelerateInterpolator(1.6f))
+                .setUpdateListener { revealed = revealSign * (translationX - base) }
+                .withEndAction { revealed = target }
+                .start()
+        }
+        if (byUser && changed) revealSettle?.invoke(open)
+    }
+
+    /** While open, the list scrolling closes the row. */
+    private fun watchRevealScroll(on: Boolean) {
+        val observer = viewTreeObserver
+        if (on && revealScrollListener == null && observer.isAlive) {
+            val listener = android.view.ViewTreeObserver.OnScrollChangedListener {
+                if (revealOpen && !revealClaimed) settleReveal(false, 0f, byUser = true)
+            }
+            observer.addOnScrollChangedListener(listener)
+            revealScrollListener = listener
+        } else if (!on) {
+            revealScrollListener?.let { if (observer.isAlive) observer.removeOnScrollChangedListener(it) }
+            revealScrollListener = null
+        }
+    }
+
+    private fun revealTouch(event: MotionEvent, intercepting: Boolean): Boolean {
+        val tracker = revealVelocity ?: android.view.VelocityTracker.obtain().also { revealVelocity = it }
+        tracker.addMovement(event)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                revealStartX = event.rawX
+                revealStartY = event.rawY
+                revealCandidate = true
+                revealClaimed = false
+                // Open: a touch on the content closes the row and goes no further.
+                return revealOpen
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val dx = event.rawX - revealStartX
+                val dy = event.rawY - revealStartY
+                if (!revealClaimed && revealCandidate) {
+                    val slop = android.view.ViewConfiguration.get(context).scaledTouchSlop
+                    if (kotlin.math.abs(dy) > slop && kotlin.math.abs(dy) >= kotlin.math.abs(dx)) revealCandidate = false
+                    else if (kotlin.math.abs(dx) > slop && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.2f &&
+                        (revealOpen || revealSign * dx > 0)) {
+                        revealClaimed = true
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                        trackReveal(MotionEvent.ACTION_DOWN, 0f)
+                    }
+                }
+                if (revealClaimed) {
+                    if (!intercepting) trackReveal(MotionEvent.ACTION_MOVE, dx)
+                    return true
+                }
+                return false
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                tracker.computeCurrentVelocity(1000)
+                val wasClaimed = revealClaimed
+                revealClaimed = false
+                revealCandidate = false
+                revealVelocity?.recycle()
+                revealVelocity = null
+                if (wasClaimed) {
+                    trackReveal(event.actionMasked, event.rawX - revealStartX, tracker.xVelocity)
+                    return true
+                }
+                if (revealOpen && event.actionMasked == MotionEvent.ACTION_UP) {
+                    settleReveal(false, 0f, byUser = true)
+                    return true
+                }
+                return false
+            }
+        }
+        return revealClaimed
+    }
+
+    /**
+     * Taps on a child row's revealed actions. They sit past that row's bounds,
+     * where a ViewGroup never looks, so while a row is open its parent hands
+     * the gesture that starts on the tray to the child the tray belongs to.
+     */
+    private var trayTarget: View? = null
+
+    /** The gesture's result when it belongs to an open child row's tray, else null. */
+    private fun dispatchToRevealedTray(event: MotionEvent): Boolean? {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            trayTarget = null
+            for (index in childCount - 1 downTo 0) {
+                val row = getChildAt(index) as? CraftNativeFlexLayout ?: continue
+                if (!row.revealOpen || row.visibility != View.VISIBLE) continue
+                val x = event.x - row.left - row.translationX
+                val y = event.y - row.top
+                val inRow = x >= 0 && x < row.width && y >= 0 && y < row.height
+                if (inRow || y < 0 || y >= row.height) continue
+                for (childIndex in row.childCount - 1 downTo 0) {
+                    val action = row.getChildAt(childIndex)
+                    if (action.visibility == View.VISIBLE && x >= action.left && x < action.right && y >= action.top && y < action.bottom) {
+                        trayTarget = action
+                        break
+                    }
+                }
+                if (trayTarget != null) break
+            }
+        }
+        val target = trayTarget
+        if (target != null) {
+            val row = target.parent as View
+            val moved = MotionEvent.obtain(event)
+            moved.offsetLocation(-(row.left + row.translationX + target.left), -(row.top + target.top).toFloat())
+            val handled = target.dispatchTouchEvent(moved)
+            moved.recycle()
+            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) trayTarget = null
+            return handled
+        }
+        return null
+    }
+
     override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
         if (!CraftNativePointers.ownsTouch(this)) return false
+        if (revealWidth > 0f) return revealTouch(event, intercepting = true)
         if (rowSwipe != null) {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> beginRowSwipe(event)
@@ -1604,6 +1814,10 @@ internal class CraftNativeFlexLayout(context: Context) : LinearLayout(context) {
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (revealWidth > 0f && CraftNativePointers.ownsTouch(this)) {
+            revealTouch(event, intercepting = false)
+            return true
+        }
         // A date strip or a row can have space between its tappable children.
         // If no child owns the down event, the row tracks it itself. Keep
         // vertical scroll available until this row claims a horizontal move.
@@ -1758,6 +1972,7 @@ internal class CraftNativeFlexLayout(context: Context) : LinearLayout(context) {
         CraftNativePointers.dispatch(this, event) { dispatchNativeTouchEvent(it) }
 
     private fun dispatchNativeTouchEvent(event: MotionEvent): Boolean {
+        dispatchToRevealedTray(event)?.let { return it }
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             val x = event.x.roundToInt()
             val y = event.y.roundToInt()
@@ -6692,6 +6907,8 @@ class MainActivity : AppCompatActivity() {
         if (barometerEnabled) put("barometer")
         if (pedometerEnabled) put("pedometer")
         put("viewFocus")
+        // Rows follow the finger: `swipeReveal`, `swipeOpen`, `onSwipeSettle`.
+        put("interactiveSwipe")
         put("viewMeasure")
         put("viewScroll")
         put("viewReparent")
@@ -8204,7 +8421,13 @@ class MainActivity : AppCompatActivity() {
             val callback: ((String) -> Unit)? = if (rowSwipe.isBlank()) null else { direction ->
                 send(screen, "EVENT", JSONObject().put("handlerName", rowSwipe).put("nativeEvent", JSONObject().put("direction", direction)))
             }
-            control.configureRowSwipe(rowSwipe, craftNativeOptionalString(props.opt("swipeDirection")), callback)
+            val reveal = props.optDouble("swipeReveal", Double.NaN).toFloat().takeIf { it.isFinite() && it > 0f && !longPressDisabled }
+            // An interactive swipe replaces the one-shot one on the same view.
+            control.configureRowSwipe(if (reveal != null) "" else rowSwipe, craftNativeOptionalString(props.opt("swipeDirection")), if (reveal != null) null else callback)
+            val settle = craftNativeEventName(events, "onSwipeSettle")
+            control.configureReveal(reveal, craftNativeBoolean(props.opt("swipeOpen")), if (settle.isNullOrBlank()) null else { open ->
+                send(screen, "EVENT", JSONObject().put("handlerName", settle).put("nativeEvent", JSONObject().put("open", open)))
+            })
         }
         val longPressHandler = craftNativeEventName(events, "onLongPress").takeUnless { longPressDisabled } ?: ""
         if (longPressHandler.isNotBlank()) {
@@ -8740,7 +8963,9 @@ class MainActivity : AppCompatActivity() {
         // Summed and multiplied first, and bounded once: a view throws on a
         // scale or an offset that is infinite or not a number, and two finite
         // factors can make either.
-        view.translationX = craftNativeLayoutNumber(translationX)
+        // A row swipe's translation rides on top of the style's (#swipeReveal):
+        // restyling an open row must not snap it shut.
+        view.translationX = craftNativeLayoutNumber(translationX) + ((view as? CraftNativeFlexLayout)?.revealTranslation ?: 0f)
         view.translationY = craftNativeLayoutNumber(translationY)
         view.scaleX = craftNativeLayoutNumber(scaleX)
         view.scaleY = craftNativeLayoutNumber(scaleY)

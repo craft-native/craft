@@ -60,7 +60,7 @@ class NativeHostileNumbersTest {
             "resizeMode", "returnKeyType", "rotateEnabled", "scale", "scrollEnabled", "scrollTarget", "secureTextEntry",
             "selectable", "selectedDetent", "selectedValue", "selectionColor", "sheetDetents", "showsCompass",
             "showsHorizontalScrollIndicator", "showsScale", "showsUserLocation", "showsVerticalScrollIndicator", "size",
-            "source", "src", "step", "stickyHeaderIndices", "stroke", "strokeWidth", "swipeDirection", "swipeEnabled",
+            "source", "src", "step", "stickyHeaderIndices", "stroke", "strokeWidth", "swipeDirection", "swipeEnabled", "swipeOpen", "swipeReveal",
             "symbol", "testID", "textAnchor",
             "textContentType", "threshold", "thumbColor", "thumbTintColor", "tileOverlay", "tintColor", "title",
             "titleColor", "to", "trackColor", "transitionID", "transparent", "underlayColor", "value", "viewBox", "visible",
