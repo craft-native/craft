@@ -1,5 +1,20 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.548...v0.0.549)
+
+## 🚀 Features
+
+- **macos**: report and restore native scroll positions ([ceb94a8](https://github.com/craft-native/craft/commit/ceb94a8)) _(by Chris Breuer)_
+
+## 🐛 Bug Fixes
+
+- **ios**: allow isolated loopback previews from trusted local apps ([cdfe520](https://github.com/craft-native/craft/commit/cdfe520)) _(by Chris Breuer)_
+- **ios**: report denied clipboard reads separately from empty text ([25c5515](https://github.com/craft-native/craft/commit/25c5515)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.547...v0.0.548)
 
 ## 🚀 Features
