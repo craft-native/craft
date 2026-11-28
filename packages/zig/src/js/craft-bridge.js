@@ -690,6 +690,7 @@
   // notifications — banner / badge
   // -------------------------------------------------------------------------
   window.craft.notifications = {
+    supportsSilent: true,
     show: function (opts) {
       const o = Object.assign({}, opts || {})
       if (typeof o.title !== 'string' || o.title.length === 0) {

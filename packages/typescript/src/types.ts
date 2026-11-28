@@ -946,6 +946,9 @@ export interface NotificationOptions {
      */
     sound?: string
 
+    /** Suppress the system sound for a desktop notification. */
+    silent?: boolean
+
     /**
      * Notification tag (for grouping/replacing)
      */

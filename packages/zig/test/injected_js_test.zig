@@ -1410,10 +1410,12 @@ test "show means now, not in a minute" {
     _ = try fx.ctx.evaluate(WEBVIEW_HOST);
     _ = try fx.ctx.evaluate(BRIDGE);
 
-    _ = try fx.ctx.evaluate("window.craft.notifications.show({ title: 'Hi' });");
+    _ = try fx.ctx.evaluate("window.craft.notifications.show({ title: 'Hi', silent: true });");
     try testing.expectEqualStrings("notification", try fx.text("posted[0].t"));
     try testing.expectEqualStrings("schedule", try fx.text("posted[0].a"));
     try testing.expectEqualStrings("0", try fx.text("String(JSON.parse(posted[0].d).delay)"));
+    try testing.expectEqualStrings("true", try fx.text("String(JSON.parse(posted[0].d).silent)"));
+    try testing.expectEqualStrings("true", try fx.text("String(window.craft.notifications.supportsSilent)"));
 }
 
 test "an explicit delay is still honoured by show" {

@@ -194,6 +194,7 @@ pub const NotificationBridge = struct {
             body: []const u8 = "",
             subtitle: []const u8 = "",
             sound: bool = true,
+            silent: bool = false,
             actions: []const ActionSpec = &.{},
         };
 
@@ -208,7 +209,7 @@ pub const NotificationBridge = struct {
         const title = params.title;
         const body = params.body;
         const subtitle = params.subtitle;
-        const sound = params.sound;
+        const sound = params.sound and !params.silent;
 
         log.debug("show: id={s}, title={s}, body={s}", .{ id, title, body });
 
@@ -298,6 +299,7 @@ pub const NotificationBridge = struct {
             title: []const u8 = "",
             body: []const u8 = "",
             delay: f64 = 60.0,
+            silent: bool = false,
             /// Buttons on the banner. Empty means a plain notification.
             actions: []const ActionSpec = &.{},
         };
@@ -336,10 +338,11 @@ pub const NotificationBridge = struct {
             _ = macos.msgSend1(content, "setBody:", ns_body);
         }
 
-        // Add default sound
-        const UNNotificationSound = macos.getClass("UNNotificationSound");
-        const default_sound = macos.msgSend0(UNNotificationSound, "defaultSound");
-        _ = macos.msgSend1(content, "setSound:", default_sound);
+        if (!params.silent) {
+            const UNNotificationSound = macos.getClass("UNNotificationSound");
+            const default_sound = macos.msgSend0(UNNotificationSound, "defaultSound");
+            _ = macos.msgSend1(content, "setSound:", default_sound);
+        }
 
         applyActions(content, params.actions);
 
@@ -572,6 +575,7 @@ pub const NotificationBridge = struct {
             title: []const u8 = "Notification",
             body: []const u8 = "",
             style: []const u8 = "normal",
+            silent: bool = false,
         };
 
         const parsed = std.json.parseFromSlice(LinuxNotifParams, self.allocator, data, .{
@@ -608,6 +612,7 @@ pub const NotificationBridge = struct {
         try args.append(self.allocator, "notify-send");
         try args.append(self.allocator, "--urgency");
         try args.append(self.allocator, urgency);
+        if (params.silent) try args.append(self.allocator, "--hint=boolean:suppress-sound:true");
         try args.append(self.allocator, "--");
         try args.append(self.allocator, title);
         if (body.len > 0) {
@@ -637,6 +642,12 @@ pub const NotificationBridge = struct {
     // Windows Notification Implementation (PowerShell Toast)
     // ============================================
 
+    const silentToastAudio =
+        \\$audio = $template.CreateElement('audio')
+        \\$audio.SetAttribute('silent', 'true')
+        \\$template.DocumentElement.AppendChild($audio) > $null
+    ;
+
     fn windowsShowNotification(self: *Self, data: []const u8) !void {
         if (builtin.os.tag != .windows) {
             _ = &self;
@@ -647,6 +658,7 @@ pub const NotificationBridge = struct {
         const WinNotifParams = struct {
             title: []const u8 = "Notification",
             body: []const u8 = "",
+            silent: bool = false,
         };
 
         const parsed = std.json.parseFromSlice(WinNotifParams, self.allocator, data, .{
@@ -675,11 +687,12 @@ pub const NotificationBridge = struct {
             \\$textNodes = $template.GetElementsByTagName("text")
             \\$textNodes.Item(0).AppendChild($template.CreateTextNode('{s}')) > $null
             \\$textNodes.Item(1).AppendChild($template.CreateTextNode('{s}')) > $null
+            \\{s}
             \\$toast = [Windows.UI.Notifications.ToastNotification]::new($template)
             \\$notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{s}')
             \\if ($null -eq $notifier) {{ throw 'Toast notifier was unavailable' }}
             \\$notifier.Show($toast)
-        , .{ title_esc, body_esc, app_id });
+        , .{ title_esc, body_esc, if (parsed.value.silent) silentToastAudio else "", app_id });
         defer self.allocator.free(ps_script);
 
         const io = io_context.get();
