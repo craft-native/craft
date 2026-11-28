@@ -48,20 +48,33 @@ final class CraftMacRuntime {
             list["events"] = ["onScroll": "list-scroll"]
             return node("root", "View", ["flexGrow": 1], [list])
         }
-        renderer.render(scrollTree(1, 150))
-        let issueList = renderer.boxes["list"]!.control as! NSScrollView
+        let scrollRuntime = CraftMacRuntime()
+        let scrollRenderer = CraftMacRenderer(runtime: scrollRuntime)
+        let scrollWindow = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 320, height: 300),
+                                    styleMask: [.titled], backing: .buffered, defer: false)
+        scrollWindow.contentView = scrollRenderer.root
+        scrollRenderer.window = scrollWindow
+        scrollRenderer.render(scrollTree(1, 150))
+        let issueList = scrollRenderer.boxes["list"]!.control as! NSScrollView
         require(issueList.contentView.bounds.minY == 150, "The first scroll position was not applied after layout")
         issueList.contentView.scroll(to: NSPoint(x: 0, y: 210))
-        renderer.render(scrollTree(1, 150))
+        issueList.reflectScrolledClipView(issueList.contentView)
+        scrollRenderer.render(scrollTree(1, 150))
         require(issueList.contentView.bounds.minY == 210, "An unchanged scroll position undid the user's scroll")
-        _ = RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.01))
-        let report = runtime.events.last?.1["nativeEvent"] as? [String: Any]
-        let offset = report?["contentOffset"] as? [String: CGFloat]
-        require(runtime.events.last?.0 == "list-scroll" && offset?["y"] == 210 && report?["scrollPositionKey"] as? Int == 1,
-                "The scroll event did not report the clip origin and active position key")
-        renderer.render(scrollTree(2, 5000))
+        func reportedUserScroll() -> Bool {
+            guard let (handler, payload) = scrollRuntime.events.last, handler == "list-scroll",
+                  let report = payload["nativeEvent"] as? [String: Any],
+                  let offset = report["contentOffset"] as? [String: CGFloat] else { return false }
+            return offset["y"] == 210 && report["scrollPositionKey"] as? Int == 1
+        }
+        let scrollDeadline = Date().addingTimeInterval(2)
+        while !reportedUserScroll() && Date() < scrollDeadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        require(reportedUserScroll(), "Expected the clip origin and active position key, got \(scrollRuntime.events)")
+        scrollRenderer.render(scrollTree(2, 5000))
         require(issueList.contentView.bounds.minY == 600, "A new scroll position was not clamped to the end of the document")
-        renderer.render(scrollTree(3, 0))
+        scrollRenderer.render(scrollTree(3, 0))
         require(issueList.contentView.bounds.minY == 0, "A new scroll position could not return to the top")
 
         renderer.render(node("root", "View", ["flexGrow": 1], [node("first", "View", ["height": 100, "flexGrow": 1]), node("second", "View", ["height": 0, "flexGrow": 1])]))
