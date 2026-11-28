@@ -64,4 +64,4 @@ test('every sliced region in this repository is still bounded', async () => {
   }
   expect(markers.length).toBeGreaterThan(100)
   expect(findStaleRegionMarkers(markers, corpus).map(describeStaleMarker)).toEqual([])
-})
+}, 30_000) // A cold scan reads the native sources and fixtures on every platform.
