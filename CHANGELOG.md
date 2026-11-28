@@ -1,5 +1,16 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.549...v0.0.550)
+
+## 🧪 Tests
+
+- budget time for the release marker scan ([dc241d4](https://github.com/craft-native/craft/commit/dc241d4)) _(by Chris Breuer)_
+- **macos**: wait for native scroll event delivery ([e574975](https://github.com/craft-native/craft/commit/e574975)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.548...v0.0.549)
 
 ## 🚀 Features
