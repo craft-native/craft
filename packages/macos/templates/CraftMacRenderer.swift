@@ -304,6 +304,9 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
     var imageTask: URLSessionDataTask?
     var imageSource = ""
     var scrollKey = ""
+    private(set) var appliedScrollPositionKey: Int?
+    private var reportedScrollOrigin = CGPoint.zero
+    private var scrollReportPending = false
     var modal: NSPanel?
     var material: NSVisualEffectView?
     var edgeBorders: [String: CALayer] = [:]
@@ -391,6 +394,8 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             let scroll = NSScrollView(); scroll.hasVerticalScroller = true; scroll.drawsBackground = false; scroll.borderType = .noBorder
             let content = CraftMacFlow(); content.style = ["flexDirection": "column"]
             scroll.documentView = content; flow = content; control = scroll
+            scroll.contentView.postsBoundsChangedNotifications = true
+            NotificationCenter.default.addObserver(self, selector: #selector(scrollBoundsChanged), name: NSView.boundsDidChangeNotification, object: scroll.contentView)
         case "Sidebar": control = CraftMacSidebar(box: self)
         #if CRAFT_WEBKIT
         case "WebView": control = CraftMacWebHost(box: self)
@@ -892,10 +897,46 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
                 let width = scroll.contentSize.width
                 flow.frame = CGRect(x: 0, y: 0, width: width, height: max(scroll.contentSize.height, flow.fitting(width: width).height))
                 flow.layoutBoxes(in: flow.bounds.size)
+                restoreScrollPosition(scroll)
             }
             if let text = scroll.documentView as? NSTextView { text.frame.size.width = scroll.contentSize.width; text.textContainer?.containerSize = CGSize(width: scroll.contentSize.width, height: .greatestFiniteMagnitude) }
         } else if let flow { flow.layoutBoxes(in: bounds.size) }
     }
+    private func restoreScrollPosition(_ scroll: NSScrollView) {
+        guard let position = (props["scrollPosition"] ?? props["scroll-position"]) as? [String: Any] else {
+            appliedScrollPositionKey = nil
+            return
+        }
+        guard let key = position["key"] as? Int, key != appliedScrollPositionKey,
+              scroll.contentSize.height > 0, let y = number(position["y"]), y.isFinite else { return }
+        let clip = scroll.contentView
+        let maximum = max(0, (scroll.documentView?.frame.height ?? 0) - scroll.contentSize.height)
+        appliedScrollPositionKey = key
+        clip.scroll(to: CGPoint(x: clip.bounds.minX, y: min(maximum, max(0, y))))
+        scroll.reflectScrolledClipView(clip)
+    }
+
+    @objc private func scrollBoundsChanged(_ notification: Notification) {
+        guard events["onScroll"] != nil, !scrollReportPending else { return }
+        scrollReportPending = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.scrollReportPending = false
+            guard let scroll = self.control as? NSScrollView, let document = scroll.documentView else { return }
+            let viewport = scroll.contentView.bounds
+            let origin = viewport.origin
+            guard origin != self.reportedScrollOrigin else { return }
+            self.reportedScrollOrigin = origin
+            var event: [String: Any] = [
+                "contentOffset": ["x": origin.x, "y": origin.y],
+                "contentSize": ["width": document.bounds.width, "height": document.bounds.height],
+                "layoutMeasurement": ["width": viewport.width, "height": viewport.height],
+            ]
+            event["scrollPositionKey"] = self.appliedScrollPositionKey
+            self.fire("onScroll", ["nativeEvent": event])
+        }
+    }
+
     func fire(_ name: String, _ payload: [String: Any] = [:]) { renderer?.runtime.event(events[name], payload: payload) }
     @objc func pressed() { fire("onPress") }
     @objc func changed() {
@@ -1184,11 +1225,11 @@ final class CraftMacRenderer {
         CATransaction.begin(); CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
         var retained = Set<String>()
-        var scrolls: [(CraftMacBox, CGPoint, Bool)] = []
+        var scrolls: [(CraftMacBox, CGPoint, Bool, Int?)] = []
         for box in boxes.values { if let scroll = box.control as? NSScrollView, box.kind != "Sidebar" {
             let bounds = scroll.contentView.bounds
             let bottom = bounds.maxY >= (scroll.documentView?.bounds.height ?? 0) - 8
-            scrolls.append((box, bounds.origin, bottom))
+            scrolls.append((box, bounds.origin, bottom, box.appliedScrollPositionKey))
         } }
         // The top box joins the window before its children are made (see reconcileChildren).
         let box = configured(document, retained: &retained)
@@ -1222,8 +1263,9 @@ final class CraftMacRenderer {
             }
             modal.frame = sheets[modal.id]!.contentView!.bounds; modal.needsLayout = true; modal.layoutSubtreeIfNeeded()
         }
-        for (box, origin, bottom) in scrolls {
-            guard let scroll = box.control as? NSScrollView, box.kind != "TextInput" else { continue }
+        for (box, origin, bottom, positionKey) in scrolls {
+            guard let scroll = box.control as? NSScrollView, box.kind != "TextInput",
+                  positionKey == box.appliedScrollPositionKey else { continue }
             let key = box.props["scrollKey"] as? String ?? ""
             let changed = key != box.scrollKey; box.scrollKey = key
             let maximum = max(0, (scroll.documentView?.frame.height ?? 0) - scroll.contentSize.height)

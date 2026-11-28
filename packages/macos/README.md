@@ -34,6 +34,13 @@ await buildMacOSNative({
 })
 ```
 
+## Scroll position
+
+A native scroll view emits `onScroll` with `nativeEvent.contentOffset`, `contentSize`, and
+`layoutMeasurement` in AppKit points. Pass `scrollPosition={{ key, y }}` to set its vertical
+offset after layout. Use a new integer `key` for each request. Reusing the key preserves the
+user's current scroll. Scroll events echo the applied key as `nativeEvent.scrollPositionKey`.
+
 ## Web pages: `<WebView>` and `craft.web`
 
 A browser or help viewer can show web pages beside its native screens. Build
