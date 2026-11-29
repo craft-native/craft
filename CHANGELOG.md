@@ -1,5 +1,15 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.553...v0.0.554)
+
+## 🚀 Features
+
+- **ios**: staged progress, action links and push tokens for Live Activities ([121e451](https://github.com/craft-native/craft/commit/121e451)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.552...v0.0.553)
 
 ## 🐛 Bug Fixes
