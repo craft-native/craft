@@ -223,7 +223,10 @@ const dispatch_end = "func webView(";
 /// `CraftBiometricVault` in CraftNativeActions.swift, which WebView-free native
 /// screens call as well, so one owner serves both. No existing Zig handler was
 /// removed.
-const max_not_yet_migrated: usize = 64;
+/// 65 when persistentStorage gave WebViews access to the same atomic store
+/// native screens already use (#602). CraftPersistentStorage owns its lock,
+/// JSON value handling and writes for both callers. No Zig handler was removed.
+const max_not_yet_migrated: usize = 65;
 
 fn dispatcherRegion() []const u8 {
     // CraftApp.swift also contains chrome, console and bridge-relay handlers.
@@ -484,6 +487,8 @@ const deliberate_deferrals = [_]Deferral{
     // waits on, and native screens reach the same vault without a WebView. A Zig
     // copy would be a second writer of the same item with its own idea of the ACL.
     .{ .action = "biometricCredential", .reason = "CraftBiometricVault owns the Keychain item and LAContext for both the page and native screens" },
+
+    .{ .action = "persistentStorage", .reason = "CraftPersistentStorage serializes atomic writes for both the page and native screens under the same lock" },
 
     // UIImagePickerController delivers the movie URL through its Swift-owned
     // delegate. The shim now reads and encodes it correctly; Zig deliberately
@@ -2165,8 +2170,56 @@ fn specResolves(region: []const u8, action: []const u8) bool {
 
 fn sharedActionResolves(action: []const u8) bool {
     const body = caseBody(sharedActionRegion(), action) orelse return false;
-    return std.mem.indexOf(u8, body, "return .success(") != null and
-        std.mem.indexOf(u8, swift_spec, "case .success(let value): resolveCallback(callbackId, result: value)") != null;
+    if (std.mem.indexOf(u8, swift_spec, "case .success(let value): resolveCallback(callbackId, result: value)") == null) return false;
+    return sharedResultCanSucceed(body, swift_shared_actions);
+}
+
+/// Shared cases either construct a success or return the typed result of a
+/// helper in the same Swift router. Follow a direct helper return and look for
+/// success within that helper, without counting replies in neighboring methods.
+fn sharedResultCanSucceed(body: []const u8, source: []const u8) bool {
+    const tail = std.mem.trimEnd(u8, body, " \t\n");
+    var lines = std.mem.splitScalar(u8, tail, '\n');
+    var last_line: []const u8 = "";
+    while (lines.next()) |line| {
+        const code = std.mem.trim(u8, line, " \t");
+        if (std.mem.startsWith(u8, code, "//") or code.len == 0) continue;
+        if (std.mem.indexOf(u8, code, "return .success(") != null) return true;
+        last_line = code;
+    }
+    const call = std.mem.cutPrefix(u8, last_line, "return ") orelse return false;
+    const paren = std.mem.indexOfScalar(u8, call, '(') orelse return false;
+    const name = call[0..paren];
+    var needle_buf: [96]u8 = undefined;
+    const needle = std.fmt.bufPrint(&needle_buf, "\n    private static func {s}(", .{name}) catch return false;
+    const start = std.mem.indexOf(u8, source, needle) orelse return false;
+    const signature_end = std.mem.indexOfScalarPos(u8, source, start + needle.len, '\n') orelse return false;
+    if (std.mem.indexOf(u8, source[start..signature_end], " -> Result<Any, CraftNativeActionError> {") == null) return false;
+    const end = std.mem.indexOfPos(u8, source, signature_end, "\n    }") orelse return false;
+    lines = std.mem.splitScalar(u8, source[signature_end..end], '\n');
+    while (lines.next()) |line| {
+        const code = std.mem.trimStart(u8, line, " \t");
+        if (std.mem.startsWith(u8, code, "//")) continue;
+        if (std.mem.indexOf(u8, code, "return .success(") != null) return true;
+    }
+    return false;
+}
+
+test "shared reply scan follows a typed helper without borrowing another helper's success" {
+    const source =
+        \\
+        \\    private static func broken() -> Result<Any, CraftNativeActionError> {
+        \\        // return .success(true)
+        \\        return failure("UNAVAILABLE", "Unavailable")
+        \\    }
+        \\    private static func storage() -> Result<Any, CraftNativeActionError> {
+        \\        return .success(true)
+        \\    }
+    ;
+    try testing.expect(sharedResultCanSucceed("return .success(true)", source));
+    try testing.expect(sharedResultCanSucceed("return storage()", source));
+    try testing.expect(!sharedResultCanSucceed("return broken()", source));
+    try testing.expect(!sharedResultCanSucceed("return missing()", source));
 }
 
 /// Whether a `case` line lists `action` among its labels.
