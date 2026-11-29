@@ -1,5 +1,20 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.550...v0.0.551)
+
+## 🐛 Bug Fixes
+
+- **ios**: expose durable storage to trusted web views ([f4f5111](https://github.com/craft-native/craft/commit/f4f5111)) _(by Chris Breuer)_ ([#602](https://github.com/craft-native/craft/issues/602))
+- honor silent desktop notifications ([855afff](https://github.com/craft-native/craft/commit/855afff)) _(by Chris Breuer)_
+
+## 🧪 Tests
+
+- **ios**: verify replies from shared Swift bridge handlers ([22f4d5f](https://github.com/craft-native/craft/commit/22f4d5f)) _(by Chris Breuer)_ ([#602](https://github.com/craft-native/craft/issues/602))
+
+## Contributors
+
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.549...v0.0.550)
 
 ## 🧪 Tests
