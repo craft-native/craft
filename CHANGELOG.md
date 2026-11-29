@@ -1,5 +1,15 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.551...v0.0.552)
+
+## 🐛 Bug Fixes
+
+- **ios**: retire generated entry points after app renames ([29bc780](https://github.com/craft-native/craft/commit/29bc780)) _(by Chris Breuer)_ ([#605](https://github.com/craft-native/craft/issues/605))
+
+## Contributors
+
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.550...v0.0.551)
 
 ## 🐛 Bug Fixes
