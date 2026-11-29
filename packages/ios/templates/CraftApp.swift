@@ -4553,6 +4553,9 @@ struct CraftWebView: UIViewRepresentable {
                     biometric: \(biometricAvailable && config.enableBiometric),
                     pushNotifications: \(config.enablePushNotifications),
                     secureStorage: \(config.enableSecureStorage),
+                    storage: true,
+                    storageSetIfAbsent: true,
+                    storageCompareAndSet: true,
                     geolocation: \(config.enableGeolocation),
                     crypto: true,
                     locationRecordingOwnership: \(config.enableGeolocation && CraftZigRuntime.supportsRecordingOwnership),
@@ -6266,6 +6269,15 @@ struct CraftWebView: UIViewRepresentable {
                     remove: function(key) { return legacySecureStore.remove(key).then(function() {}); },
                     delete: function(key) { return legacySecureStore.remove(key).then(function() {}); },
                     clear: function() { return craft._invoke('secureClear').then(function() {}); }
+                };
+                craft.storage = {
+                    get: function(key) { return craft._invoke('persistentStorage', {method: 'get', args: [key]}); },
+                    set: function(key, value) { return craft._invoke('persistentStorage', {method: 'set', args: [key, value]}); },
+                    remove: function(key) { return craft._invoke('persistentStorage', {method: 'remove', args: [key]}); },
+                    clear: function() { return craft._invoke('persistentStorage', {method: 'clear', args: []}); },
+                    keys: function() { return craft._invoke('persistentStorage', {method: 'keys', args: []}); },
+                    setIfAbsent: function(key, value) { return craft._invoke('persistentStorage', {method: 'setIfAbsent', args: [key, value]}); },
+                    compareAndSet: function(key, expected, value) { return craft._invoke('persistentStorage', {method: 'compareAndSet', args: [key, expected, value]}); }
                 };
 
                 var locationWatchCallbacks = new Map();

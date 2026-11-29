@@ -680,6 +680,22 @@ final class PersistentRecordingCheckpointUnitTests: XCTestCase {
         XCTAssertEqual(existingNull as? Bool, false)
     }
 
+    func testWebViewStorageActionsUseTheNativeCheckpointStore() throws {
+        let key = "webview-checkpoint-" + UUID().uuidString
+        defer { try? CraftPersistentStorage.set(key, data: nil, prefix: "craft.native.storage.") }
+        func call(_ method: String, _ args: [Any]) throws -> Any {
+            let result = try XCTUnwrap(CraftNativeActions.perform(action: "persistentStorage", body: ["method": method, "args": args], config: CraftConfig()))
+            return try result.get()
+        }
+
+        XCTAssertEqual(try call("setIfAbsent", [key, ["cursor": 0]]) as? Bool, true)
+        XCTAssertEqual(try call("setIfAbsent", [key, ["cursor": 15]]) as? Bool, false)
+        XCTAssertEqual(try call("compareAndSet", [key, ["cursor": 0], ["cursor": 14]]) as? Bool, true)
+        XCTAssertEqual(try call("compareAndSet", [key, ["cursor": 0], ["cursor": 15]]) as? Bool, false)
+        let saved = try call("get", [key]) as? [String: Int]
+        XCTAssertEqual(saved, ["cursor": 14])
+    }
+
     func testConditionalCheckpointRespectsDeletionFeedbackTypesAndDiskFailure() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let prefix = "craft-cas-test-" + UUID().uuidString

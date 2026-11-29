@@ -215,6 +215,11 @@ enum CraftNativeActions {
         switch action {
         case "cryptoRandomUUID":
             return .success(UUID().uuidString.lowercased())
+        case "persistentStorage":
+            guard let method = body["method"] as? String, let args = body["args"] as? [Any] else {
+                return failure("INVALID_ARGUMENT", "Storage needs a method and arguments")
+            }
+            return storage(method: method, args: args)
         case "getDeviceInfo":
             return .success(deviceInfo())
         case "haptic":

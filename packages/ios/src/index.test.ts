@@ -2393,6 +2393,32 @@ writeFileSync(join(dir, 'ios-permissions.json'), JSON.stringify({ version: 1, ma
     expect(actions).toContain('guard let candidate, domains.contains(candidate)')
   })
 
+  it('sends atomic storage operations from the WebView to the native router', async () => {
+    const output = createTempDir('craft-ios-webview-storage-')
+    await init({ runtimeDir: null, name: 'Checkpoints', bundleId: 'com.example.checkpoints', output })
+    const app = readFileSync(join(output, 'Sources', 'CheckpointsApp.swift'), 'utf8')
+    const actions = readFileSync(join(output, 'Sources', 'CraftNativeActions.swift'), 'utf8')
+    const bridge = app.match(/^\s*craft\.storage = \{[\s\S]*?^\s*\};/m)?.[0]
+    expect(bridge).toBeDefined()
+    expect(app).toContain('storageSetIfAbsent: true')
+    expect(app).toContain('storageCompareAndSet: true')
+    expect(actions).toMatch(/case "persistentStorage":[\s\S]*?return storage\(method: method, args: args\)/)
+
+    const calls: unknown[] = []
+    const craft = { _invoke: (action: string, body: unknown) => { calls.push({ action, body }); return Promise.resolve(true) } }
+    const context = createContext({ craft })
+    await runInContext(`${bridge}\n(async function() {
+      await craft.storage.setIfAbsent('route', { cursor: 0 });
+      await craft.storage.compareAndSet('route', { cursor: 0 }, { cursor: 14 });
+      await craft.storage.get('route');
+    })()`, context)
+    expect(calls).toEqual([
+      { action: 'persistentStorage', body: { method: 'setIfAbsent', args: ['route', { cursor: 0 }] } },
+      { action: 'persistentStorage', body: { method: 'compareAndSet', args: ['route', { cursor: 0 }, { cursor: 14 }] } },
+      { action: 'persistentStorage', body: { method: 'get', args: ['route'] } },
+    ])
+  })
+
   it('tells every native screen and the page when the signed-in account changes', async () => {
     const output = createTempDir('craft-ios-session-')
     await init({ runtimeDir: null, name: 'Session', bundleId: 'com.example.session', output, config: { nativeScreens: { '/m/login': 'Login' }, shareStorage: { auth_token: 'hq.token' }, sessionTokenKey: 'hq.token' } as any })
