@@ -11,7 +11,7 @@ import { iosPermissionMask, iosPermissions, renderPermissionSource, verifyInstal
  * Generates native iOS apps from web content using WKWebView.
  */
 
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 
 /** Store large native source assets compressed; the host decodes each once on demand. */
 export function compressNativeSources(target: string): void {
@@ -1696,6 +1696,7 @@ function writeShell(output: string, config: CraftConfig): void {
     writeSource(join(output, folder, filename), source)
   }
   syncNotificationService(output, config)
+  retirePreviousShellSources(output, name)
 }
 
 function refreshUsageDescriptions(output: string, config: CraftConfig): void {
@@ -1706,6 +1707,29 @@ function refreshUsageDescriptions(output: string, config: CraftConfig): void {
   const end = plist.lastIndexOf('</dict>')
   if (end < 0) throw new Error('Info.plist must contain a root dictionary')
   writeFileSync(path, `${plist.slice(0, end).trimEnd()}\n${renderUsageDescriptions(config)}\n${plist.slice(end)}`)
+}
+
+function retirePreviousShellSources(output: string, currentName: string): void {
+  // An older builder may have already written the new name to craft.config.json.
+  // Match the generated templates themselves to find any old names still in the target.
+  const templates = [
+    { directory: 'Sources', suffix: 'App.swift', templateType: 'enum CraftPageAppearance {' },
+    { directory: 'WidgetExtension', suffix: 'LiveActivity.swift', templateType: 'struct CraftLiveActivityWidget: Widget {', entryPoint: 'struct CraftLiveActivityBundle: WidgetBundle {' },
+    { directory: 'WatchExtension', suffix: 'WatchApp.swift', templateType: 'CraftWatchRecordingView()' },
+  ]
+  for (const { directory, suffix, templateType, entryPoint } of templates) {
+    const target = join(output, directory)
+    if (!existsSync(target) || !lstatSync(target).isDirectory()) continue
+
+    for (const entry of readdirSync(target, { withFileTypes: true })) {
+      if (!entry.isFile() || !entry.name.endsWith(suffix) || entry.name === `${currentName}${suffix}`) continue
+
+      const path = join(target, entry.name)
+      const declaration = entryPoint ?? `struct ${entry.name.slice(0, -'.swift'.length)}: App {`
+      const source = readFileSync(path, 'utf8')
+      if (source.includes(declaration) && source.includes(templateType)) rmSync(path, { force: true })
+    }
+  }
 }
 
 export async function init(options: InitOptions): Promise<void> {

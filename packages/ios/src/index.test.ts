@@ -54,6 +54,30 @@ function profileFixture(directory: string, names: string[]): void {
 }
 
 describe('Craft iOS builder', () => {
+  it.each([false, true])('retires only the previously generated entry points when the app is renamed (existing new config: %s)', async (existingNewConfig) => {
+    const output = createTempDir('craft-renamed-ios-')
+    const options = { output, runtimeDir: null, bundleId: 'com.example.renamed', config: { enableLiveActivities: true, enableWatchApp: true } }
+    await init({ ...options, name: 'Old Name' })
+    const entries = ['Sources/OldNameApp.swift', 'WidgetExtension/OldNameLiveActivity.swift', 'WatchExtension/OldNameWatchApp.swift']
+    for (const entry of entries) expect(existsSync(join(output, entry))).toBe(true)
+
+    const localSource = join(output, 'Sources', 'LocalApp.swift')
+    writeFileSync(localSource, 'struct LocalApp { }\n')
+    if (existingNewConfig) {
+      const configPath = join(output, 'craft.config.json')
+      const config = JSON.parse(readFileSync(configPath, 'utf8'))
+      writeFileSync(configPath, JSON.stringify({ ...config, appName: 'New Name' }))
+    }
+    await init({ ...options, name: 'New Name' })
+
+    for (const entry of entries) {
+      expect(existsSync(join(output, entry))).toBe(false)
+      expect(existsSync(join(output, entry.replace('OldName', 'NewName')))).toBe(true)
+    }
+    expect(readFileSync(localSource, 'utf8')).toBe('struct LocalApp { }\n')
+    expect(JSON.parse(readFileSync(join(output, 'craft.config.json'), 'utf8')).bundleId).toBe(options.bundleId)
+  })
+
   it('advertises the sensors implemented by this builder for app capability validation', () => {
     expect(nativeSensorCapabilities).toEqual(['barometer', 'pedometer', 'healthKitBackground'])
   })
