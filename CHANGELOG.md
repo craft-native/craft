@@ -1,5 +1,20 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.554...v0.0.555)
+
+## 🚀 Features
+
+- **ios**: a lingering end, a rating prompt and a detail accent for staged Live Activities ([28847a0](https://github.com/craft-native/craft/commit/28847a0)) _(by Chris Breuer)_
+
+## 🐛 Bug Fixes
+
+- retry remote pages from bundled mobile fallbacks ([299d1df](https://github.com/craft-native/craft/commit/299d1df)) _(by Chris)_ ([#607](https://github.com/craft-native/craft/issues/607))
+
+## Contributors
+
+- _Chris_
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.553...v0.0.554)
 
 ## 🚀 Features
