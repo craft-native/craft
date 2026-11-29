@@ -132,17 +132,51 @@ final class CraftMacRuntime {
         require(scroll.contentView.bounds.origin.y == 0, "Filtering a list left its rows above the viewport")
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 320, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.contentView = renderer.root; renderer.window = window
-        let sheetScope = node("sheetScope", "View", [:], [node("sheet", "Modal", ["height": 200], props: ["visible": true])], props: ["data-stx-component-wrapper": true])
-        renderer.render(node("root", "View", ["flexGrow": 1], [sheetScope]))
+        func sheetTree(_ height: CGFloat = 200, visible: Bool = true) -> [String: Any] {
+            let sheet = node("sheet", "Modal", ["position": "absolute"], [node("sheetContent", "View", ["height": height])], props: ["visible": visible])
+            let scope = node("sheetScope", "View", [:], [sheet], props: ["data-stx-component-wrapper": true])
+            return node("root", "View", ["flexGrow": 1], [scope])
+        }
+        let noSheet = node("root", "View", ["flexGrow": 1])
+        func updateSheetTree(_ tree: [String: Any]) {
+            require(renderer.update(["root"], parentOf: { _ in nil }, node: { _ in tree }), "A sheet change could not be reconciled in place")
+        }
+        renderer.render(noSheet)
+        updateSheetTree(sheetTree())
+        require(renderer.sheets["sheet"] != nil, "Inserting a modal in place did not present its sheet")
+        let panel = renderer.sheets["sheet"]!
+        let sheetBox = renderer.boxes["sheet"]!
+        require(window.attachedSheet === panel && sheetBox.window === panel, "The modal was not attached to its native sheet")
         renderer.boxes["sheetScope"]!.control!.layout()
-        require(renderer.boxes["sheet"]!.frame.size == CGSize(width: 480, height: 200), "A deferred component pass resized sheet-owned content")
+        require(sheetBox.frame.size == CGSize(width: 480, height: 200), "A deferred component pass resized sheet-owned content")
+        let originalAppearance = NSApp.appearance
+        for name: NSAppearance.Name in [.aqua, .darkAqua, .aqua] {
+            NSApp.appearance = NSAppearance(named: name)
+            renderer.render(sheetTree())
+            require(window.attachedSheet === panel && renderer.sheets["sheet"] === panel && sheetBox.window === panel,
+                    "An appearance redraw detached or replaced the active sheet")
+            require(panel.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == name, "The sheet did not adopt the new appearance")
+        }
+        NSApp.appearance = originalAppearance
+        panel.contentView = nil
+        renderer.render(sheetTree())
+        require(window.attachedSheet === panel && sheetBox.window === panel, "A redraw could not restore missing sheet content")
         // Content that arrives after the sheet opened grows it.
-        let before = renderer.sheets["sheet"]!.contentRect(forFrameRect: renderer.sheets["sheet"]!.frame).height
-        let grown = node("sheetScope", "View", [:], [node("sheet", "Modal", [:], [node("a", "View", ["height": 300]), node("b", "View", ["height": 200])], props: ["visible": true])], props: ["data-stx-component-wrapper": true])
-        renderer.render(node("root", "View", ["flexGrow": 1], [grown]))
-        let after = renderer.sheets["sheet"]!.contentRect(forFrameRect: renderer.sheets["sheet"]!.frame).height
+        let before = panel.contentRect(forFrameRect: panel.frame).height
+        updateSheetTree(sheetTree(500))
+        let after = panel.contentRect(forFrameRect: panel.frame).height
         require(after > before + 100, "A sheet stayed the size it opened at after its content grew")
-        if let panel = renderer.sheets["sheet"] { window.endSheet(panel); panel.close() }
+        updateSheetTree(sheetTree(visible: false))
+        require(renderer.sheets["sheet"] == nil, "Hiding a modal in place left its native sheet registered")
+        updateSheetTree(sheetTree())
+        require(renderer.sheets["sheet"] != nil && sheetBox.window === renderer.sheets["sheet"], "Showing the same modal again did not reopen its sheet")
+        updateSheetTree(noSheet)
+        require(renderer.sheets["sheet"] == nil, "Removing a modal in place left its native sheet registered")
+        updateSheetTree(sheetTree())
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+        renderer.render(sheetTree())
+        require(renderer.boxes["sheet"]!.window === renderer.sheets["sheet"], "Reinserting the modal left a sheet pointing at the discarded view")
+        renderer.render(noSheet)
         window.close()
 
         // Gradients, and the pointer's layers: hover and press apply on top of the style and come off again.
