@@ -1,5 +1,15 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.552...v0.0.553)
+
+## 🐛 Bug Fixes
+
+- **macos**: keep native sheets attached across appearance changes (#606) ([f6ad228](https://github.com/craft-native/craft/commit/f6ad228)) _(by Chris)_ ([#606](https://github.com/craft-native/craft/issues/606))
+
+## Contributors
+
+- _Chris_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.551...v0.0.552)
 
 ## 🐛 Bug Fixes
