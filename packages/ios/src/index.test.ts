@@ -1949,6 +1949,15 @@ writeFileSync(join(dir, 'ios-permissions.json'), JSON.stringify({ version: 1, ma
 
     const swift = readFileSync(join(output, 'Sources', 'HQTrainingApp.swift'), 'utf8')
     expect(swift).toContain('case "retryRemote":')
+    const navigation = swift.slice(
+      swift.indexOf('decidePolicyFor navigationAction: WKNavigationAction'),
+      swift.indexOf('private func isEmbeddableFrameURL('),
+    )
+    expect(navigation).toContain('loadedBundledFallback, url.path == "/.craft/retry"')
+    expect(navigation).toContain('navigationAction.navigationType == .linkActivated')
+    expect(navigation).toContain('navigationAction.sourceFrame.isMainFrame')
+    expect(navigation).toContain('navigationAction.targetFrame?.isMainFrame == true')
+    expect(navigation).toContain('retryRemote()')
     // An app with app-bound domains cannot navigate to craft://app from its
     // own page (WebKit ignores the load), so the offline page is loaded as a
     // page of the remote origin instead; the fallback used to be blank there.

@@ -1,8 +1,7 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { gunzipSync } from 'node:zlib'
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { gunzipSync } from 'node:zlib'
 import { afterAll, describe, expect, it } from 'bun:test'
 import { androidSplashFiles, nativeSensorCapabilities, compressNativeSources, ANDROID_MIN_SDK, build, init, installRuntime, renderAndroidDeepLinks, renderAndroidPermissions, resolveRuntimeDir, runPostGenerateHook, syncAndroidWebAssets, syncNativeFonts } from './index'
 import { createTempDir, removeAllTempDirs } from '../../typescript/src/temp-dir'
@@ -1540,6 +1539,16 @@ describe('Craft Android builder', () => {
     )
     expect(recovery).toContain('loadedBundledFallback = false')
     expect(recovery).toContain('webView.loadUrl(remoteUrl)')
+
+    // A bundled page can offer a normal link even while the network stays up.
+    const navigation = activity.slice(
+      activity.indexOf('override fun shouldOverrideUrlLoading('),
+      activity.indexOf('override fun onReceivedError('),
+    )
+    expect(activity).toContain('BUNDLED_RETRY_URL = "$BUNDLED_APP_ORIGIN/.craft/retry"')
+    expect(navigation).toContain('if (loadedBundledFallback && url == BUNDLED_RETRY_URL)')
+    expect(navigation).toContain('request.isForMainFrame && request.hasGesture()')
+    expect(navigation).toContain('returnFromBundledFallback("Retry was tapped")')
 
     expect(activity).toContain('returnFromBundledFallback("the app returned to the foreground")')
     expect(activity).toContain('val wasConnected = isConnected')

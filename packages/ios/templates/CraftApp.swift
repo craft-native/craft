@@ -4075,6 +4075,17 @@ struct CraftWebView: UIViewRepresentable {
                 decisionHandler(.cancel)
                 return
             }
+            if loadedBundledFallback, url.path == "/.craft/retry",
+               url.query == nil, url.fragment == nil, isTrustedURL(url) {
+                decisionHandler(.cancel)
+                if navigationAction.navigationType == .linkActivated,
+                   navigationAction.sourceFrame.isMainFrame,
+                   navigationAction.targetFrame?.isMainFrame == true,
+                   trusts(navigationAction.sourceFrame.securityOrigin) {
+                    retryRemote()
+                }
+                return
+            }
             // A link that opens a new window (target=_blank) has no frame to
             // load into. It is allowed on, so WebKit asks the UI delegate's
             // `createWebViewWith`, which decides where it goes.

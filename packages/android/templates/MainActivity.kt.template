@@ -172,6 +172,12 @@ class MainActivity : AppCompatActivity() {
 
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val url = request?.url?.toString() ?: return true
+                if (loadedBundledFallback && url == BUNDLED_RETRY_URL) {
+                    if (request.isForMainFrame && request.hasGesture()) {
+                        returnFromBundledFallback("Retry was tapped")
+                    }
+                    return true
+                }
                 if (isTrustedUrl(url)) return false
                 runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
                 return true
@@ -367,6 +373,7 @@ class MainActivity : AppCompatActivity() {
         private const val BUNDLED_APP_HOST = "appassets.androidplatform.net"
         private const val BUNDLED_APP_ORIGIN = "https://appassets.androidplatform.net"
         private const val BUNDLED_APP_URL = "$BUNDLED_APP_ORIGIN/"
+        private const val BUNDLED_RETRY_URL = "$BUNDLED_APP_ORIGIN/.craft/retry"
         private const val SHORTCUT_TYPE_EXTRA = "shortcut_type"
     }
 }

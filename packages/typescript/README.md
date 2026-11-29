@@ -544,6 +544,19 @@ cd packages/examples-ts
 bun run hello-world
 ```
 
+## Retry from a bundled offline page
+
+An iOS or Android WebView app with a configured remote URL and a bundled
+fallback can include an ordinary link in its offline page.
+
+```html
+<a href="/.craft/retry">Try again</a>
+```
+
+When someone activates the link in the fallback page, Craft loads the app's
+configured URL. If the remote origin is still unreachable, Craft shows the
+bundled page again so the person can retry.
+
 ## Mobile restart and update tests
 
 Use the Bun-only `craft-native/testing` entrypoint to interrupt an installed app
