@@ -100,3 +100,66 @@ describe('Live Activity availability', () => {
     finally { if (previous === undefined) delete root.window; else root.window = previous }
   })
 })
+
+describe('staged Live Activities', () => {
+  it('sends the stages, the trailing text and the actions as given, and reads the push token of its own activity', async () => {
+    const root = globalThis as any
+    const previous = root.window
+    const started: Record<string, unknown>[] = []
+    const updates: Array<[string, Record<string, unknown>]> = []
+    const asked: Array<string | undefined> = []
+    root.window = {
+      craft: {
+        liveActivity: {
+          start: async (options: Record<string, unknown>) => { started.push(options); return { id: `native-${options.activityId}` } },
+          update: async (id: string, state: Record<string, unknown>) => { updates.push([id, state]) },
+          end: async () => {},
+          pushToken: async (id?: string) => { asked.push(id); return id === 'native-order-42' ? 'a1b2c3' : '' },
+        },
+      },
+    }
+    try {
+      const order = await liveActivities.start({
+        activityId: 'order-42',
+        title: 'Lupes Burritos',
+        status: 'Preparing your order',
+        detail: 'Arrives 12:09-12:36 PM',
+        symbol: 'bag.fill',
+        tint: '#b45309',
+        deepLink: 'myapp://orders/42',
+        steps: 5,
+        step: 2,
+        stepProgress: 0.4,
+        trailingText: '49-76 min',
+        actions: [
+          { label: 'Add items', deepLink: 'myapp://orders/42/items' },
+          { label: 'Edit address', deepLink: 'myapp://orders/42/address' },
+        ],
+        remoteUpdates: true,
+      })
+      expect(started[0]).toMatchObject({ steps: 5, step: 2, stepProgress: 0.4, trailingText: '49-76 min', remoteUpdates: true })
+      expect((started[0]!.actions as unknown[]).length).toBe(2)
+
+      await order.update({ status: 'Heading your way', step: 4, stepProgress: null, actions: null })
+      expect(updates).toEqual([['native-order-42', { status: 'Heading your way', step: 4, stepProgress: null, actions: null }]])
+
+      expect(await order.pushToken()).toBe('a1b2c3')
+      expect(await liveActivities.pushToken('native-other')).toBeNull()
+      expect(asked).toEqual(['native-order-42', 'native-other'])
+    }
+    finally { if (previous === undefined) delete root.window; else root.window = previous }
+  })
+
+  it('answers no push token on a host that has no way to give one', async () => {
+    const root = globalThis as any
+    const previous = root.window
+    root.window = { craft: { liveActivity: { start: async () => ({ id: 'native' }) } } }
+    try {
+      const activity = await liveActivities.start({ activityId: 'a', title: 'A' })
+      expect(await activity.pushToken()).toBeNull()
+      root.window = {}
+      expect(await liveActivities.pushToken('native')).toBeNull()
+    }
+    finally { if (previous === undefined) delete root.window; else root.window = previous }
+  })
+})

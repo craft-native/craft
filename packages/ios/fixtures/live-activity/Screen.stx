@@ -41,6 +41,50 @@ async function start(variant) {
   status.set('Running')
 }
 
+// A staged activity: no clock, a status over an arrival window, five
+// segments and two links back into the app.
+const stage = state(0)
+const stages = ['Order received', 'Preparing your order', 'Ready for pickup', 'Heading your way', 'Arriving now']
+
+async function order() {
+  await end()
+  kind.set('Order')
+  stage.set(1)
+  const result = await globalThis.craft.liveActivity.start({
+    activityId: 'craft-layout-fixture',
+    title: 'Lupes Burritos',
+    status: stages[1],
+    detail: 'Arrives 12:09-12:36 PM',
+    symbol: 'bag.fill',
+    deepLink: 'craft-live-layout:///orders/42',
+    tint: 'c2410c',
+    steps: 5,
+    step: 2,
+    stepProgress: 0.35,
+    trailingText: '49-76 min',
+    actions: [
+      { label: 'Add items', deepLink: 'craft-live-layout:///orders/42/items' },
+      { label: 'Edit address', deepLink: 'craft-live-layout:///orders/42/address' },
+    ],
+  })
+  activity.set(result.id)
+  status.set(stages[1])
+}
+
+async function advance() {
+  if (!activity() || kind() !== 'Order') return
+  stage.set(Math.min(stage() + 1, stages.length - 1))
+  await globalThis.craft.liveActivity.update(activity(), {
+    status: stages[stage()],
+    step: stage() + 1,
+    stepProgress: 0.5,
+    trailingText: stage() >= 3 ? '8 min' : '31-45 min',
+    // Nothing is added to an order that has left the kitchen.
+    actions: stage() >= 3 ? [{ label: 'Edit address', deepLink: 'craft-live-layout:///orders/42/address' }] : undefined,
+  })
+  status.set(stages[stage()])
+}
+
 async function toggle() {
   if (!activity()) return
   if (!paused()) remaining.set(Math.max(0, Math.ceil((endsAt() - Date.now()) / 1000)))
@@ -64,6 +108,8 @@ async function toggle() {
     <Button testID="fixture-relax" @click="start('relax')">Long Relax name</Button>
     <Button testID="fixture-unicode" @click="start('unicode')">Unicode name</Button>
     <Button testID="fixture-unbroken" @click="start('unbroken')">Unbroken name</Button>
+    <Button testID="fixture-order" @click="order()">Order in stages</Button>
+    <Button testID="fixture-advance" @click="advance()">Next stage</Button>
     <Button testID="fixture-toggle" @click="toggle()">Pause or resume</Button>
     <Button testID="fixture-end" @click="end()">End activity</Button>
   </View>

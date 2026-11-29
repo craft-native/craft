@@ -10,19 +10,29 @@ struct CraftLiveActivityBundle: WidgetBundle {
 struct CraftLiveActivityWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: CraftActivityAttributes.self) { context in
-            HStack(spacing: 12) {
-                activityIcon(context).font(.title2)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(context.attributes.title).font(.headline).lineLimit(2)
-                    if let detail = context.state.detail, !detail.isEmpty {
-                        Text(detail).font(.subheadline).lineLimit(1)
+            Group {
+                if staged(context) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        stagedHeader(context, named: true)
+                        stagedBar(context)
+                        stagedActions(context)
                     }
-                    Text(context.isStale ? context.state.staleStatus ?? context.state.status : context.state.status).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
-                Spacer(minLength: 8)
-                VStack(alignment: .trailing, spacing: 4) {
-                    timer(context).font(.title2.monospacedDigit().weight(.semibold))
-                    metrics(context).font(.caption.monospacedDigit())
+                } else {
+                    HStack(spacing: 12) {
+                        activityIcon(context).font(.title2)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(context.attributes.title).font(.headline).lineLimit(2)
+                            if let detail = context.state.detail, !detail.isEmpty {
+                                Text(detail).font(.subheadline).lineLimit(1)
+                            }
+                            Text(context.isStale ? context.state.staleStatus ?? context.state.status : context.state.status).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        Spacer(minLength: 8)
+                        VStack(alignment: .trailing, spacing: 4) {
+                            timer(context).font(.title2.monospacedDigit().weight(.semibold))
+                            metrics(context).font(.caption.monospacedDigit())
+                        }
+                    }
                 }
             }
             .foregroundStyle(.white)
@@ -33,39 +43,69 @@ struct CraftLiveActivityWidget: Widget {
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    activityIcon(context).font(.title2)
+                    if staged(context) {
+                        // The name beside the camera, as the system's own
+                        // activities place theirs; the headline has the row below.
+                        Text(context.attributes.title).font(.caption.weight(.semibold)).foregroundStyle(.secondary).lineLimit(1).padding(.leading, 4)
+                    } else {
+                        activityIcon(context).font(.title2)
+                    }
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    timer(context).font(.title2.monospacedDigit().weight(.semibold))
+                    if staged(context) {
+                        Text(context.state.trailingText ?? "").font(.caption.weight(.semibold)).foregroundStyle(.secondary).lineLimit(1).padding(.trailing, 4)
+                    } else {
+                        timer(context).font(.title2.monospacedDigit().weight(.semibold))
+                    }
                 }
                 DynamicIslandExpandedRegion(.center) {
-                    VStack(spacing: 3) {
-                        Text(context.attributes.title).font(.headline).lineLimit(2)
-                        Text(context.isStale ? context.state.staleStatus ?? context.state.status : context.state.status).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    if !staged(context) {
+                        VStack(spacing: 3) {
+                            Text(context.attributes.title).font(.headline).lineLimit(2)
+                            Text(context.isStale ? context.state.staleStatus ?? context.state.status : context.state.status).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
                     }
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    VStack(spacing: 8) {
-                        HStack {
-                            Text(context.state.detail ?? "").font(.subheadline).lineLimit(1)
-                            Spacer()
-                            metrics(context).font(.caption.monospacedDigit())
+                    if staged(context) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            stagedHeader(context, named: false)
+                            stagedBar(context)
+                            stagedActions(context)
                         }
-                        if let end = context.state.timerEndsAt, context.state.paused != true, let start = context.state.timerStartedAt, end > start {
-                            ProgressView(timerInterval: date(start)...date(end), countsDown: false).labelsHidden().tint(tint(context))
-                        } else {
-                            ProgressView(value: context.state.progress).tint(tint(context))
+                        .foregroundStyle(.white)
+                    } else {
+                        VStack(spacing: 8) {
+                            HStack {
+                                Text(context.state.detail ?? "").font(.subheadline).lineLimit(1)
+                                Spacer()
+                                metrics(context).font(.caption.monospacedDigit())
+                            }
+                            if let end = context.state.timerEndsAt, context.state.paused != true, let start = context.state.timerStartedAt, end > start {
+                                ProgressView(timerInterval: date(start)...date(end), countsDown: false).labelsHidden().tint(tint(context))
+                            } else {
+                                ProgressView(value: context.state.progress).tint(tint(context))
+                            }
                         }
                     }
                 }
             } compactLeading: {
                 activityIcon(context)
             } compactTrailing: {
-                timer(context).monospacedDigit().frame(width: 64, alignment: .trailing)
+                if staged(context) {
+                    // A window or a count, never a clock: nothing here ticks.
+                    Text(context.state.trailingText ?? "\(reached(context))/\(context.state.steps ?? 0)")
+                        .font(.caption2.weight(.semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
+                        .foregroundStyle(.white).frame(maxWidth: 64, alignment: .trailing)
+                } else {
+                    timer(context).monospacedDigit().frame(width: 64, alignment: .trailing)
+                }
             } minimal: {
                 // When another activity (for example Music) shares the island,
                 // the minimal presentation must still carry useful live state.
-                if context.state.remainingSeconds != nil || context.state.timerEndsAt != nil {
+                if staged(context) {
+                    stagedRing(context)
+                } else if context.state.remainingSeconds != nil || context.state.timerEndsAt != nil {
                     timer(context).font(.caption2.monospacedDigit().weight(.semibold))
                         .frame(width: 48).minimumScaleFactor(0.65)
                 } else if let bpm = context.state.heartRate, bpm > 0 {
@@ -79,17 +119,105 @@ struct CraftLiveActivityWidget: Widget {
         }
     }
 
+    // MARK: Staged progress (an order, a delivery, a booking)
+
+    /// Two or more segments make the activity a staged one. Anything less is
+    /// the timed session, drawn exactly as it was before stages existed.
+    private func staged(_ context: ActivityViewContext<CraftActivityAttributes>) -> Bool {
+        (context.state.steps ?? 0) >= 2
+    }
+
+    private func reached(_ context: ActivityViewContext<CraftActivityAttributes>) -> Int {
+        min(max(context.state.step ?? 0, 0), context.state.steps ?? 0)
+    }
+
+    /// How full one segment is: whole before the current stage, the stage's
+    /// own share on it, empty after.
+    private func segment(_ index: Int, _ context: ActivityViewContext<CraftActivityAttributes>) -> Double {
+        let current = reached(context) - 1
+        if index < current { return 1 }
+        if index > current { return 0 }
+        return min(max(context.state.stepProgress ?? 1, 0), 1)
+    }
+
+    /// The headline is the status ("Preparing your order"), the line under it
+    /// the detail ("Arrives 12:09-12:36 PM"). The Lock Screen names the app or
+    /// the order above both; the island names it beside the camera instead.
+    private func stagedHeader(_ context: ActivityViewContext<CraftActivityAttributes>, named: Bool) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                if named {
+                    Text(context.attributes.title).font(.caption.weight(.semibold)).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Text(context.isStale ? context.state.staleStatus ?? context.state.status : context.state.status)
+                    .font(.headline).lineLimit(1).minimumScaleFactor(0.75)
+                if let detail = context.state.detail, !detail.isEmpty {
+                    Text(detail).font(.subheadline).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
+                }
+            }
+            Spacer(minLength: 8)
+            Image(systemName: context.attributes.symbol ?? "checklist")
+                .font(.body.weight(.semibold))
+                .foregroundStyle(tint(context))
+                .frame(width: named ? 40 : 34, height: named ? 40 : 34)
+                .background(.white.opacity(0.14), in: Circle())
+                .accessibilityHidden(true)
+        }
+    }
+
+    private func stagedBar(_ context: ActivityViewContext<CraftActivityAttributes>) -> some View {
+        HStack(spacing: 6) {
+            ForEach(0..<(context.state.steps ?? 0), id: \.self) { index in
+                Capsule().fill(.white.opacity(0.22))
+                    .overlay(alignment: .leading) {
+                        GeometryReader { proxy in
+                            Capsule().fill(tint(context)).frame(width: proxy.size.width * segment(index, context))
+                        }
+                    }
+                    .clipShape(Capsule())
+                    .frame(height: 4)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityValue(Text("\(reached(context))/\(context.state.steps ?? 0)"))
+    }
+
+    /// Links, not buttons: a widget runs none of the app's code, so each one
+    /// opens the app at its own address. The rest of the card keeps widgetURL.
+    @ViewBuilder
+    private func stagedActions(_ context: ActivityViewContext<CraftActivityAttributes>) -> some View {
+        let actions = Array((context.state.actions ?? []).prefix(2).compactMap { action in URL(string: action.deepLink).map { (label: action.label, url: $0) } }.enumerated())
+        if !actions.isEmpty {
+            HStack(spacing: 8) {
+                ForEach(actions, id: \.offset) { _, action in
+                    Link(destination: action.url) {
+                        Text(action.label).font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
+                            .frame(maxWidth: .infinity).padding(.vertical, 7)
+                            .background(.white.opacity(0.16), in: Capsule())
+                    }
+                }
+            }
+        }
+    }
+
+    /// The whole journey in the island's smallest form: a ring, not a word.
+    private func stagedRing(_ context: ActivityViewContext<CraftActivityAttributes>) -> some View {
+        let total = Double(max(context.state.steps ?? 1, 1))
+        let done = Double(max(reached(context) - 1, 0)) + (reached(context) > 0 ? min(max(context.state.stepProgress ?? 1, 0), 1) : 0)
+        return ProgressView(value: min(done / total, 1)).progressViewStyle(.circular).tint(tint(context))
+    }
+
     private func activityIcon(_ context: ActivityViewContext<CraftActivityAttributes>) -> some View {
         // The pause glyph uses the active symbol's footprint, keeping the
         // title's leading edge steady through state changes.
-        Image(systemName: context.attributes.symbol ?? "timer")
+        Image(systemName: context.attributes.symbol ?? (staged(context) ? "checklist" : "timer"))
             .hidden()
             .overlay { Image(systemName: symbol(context)) }
             .foregroundStyle(tint(context))
     }
 
     private func symbol(_ context: ActivityViewContext<CraftActivityAttributes>) -> String {
-        context.state.paused == true ? "pause.fill" : context.attributes.symbol ?? "timer"
+        context.state.paused == true ? "pause.fill" : context.attributes.symbol ?? (staged(context) ? "checklist" : "timer")
     }
 
     private func tint(_ context: ActivityViewContext<CraftActivityAttributes>) -> Color {

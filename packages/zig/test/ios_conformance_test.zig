@@ -226,7 +226,11 @@ const dispatch_end = "func webView(";
 /// 65 when persistentStorage gave WebViews access to the same atomic store
 /// native screens already use (#602). CraftPersistentStorage owns its lock,
 /// JSON value handling and writes for both callers. No Zig handler was removed.
-const max_not_yet_migrated: usize = 65;
+/// 66 when liveActivityPushToken let a page read the ActivityKit push token of
+/// an activity started with remoteUpdates. CraftLiveActivities owns the
+/// activity and its token stream for WebViews and native screens alike, so the
+/// action is new Swift API like the two before it. No Zig handler was removed.
+const max_not_yet_migrated: usize = 66;
 
 fn dispatcherRegion() []const u8 {
     // CraftApp.swift also contains chrome, console and bridge-relay handlers.

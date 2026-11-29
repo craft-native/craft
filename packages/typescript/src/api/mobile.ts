@@ -4033,6 +4033,29 @@ export interface LiveActivityState {
   distanceMeters?: number
   durationSeconds?: number
   progress?: number
+  /**
+   * Staged progress, for an order, a delivery or a booking: the number of
+   * segments in the bar, from 2 to 12. With it the activity shows `status` as
+   * its headline over `detail`, the segmented bar and `actions`, in place of
+   * the timer and metrics. `null` returns to the timed presentation.
+   */
+  steps?: number | null
+  /** The stage reached, 1-based: segments before it are full, later ones empty. 0 fills none. */
+  step?: number | null
+  /** How much of the current stage's segment is filled, 0 to 1. Left out, it is full. */
+  stepProgress?: number | null
+  /** The compact island's trailing text, at most 16 characters, such as "49-76 min". */
+  trailingText?: string | null
+  /** At most two buttons on the Lock Screen and the expanded island. Each opens the app at its link. */
+  actions?: LiveActivityAction[] | null
+}
+
+/** A Live Activity button: a widget cannot run app code, so it opens the app at a link. */
+export interface LiveActivityAction {
+  /** At most 24 characters. */
+  label: string
+  /** A link the app handles, such as `myapp://orders/42/items`. */
+  deepLink: string
 }
 
 export interface LiveActivityOptions extends LiveActivityState {
@@ -4041,18 +4064,28 @@ export interface LiveActivityOptions extends LiveActivityState {
   tint?: string
   activityId: string
   title: string
+  /**
+   * Ask ActivityKit for a push token, so a server can update or end the
+   * activity through APNs while the app is suspended. Needs push
+   * notifications enabled for the app; read the token with `pushToken()`.
+   */
+  remoteUpdates?: boolean
 }
 
 export interface LiveActivityHandle {
   readonly id: string
   update(state: LiveActivityState): Promise<void>
   end(finalState?: LiveActivityState): Promise<void>
+  /** The activity's APNs token as hex, or null when it has none (see `remoteUpdates`). */
+  pushToken(): Promise<string | null>
 }
 
 export interface LiveActivitiesApi {
   isAvailable(): Promise<boolean>
   list(): Promise<Array<{ id: string, activityId: string, title: string }>>
   start(options: LiveActivityOptions): Promise<LiveActivityHandle>
+  /** The APNs token of the activity `start` returned this id for, or null. */
+  pushToken(id: string): Promise<string | null>
   update(id: string, state: LiveActivityState): Promise<void>
   /** @deprecated Pass the activity id returned by start, or use handle.update(state). */
   update(state: LiveActivityState): Promise<void>
@@ -4081,9 +4114,15 @@ async function endLiveActivity(id?: string, finalState?: LiveActivityState): Pro
   await craft.liveActivity.end()
 }
 
+async function liveActivityPushToken(id: string): Promise<string | null> {
+  const token = await getCraftRoot()?.liveActivity?.pushToken?.(id)
+  return typeof token === 'string' && token.length > 0 ? token : null
+}
+
 export const liveActivities: LiveActivitiesApi = {
   async isAvailable() { return Boolean(await getCraftRoot()?.liveActivity?.isAvailable?.()) },
   async list() { return await getCraftRoot()?.liveActivity?.list?.() ?? [] },
+  pushToken: liveActivityPushToken,
   async start(options: LiveActivityOptions): Promise<LiveActivityHandle> {
     const craft = getCraftRoot()
     if (!craft?.liveActivity?.start) throw new Error('Live Activities are unavailable')
@@ -4091,11 +4130,14 @@ export const liveActivities: LiveActivitiesApi = {
     if (!result || typeof result.id !== 'string' || result.id.length === 0) {
       throw new Error('Live Activities returned an invalid activity id')
     }
-    return createLiveActivityHandle(
-      result.id,
-      state => updateLiveActivity(result.id, state),
-      finalState => endLiveActivity(result.id, finalState),
-    )
+    return {
+      ...createLiveActivityHandle(
+        result.id,
+        (state: LiveActivityState) => updateLiveActivity(result.id, state),
+        (finalState?: LiveActivityState) => endLiveActivity(result.id, finalState),
+      ),
+      pushToken: () => liveActivityPushToken(result.id),
+    }
   },
   update: updateLiveActivity,
   end: endLiveActivity,
@@ -4268,6 +4310,7 @@ interface CraftMobileBridge {
   liveActivity?: {
     isAvailable?(): Promise<boolean>
     list?(): Promise<Array<{ id: string, activityId: string, title: string }>>
+    pushToken?(id?: string): Promise<string | null>
     start(options: LiveActivityOptions): Promise<{ id: string }>
     update(id: string, state: LiveActivityState): Promise<void>
     update(state: LiveActivityState): Promise<void>

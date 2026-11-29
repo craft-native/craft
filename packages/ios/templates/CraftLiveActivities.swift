@@ -9,8 +9,11 @@ enum CraftLiveActivities {
     private static var watching: [String: Task<Void, Never>] = [:]
     private static var workoutOwner: (key: String, id: String)?
     private static var startingWorkout: String?
+    /// Activities this process asked ActivityKit to keep reachable from a
+    /// server. Only these are worth waiting on for a first push token.
+    private static var remote: Set<String> = []
 
-    static func perform(method: String, args: [Any], enabled: Bool, appName: String, healthEnabled: Bool = false, completion: @escaping (Result<Any, CraftNativeActionError>) -> Void) {
+    static func perform(method: String, args: [Any], enabled: Bool, appName: String, healthEnabled: Bool = false, pushEnabled: Bool = false, completion: @escaping (Result<Any, CraftNativeActionError>) -> Void) {
         guard enabled else {
             if method == "isAvailable" { completion(.success(false)); return }
             completion(.failure(CraftNativeActionError(code: "CAPABILITY_DISABLED", message: "Live Activities are disabled")))
@@ -46,11 +49,24 @@ enum CraftLiveActivities {
                         return
                     }
                     let attributes = CraftActivityAttributes(activityId: key, title: String(title.prefix(160)), symbol: body["symbol"] as? String, deepLink: safeURL(body["deepLink"] as? String), tint: body["tint"] as? String)
-                    let activity = try Activity.request(attributes: attributes, content: ActivityContent(state: state, staleDate: staleDate(body)), pushType: nil)
+                    // A push token is asked for only by an app that can receive
+                    // pushes at all: without the entitlement none would arrive.
+                    let reachable = pushEnabled && body["remoteUpdates"] as? Bool == true
+                    let activity = try Activity.request(attributes: attributes, content: ActivityContent(state: state, staleDate: staleDate(body)), pushType: reachable ? .token : nil)
+                    if reachable { remote.insert(activity.id) }
                     watch(activity)
                     schedule(activity, plan: plan(body))
                     startWorkout(activity, body: body, enabled: healthEnabled)
                     completion(.success(["id": activity.id]))
+                case "pushToken":
+                    let id = args.first as? String
+                    guard let activity = id == nil ? activities.first : activities.first(where: { $0.id == id }) else {
+                        completion(.success(NSNull()))
+                        return
+                    }
+                    if let token = activity.pushToken { completion(.success(hex(token))); return }
+                    guard remote.contains(activity.id) else { completion(.success(NSNull())); return }
+                    completion(.success(await firstPushToken(activity) ?? NSNull()))
                 case "update", "end":
                     let id = args.first as? String
                     let activity = id == nil ? activities.first : activities.first(where: { $0.id == id })
@@ -62,6 +78,7 @@ enum CraftLiveActivities {
                     let previous = activity.content.state
                     let state = content(body, previous: previous)
                     if method == "end" {
+                        remote.remove(activity.id)
                         watching.removeValue(forKey: activity.id)?.cancel()
                         scheduled.removeValue(forKey: activity.id)?.cancel()
                         stopWorkout(activity.attributes.activityId)
@@ -92,12 +109,35 @@ enum CraftLiveActivities {
             for await state in activity.activityStateUpdates {
                 if Task.isCancelled { return }
                 if state == .ended || state == .dismissed {
+                    remote.remove(activity.id)
                     scheduled.removeValue(forKey: activity.id)?.cancel()
                     stopWorkout(activity.attributes.activityId)
                     watching.removeValue(forKey: activity.id)
                     return
                 }
             }
+        }
+    }
+
+    private static func hex(_ token: Data) -> String { token.map { String(format: "%02x", $0) }.joined() }
+
+    /// ActivityKit issues the token shortly after the request, not with it.
+    /// The wait is bounded below the bridge's own deadline, and an activity
+    /// that never receives one answers null instead of failing the caller.
+    @available(iOS 16.2, *)
+    private static func firstPushToken(_ activity: Activity<CraftActivityAttributes>, within seconds: Double = 8) async -> String? {
+        await withTaskGroup(of: String?.self) { group in
+            group.addTask {
+                for await token in activity.pushTokenUpdates { return hex(token) }
+                return nil
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
         }
     }
 
@@ -185,7 +225,9 @@ enum CraftLiveActivities {
 
     @available(iOS 16.2, *)
     private static func content(_ body: [String: Any], previous: CraftActivityAttributes.ContentState? = nil) -> CraftActivityAttributes.ContentState {
-        CraftActivityAttributes.ContentState(
+        // Fewer than two segments is no staged presentation at all.
+        let steps = whole(body, "steps", previous?.steps, 0...12).flatMap { $0 >= 2 ? $0 : nil }
+        return CraftActivityAttributes.ContentState(
             status: String((body["status"] as? String ?? previous?.status ?? "").prefix(120)),
             distanceMeters: finite(body, "distanceMeters", previous?.distanceMeters) ?? 0,
             durationSeconds: finite(body, "durationSeconds", previous?.durationSeconds) ?? 0,
@@ -198,7 +240,39 @@ enum CraftLiveActivities {
             paused: body["paused"] as? Bool ?? previous?.paused,
             remainingSeconds: finite(body, "remainingSeconds", previous?.remainingSeconds),
             heartRate: finite(body, "heartRate", previous?.heartRate),
-            showsDistance: body["showsDistance"] as? Bool ?? previous?.showsDistance
+            showsDistance: body["showsDistance"] as? Bool ?? previous?.showsDistance,
+            steps: steps,
+            step: steps == nil ? nil : whole(body, "step", previous?.step, 0...(steps ?? 0)) ?? 0,
+            stepProgress: steps == nil ? nil : finite(body, "stepProgress", previous?.stepProgress).map { min($0, 1) },
+            trailingText: text(body, "trailingText", previous?.trailingText, limit: 16),
+            actions: actions(body, previous?.actions)
         )
+    }
+
+    /// A sent value replaces the previous one, and `null` clears it, so one
+    /// activity can leave its staged presentation as readily as enter it.
+    private static func whole(_ body: [String: Any], _ key: String, _ fallback: Int?, _ range: ClosedRange<Int>) -> Int? {
+        guard body.keys.contains(key) else { return fallback.map { min(max($0, range.lowerBound), range.upperBound) } }
+        guard let number = craftNativeNumber(body[key]), number.doubleValue.isFinite else { return nil }
+        return min(max(Int(number.doubleValue.rounded(.down)), range.lowerBound), range.upperBound)
+    }
+
+    private static func text(_ body: [String: Any], _ key: String, _ fallback: String?, limit: Int) -> String? {
+        guard body.keys.contains(key) else { return fallback }
+        guard let value = (body[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return nil }
+        return String(value.prefix(limit))
+    }
+
+    /// At most two, each a label and a link the app may open. An entry that
+    /// names no usable link is left out, never drawn as a dead button.
+    @available(iOS 16.1, *)
+    private static func actions(_ body: [String: Any], _ fallback: [CraftActivityAttributes.Action]?) -> [CraftActivityAttributes.Action]? {
+        guard body.keys.contains("actions") else { return fallback }
+        let listed = (body["actions"] as? [[String: Any]] ?? []).compactMap { item -> CraftActivityAttributes.Action? in
+            guard let label = (item["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty,
+                  let link = safeURL(item["deepLink"] as? String) else { return nil }
+            return .init(label: String(label.prefix(24)), deepLink: link)
+        }
+        return listed.isEmpty ? nil : Array(listed.prefix(2))
     }
 }

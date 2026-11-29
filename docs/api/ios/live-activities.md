@@ -98,3 +98,114 @@ A timer does not give JavaScript background execution or schedule future step
 updates. Use `staleAt` and localized `staleStatus` when the current step may have
 ended while the app was suspended. Reconcile `list()` after relaunch and end
 orphaned sessions. Ending dismisses the presentation immediately.
+
+## Staged progress: orders, deliveries, bookings
+
+An activity that moves through stages has no clock to show. Give it `steps` and
+it is drawn as a staged activity instead of a timed session: `status` is the
+headline, `detail` the line under it, a segmented bar shows the stage reached,
+and up to two `actions` sit below as buttons.
+
+```ts
+import { liveActivities } from 'craft-native/mobile'
+
+const order = await liveActivities.start({
+  activityId: `order-${order.id}`,
+  title: 'Lupes Burritos',
+  status: 'Preparing your order',
+  detail: 'Arrives 12:09-12:36 PM',
+  symbol: 'bag.fill',
+  tint: '#c2410c',
+  deepLink: 'myapp://orders/42',
+  steps: 5,
+  step: 2,
+  stepProgress: 0.35,
+  trailingText: '49-76 min',
+  actions: [
+    { label: 'Add items', deepLink: 'myapp://orders/42/items' },
+    { label: 'Edit address', deepLink: 'myapp://orders/42/address' },
+  ],
+})
+
+await order.update({ status: 'Heading your way', step: 4, trailingText: '8 min' })
+await order.end({ status: 'Delivered', step: 5 })
+```
+
+| Field | Meaning |
+| --- | --- |
+| `steps` | Segments in the bar, 2 to 12. `null` returns to the timed presentation. |
+| `step` | The stage reached, counted from 1. Segments before it are full, later ones empty; 0 fills none. |
+| `stepProgress` | How much of the current segment is filled, 0 to 1. Left out, it is full. |
+| `trailingText` | The compact island's trailing text, at most 16 characters. Without it the island shows `step/steps`. |
+| `actions` | At most two `{ label, deepLink }` buttons; a label holds 24 characters. |
+
+Where each part appears:
+
+- **Lock Screen and banner**: `title` as a small name, the headline, the detail,
+  the symbol in a tinted disc, the bar, then the actions.
+- **Expanded island**: the same, with `title` beside the camera and
+  `trailingText` opposite it.
+- **Compact island**: the symbol leading, `trailingText` trailing.
+- **Minimal island**: a ring filled to the stage reached.
+
+An update sends only what changed. A field left out keeps its value; `null`
+clears `stepProgress`, `trailingText` and `actions`. A stale activity shows
+`staleStatus` as its headline, as a timed one does.
+
+Actions are links. A widget runs none of the app's code, so a button opens the
+app at its `deepLink` and the app does the work: declare the scheme in
+`urlSchemes` and handle the link as any other. An action whose link is missing
+or uses `javascript:`, `data:` or `file:` is left out. The mark beside the
+headline is the SF Symbol in the activity's tint: a widget cannot fetch a remote
+image, and a picture per activity would need an App Group shared with the
+extension.
+
+## Updates from a server
+
+An order changes while the app is suspended, and a suspended app sends no
+updates. Start the activity with `remoteUpdates: true` and ActivityKit issues a
+push token for it:
+
+```ts
+const order = await liveActivities.start({ activityId: 'order-42', title: 'Lupes Burritos', steps: 5, step: 1, remoteUpdates: true })
+const token = await order.pushToken()
+if (token) await fetch('/api/orders/42/live-activity', { method: 'POST', body: JSON.stringify({ token }) })
+```
+
+`pushToken()` answers the token as hex, or `null` when the app has no push
+entitlement (`enablePushNotifications`), the activity was started without
+`remoteUpdates`, or no token arrived within eight seconds. ActivityKit may
+replace a token, so read it again when the app returns to the foreground and
+send it if it changed. `liveActivities.pushToken(id)` does the same for a saved
+activity id.
+
+The server sends an APNs request with `apns-push-type: liveactivity` and
+`apns-topic: <bundle id>.push-type.liveactivity` to that token. The
+`content-state` is the whole state, not a patch, with the same names as here.
+`status`, `distanceMeters`, `durationSeconds` and `progress` are required:
+
+```json
+{
+  "aps": {
+    "timestamp": 1764446400,
+    "event": "update",
+    "content-state": {
+      "status": "Heading your way",
+      "detail": "Arrives 12:20-12:30 PM",
+      "distanceMeters": 0,
+      "durationSeconds": 0,
+      "progress": 0,
+      "showsDistance": false,
+      "steps": 5,
+      "step": 4,
+      "stepProgress": 0.5,
+      "trailingText": "8 min",
+      "actions": [{ "label": "Edit address", "deepLink": "myapp://orders/42/address" }]
+    },
+    "stale-date": 1764450000
+  }
+}
+```
+
+Use `"event": "end"` with a `dismissal-date` to finish the activity. Times in
+the APNs envelope are seconds; times inside `content-state` are milliseconds.

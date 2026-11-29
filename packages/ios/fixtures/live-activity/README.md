@@ -21,3 +21,10 @@ truncate within their own column without covering the timer. Also inspect the
 compact and expanded Dynamic Island, including the hour digits. Repeat with a
 larger system text size. Tap the system card to return, then end the activity and
 confirm its removal. End any remaining fixture activities before uninstalling.
+
+**Order in stages** starts a staged activity instead: a headline over an arrival
+window, five segments with the second partly filled, and two action links.
+**Next stage** advances it; from the fourth stage one action remains. Check that
+the compact island shows the trailing text beside the symbol, that the minimal
+island shows the ring, and that each action opens the app at its own link while
+the rest of the card opens the order.

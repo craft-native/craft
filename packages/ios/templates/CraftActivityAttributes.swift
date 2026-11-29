@@ -7,6 +7,12 @@ struct CraftActivityAttributes: ActivityAttributes {
         let detail: String
         let duration: Double?
     }
+    /// A button on the Lock Screen and the expanded island. It opens the app
+    /// at its deep link; a widget cannot run the app's code any other way.
+    struct Action: Codable, Hashable {
+        let label: String
+        let deepLink: String
+    }
     struct ContentState: Codable, Hashable {
         var status: String
         let distanceMeters: Double
@@ -22,7 +28,15 @@ struct CraftActivityAttributes: ActivityAttributes {
         var remainingSeconds: Double?
         var heartRate: Double?
         var showsDistance: Bool?
-
+        /// Staged progress (an order, a delivery, a booking): `steps` segments,
+        /// filled up to `step` (1-based), the current one by `stepProgress`.
+        /// Absent, the activity is the timed session it always was.
+        var steps: Int?
+        var step: Int?
+        var stepProgress: Double?
+        /// The compact island's trailing text, such as "49-76 min".
+        var trailingText: String?
+        var actions: [Action]?
     }
 
     let activityId: String

@@ -1054,6 +1054,7 @@ describe('Mobile API Types', () => {
         id: 'native-activity-1',
         update: async () => {},
         end: async () => {},
+        pushToken: async () => null,
       }
       expect(health.value).toBe(4219)
       expect(live.distanceMeters).toBe(1609)

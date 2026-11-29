@@ -3784,6 +3784,8 @@ struct CraftWebView: UIViewRepresentable {
                 liveActivity(method: "isAvailable", args: [], callbackId: callbackId)
             case "listLiveActivities":
                 liveActivity(method: "list", args: [], callbackId: callbackId)
+            case "liveActivityPushToken":
+                liveActivity(method: "pushToken", args: [body["id"] ?? NSNull()], callbackId: callbackId)
             case "startLiveActivity":
                 if config.enableLiveActivities {
                     startLiveActivity(body: body, callbackId: callbackId)
@@ -6499,6 +6501,7 @@ struct CraftWebView: UIViewRepresentable {
                 craft.liveActivity = {
                     isAvailable: function() { return craft._invoke('isLiveActivityAvailable'); },
                     list: function() { return craft._invoke('listLiveActivities'); },
+                    pushToken: function(id) { return craft._invoke('liveActivityPushToken', typeof id === 'string' ? {id: id} : {}); },
                     start: function(options) { return craft._invoke('startLiveActivity', options || {}); },
                     update: function(idOrState, state) {
                         if (typeof idOrState !== 'string') return craft._invoke('updateLiveActivity', idOrState || {});
@@ -9232,7 +9235,7 @@ struct CraftWebView: UIViewRepresentable {
         // MARK: - Live Activities
         private func liveActivity(method: String, args: [Any], callbackId: String?) {
             let token = armDeadline(Coordinator.liveActivityDeadline, callbackId: callbackId, error: "Live Activity request timed out")
-            CraftLiveActivities.perform(method: method, args: args, enabled: config.enableLiveActivities, appName: config.appName, healthEnabled: config.enableHealthKit) { [weak self] result in
+            CraftLiveActivities.perform(method: method, args: args, enabled: config.enableLiveActivities, appName: config.appName, healthEnabled: config.enableHealthKit, pushEnabled: config.enablePushNotifications) { [weak self] result in
                 guard let self, self.claimDeadline(token) else { return }
                 switch result {
                 case .success(let value): self.resolveCallback(callbackId, result: value)
