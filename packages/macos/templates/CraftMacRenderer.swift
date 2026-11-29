@@ -122,7 +122,7 @@ final class CraftMacFlow: NSView {
             box.frame = horizontal ? CGRect(x: left + frames[index].1, y: top + offset, width: frames[index].0, height: cross)
                 : CGRect(x: left + offset, y: top + frames[index].1, width: cross, height: frames[index].0)
         }
-        for box in boxes where !box.isHidden && box.layoutStyle["position"] as? String == "absolute" {
+        for box in boxes where !box.isHidden && box.kind != "Modal" && box.layoutStyle["position"] as? String == "absolute" {
             let measured = box.measure(width: size.width)
             let leading = dimension(box.layoutStyle["left"], base: size.width), trailing = dimension(box.layoutStyle["right"], base: size.width)
             let above = dimension(box.layoutStyle["top"], base: size.height), below = dimension(box.layoutStyle["bottom"], base: size.height)
@@ -1156,7 +1156,7 @@ final class CraftMacRenderer {
         // A child dropped here either moves to another parent in this pass (adding it there takes it from
         // here) or is gone, and the caller discards it: it is not taken out of the window twice.
         flow.boxes = children
-        for child in children where child.superview !== flow && sheets[child.id] == nil { flow.addSubview(child) }
+        for child in children where child.superview !== flow && child.kind != "Modal" { flow.addSubview(child) }
         for (child, childNode) in zip(children, nodes) { reconcileChildren(of: child, childNode, retained: &retained) }
         // `zIndex` draws a child above its siblings (an overlay over a web page), highest last. After the
         // children's own children: a component's zIndex is its root's.
@@ -1192,6 +1192,7 @@ final class CraftMacRenderer {
         }
         CATransaction.begin(); CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
+        var modals: [CraftMacBox] = []
         for target in chosen {
             guard let box = boxes[target], box.window === window, sheets[target] == nil, box.kind != "Modal",
                   let node = nodeFor(target), (node["type"] as? String ?? "View") == box.kind else { return false }
@@ -1203,7 +1204,11 @@ final class CraftMacRenderer {
                 guard let gone = boxes.removeValue(forKey: id) else { continue }
                 discard(gone)
             }
-            for id in retained { if let drawn = boxes[id] { drawn.forgetMeasurements(); drawn.needsLayout = true } }
+            for id in retained {
+                guard let drawn = boxes[id] else { continue }
+                drawn.forgetMeasurements(); drawn.needsLayout = true
+                if drawn.kind == "Modal" { modals.append(drawn) }
+            }
             var above: NSView? = box.superview
             while let view = above {
                 (view as? CraftMacBox)?.forgetMeasurements()
@@ -1213,12 +1218,52 @@ final class CraftMacRenderer {
         }
         root.needsLayout = true
         root.layoutSubtreeIfNeeded()
+        synchronizeSheets(modals)
         return true
     }
 
     private func collectIds(_ box: CraftMacBox, into ids: inout Set<String>) {
         ids.insert(box.id)
         for child in box.flow?.boxes ?? [] { collectIds(child, into: &ids) }
+    }
+
+    private func dismissSheet(_ id: String) {
+        guard let panel = sheets.removeValue(forKey: id) else { return }
+        window?.endSheet(panel)
+        panel.close()
+    }
+
+    private func synchronizeSheets(_ modals: [CraftMacBox]) {
+        // Both full renders and subtree updates can insert or remove a modal.
+        for id in sheets.keys where boxes[id] == nil { dismissSheet(id) }
+        guard let window else { return }
+        for modal in modals {
+            if modal.isHidden || modal.props["visible"] as? Bool == false {
+                dismissSheet(modal.id)
+                continue
+            }
+            let size = CGSize(width: 480, height: min(650, max(200, modal.measure(width: 480).height)))
+            let existing = sheets[modal.id]
+            let panel = existing ?? NSPanel(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
+            if existing == nil {
+                panel.title = modal.props["title"] as? String ?? ""
+                panel.isReleasedWhenClosed = false
+                sheets[modal.id] = panel
+            }
+            // Keep the panel's content view separate from the reconciled tree. A discarded modal can
+            // then be removed from its superview without clearing the panel's AppKit content view.
+            let content = panel.contentView ?? NSView()
+            if panel.contentView == nil { panel.contentView = content }
+            if modal.superview !== content {
+                modal.autoresizingMask = [.width, .height]
+                content.addSubview(modal)
+            }
+            if abs(content.bounds.height - size.height) > 1 { panel.setContentSize(size) }
+            modal.frame = content.bounds
+            modal.needsLayout = true
+            modal.layoutSubtreeIfNeeded()
+            if existing == nil { window.beginSheet(panel) }
+        }
     }
 
     func render(_ document: [String: Any]) {
@@ -1240,29 +1285,9 @@ final class CraftMacRenderer {
         CraftMacBox.measureGeneration &+= 1
         for (id, box) in boxes where !retained.contains(id) {
             discard(box); boxes.removeValue(forKey: id)
-            if let sheet = sheets.removeValue(forKey: id) { window?.endSheet(sheet); sheet.close() }
         }
         box.frame = root.bounds; box.layoutSubtreeIfNeeded(); root.layoutBoxes(in: root.bounds.size)
-        for modal in boxes.values where modal.kind == "Modal" {
-            guard let window else { continue }
-            if modal.props["visible"] as? Bool == false {
-                if let sheet = sheets.removeValue(forKey: modal.id) { window.endSheet(sheet); sheet.close() }
-                continue
-            }
-            if sheets[modal.id] == nil {
-                let size = modal.measure(width: 480)
-                let panel = NSPanel(contentRect: CGRect(x: 0, y: 0, width: 480, height: min(650, max(200, size.height))), styleMask: [.titled], backing: .buffered, defer: false)
-                panel.title = modal.props["title"] as? String ?? ""; panel.isReleasedWhenClosed = false
-                modal.removeFromSuperview(); panel.contentView = modal; sheets[modal.id] = panel
-                window.beginSheet(panel)
-            }
-            if let panel = sheets[modal.id] {
-                // A sheet follows its content: rows loaded after it opened grow it, up to the screen's comfort.
-                let wanted = min(650, max(200, modal.measure(width: 480).height))
-                if abs(panel.contentRect(forFrameRect: panel.frame).height - wanted) > 1 { panel.setContentSize(CGSize(width: 480, height: wanted)) }
-            }
-            modal.frame = sheets[modal.id]!.contentView!.bounds; modal.needsLayout = true; modal.layoutSubtreeIfNeeded()
-        }
+        synchronizeSheets(boxes.values.filter { $0.kind == "Modal" })
         for (box, origin, bottom, positionKey) in scrolls {
             guard let scroll = box.control as? NSScrollView, box.kind != "TextInput",
                   positionKey == box.appliedScrollPositionKey else { continue }
