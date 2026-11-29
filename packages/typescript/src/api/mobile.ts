@@ -4048,6 +4048,35 @@ export interface LiveActivityState {
   trailingText?: string | null
   /** At most two buttons on the Lock Screen and the expanded island. Each opens the app at its link. */
   actions?: LiveActivityAction[] | null
+  /**
+   * A few words drawn before `detail` in a tone of their own, at most 24
+   * characters: "On-time" before "Arriving now". `null` removes it.
+   */
+  detailAccent?: string | null
+  /** The accent's tone: `positive` (green, the default) or `warning` (orange). */
+  detailAccentTone?: 'positive' | 'warning' | null
+  /**
+   * A row of stars in place of the segment bar, for the moment something is
+   * over and worth rating. The stars are a picture, not controls: a tap opens
+   * the app at `deepLink` like the rest of the activity. `null` brings the bar back.
+   */
+  rating?: LiveActivityRating | null
+}
+
+/** The stars a finished activity shows: `max` of them (1 to 5), `value` filled (0 when left out). */
+export interface LiveActivityRating {
+  max: number
+  value?: number
+}
+
+/** How an activity leaves once it has ended. */
+export interface LiveActivityEndOptions {
+  /**
+   * Keep the final state on the Lock Screen for this many seconds, so its
+   * last word can be read: "Delivered at 12:27". The system allows four hours
+   * at most. Left out or 0, the activity leaves at once.
+   */
+  dismissAfterSeconds?: number
 }
 
 /** A Live Activity button: a widget cannot run app code, so it opens the app at a link. */
@@ -4075,7 +4104,7 @@ export interface LiveActivityOptions extends LiveActivityState {
 export interface LiveActivityHandle {
   readonly id: string
   update(state: LiveActivityState): Promise<void>
-  end(finalState?: LiveActivityState): Promise<void>
+  end(finalState?: LiveActivityState, options?: LiveActivityEndOptions): Promise<void>
   /** The activity's APNs token as hex, or null when it has none (see `remoteUpdates`). */
   pushToken(): Promise<string | null>
 }
@@ -4089,7 +4118,7 @@ export interface LiveActivitiesApi {
   update(id: string, state: LiveActivityState): Promise<void>
   /** @deprecated Pass the activity id returned by start, or use handle.update(state). */
   update(state: LiveActivityState): Promise<void>
-  end(id: string, finalState?: LiveActivityState): Promise<void>
+  end(id: string, finalState?: LiveActivityState, options?: LiveActivityEndOptions): Promise<void>
   /** @deprecated Pass the activity id returned by start, or use handle.end(finalState). */
   end(): Promise<void>
 }
@@ -4104,11 +4133,19 @@ async function updateLiveActivity(idOrState: string | LiveActivityState, state?:
   await craft.liveActivity.update(idOrState)
 }
 
-async function endLiveActivity(id?: string, finalState?: LiveActivityState): Promise<void> {
+async function endLiveActivity(id?: string, finalState?: LiveActivityState, options?: LiveActivityEndOptions): Promise<void> {
   const craft = getCraftRoot()
   if (!craft?.liveActivity?.end) return
   if (id !== undefined) {
-    await craft.liveActivity.end(id, finalState)
+    // Only a real wish to linger is passed on, so a bridge that predates the
+    // option is called exactly as it always was. It travels with the final
+    // state as well as beside it: a native STX screen's bridge forwards two
+    // arguments, and the option must not be lost on the way through it.
+    const seconds = options?.dismissAfterSeconds
+    if (typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0)
+      await craft.liveActivity.end(id, { ...finalState, dismissAfterSeconds: seconds } as LiveActivityState, { dismissAfterSeconds: seconds })
+    else
+      await craft.liveActivity.end(id, finalState)
     return
   }
   await craft.liveActivity.end()
@@ -4134,7 +4171,7 @@ export const liveActivities: LiveActivitiesApi = {
       ...createLiveActivityHandle(
         result.id,
         (state: LiveActivityState) => updateLiveActivity(result.id, state),
-        (finalState?: LiveActivityState) => endLiveActivity(result.id, finalState),
+        (finalState?: LiveActivityState, options?: LiveActivityEndOptions) => endLiveActivity(result.id, finalState, options),
       ),
       pushToken: () => liveActivityPushToken(result.id),
     }
@@ -4314,7 +4351,7 @@ interface CraftMobileBridge {
     start(options: LiveActivityOptions): Promise<{ id: string }>
     update(id: string, state: LiveActivityState): Promise<void>
     update(state: LiveActivityState): Promise<void>
-    end(id: string, finalState?: LiveActivityState): Promise<void>
+    end(id: string, finalState?: LiveActivityState, options?: LiveActivityEndOptions): Promise<void>
     end(): Promise<void>
   }
   watch?: {

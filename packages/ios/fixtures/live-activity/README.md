@@ -28,3 +28,12 @@ window, five segments with the second partly filled, and two action links.
 the compact island shows the trailing text beside the symbol, that the minimal
 island shows the ring, and that each action opens the app at its own link while
 the rest of the card opens the order.
+
+At the last stage, check the arriving state: the detail line starts with a
+short accent in green ("On-time", then a dot, then "Arriving now"), all five
+segments can be full, and two short actions ("Call", "Message") sit side by
+side. Then press **Deliver and ask for a rating**, which ends the activity with
+a rating and `dismissAfterSeconds`: the Lock Screen card stays, shows the final headline and detail over a row of five
+outlined stars where the bar was, opens the app when tapped anywhere, and
+leaves by itself when the time is up. Ended without that option, the card
+leaves at once, as before.

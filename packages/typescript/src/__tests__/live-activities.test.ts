@@ -150,6 +150,45 @@ describe('staged Live Activities', () => {
     finally { if (previous === undefined) delete root.window; else root.window = previous }
   })
 
+  it('passes an accent and a rating through, and ends at once unless asked to linger', async () => {
+    const root = globalThis as any
+    const previous = root.window
+    const updates: Array<[string, Record<string, unknown>]> = []
+    const ends: unknown[][] = []
+    root.window = {
+      craft: {
+        liveActivity: {
+          start: async (options: Record<string, unknown>) => ({ id: `native-${options.activityId}` }),
+          update: async (id: string, state: Record<string, unknown>) => { updates.push([id, state]) },
+          end: async (...args: unknown[]) => { ends.push(args) },
+        },
+      },
+    }
+    try {
+      const order = await liveActivities.start({ activityId: 'order-42', title: 'Lupes Burritos', steps: 5, step: 3 })
+
+      await order.update({ status: 'Almost here!', detail: 'Arriving now', detailAccent: 'On-time', detailAccentTone: 'positive', step: 5, stepProgress: 0.5 })
+      expect(updates[0]).toEqual(['native-order-42', { status: 'Almost here!', detail: 'Arriving now', detailAccent: 'On-time', detailAccentTone: 'positive', step: 5, stepProgress: 0.5 }])
+
+      // The last word stays readable for half an hour, with stars in place of the bar.
+      const delivered = { status: 'Order delivered at 12:27 PM', detail: 'Tap to rate Lupes Burritos', detailAccent: null, rating: { max: 5 }, actions: null }
+      await order.end(delivered, { dismissAfterSeconds: 1800 })
+      // Beside the state for the web view's bridge, and inside it for a native screen's, which forwards two arguments.
+      expect(ends[0]).toEqual(['native-order-42', { ...delivered, dismissAfterSeconds: 1800 }, { dismissAfterSeconds: 1800 }])
+
+      // No option, or one that asks for nothing, is the call older hosts know.
+      await order.end({ status: 'Saved' })
+      await liveActivities.end('native-order-42', { status: 'Saved' }, { dismissAfterSeconds: 0 })
+      await liveActivities.end('native-order-42', undefined, { dismissAfterSeconds: Number.NaN })
+      expect(ends.slice(1)).toEqual([
+        ['native-order-42', { status: 'Saved' }],
+        ['native-order-42', { status: 'Saved' }],
+        ['native-order-42', undefined],
+      ])
+    }
+    finally { if (previous === undefined) delete root.window; else root.window = previous }
+  })
+
   it('answers no push token on a host that has no way to give one', async () => {
     const root = globalThis as any
     const previous = root.window

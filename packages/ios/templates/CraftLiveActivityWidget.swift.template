@@ -14,7 +14,7 @@ struct CraftLiveActivityWidget: Widget {
                 if staged(context) {
                     VStack(alignment: .leading, spacing: 10) {
                         stagedHeader(context, named: true)
-                        stagedBar(context)
+                        stagedMeter(context)
                         stagedActions(context)
                     }
                 } else {
@@ -70,7 +70,7 @@ struct CraftLiveActivityWidget: Widget {
                     if staged(context) {
                         VStack(alignment: .leading, spacing: 8) {
                             stagedHeader(context, named: false)
-                            stagedBar(context)
+                            stagedMeter(context)
                             stagedActions(context)
                         }
                         .foregroundStyle(.white)
@@ -94,7 +94,7 @@ struct CraftLiveActivityWidget: Widget {
             } compactTrailing: {
                 if staged(context) {
                     // A window or a count, never a clock: nothing here ticks.
-                    Text(context.state.trailingText ?? "\(reached(context))/\(context.state.steps ?? 0)")
+                    Text(context.state.trailingText ?? ((context.state.steps ?? 0) >= 2 ? "\(reached(context))/\(context.state.steps ?? 0)" : ""))
                         .font(.caption2.weight(.semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
                         .foregroundStyle(.white).frame(maxWidth: 64, alignment: .trailing)
                 } else {
@@ -103,7 +103,10 @@ struct CraftLiveActivityWidget: Widget {
             } minimal: {
                 // When another activity (for example Music) shares the island,
                 // the minimal presentation must still carry useful live state.
-                if staged(context) {
+                if context.state.rating != nil {
+                    // Finished: the smallest form says so with the thing it asks for.
+                    Image(systemName: "star.fill").font(.caption).foregroundStyle(tint(context))
+                } else if staged(context) {
                     stagedRing(context)
                 } else if context.state.remainingSeconds != nil || context.state.timerEndsAt != nil {
                     timer(context).font(.caption2.monospacedDigit().weight(.semibold))
@@ -124,7 +127,7 @@ struct CraftLiveActivityWidget: Widget {
     /// Two or more segments make the activity a staged one. Anything less is
     /// the timed session, drawn exactly as it was before stages existed.
     private func staged(_ context: ActivityViewContext<CraftActivityAttributes>) -> Bool {
-        (context.state.steps ?? 0) >= 2
+        (context.state.steps ?? 0) >= 2 || context.state.rating != nil
     }
 
     private func reached(_ context: ActivityViewContext<CraftActivityAttributes>) -> Int {
@@ -151,9 +154,7 @@ struct CraftLiveActivityWidget: Widget {
                 }
                 Text(context.isStale ? context.state.staleStatus ?? context.state.status : context.state.status)
                     .font(.headline).lineLimit(1).minimumScaleFactor(0.75)
-                if let detail = context.state.detail, !detail.isEmpty {
-                    Text(detail).font(.subheadline).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
-                }
+                stagedDetail(context)
             }
             Spacer(minLength: 8)
             Image(systemName: context.attributes.symbol ?? "checklist")
@@ -163,6 +164,48 @@ struct CraftLiveActivityWidget: Widget {
                 .background(.white.opacity(0.14), in: Circle())
                 .accessibilityHidden(true)
         }
+    }
+
+    /// The detail line, with its accent first when it has one: "On-time",
+    /// then a dot, then "Arriving now". One line of text, so the two never
+    /// wrap apart and the whole of it scales down together.
+    @ViewBuilder
+    private func stagedDetail(_ context: ActivityViewContext<CraftActivityAttributes>) -> some View {
+        let detail = context.state.detail ?? ""
+        if let accent = context.state.detailAccent, !accent.isEmpty, !context.isStale {
+            let tone: Color = context.state.detailAccentTone == "warning" ? .orange : .green
+            (Text(accent).foregroundColor(tone) + Text(detail.isEmpty ? "" : "  \u{00B7}  \(detail)").foregroundColor(.white.opacity(0.62)))
+                .font(.subheadline).lineLimit(1).minimumScaleFactor(0.8)
+        } else if !detail.isEmpty {
+            Text(detail).font(.subheadline).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
+        }
+    }
+
+    /// Where the journey stands, or, once it is over, the stars that ask how
+    /// it went. Never both: a finished order has no progress left to show.
+    @ViewBuilder
+    private func stagedMeter(_ context: ActivityViewContext<CraftActivityAttributes>) -> some View {
+        if let rating = context.state.rating {
+            stagedStars(rating)
+        } else {
+            stagedBar(context)
+        }
+    }
+
+    /// Decoration that invites a tap. The card already opens the app at its
+    /// deep link, so the stars are one picture, not five separate controls.
+    private func stagedStars(_ rating: CraftActivityAttributes.Rating) -> some View {
+        let total = min(max(rating.max, 1), 5)
+        let filled = min(max(rating.value ?? 0, 0), total)
+        return HStack(spacing: 10) {
+            ForEach(0..<total, id: \.self) { index in
+                Image(systemName: index < filled ? "star.fill" : "star")
+                    .font(.title3)
+                    .foregroundStyle(index < filled ? Color.yellow : Color.white.opacity(0.45))
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityValue(Text("\(filled)/\(total)"))
     }
 
     private func stagedBar(_ context: ActivityViewContext<CraftActivityAttributes>) -> some View {

@@ -13,6 +13,13 @@ struct CraftActivityAttributes: ActivityAttributes {
         let label: String
         let deepLink: String
     }
+    /// A row of stars in place of the segment bar: `max` drawn, `value` of
+    /// them filled. An invitation to rate, not five buttons: the card opens
+    /// the app at its deep link like the rest of it.
+    struct Rating: Codable, Hashable {
+        let max: Int
+        var value: Int?
+    }
     struct ContentState: Codable, Hashable {
         var status: String
         let distanceMeters: Double
@@ -37,6 +44,12 @@ struct CraftActivityAttributes: ActivityAttributes {
         /// The compact island's trailing text, such as "49-76 min".
         var trailingText: String?
         var actions: [Action]?
+        /// A few words drawn before `detail` in a tone of their own, such as
+        /// "On-time" before "Arriving now". The tone is "positive" unless it
+        /// says "warning".
+        var detailAccent: String?
+        var detailAccentTone: String?
+        var rating: Rating?
     }
 
     let activityId: String

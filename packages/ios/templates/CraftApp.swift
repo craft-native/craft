@@ -6518,9 +6518,10 @@ struct CraftWebView: UIViewRepresentable {
                         if (typeof idOrState !== 'string') return craft._invoke('updateLiveActivity', idOrState || {});
                         return craft._invoke('updateLiveActivity', Object.assign({}, state || {}, {id: idOrState}));
                     },
-                    end: function(id, finalState) {
+                    end: function(id, finalState, options) {
                         if (typeof id !== 'string') return craft._invoke('endLiveActivity');
-                        return craft._invoke('endLiveActivity', Object.assign({}, finalState || {}, {id: id}));
+                        var linger = options && typeof options.dismissAfterSeconds === 'number' ? {dismissAfterSeconds: options.dismissAfterSeconds} : {};
+                        return craft._invoke('endLiveActivity', Object.assign({}, finalState || {}, linger, {id: id}));
                     }
                 };
                 var shareApi = function(text) { return legacyShare(text); };

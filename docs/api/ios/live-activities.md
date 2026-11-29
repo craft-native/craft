@@ -138,6 +138,9 @@ await order.end({ status: 'Delivered', step: 5 })
 | `stepProgress` | How much of the current segment is filled, 0 to 1. Left out, it is full. |
 | `trailingText` | The compact island's trailing text, at most 16 characters. Without it the island shows `step/steps`. |
 | `actions` | At most two `{ label, deepLink }` buttons; a label holds 24 characters. |
+| `detailAccent` | A few words before `detail` in a tone of their own, at most 24 characters: "On-time" before "Arriving now". |
+| `detailAccentTone` | `positive` (green, the default) or `warning` (orange). |
+| `rating` | `{ max, value }`: a row of `max` stars (1 to 5) in place of the bar, `value` of them filled (0 when left out). |
 
 Where each part appears:
 
@@ -149,8 +152,62 @@ Where each part appears:
 - **Minimal island**: a ring filled to the stage reached.
 
 An update sends only what changed. A field left out keeps its value; `null`
-clears `stepProgress`, `trailingText` and `actions`. A stale activity shows
-`staleStatus` as its headline, as a timed one does.
+clears `stepProgress`, `trailingText`, `actions`, `detailAccent` and `rating`.
+A stale activity shows `staleStatus` as its headline, as a timed one does, and
+drops the accent: "On-time" is not a thing to say about news that has gone old.
+
+### Arriving, and the last word
+
+The detail line can lead with an accent. The whole line stays one line:
+
+```ts
+await order.update({
+  status: 'Almost here!',
+  detailAccent: 'On-time',        // or 'Running late' with detailAccentTone: 'warning'
+  detail: 'Arriving now',
+  step: 5,
+  stepProgress: 0.5,
+  trailingText: 'Now',
+  actions: [
+    { label: 'Call', deepLink: 'myapp://orders/42/call' },
+    { label: 'Message', deepLink: 'myapp://orders/42/messages' },
+  ],
+})
+```
+
+`step` equal to `steps` with `stepProgress: 1` (or left out) fills every
+segment. A "Call" action is still a link into the app, which then opens the
+dialer: a widget's link always opens its own app, whatever scheme it carries.
+
+Ending an activity removes it at once. To leave its final state on the Lock
+Screen, say for how long, and give it a `rating` to turn the bar into stars
+that invite a tap:
+
+```ts
+await order.end(
+  {
+    status: 'Order delivered at 12:27 PM',
+    detail: 'Tap to rate Lupes Burritos',
+    detailAccent: null,
+    rating: { max: 5 },
+    actions: null,
+    trailingText: 'Delivered',
+  },
+  { dismissAfterSeconds: 30 * 60 },
+)
+```
+
+`dismissAfterSeconds` is capped at the four hours the system allows; left out
+or 0, the activity leaves immediately, as it always did. The same works by id:
+`liveActivities.end(id, finalState, { dismissAfterSeconds })`. A page calling
+the bridge directly may also put `dismissAfterSeconds` in the final state:
+`craft.liveActivity.end(id, { status: 'Saved', dismissAfterSeconds: 60 })`. The stars are a
+picture, not five controls: the card opens the app at `deepLink` wherever it is
+tapped, so point `deepLink` at the rating screen before ending (the link is
+fixed when the activity starts; route it in the app by the order's state). The
+compact island shows `trailingText`, and the minimal island a star in place of
+the ring. An ended activity that is still on the Lock Screen is no longer in
+`list()`, and starting its `activityId` again makes a new one.
 
 Actions are links. A widget runs none of the app's code, so a button opens the
 app at its `deepLink` and the app does the work: declare the scheme in
@@ -209,3 +266,31 @@ The server sends an APNs request with `apns-push-type: liveactivity` and
 
 Use `"event": "end"` with a `dismissal-date` to finish the activity. Times in
 the APNs envelope are seconds; times inside `content-state` are milliseconds.
+
+`detailAccent`, `detailAccentTone` and `rating` are optional members of the
+same `content-state`, so a payload written before they existed still decodes.
+A pushed state is drawn as it arrives, without the app's trimming: keep the
+accent short, and `rating.max` between 1 and 5. The delivered state that stays
+half an hour, sent from a server:
+
+```json
+{
+  "aps": {
+    "timestamp": 1764448020,
+    "event": "end",
+    "dismissal-date": 1764449820,
+    "content-state": {
+      "status": "Order delivered at 12:27 PM",
+      "detail": "Tap to rate Lupes Burritos",
+      "distanceMeters": 0,
+      "durationSeconds": 0,
+      "progress": 1,
+      "showsDistance": false,
+      "steps": 5,
+      "step": 5,
+      "trailingText": "Delivered",
+      "rating": { "max": 5 }
+    }
+  }
+}
+```

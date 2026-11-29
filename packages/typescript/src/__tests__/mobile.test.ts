@@ -1049,6 +1049,9 @@ describe('Mobile API Types', () => {
         status: 'Recording',
         distanceMeters: 1609,
         durationSeconds: 480,
+        detailAccent: 'On-time',
+        detailAccentTone: 'warning',
+        rating: { max: 5, value: 0 },
       }
       const handle: LiveActivityHandle = {
         id: 'native-activity-1',

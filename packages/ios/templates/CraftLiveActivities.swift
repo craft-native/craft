@@ -82,7 +82,10 @@ enum CraftLiveActivities {
                         watching.removeValue(forKey: activity.id)?.cancel()
                         scheduled.removeValue(forKey: activity.id)?.cancel()
                         stopWorkout(activity.attributes.activityId)
-                        await activity.end(ActivityContent(state: state, staleDate: nil), dismissalPolicy: .immediate)
+                        // An ended activity leaves at once unless its last
+                        // word is worth reading: "Delivered at 12:27", "Saved".
+                        let options = args.count > 2 ? args[2] as? [String: Any] ?? [:] : [:]
+                        await activity.end(ActivityContent(state: state, staleDate: nil), dismissalPolicy: dismissal(options["dismissAfterSeconds"] ?? body["dismissAfterSeconds"]))
                         completion(.success(["ended": true]))
                     } else {
                         await activity.update(ActivityContent(state: state, staleDate: staleDate(body)))
@@ -219,6 +222,14 @@ enum CraftLiveActivities {
         return max(0, number.doubleValue)
     }
 
+    /// How long an ended activity stays on the Lock Screen. The system keeps
+    /// one for four hours at most, so a longer wish is that wish, capped.
+    @available(iOS 16.2, *)
+    private static func dismissal(_ value: Any?) -> ActivityUIDismissalPolicy {
+        guard let number = craftNativeNumber(value), number.doubleValue.isFinite, number.doubleValue > 0 else { return .immediate }
+        return .after(Date().addingTimeInterval(min(number.doubleValue, 4 * 3600)))
+    }
+
     private static func staleDate(_ body: [String: Any]) -> Date? {
         finite(body, "staleAt").map { Date(timeIntervalSince1970: $0 / 1000) }
     }
@@ -227,6 +238,7 @@ enum CraftLiveActivities {
     private static func content(_ body: [String: Any], previous: CraftActivityAttributes.ContentState? = nil) -> CraftActivityAttributes.ContentState {
         // Fewer than two segments is no staged presentation at all.
         let steps = whole(body, "steps", previous?.steps, 0...12).flatMap { $0 >= 2 ? $0 : nil }
+        let accent = text(body, "detailAccent", previous?.detailAccent, limit: 24)
         return CraftActivityAttributes.ContentState(
             status: String((body["status"] as? String ?? previous?.status ?? "").prefix(120)),
             distanceMeters: finite(body, "distanceMeters", previous?.distanceMeters) ?? 0,
@@ -245,8 +257,26 @@ enum CraftLiveActivities {
             step: steps == nil ? nil : whole(body, "step", previous?.step, 0...(steps ?? 0)) ?? 0,
             stepProgress: steps == nil ? nil : finite(body, "stepProgress", previous?.stepProgress).map { min($0, 1) },
             trailingText: text(body, "trailingText", previous?.trailingText, limit: 16),
-            actions: actions(body, previous?.actions)
+            actions: actions(body, previous?.actions),
+            detailAccent: accent,
+            detailAccentTone: accent == nil ? nil : tone(body, previous?.detailAccentTone),
+            rating: rating(body, previous?.rating)
         )
+    }
+
+    /// Two tones and no more: an accent says "good" or "mind this". Anything
+    /// else sent is the good one, so a typo never paints a status red.
+    private static func tone(_ body: [String: Any], _ fallback: String?) -> String? {
+        guard body.keys.contains("detailAccentTone") else { return fallback }
+        return body["detailAccentTone"] as? String == "warning" ? "warning" : nil
+    }
+
+    /// One to five stars, and never more filled than drawn.
+    @available(iOS 16.1, *)
+    private static func rating(_ body: [String: Any], _ fallback: CraftActivityAttributes.Rating?) -> CraftActivityAttributes.Rating? {
+        guard body.keys.contains("rating") else { return fallback }
+        guard let item = body["rating"] as? [String: Any], let max = whole(item, "max", nil, 1...5) else { return nil }
+        return .init(max: max, value: whole(item, "value", nil, 0...max))
     }
 
     /// A sent value replaces the previous one, and `null` clears it, so one

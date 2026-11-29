@@ -1,14 +1,14 @@
-export interface TypedLiveActivityHandle<State> {
+export interface TypedLiveActivityHandle<State, EndOptions = never> {
   readonly id: string
   update(state: State): Promise<void>
-  end(finalState?: State): Promise<void>
+  end(finalState?: State, options?: EndOptions): Promise<void>
 }
 
-export function createLiveActivityHandle<State>(
+export function createLiveActivityHandle<State, EndOptions = never>(
   id: string,
   update: (state: State) => Promise<void>,
-  end: (finalState?: State) => Promise<void>,
-): TypedLiveActivityHandle<State> {
+  end: (finalState?: State, options?: EndOptions) => Promise<void>,
+): TypedLiveActivityHandle<State, EndOptions> {
   return {
     id,
     update,

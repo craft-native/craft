@@ -78,11 +78,37 @@ async function advance() {
     status: stages[stage()],
     step: stage() + 1,
     stepProgress: 0.5,
-    trailingText: stage() >= 3 ? '8 min' : '31-45 min',
-    // Nothing is added to an order that has left the kitchen.
-    actions: stage() >= 3 ? [{ label: 'Edit address', deepLink: 'craft-live-layout:///orders/42/address' }] : undefined,
+    trailingText: stage() >= 4 ? 'Now' : stage() >= 3 ? '8 min' : '31-45 min',
+    // At the door, the detail leads with how it is going, in its own tone.
+    detail: stage() >= 4 ? 'Arriving now' : undefined,
+    detailAccent: stage() >= 4 ? 'On-time' : null,
+    // Nothing is added to an order that has left the kitchen; at the door
+    // the two things left to do are to call and to write.
+    actions: stage() >= 4
+      ? [{ label: 'Call', deepLink: 'craft-live-layout:///orders/42/call' }, { label: 'Message', deepLink: 'craft-live-layout:///orders/42/messages' }]
+      : stage() >= 3 ? [{ label: 'Edit address', deepLink: 'craft-live-layout:///orders/42/address' }] : undefined,
   })
   status.set(stages[stage()])
+}
+
+// The last word: delivered, with stars where the bar was, left on the Lock
+// Screen for two minutes. The option rides in the final state, which is the
+// form a native screen's bridge carries.
+async function deliver() {
+  if (!activity() || kind() !== 'Order') return
+  await globalThis.craft.liveActivity.end(activity(), {
+    status: 'Order delivered at 12:27 PM',
+    detail: 'Tap to rate Lupes Burritos',
+    detailAccent: null,
+    step: 5,
+    stepProgress: 1,
+    trailingText: 'Delivered',
+    actions: null,
+    rating: { max: 5 },
+    dismissAfterSeconds: 120,
+  })
+  activity.set('')
+  status.set('Delivered')
 }
 
 async function toggle() {
@@ -110,6 +136,7 @@ async function toggle() {
     <Button testID="fixture-unbroken" @click="start('unbroken')">Unbroken name</Button>
     <Button testID="fixture-order" @click="order()">Order in stages</Button>
     <Button testID="fixture-advance" @click="advance()">Next stage</Button>
+    <Button testID="fixture-deliver" @click="deliver()">Deliver and ask for a rating</Button>
     <Button testID="fixture-toggle" @click="toggle()">Pause or resume</Button>
     <Button testID="fixture-end" @click="end()">End activity</Button>
   </View>
