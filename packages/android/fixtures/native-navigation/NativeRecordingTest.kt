@@ -243,6 +243,47 @@ class NativeRecordingTest {
         assertEquals("{\"latitude\":2}\n", current.readText())
     }
 
+    /**
+     * #610: `since` is an exclusive cursor in epoch ms, for the current track
+     * and for a completed one, as on iOS. Reading past it removes nothing,
+     * keeps each fix as it was written and still checks the owner.
+     */
+    @Test fun readRecordingHonoursTheSinceCursorForCurrentAndCompletedRecordings() = fixture { context, root ->
+        fun times(fixes: org.json.JSONArray) = (0 until fixes.length()).map { fixes.getJSONObject(it).getLong("timestamp") }
+        fun read(id: String, since: Any?) = JSONObject(Store.perform(context, "readRecording", owner(id).put("since", since).toString()))
+        fun readTimes(id: String, since: Any?) = read(id, since).also { assertTrue(it.toString(), it.getBoolean("ok")) }.getJSONArray("data").let(::times)
+
+        Store.start(context, "A", 1)
+        val track = File(root, "craft-location-recording.jsonl")
+        // 1_700_000_250_000 arrives late, after a newer fix: a source switch.
+        val written = listOf(1_700_000_100_000L, 1_700_000_200_000L, 1_700_000_300_000L, 1_700_000_250_000L, 1_700_000_400_000L)
+        track.writeText(written.joinToString("") { "{\"latitude\":1.5,\"longitude\":2.5,\"timestamp\":$it,\"recordingId\":\"A\"}\n" })
+        val before = track.readText()
+
+        assertEquals("no cursor reads every fix", written, readTimes("A", null))
+        assertEquals("the cursor is exclusive", listOf(1_700_000_300_000L, 1_700_000_250_000L, 1_700_000_400_000L), readTimes("A", 1_700_000_200_000L))
+        assertEquals("a late fix with an earlier time is not lost", listOf(1_700_000_300_000L, 1_700_000_250_000L, 1_700_000_400_000L), readTimes("A", 1_700_000_200_000.5))
+        assertEquals("nothing past the newest fix", emptyList<Long>(), readTimes("A", 1_700_000_400_000L))
+        assertEquals("before the oldest fix is every fix", written, readTimes("A", 0))
+        assertEquals("a cursor that is not a number reads every fix, as on iOS", written, readTimes("A", "soon"))
+        val fix = read("A", 1_700_000_300_000L).getJSONArray("data").getJSONObject(0)
+        assertEquals(1.5, fix.getDouble("latitude"), 0.0)
+        assertEquals(1_700_000_400_000L, fix.getLong("timestamp"))
+        assertEquals("A", fix.getString("recordingId"))
+        assertEquals("a cursor still checks the owner", "RECORDING_CONFLICT", read("B", 0).getString("code"))
+        assertEquals("reading past a cursor removes nothing", before, track.readText())
+
+        // The same cursor on the archive once A completes and B takes over.
+        Store.finish(context, owner("A"))
+        Store.start(context, "B", 2)
+        track.writeText("{\"latitude\":9,\"timestamp\":1700000500000,\"recordingId\":\"B\"}\n")
+        assertEquals(listOf(1_700_000_300_000L, 1_700_000_250_000L, 1_700_000_400_000L), readTimes("A", 1_700_000_200_000L))
+        assertEquals(written, readTimes("A", null))
+        assertEquals(emptyList<Long>(), readTimes("B", 1_700_000_500_000L))
+        assertEquals(listOf(1_700_000_500_000L), readTimes("B", 1_700_000_400_000L))
+        assertTrue("the archive outlives a cursor read until it is acknowledged", archive(root, "A").exists())
+    }
+
     @Test fun archiveFailureRefusesReplacementBeforeTruncatingSamples() = fixture { context, root ->
         Store.start(context, "A", 1)
         val current = File(root, "craft-location-recording.jsonl")

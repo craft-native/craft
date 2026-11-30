@@ -341,8 +341,9 @@ object CraftLocationRecordingStore {
         notify.second?.invoke(location, notify.third)
     }
 
+    /** The fixes, or with `since` (epoch ms, exclusive) only those after it. */
     @Synchronized
-    fun locations(context: Context): JSONArray {
+    fun locations(context: Context, since: Double? = null): JSONArray {
         val result = JSONArray()
         val source = file(context)
         if (!source.exists()) {
@@ -350,14 +351,41 @@ object CraftLocationRecordingStore {
             if (id != null && !acknowledged(context, id)) throw CraftRecordingException("RECORDING_STORAGE_ERROR", "Recording samples are missing")
             return result
         }
-        source.forEachLine { line -> if (line.isNotBlank()) runCatching { result.put(JSONObject(line)) } }
+        source.forEachLine { line ->
+            if (line.isNotBlank()) runCatching { JSONObject(line) }.getOrNull()?.let { if (after(it, since)) result.put(it) }
+        }
         return result
+    }
+    /**
+     * `readRecording`'s cursor (#610): a finite number, or none, as on iOS and
+     * in the heart-rate reader. Anything else reads every fix.
+     */
+    private fun since(options: JSONObject?): Double? =
+        (options?.opt("since") as? Number)?.toDouble()?.takeIf { it.isFinite() }
+    /**
+     * Whether a fix is past the cursor. Every line is checked rather than
+     * reading back from the end until an older fix, as iOS does: the fused
+     * provider can hand over a late fix with an earlier time, and stopping
+     * there would drop newer fixes nobody has synced. A fix without a numeric
+     * time is kept, as iOS keeps it.
+     */
+    private fun after(fix: JSONObject, since: Double?): Boolean {
+        if (since == null) return true
+        val time = fix.opt("timestamp") as? Number ?: return true
+        return time.toDouble() > since
     }
     @Synchronized
     fun read(context: Context, options: JSONObject?): JSONArray {
-        completed(context, expected(options))?.let { return it.getJSONArray("locations") }
+        val since = since(options)
+        completed(context, expected(options))?.let { saved ->
+            val all = saved.getJSONArray("locations")
+            if (since == null) return all
+            return JSONArray().apply {
+                for (index in 0 until all.length()) all.optJSONObject(index)?.let { if (after(it, since)) put(it) }
+            }
+        }
         requireOwner(context, options)
-        return locations(context)
+        return locations(context, since)
     }
     @Synchronized
     fun state(context: Context, includeLocations: Boolean = false, options: JSONObject? = null): JSONObject {

@@ -1526,9 +1526,10 @@ export const location = {
   },
 
   /**
-   * The recording's fixes. With `since`, iOS reads only the fixes after it
-   * from the end of the track; a host that does not know `since` answers with
-   * every fix, so a caller skips those it already has.
+   * The recording's fixes. With `since` (epoch ms, exclusive), iOS and
+   * Android (from 0.0.556, #610) answer with only the fixes after it, for the
+   * current recording and a completed one; a host that does not know `since`
+   * answers with every fix, so a caller still skips those it already has.
    */
   async readRecording(options?: LocationRecordingReadOptions): Promise<Location[]> {
     validateRecordingOwnership('location', options)
