@@ -141,6 +141,8 @@ jobs:
       DEPLOYMENT_TARGET: '15.0'
       ARM64_TARGET: aarch64-macos.15.0
       X64_TARGET: x86_64-macos.15.0
+      # The arm64 webview runtimes also serve apps targeting Ventura.
+      ARM64_WEBVIEW_DEPLOYMENT_TARGET: '13.0'
       # macOS 26 is where the window controls were restyled.
       SDK_FLOOR: '26'
 
@@ -195,7 +197,11 @@ jobs:
           # Webview-only apps keep the OS webview and native bridge, without
           # embedding Craft's separate scripting engine alongside a backend.
           for ARCH in x64 arm64; do
-            if [ "$ARCH" = x64 ]; then TARGET="$X64_TARGET"; else TARGET="$ARM64_TARGET"; fi
+            if [ "$ARCH" = x64 ]; then
+              TARGET="$X64_TARGET"
+            else
+              TARGET="aarch64-macos.${ARM64_WEBVIEW_DEPLOYMENT_TARGET}"
+            fi
             for DISTRIBUTION in direct app-store; do
               PRIVATE_APIS=true
               NAME=craft-webview
@@ -247,6 +253,7 @@ jobs:
         run: |
           check() {
             local binary="$1"
+            local deployment_target="$2"
             local build_version
             build_version="$(otool -l "$binary" | grep -A 4 LC_BUILD_VERSION)"
             local sdk minos
@@ -260,14 +267,20 @@ jobs:
             fi
             # A deployment target that tracks the build machine is how the
             # floor silently became 15.7.7 while the docs said 10.15.
-            if [ "$minos" != "$DEPLOYMENT_TARGET" ]; then
-              echo "::error::$binary declares minos=$minos, expected $DEPLOYMENT_TARGET." >&2
+            if [ "$minos" != "$deployment_target" ]; then
+              echo "::error::$binary declares minos=$minos, expected $deployment_target." >&2
               exit 1
             fi
           }
 
-          check zig-out/bin/craft
-          check zig-out/cross/darwin-x64/craft
+          check zig-out/bin/craft "$DEPLOYMENT_TARGET"
+          check zig-out/bin/craft-app-store "$DEPLOYMENT_TARGET"
+          check zig-out/bin/craft-webview "$ARM64_WEBVIEW_DEPLOYMENT_TARGET"
+          check zig-out/bin/craft-webview-app-store "$ARM64_WEBVIEW_DEPLOYMENT_TARGET"
+          check zig-out/cross/darwin-x64/craft "$DEPLOYMENT_TARGET"
+          check zig-out/cross/darwin-x64/craft-app-store "$DEPLOYMENT_TARGET"
+          check zig-out/cross/darwin-x64/craft-webview "$DEPLOYMENT_TARGET"
+          check zig-out/cross/darwin-x64/craft-webview-app-store "$DEPLOYMENT_TARGET"
 
       - name: Cross-compile additional targets (Linux)
         if: runner.os == 'Linux'

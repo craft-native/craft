@@ -1108,6 +1108,39 @@ test('macOS publishes, signs and verifies both webview distribution variants fro
   expect(steps(release.jobs['verify-macos-downloads'])).toContain('for RUNTIME in craft craft-app-store craft-webview craft-webview-app-store')
 })
 
+test('macOS release enforces Ventura for both Apple Silicon webviews', () => {
+  const job = release.jobs.pantry
+  const build = job.steps?.find(step => step.name === 'Cross-compile additional targets (macOS)')?.run
+  const verify = job.steps?.find(step => step.name === 'Verify macOS binaries opt into the current appearance')?.run
+  expect(build).toContain('TARGET="aarch64-macos.${ARM64_WEBVIEW_DEPLOYMENT_TARGET}"')
+  expect(job.env?.ARM64_WEBVIEW_DEPLOYMENT_TARGET).toBe('13.0')
+  expect(verify).toBeDefined()
+
+  const dir = createTempDir('craft-macos-deployment-targets-')
+  const otool = join(dir, 'otool')
+  writeFileSync(otool, `#!/bin/bash
+case "$2" in
+  "$MISMATCHED_RUNTIME") minos=15.0 ;;
+  zig-out/bin/craft-webview|zig-out/bin/craft-webview-app-store) minos=13.0 ;;
+  *) minos=15.0 ;;
+esac
+printf 'cmd LC_BUILD_VERSION\\ncmdsize 32\\nplatform MACOS\\nminos %s\\nsdk 27.0\\n' "$minos"
+`)
+  chmodSync(otool, 0o755)
+  const run = (runtime = '') => Bun.spawnSync(['bash', '-euo', 'pipefail', '-c', verify!], {
+    env: { ...process.env, ...job.env, PATH: `${dir}:${process.env.PATH}`, MISMATCHED_RUNTIME: runtime },
+  })
+
+  const success = run()
+  expect(success.exitCode).toBe(0)
+  expect(success.stdout.toString().trim().split('\n')).toHaveLength(8)
+  for (const runtime of ['zig-out/bin/craft-webview', 'zig-out/bin/craft-webview-app-store']) {
+    const mismatch = run(runtime)
+    expect(mismatch.exitCode).not.toBe(0)
+    expect(mismatch.stderr.toString()).toContain(`${runtime} declares minos=15.0, expected 13.0`)
+  }
+})
+
 /**
  * A pinned action's comment is the only readable record of which release the
  * SHA is, so it has to be true.
