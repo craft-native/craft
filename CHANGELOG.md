@@ -1,5 +1,54 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.555...v0.0.557)
+
+## 🚀 Features
+
+- **mobile**: add content-sized fit sheet detents, continuous iOS corners, solid switch haptics, and instant touch highlight ([215ece2](https://github.com/craft-native/craft/commit/215ece2)) _(by Chris Breuer)_
+- **api**: add native Apple/Google Pay sheet and ESC/POS kitchen ticket printer APIs ([8a7ea44](https://github.com/craft-native/craft/commit/8a7ea44)) _(by Chris Breuer)_
+- **macos**: expose an opt-in relay to external HTTPS windows ([6bb40d7](https://github.com/craft-native/craft/commit/6bb40d7)) _(by Chris)_
+- **macos**: relay a secure cookie to a private local socket ([67cf9e3](https://github.com/craft-native/craft/commit/67cf9e3)) _(by Chris)_
+- **macos**: pick elements inside embedded web previews ([9850b61](https://github.com/craft-native/craft/commit/9850b61)) _(by Chris)_
+- **macos**: capture a region of the app webview ([5357ad6](https://github.com/craft-native/craft/commit/5357ad6)) _(by Chris)_
+- **android**: streaming fetch for native screens ([1c00398](https://github.com/craft-native/craft/commit/1c00398)) _(by glennmichael123)_ ([#614](https://github.com/craft-native/craft/issues/614))
+- **android**: an atomic secureStorage.setIfAbsent for native screens ([789867a](https://github.com/craft-native/craft/commit/789867a)) _(by glennmichael123)_ ([#612](https://github.com/craft-native/craft/issues/612))
+- **ios**: an atomic secureStorage.setIfAbsent for native screens ([3e2f547](https://github.com/craft-native/craft/commit/3e2f547)) _(by glennmichael123)_ ([#612](https://github.com/craft-native/craft/issues/612))
+- **window**: add a native return action for external webviews ([b1eca98](https://github.com/craft-native/craft/commit/b1eca98)) _(by Chris)_
+- **window**: launch isolated external webviews from the CLI ([49f7563](https://github.com/craft-native/craft/commit/49f7563)) _(by Chris)_
+- **mobile**: clear the tab bar on pushed screens, and let a hero run under the bar ([d7bf926](https://github.com/craft-native/craft/commit/d7bf926)) _(by glennmichael123)_ ([#46](https://github.com/craft-native/craft/issues/46), [#45](https://github.com/craft-native/craft/issues/45))
+- **android**: the interactive row swipe, matching iOS ([f1262a2](https://github.com/craft-native/craft/commit/f1262a2)) _(by glennmichael123)_
+- **ios**: an interactive row swipe that follows the finger and springs open ([1b18652](https://github.com/craft-native/craft/commit/1b18652)) _(by glennmichael123)_
+
+## 🐛 Bug Fixes
+
+- **macos**: clear callback targets when destroying the primary window ([909d732](https://github.com/craft-native/craft/commit/909d732)) _(by Chris)_ ([#609](https://github.com/craft-native/craft/issues/609), [stacksjs/postline#287](https://github.com/stacksjs/postline/issues/287))
+- **release**: correct native contract checks ([e5ba852](https://github.com/craft-native/craft/commit/e5ba852)) _(by Chris)_ ([#609](https://github.com/craft-native/craft/issues/609), [stacksjs/postline#287](https://github.com/stacksjs/postline/issues/287))
+- **release**: target Ventura for Apple Silicon webviews ([2a38197](https://github.com/craft-native/craft/commit/2a38197)) _(by Chris)_ ([#609](https://github.com/craft-native/craft/issues/609), [stacksjs/postline#287](https://github.com/stacksjs/postline/issues/287))
+- **android**: honour readRecording's since cursor ([2fff6f4](https://github.com/craft-native/craft/commit/2fff6f4)) _(by glennmichael123)_ ([#610](https://github.com/craft-native/craft/issues/610))
+- **android**: say active again when a permission prompt closes ([a5ae3f6](https://github.com/craft-native/craft/commit/a5ae3f6)) _(by glennmichael123)_ ([#611](https://github.com/craft-native/craft/issues/611))
+
+## 📚 Documentation
+
+- **release**: refresh the Craft 0.0.556 notes ([1980f28](https://github.com/craft-native/craft/commit/1980f28)) _(by Chris)_
+
+## 🧪 Tests
+
+- **macos**: verify cross-origin preview element selection ([cc8caca](https://github.com/craft-native/craft/commit/cc8caca)) _(by Chris)_
+- **macos**: verify webview cropping and child frame isolation ([fc9ed01](https://github.com/craft-native/craft/commit/fc9ed01)) _(by Chris)_
+- **ios**: keep the main render page its old height ([dab79d8](https://github.com/craft-native/craft/commit/dab79d8)) _(by glennmichael123)_
+- **android**: measure the under-bar layout from the root, not the window ([a04763f](https://github.com/craft-native/craft/commit/a04763f)) _(by glennmichael123)_
+- **window**: allow cold WebKit launches in isolation checks ([f752c00](https://github.com/craft-native/craft/commit/f752c00)) _(by Chris)_
+
+## 🧹 Chores
+
+- release v0.0.556 ([76903d1](https://github.com/craft-native/craft/commit/76903d1)) _(by Chris)_
+
+## Contributors
+
+- _Chris_
+- _Chris Breuer_
+- _glennmichael123_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.555...v0.0.556)
 
 ## 🚀 Features
