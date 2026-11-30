@@ -1436,6 +1436,13 @@
     captureWindow: function (id) { return _req('screenCapture', 'captureWindow', _stringify({ id: Number(id) })).then(function (r) { return r && r.image }) },
     listWindows:   function () { return _req('screenCapture', 'listWindows').then(function (r) { return (r && r.windows) || [] }) },
   }
+  const webViewCapture = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.craftWebViewCapture
+  if (webViewCapture) {
+    window.craft.screenCapture.captureWebView = function (rect) {
+      return webViewCapture.postMessage(rect)
+    }
+  }
+
 
   // -------------------------------------------------------------------------
   // focus — Do Not Disturb / Focus status (read) and control (via Shortcuts)

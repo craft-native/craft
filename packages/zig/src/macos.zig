@@ -6533,6 +6533,15 @@ fn sendingWebView(message: objc.id) Sender {
 }
 
 /// Create and register the script message handler with WKUserContentController
+extern "c" fn craft_install_webview_capture(
+    controller: objc.id,
+    allowed: *const fn (objc.id, objc.id) callconv(.c) bool,
+) void;
+
+fn captureFrameAllowed(webview: objc.id, frame: objc.id) callconv(.c) bool {
+    return bridgeFrameAllowed(webview, frame);
+}
+
 pub fn setupScriptMessageHandler(userContentController: objc.id) !void {
     if (comptime std.ascii.eqlIgnoreCase(@tagName(builtin.mode), "debug"))
         std.debug.print("[Bridge] Setting up WKScriptMessageHandler...\n", .{});
@@ -6584,6 +6593,7 @@ pub fn setupScriptMessageHandler(userContentController: objc.id) !void {
     // Add the handler to the user content controller
     const handler_name = createNSString("craft");
     msgSendVoid2(userContentController, "addScriptMessageHandler:name:", handler, handler_name);
+    craft_install_webview_capture(userContentController, captureFrameAllowed);
     // WKUserContentController retains registered handlers. Balance alloc/init
     // here so removing the handler or deallocating the controller can actually
     // reclaim it instead of leaving one leaked object per window.
