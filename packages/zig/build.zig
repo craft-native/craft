@@ -259,6 +259,9 @@ pub fn build(b: *std.Build) void {
         });
         linkPlatformLibraries(b, public_webkit_test.root_module, target_os, macos_sdk);
         const run_webkit = b.addRunArtifact(public_webkit_test);
+        const run_capture = b.addRunArtifact(public_webkit_test);
+        run_capture.addArg("--capture");
+        b.step("test:webview-capture", "Verify macOS webview region capture").dependOn(&run_capture.step);
         const run_http_tray = b.addRunArtifact(public_webkit_test);
         run_http_tray.addArg("--tray-http");
         // AppKit caches menu-tracking windows and process-wide focus state.

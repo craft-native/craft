@@ -280,3 +280,47 @@ int craft_test_webkit_pixel(void *view, double rgba[4]) {
     [color getRed:&rgba[0] green:&rgba[1] blue:&rgba[2] alpha:&rgba[3]];
     return 1;
 }
+
+int craft_test_webview_capture(void *rawView) {
+    WKWebView *view = (__bridge WKWebView *)rawView;
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:15];
+    while (view.loading && deadline.timeIntervalSinceNow > 0) pumpTrayEvent();
+    if (![trayEvaluate(view,
+        @"document.body.innerHTML='<div style=\"position:fixed;inset:0 0 50%;background:#f00\"></div>"
+         "<div style=\"position:fixed;inset:50% 0 0;background:#00f\"></div>';"
+         "const captures = [craft.screenCapture.captureWebView({x:.2,y:.1,width:.2,height:.2}),"
+         "craft.screenCapture.captureWebView({x:.2,y:.6,width:.2,height:.2})];"
+         "Promise.all(captures).then(images=>{globalThis.captureImages=images},error=>{globalThis.captureError=String(error)});"
+         "craft.screenCapture.captureWebView({x:-1,y:0,width:1,height:1}).then(()=>globalThis.invalidCapture=false,()=>globalThis.invalidCapture=true);"
+         "const child=document.createElement('iframe'); child.style='position:fixed;width:1px;height:1px';"
+         "addEventListener('message',e=>{if(e.source===child.contentWindow) globalThis.captureChild=e.data});"
+         "child.srcdoc='<script>const h=window.webkit?.messageHandlers?.craftWebViewCapture;"
+         "if(h) h.postMessage({x:0,y:0,width:1,height:1}).then(()=>parent.postMessage(\\'allowed\\',\\'*\\'),()=>parent.postMessage(\\'denied\\',\\'*\\'));"
+         "else parent.postMessage(\\'denied\\',\\'*\\')</script>'; document.body.append(child); true") boolValue]) return -1;
+
+    NSArray<NSString *> *images = nil;
+    while (deadline.timeIntervalSinceNow > 0) {
+        pumpTrayEvent();
+        NSString *error = trayEvaluate(view, @"globalThis.captureError || ''");
+        if (error.length) {
+            NSLog(@"Webview capture failed: %@", error);
+            return -2;
+        }
+        images = trayEvaluate(view, @"globalThis.captureImages || []");
+        if (images.count == 2 && [trayEvaluate(view, @"globalThis.captureChild === 'denied'") boolValue]) break;
+    }
+    if (images.count != 2) return -3;
+    if (![trayEvaluate(view, @"globalThis.captureChild === 'denied'") boolValue]) return -4;
+    if (![trayEvaluate(view, @"globalThis.invalidCapture === true") boolValue]) return -8;
+    for (NSUInteger index = 0; index < images.count; index++) {
+        NSString *prefix = @"data:image/png;base64,";
+        if (![images[index] hasPrefix:prefix]) return -5;
+        NSData *png = [[NSData alloc] initWithBase64EncodedString:[images[index] substringFromIndex:prefix.length] options:0];
+        NSBitmapImageRep *bitmap = png ? [NSBitmapImageRep imageRepWithData:png] : nil;
+        if (!bitmap || bitmap.pixelsWide <= 0 || bitmap.pixelsWide > view.bounds.size.width * 0.6) return -6;
+        NSColor *color = [[bitmap colorAtX:bitmap.pixelsWide / 2 y:bitmap.pixelsHigh / 2] colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+        if (!color || (index == 0 ? color.redComponent <= color.blueComponent : color.blueComponent <= color.redComponent))
+            return -7;
+    }
+    return 1;
+}

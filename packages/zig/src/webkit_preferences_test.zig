@@ -2,6 +2,7 @@ const std = @import("std");
 const macos = @import("macos.zig");
 const craft = @import("main.zig");
 
+extern "c" fn craft_test_webview_capture(view: macos.objc.id) c_int;
 extern "c" fn craft_test_webkit_pixel(view: macos.objc.id, rgba: *[4]f64) c_int;
 extern "c" fn craft_test_tray_window_begin(window: macos.objc.id, view: macos.objc.id, hidden: bool, hide_dock: bool) void;
 extern "c" fn craft_test_tray_window_result() c_int;
@@ -34,6 +35,9 @@ pub fn main(init: std.process.Init) !void {
         try verifyHTTPTrayCallbacks();
         return;
     }
+
+    try verifyWebViewCapture();
+    if (args.len == 2 and std.mem.eql(u8, args[1], "--capture")) return;
 
     try verifyTrayCallbacks();
 
@@ -90,6 +94,16 @@ pub fn main(init: std.process.Init) !void {
     try verifyTrayWindow(true, false, false, false);
     try verifyTrayWindow(false, true, false, true);
     std.debug.print("Native WebKit inspection, rendered alpha and distribution capabilities verified.\n", .{});
+}
+
+fn verifyWebViewCapture() !void {
+    const window = try macos.createWindowWithStyle("Craft webview capture", 320, 240, "<html><body></body></html>", null, .{ .hide_dock_icon = true });
+    defer macos.destroyWindow(window);
+    const webview = findWebView(macos.msgSend0(window, "contentView")) orelse return error.WebViewNotFound;
+    macos.showAllWindows();
+    macos.activateWindowedApp();
+    try std.testing.expectEqual(@as(c_int, 1), craft_test_webview_capture(webview));
+    std.debug.print("Native WebKit capture verified: cropped pixels, concurrent replies and child frame denial.\n", .{});
 }
 
 fn verifyTrayCallbacks() !void {
