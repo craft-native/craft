@@ -113,6 +113,14 @@ pub fn main(init: std.process.Init) !void {
         cli.freeOptionStrings(allocator, &owned);
     }
 
+    if (options.external_webview != null) {
+        const supported = if (comptime builtin.os.tag == .macos) craft.macos.namedDataStoresAvailable() else false;
+        if (!supported) {
+            std.debug.print("Error: --external-webview requires macOS 14 or later\n", .{});
+            std.process.exit(1);
+        }
+    }
+
     // The native UI is the application process. Its backend inherits the
     // sandbox as a managed helper, with stdin as a parent-lifetime lease.
     // Folders the person granted are reopened first, so the backend inherits
@@ -604,6 +612,8 @@ fn windowStyle(options: cli.WindowOptions, dev_tools: bool) craft.WindowStyle {
         .web_sidebar_material_opacity = options.web_sidebar_material_opacity,
         .web_chrome_controls = options.web_chrome_controls,
         .persistent_storage = options.persistent_storage,
+        .data_store = options.external_webview,
+        .untrusted_content = options.external_webview != null,
     };
 }
 

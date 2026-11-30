@@ -152,6 +152,51 @@ nativeTest('external sessions keep their own persistent cookies and have no nati
 }, 35000)
 
 
+nativeTest('an external CLI window opens with no bridge and keeps its own cookie', async () => {
+  const dataStore = 'external-cli-' + crypto.randomUUID()
+  const observations: Array<{ bridge: string, handler: boolean, ownCookie: boolean }> = []
+  const server = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    async fetch(request) {
+      const path = new URL(request.url).pathname
+      if (path === '/report') {
+        const state = await request.json() as { bridge: string, handler: boolean }
+        observations.push({ ...state, ownCookie: request.headers.get('cookie')?.includes('external_cli=ok') === true })
+        return new Response('ok')
+      }
+      return new Response(`<script>fetch('/report', {
+        method: 'POST',
+        body: JSON.stringify({ bridge: typeof window.craft, handler: Boolean(window.webkit?.messageHandlers?.craft) })
+      })</script>`, {
+        headers: new URL(request.url).searchParams.has('first')
+          ? { 'content-type': 'text/html', 'set-cookie': 'external_cli=ok; Max-Age=120; HttpOnly; Path=/' }
+          : { 'content-type': 'text/html' },
+      })
+    },
+  })
+  try {
+    for (const phase of [0, 1]) {
+      const url = new URL('/', server.url)
+      // The first document sets a persistent cookie for the same origin.
+      if (phase === 0) url.searchParams.set('first', '1')
+      const proc = Bun.spawn([process.env.CRAFT_NATIVE_TEST_BIN!, '--external-webview', dataStore, '--headless', '--url', url.href], { stdout: 'ignore', stderr: 'ignore' })
+      try {
+        const deadline = Date.now() + 8000
+        while (observations.length <= phase && proc.exitCode === null && Date.now() < deadline) await Bun.sleep(50)
+        expect(observations[phase]).toEqual({ bridge: 'undefined', handler: false, ownCookie: true })
+      }
+      finally {
+        proc.kill()
+        await proc.exited
+      }
+    }
+  }
+  finally {
+    server.stop(true)
+  }
+}, 20000)
+
 nativeTest('removes only the chosen named profile after all its views are destroyed', async () => {
   const target = 'erase-' + crypto.randomUUID()
   const keep = 'keep-' + crypto.randomUUID()

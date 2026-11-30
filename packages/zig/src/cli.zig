@@ -4,6 +4,8 @@ const builtin = @import("builtin");
 pub const WindowOptions = struct {
     backend_executable: ?[]const u8 = null,
     url: ?[]const u8 = null,
+    /// Use a named persistent store and expose no native bridge.
+    external_webview: ?[]const u8 = null,
     /// URL handed to this installed app by its registered protocol handler.
     /// It is page data, not the document Craft should navigate to.
     deep_link: ?[]const u8 = null,
@@ -119,6 +121,7 @@ fn debugPrint(comptime fmt: []const u8, args: anytype) void {
 pub fn freeOptionStrings(allocator: std.mem.Allocator, options: *WindowOptions) void {
     if (options.backend_executable) |s| allocator.free(s);
     if (options.url) |s| allocator.free(s);
+    if (options.external_webview) |s| allocator.free(s);
     if (options.deep_link) |s| allocator.free(s);
     if (options.single_instance) |s| allocator.free(s);
     for (options.instance_args) |s| allocator.free(s);
@@ -691,6 +694,15 @@ pub fn parseArgs(allocator: std.mem.Allocator, args: []const [:0]const u8) !Wind
             i += 1;
             if (i >= args.len) return CliError.MissingValue;
             options.sidebar_config = try allocator.dupe(u8, args[i]);
+        } else if (std.mem.eql(u8, arg, "--external-webview")) {
+            i += 1;
+            if (i >= args.len) return CliError.MissingValue;
+            const name = args[i];
+            if (name.len == 0 or name.len > 64 or options.external_webview != null) return CliError.InvalidArgument;
+            for (name) |c| {
+                if (!(std.ascii.isAlphanumeric(c) or c == '.' or c == '_' or c == '-')) return CliError.InvalidArgument;
+            }
+            options.external_webview = try allocator.dupe(u8, name);
         } else if (std.mem.eql(u8, arg, "--icon")) {
             i += 1;
             if (i >= args.len) return CliError.MissingValue;
@@ -711,6 +723,17 @@ pub fn parseArgs(allocator: std.mem.Allocator, args: []const [:0]const u8) !Wind
         }
     }
 
+    if (options.external_webview != null) {
+        const url = options.url orelse return CliError.InvalidArgument;
+        const uri = std.Uri.parse(url) catch return CliError.InvalidArgument;
+        const is_web = std.ascii.eqlIgnoreCase(uri.scheme, "https") or std.ascii.eqlIgnoreCase(uri.scheme, "http");
+        if (!is_web or uri.host == null or uri.user != null or uri.password != null or
+            options.html != null or options.backend_executable != null or options.native_sidebar or
+            options.system_tray or options.hot_reload or options.benchmark or
+            options.eval_source != null or options.eval_file != null)
+            return CliError.InvalidArgument;
+    }
+
     debugPrint("[CLI DEBUG] Final options: titlebar_hidden={}, frameless={}, transparent={}\n", .{
         options.titlebar_hidden,
         options.frameless,
@@ -729,6 +752,7 @@ fn printHelp() void {
         \\
         \\Window Content:
         \\  -u, --url <URL>          Load URL in the window
+        \\      --external-webview <NAME>   Load a web URL with a separate persistent store and no native bridge (macOS 14+)
         \\      --deep-link <URL>    Deliver a protocol URL to the page without navigating to it
         \\      --single-instance <ID>  Windows and Linux: keep one running instance per ID; a
         \\                           later launch brings it forward and hands it its arguments
@@ -1039,4 +1063,23 @@ test "bundle corner radius is independent of private WebKit transparency" {
     applyScalarConfig(parsed.value, &options);
     try std.testing.expectEqual(@as(f64, 12), options.corner_radius);
     try std.testing.expect(!options.transparent and options.frameless);
+}
+
+test "external webviews require a web URL and a valid store name" {
+    const allocator = std.testing.allocator;
+    var args = [_][:0]const u8{ "craft", "--external-webview", "my-session", "--url", "https://example.com/pair" };
+    var options = try parseArgs(allocator, &args);
+    defer freeOptionStrings(allocator, &options);
+    try std.testing.expectEqualStrings("my-session", options.external_webview.?);
+
+    args[2] = "../invalid";
+    try std.testing.expectError(CliError.InvalidArgument, parseArgs(allocator, &args));
+    args[2] = "my-session";
+    for ([_][:0]const u8{ "file:///example", "https://user:pass@example.com", "https:relative" }) |url| {
+        args[4] = url;
+        try std.testing.expectError(CliError.InvalidArgument, parseArgs(allocator, &args));
+    }
+    try std.testing.expectError(CliError.InvalidArgument, parseArgs(allocator, args[0..3]));
+    var tray = [_][:0]const u8{ "craft", "--external-webview", "my-session", "--url", "https://example.com", "--system-tray" };
+    try std.testing.expectError(CliError.InvalidArgument, parseArgs(allocator, &tray));
 }
