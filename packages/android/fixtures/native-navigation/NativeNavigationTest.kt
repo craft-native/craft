@@ -106,6 +106,151 @@ class NativeNavigationTest {
     }
 
     /**
+     * An isolated server-sent event endpoint for #614. It answers a request
+     * that carries the synthetic header with one frame, chunked, and then holds
+     * the response open until the app closes the connection; anything else
+     * gets a 403. It counts what it saw.
+     */
+    private class EventStreamServer : AutoCloseable {
+        val socket = java.net.ServerSocket(0, 8, java.net.InetAddress.getByName("127.0.0.1"))
+        val requests = java.util.concurrent.CopyOnWriteArrayList<Map<String, String>>()
+        val open = java.util.concurrent.atomic.AtomicInteger()
+        val closed = java.util.concurrent.atomic.AtomicInteger()
+        val url: String get() = "http://127.0.0.1:${socket.localPort}/orders/42/events"
+
+        init {
+            kotlin.concurrent.thread(isDaemon = true) {
+                while (!socket.isClosed) {
+                    val client = runCatching { socket.accept() }.getOrNull() ?: break
+                    kotlin.concurrent.thread(isDaemon = true) { serve(client) }
+                }
+            }
+        }
+
+        private fun serve(client: java.net.Socket): Unit = client.use {
+            val input = client.getInputStream()
+            val head = StringBuilder()
+            while (!head.endsWith("\r\n\r\n")) {
+                val byte = input.read()
+                if (byte < 0) return
+                head.append(byte.toChar())
+            }
+            val lines = head.trim().split("\r\n")
+            val headers = lines.drop(1).associate { line -> line.substringBefore(':').trim().lowercase() to line.substringAfter(':').trim() } +
+                ("request-line" to lines.first())
+            requests += headers
+            val output = client.getOutputStream()
+            if (headers["x-craft-stream-test"] != "synthetic") {
+                output.write("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                output.flush()
+                return
+            }
+            val frame = "data: first\n\n".toByteArray()
+            output.write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nTransfer-Encoding: chunked\r\n\r\n".toByteArray())
+            output.write("${Integer.toHexString(frame.size)}\r\n".toByteArray() + frame + "\r\n".toByteArray())
+            output.flush()
+            open.incrementAndGet()
+            // Held open until the app goes: a read ends when it closes the socket.
+            runCatching { while (input.read() >= 0) Unit }
+            open.decrementAndGet()
+            closed.incrementAndGet()
+        }
+
+        override fun close() = socket.close()
+    }
+
+    /**
+     * #614: the compiled STX screen's own `fetch` with `Accept:
+     * text/event-stream` gets a frame while the response is still open, with
+     * the request's headers sent as given. Cancelling the reader closes the
+     * connection, an error status comes back as the head, and closing the
+     * screen closes a stream it left open.
+     */
+    @Test
+    fun aStreamingFetchDeliversFramesWhileOpenAndClosesOnCancelAndTeardown() {
+        val server = EventStreamServer()
+        val scenario = androidx.test.core.app.ActivityScenario.launch(MainActivity::class.java)
+        var scenarioClosed = false
+        try {
+            lateinit var activity: MainActivity
+            scenario.onActivity { activity = it }
+            awaitView(activity, "navigation-home-state")
+            fun field(name: String): Any? = MainActivity::class.java.getDeclaredField(name).apply { isAccessible = true }.get(activity)
+            fun member(target: Any, name: String): Any? = target.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(target)
+            val screen = requireNotNull(field("visibleScreen"))
+            val streams = member(screen, "streams") as CraftNativeEventStreams
+            val isolate = member(screen, "isolate") as androidx.javascriptengine.JavaScriptIsolate
+            fun evaluate(javascript: String): String = isolate.evaluateJavaScriptAsync(javascript).get(5, java.util.concurrent.TimeUnit.SECONDS)
+            fun await(message: String, ready: () -> Boolean) {
+                val deadline = SystemClock.uptimeMillis() + 15_000
+                while (!ready()) {
+                    if (SystemClock.uptimeMillis() > deadline) throw AssertionError("$message; server open ${server.open.get()} closed ${server.closed.get()}, " +
+                        "streams ${streams.openCount}, page ${runCatching { evaluate("JSON.stringify(globalThis.__sse)") }.getOrNull()}")
+                    SystemClock.sleep(100)
+                }
+            }
+            var names: JSONArray? = null
+            scenario.onActivity { names = (field("capabilities") as CraftNativeCapabilities).names() }
+            assertTrue("eventStream is advertised: $names", names.toString().contains("\"eventStream\""))
+            await("the screen's fetch is installed") { evaluate("typeof globalThis.fetch") == "function" }
+
+            fun open(name: String, synthetic: Boolean) = evaluate("""
+                globalThis.__sse = globalThis.__sse || {};
+                globalThis.__sse.$name = { frames: '', status: 0, done: false, error: null };
+                fetch(${JSONObject.quote(server.url)}, { headers: { Accept: 'text/event-stream'${if (synthetic) ", 'X-Craft-Stream-Test': 'synthetic'" else ""} } })
+                  .then(function(response) {
+                    var state = globalThis.__sse.$name;
+                    state.status = response.status;
+                    var reader = response.body.getReader();
+                    state.reader = reader;
+                    function pump() {
+                      return reader.read().then(function(result) {
+                        if (result.done) { state.done = true; return; }
+                        state.frames += String.fromCharCode.apply(null, Array.prototype.slice.call(result.value));
+                        return pump();
+                      });
+                    }
+                    return pump();
+                  })
+                  .catch(function(error) { globalThis.__sse.$name.error = String(error && error.message || error); });
+                'started'
+            """.trimIndent())
+            fun state(name: String) = JSONObject(evaluate("JSON.stringify({ frames: __sse.$name.frames, status: __sse.$name.status, done: __sse.$name.done, error: __sse.$name.error })"))
+
+            // A frame arrives while the response is still open.
+            open("live", synthetic = true)
+            await("a frame arrives while the response is open") { state("live").getString("frames").contains("data: first") }
+            assertEquals(200, state("live").getInt("status"))
+            assertFalse("the response has not ended", state("live").getBoolean("done"))
+            assertEquals("the server is still holding it open", 1, server.open.get())
+            assertEquals(1, streams.openCount)
+            val sent = server.requests.single()
+            assertEquals("GET /orders/42/events HTTP/1.1", sent["request-line"])
+            assertEquals("text/event-stream", sent["accept"])
+            assertEquals("the request's own headers are sent", "synthetic", sent["x-craft-stream-test"])
+
+            // Cancelling the reader closes the native connection.
+            evaluate("__sse.live.reader.cancel(); 'cancelled'")
+            await("cancelling closes the connection") { server.closed.get() == 1 && server.open.get() == 0 && streams.openCount == 0 }
+
+            // Without the header the server refuses; the status is the head and the body ends.
+            open("refused", synthetic = false)
+            await("a refused stream answers with its status and ends") { state("refused").let { it.getInt("status") == 403 && it.getBoolean("done") } }
+            await("a finished stream is forgotten") { streams.openCount == 0 }
+
+            // Closing the screen closes a stream it left open.
+            open("left", synthetic = true)
+            await("the second live stream is open") { state("left").getString("frames").contains("data: first") && server.open.get() == 1 }
+            scenario.close()
+            scenarioClosed = true
+            await("closing the screen closes its stream") { server.closed.get() == 2 && server.open.get() == 0 }
+        } finally {
+            if (!scenarioClosed) scenario.close()
+            server.close()
+        }
+    }
+
+    /**
      * #611: a permission prompt is a translucent activity. It pauses the app
      * without stopping it, and closing it resumes the app without onStart.
      * The screens heard "inactive" and never "active" again, and

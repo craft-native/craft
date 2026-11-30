@@ -5716,6 +5716,8 @@ class MainActivity : AppCompatActivity() {
         var barometer: CraftNativeBarometer? = null
         var pedometer: CraftNativePedometer? = null
         val soundRequestCancellers = mutableMapOf<String, () -> Unit>()
+        /** Streaming fetches (#614): they belong to the screen and close with it. */
+        val streams = CraftNativeEventStreams()
         /** Snapshot writes awaiting the writer thread; close rejects them once. */
         val pendingSyncResults = mutableSetOf<String>()
         var active = true
@@ -5736,6 +5738,7 @@ class MainActivity : AppCompatActivity() {
             soundRequestCancellers.values.toList().forEach { it() }
             soundRequestCancellers.clear()
             sounds.close()
+            streams.close()
             motion?.close()
             barometer?.close()
             pedometer?.close()
@@ -9702,6 +9705,22 @@ class MainActivity : AppCompatActivity() {
                 if (method == "play" && id.isNotBlank() && screen.pendingCapabilities.contains(token)) {
                     screen.soundRequestCancellers[token] = screen.sounds.cancellation(id)
                 }
+            }
+        } else if (module == "Network" && method == "stream") {
+            { completion ->
+                screen.streams.emit = { payload -> if (screen.active) send(screen, "NETWORK_STREAM", payload) }
+                screen.streams.open(args, completion)
+                // Until the head comes, cancelling the request (or its
+                // timeout) ends the stream; after it, Network.cancelStream does.
+                val streamId = args.optJSONObject(0)?.opt("id") as? String
+                if (streamId != null && screen.pendingCapabilities.contains(token)) {
+                    screen.soundRequestCancellers[token] = { screen.streams.cancel(streamId) }
+                }
+            }
+        } else if (module == "Network" && method == "cancelStream") {
+            { completion ->
+                screen.streams.cancel(args.optString(0))
+                completion(CraftNativeCapabilityResult(data = true))
             }
         } else if (services.handles(module)) {
             { completion -> services.perform(module, method, args, completion) }

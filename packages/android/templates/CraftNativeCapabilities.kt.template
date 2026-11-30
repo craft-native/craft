@@ -236,6 +236,8 @@ internal class CraftNativeCapabilities(
         // #595: files.exportVideo, with FILES_EXPORT_PROGRESS.
         if (config.optBoolean("enableVideoExport")) put("videoExport")
         put("network")
+        // #614: Network.stream, read as it arrives (CraftNativeEventStreams).
+        put("eventStream")
         put("storageCompareAndSet")
         put("storageSetIfAbsent")
         put("crypto")
@@ -1796,4 +1798,172 @@ internal class CraftNativeCapabilities(
 
     private fun success(data: Any?) = CraftNativeCapabilityResult(data = data)
     private fun failure(code: String, message: String) = CraftNativeCapabilityResult(code = code, message = message)
+}
+
+/**
+ * A `fetch` whose response is read as it arrives (#614), such as a server-sent
+ * event stream (`Accept: text/event-stream`): the iOS host's
+ * CraftNativeEventStreams contract. `Network.stream` is answered with the
+ * head; every piece of the body after it goes to the screen as
+ * `NETWORK_STREAM` `{ id, chunk }`, then `{ id, done: true }` or
+ * `{ id, error }`. `Network.cancelStream` ends one and sends nothing more, and
+ * a screen's streams close with it.
+ *
+ * Each stream reads on a thread of its own, since a stream that stays open
+ * holds its thread for as long as it does; the head and the pieces are
+ * posted to the main thread in the order they were read.
+ */
+internal class CraftNativeEventStreams {
+    private class Stream(val id: String, val answer: (CraftNativeCapabilityResult) -> Unit) {
+        @Volatile var connection: HttpURLConnection? = null
+        @Volatile var cancelled = false
+        val answered = AtomicBoolean(false)
+    }
+
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+    private val streams = ConcurrentHashMap<String, Stream>()
+    @Volatile private var closed = false
+    /** Called on the main thread with each `NETWORK_STREAM` payload. */
+    @Volatile var emit: ((JSONObject) -> Unit)? = null
+
+    val openCount: Int get() = streams.size
+
+    fun open(args: JSONArray, answer: (CraftNativeCapabilityResult) -> Unit) {
+        fun refuse(message: String) = answer(CraftNativeCapabilityResult(code = "INVALID_ARGUMENT", message = message))
+        val options = args.optJSONObject(0) ?: return refuse("A streaming fetch needs an options object")
+        val id = (options.opt("id") as? String)?.takeIf { it.isNotBlank() }
+            ?: return refuse("A streaming fetch needs an id and an absolute http or https URL")
+        // The same checks a fetch makes.
+        val url = runCatching { URL(options.optString("url").trim()) }.getOrNull()
+        if (url == null || url.protocol.lowercase() !in setOf("http", "https") || url.host.isNullOrBlank())
+            return refuse("A streaming fetch needs an id and an absolute http or https URL")
+        val method = (options.opt("method") as? String ?: "GET").uppercase()
+        if (method.isBlank() || method.any { !it.isLetter() || it.code > 127 }) return refuse("fetch method must be an HTTP token")
+        val headers = linkedMapOf<String, String>()
+        options.optJSONObject("headers")?.let { given ->
+            for (name in given.keys()) headers[name] = given.opt(name) as? String ?: return refuse("fetch header values must be strings")
+        }
+        val body = when (val value = options.opt("body")) {
+            null, JSONObject.NULL -> null
+            is String -> value
+            else -> return refuse("fetch body must be a string")
+        }
+        if (body != null && method in setOf("GET", "HEAD")) return refuse("A GET or HEAD request cannot have a body")
+        if (closed) return answer(CraftNativeCapabilityResult(code = "HOST_CLOSED", message = "The screen is closed"))
+        val stream = Stream(id, answer)
+        if (streams.putIfAbsent(id, stream) != null) return refuse("A stream with this id is already open")
+        Thread({ read(stream, url, method, headers, body) }, "craft-stream").apply { isDaemon = true }.start()
+    }
+
+    /** The script stopped reading: the transfer ends, and nothing more is sent. */
+    fun cancel(id: String) {
+        val stream = streams.remove(id) ?: return
+        stream.cancelled = true
+        if (stream.answered.compareAndSet(false, true))
+            stream.answer(CraftNativeCapabilityResult(code = "CANCELLED", message = "The request was aborted"))
+        disconnect(stream)
+    }
+
+    /** The screen closed: every transfer ends, and nobody is answered. */
+    fun close() {
+        closed = true
+        emit = null
+        streams.values.toList().forEach { stream ->
+            stream.cancelled = true
+            stream.answered.set(true)
+            disconnect(stream)
+        }
+        streams.clear()
+    }
+
+    // Closing the socket ends a read blocked on it; it is not done on the main thread.
+    private fun disconnect(stream: Stream) {
+        val connection = stream.connection ?: return
+        Thread { runCatching { connection.disconnect() } }.start()
+    }
+
+    private fun deliver(stream: Stream, payload: JSONObject) = main.post {
+        if (!stream.cancelled && !closed) emit?.invoke(payload)
+    }
+
+    private fun settle(stream: Stream, result: CraftNativeCapabilityResult): Boolean {
+        if (!stream.answered.compareAndSet(false, true)) return false
+        main.post { stream.answer(result) }
+        return true
+    }
+
+    private fun read(stream: Stream, url: URL, method: String, headers: Map<String, String>, body: String?) {
+        var connection: HttpURLConnection? = null
+        try {
+            connection = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = method
+                connectTimeout = CRAFT_NATIVE_FETCH_TIMEOUT_MS
+                // A quiet stream is still open: the idle limit is iOS's.
+                readTimeout = 300_000
+                instanceFollowRedirects = true
+                useCaches = false
+                headers.forEach { (name, value) -> setRequestProperty(name, value) }
+                // A compressed body is held back until a whole block arrives,
+                // so a piece would not reach the screen when it was sent.
+                if (headers.keys.none { it.equals("Accept-Encoding", ignoreCase = true) }) setRequestProperty("Accept-Encoding", "identity")
+                if (body != null) doOutput = true
+            }
+            stream.connection = connection
+            if (stream.cancelled) return
+            if (body != null) connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            val status = connection.responseCode
+            val responseHeaders = JSONObject()
+            connection.headerFields.forEach { (name, values) ->
+                if (name != null && !values.isNullOrEmpty()) responseHeaders.put(name.lowercase(), values.joinToString(", "))
+            }
+            val head = JSONObject()
+                .put("url", connection.url.toString())
+                .put("status", status)
+                .put("statusText", connection.responseMessage ?: "")
+                .put("headers", responseHeaders)
+                .put("redirected", connection.url.toString() != url.toString())
+            if (!settle(stream, CraftNativeCapabilityResult(data = head))) return
+            val input = (if (status >= 400) connection.errorStream else connection.inputStream)
+            if (input != null) input.use { source ->
+                val buffer = ByteArray(16 * 1024)
+                var carry = ByteArray(0)
+                while (!stream.cancelled) {
+                    val count = source.read(buffer)
+                    if (count < 0) break
+                    val (text, rest) = decodeUtf8(carry + buffer.copyOf(count))
+                    carry = rest
+                    if (text.isNotEmpty()) deliver(stream, JSONObject().put("id", stream.id).put("chunk", text))
+                }
+                // A character the response ended in the middle of.
+                if (carry.isNotEmpty()) deliver(stream, JSONObject().put("id", stream.id).put("chunk", String(carry, Charsets.UTF_8)))
+            }
+            if (!stream.cancelled) deliver(stream, JSONObject().put("id", stream.id).put("done", true))
+        } catch (error: Exception) {
+            if (stream.cancelled) return
+            val code = if (error is SocketTimeoutException) "TIMEOUT" else "NETWORK_ERROR"
+            val message = error.message ?: "Network request failed"
+            if (!settle(stream, CraftNativeCapabilityResult(code = code, message = message)))
+                deliver(stream, JSONObject().put("id", stream.id).put("error", message))
+        } finally {
+            streams.remove(stream.id, stream)
+            runCatching { connection?.disconnect() }
+        }
+    }
+
+    /**
+     * The text in `bytes`, and the bytes at its end that only begin a
+     * character (kept for the next piece). Invalid bytes read as U+FFFD.
+     */
+    fun decodeUtf8(bytes: ByteArray): Pair<String, ByteArray> {
+        var cut = bytes.size
+        var back = 1
+        while (back <= minOf(3, bytes.size)) {
+            val byte = bytes[bytes.size - back].toInt() and 0xFF
+            if (byte and 0xC0 == 0x80) { back += 1; continue }
+            val length = if (byte >= 0xF0) 4 else if (byte >= 0xE0) 3 else if (byte >= 0xC0) 2 else 1
+            if (length > back) cut = bytes.size - back
+            break
+        }
+        return String(bytes, 0, cut, Charsets.UTF_8) to bytes.copyOfRange(cut, bytes.size)
+    }
 }

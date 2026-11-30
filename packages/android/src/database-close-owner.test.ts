@@ -108,7 +108,8 @@ test('a call that reaches the database thread after its host closed does nothing
   // database there would leave a connection nobody closes.
   expect(capabilities).toMatch(/else databaseExecutor\.execute \{\n(?:\s*\/\/[^\n]*\n)*\s*if \(closed\.get\(\)\) return@execute\n\s*complete\(requestToken, database\(requestToken, method, args\), completion\)/)
   // And the host closes its database through the function above, not from the caller's thread.
-  const close = liftKotlinMember(capabilities, 'fun close')
+  // The capabilities class's own close, not CraftNativeEventStreams' (#614) after it.
+  const close = liftKotlinMember(capabilities.slice(0, capabilities.indexOf('internal class CraftNativeEventStreams')), 'fun close')
   expect(close).toContain('closeDatabase()')
   expect(close).not.toContain('database?.close()')
   expect(close).not.toContain('databaseExecutor.shutdownNow()')
