@@ -1,4 +1,5 @@
 import CryptoKit
+import Security
 import UIKit
 import XCTest
 @testable import NativeRender
@@ -678,6 +679,85 @@ final class PersistentRecordingCheckpointUnitTests: XCTestCase {
         _ = try await call("setIfAbsent", [key, NSNull()])
         let existingNull = try await call("setIfAbsent", [key, ["owner": "B"]])
         XCTAssertEqual(existingNull as? Bool, false)
+    }
+
+    /// #612: Home and Discover both find no guest id and both make one. One
+    /// insertion wins; every other caller hears false and reads the winner,
+    /// which keeps its value and its protection class.
+    func testSecureSetIfAbsentLetsOneConcurrentWriterWin() async throws {
+        let config: CraftConfig = {
+            var config = CraftConfig()
+            config.enableSecureStorage = true
+            return config
+        }()
+        let key = "guest-" + UUID().uuidString
+        let base: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "dev.craft.native.secure",
+            kSecAttrAccount as String: key,
+        ]
+        defer {
+            SecItemDelete(base as CFDictionary)
+            CraftKeychain.forget(account: key)
+        }
+        func call(_ method: String, _ args: [Any]) async throws -> Any {
+            try await withCheckedThrowingContinuation { continuation in
+                CraftNativeActions.perform(requestToken: UUID().uuidString, version: craftNativeCapabilityProtocolVersion, module: "SecureStorage", method: method, args: args, config: config) { result in
+                    switch result {
+                    case .success(let value): continuation.resume(returning: value)
+                    case .failure(let error): continuation.resume(throwing: error)
+                    }
+                }
+            }
+        }
+        XCTAssertTrue(CraftNativeActions.capabilities(config: config).contains("secureStorageSetIfAbsent"))
+        XCTAssertFalse(CraftNativeActions.capabilities(config: CraftConfig()).contains("secureStorageSetIfAbsent"),
+                       "advertised only where secure storage is on")
+
+        var probe = base
+        probe[kSecValueData as String] = Data("probe".utf8)
+        let probed = SecItemAdd(probe as CFDictionary, nil)
+        SecItemDelete(base as CFDictionary)
+        if probed == errSecMissingEntitlement { throw XCTSkip("this unsigned test host has no Keychain entitlement") }
+        XCTAssertEqual(probed, errSecSuccess)
+
+        let values = (0..<8).map { "guest-\($0)-" + UUID().uuidString }
+        let results = try await withThrowingTaskGroup(of: (String, Bool?).self) { group -> [(String, Bool?)] in
+            for value in values {
+                group.addTask { (value, try await call("setIfAbsent", [key, value]) as? Bool) }
+            }
+            var all: [(String, Bool?)] = []
+            for try await result in group { all.append(result) }
+            return all
+        }
+        XCTAssertEqual(results.filter { $0.1 == nil }.count, 0, "every answer is a boolean: \(results)")
+        let winners = results.filter { $0.1 == true }.map(\.0)
+        XCTAssertEqual(winners.count, 1, "exactly one insertion wins: \(results)")
+        let winner = try XCTUnwrap(winners.first)
+        let read = try await call("get", [key])
+        XCTAssertEqual(read as? String, winner, "the losers read the winner")
+        let late = try await call("setIfAbsent", [key, "late"])
+        XCTAssertEqual(late as? Bool, false)
+
+        // From the Keychain itself, past every cache, as the next launch reads it.
+        CraftKeychain.forget(account: nil)
+        var query = base
+        query[kSecReturnAttributes as String] = true
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var found: AnyObject?
+        XCTAssertEqual(SecItemCopyMatching(query as CFDictionary, &found), errSecSuccess)
+        let item = try XCTUnwrap(found as? [String: Any])
+        XCTAssertEqual((item[kSecValueData as String] as? Data).map { String(decoding: $0, as: UTF8.self) }, winner)
+        XCTAssertEqual(item[kSecAttrAccessible as String] as? String, kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String,
+                       "a refused insertion leaves the item's protection as it was")
+
+        do {
+            _ = try await call("setIfAbsent", [key, 3])
+            XCTFail("a value that is not a string is refused")
+        } catch let error as CraftNativeActionError {
+            XCTAssertEqual(error.code, "INVALID_ARGUMENT")
+        }
     }
 
     func testWebViewStorageActionsUseTheNativeCheckpointStore() throws {

@@ -150,6 +150,8 @@ enum CraftNativeActions {
         values.append("accessibility")
         if config.enableBiometric { values.append("biometric") }
         if config.enableSecureStorage { values.append("secureStorage") }
+        // #612: secureStorage.setIfAbsent, for a value two screens may both create.
+        if config.enableSecureStorage { values.append("secureStorageSetIfAbsent") }
         if config.enableLocalDatabase { values.append("database") }
         if config.enableDeepLinks { values.append("deepLinks") }
         if config.enableLocalNotifications { values.append("notifications") }
@@ -368,15 +370,19 @@ enum CraftNativeActions {
                 let result = secureStorage(method: method, args: args)
                 // A key the web page shares (`shareStorage`): the page gets it too,
                 // so a sign-in on a native screen signs the page in.
-                if case .success = result, ["set", "remove", "delete"].contains(method), let key = args.first as? String {
-                    CraftHybrid.shared.nativeWroteShared(nativeKey: key, value: method == "set" ? args.count > 1 ? args[1] as? String : nil : nil)
+                // A setIfAbsent that found a value wrote nothing.
+                let wrote: Bool
+                if case .success(let value) = result { wrote = method != "setIfAbsent" || value as? Bool == true } else { wrote = false }
+                if wrote, ["set", "setIfAbsent", "remove", "delete"].contains(method), let key = args.first as? String {
+                    let written = method == "set" || method == "setIfAbsent"
+                    CraftHybrid.shared.nativeWroteShared(nativeKey: key, value: written && args.count > 1 ? args[1] as? String : nil)
                 }
                 return result
             }
             // A write that moves the sign-in token is the account's change:
             // every screen hears it (CraftSession). Reads skip the check.
             // Off the main thread, in order (CraftKeychain.queue).
-            let isWrite = ["set", "remove", "delete", "clear"].contains(method)
+            let isWrite = ["set", "setIfAbsent", "remove", "delete", "clear"].contains(method)
             CraftKeychain.queue.async {
                 let result = isWrite ? CraftSession.observe(key: method == "clear" ? nil : args.first as? String, config: config, write) : write()
                 complete(requestToken, result, completion)
@@ -1366,6 +1372,22 @@ enum CraftNativeActions {
             }
             let status = SecItemAdd(query as CFDictionary, nil)
             CraftKeychain.forget(account: key)
+            return status == errSecSuccess ? .success(true) : failure("SECURE_STORAGE_ERROR", "Secure storage could not be written (\(status))")
+        case "setIfAbsent":
+            // #612: true when this call created the item, false when one was
+            // already there. The Keychain refuses a duplicate add itself, so
+            // two screens (or the app and an extension) racing on a fresh key
+            // get one true between them, and the item that was there keeps
+            // its value and its protection class untouched.
+            guard args.count == 2, let value = args[1] as? String else {
+                return failure("INVALID_ARGUMENT", "SecureStorage.setIfAbsent needs a key and string value")
+            }
+            var query = base
+            query[kSecValueData as String] = Data(value.utf8)
+            query[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            let status = SecItemAdd(query as CFDictionary, nil)
+            CraftKeychain.forget(account: key)
+            if status == errSecDuplicateItem { return .success(false) }
             return status == errSecSuccess ? .success(true) : failure("SECURE_STORAGE_ERROR", "Secure storage could not be written (\(status))")
         case "get":
             // A failed read is not remembered: it is answered as a failure,

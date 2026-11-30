@@ -2490,12 +2490,12 @@ writeFileSync(join(dir, 'ios-permissions.json'), JSON.stringify({ version: 1, ma
     const hybrid = readFileSync(join(output, 'Sources', 'CraftHybrid.swift'), 'utf8')
     const screen = readFileSync(join(output, 'Sources', 'CraftNativeScreen.swift'), 'utf8')
     expect(app).toContain('var sessionTokenKey: String? = nil')
-    // One writer funnel: a screen's set, remove, delete or clear, with the
-    // shared copy written before the after-value is read.
+    // One writer funnel: a screen's set, setIfAbsent (#612), remove, delete
+    // or clear, with the shared copy written before the after-value is read.
     expect(actions).toContain('enum CraftSession {')
     expect(actions).toContain('static let changed = Notification.Name("craftSessionChanged")')
     expect(actions).toContain('static let defaultKey = "auth.token"')
-    expect(actions).toContain('let isWrite = ["set", "remove", "delete", "clear"].contains(method)')
+    expect(actions).toContain('let isWrite = ["set", "setIfAbsent", "remove", "delete", "clear"].contains(method)')
     // Off the main thread, in order: a Keychain call took up to 900ms on a simulator.
     expect(actions).toContain('CraftKeychain.queue.async {')
     expect(actions).toContain('let result = isWrite ? CraftSession.observe(key: method == "clear" ? nil : args.first as? String, config: config, write) : write()')

@@ -978,7 +978,32 @@ export const secureStorage = {
     Object.keys(localStorage)
       .filter(k => k.startsWith('secure_'))
       .forEach(k => localStorage.removeItem(k))
-  }
+  },
+
+  /** Whether {@link secureStorage.setIfAbsent} is there: native screens on a host that advertises `secureStorageSetIfAbsent`. */
+  supportsSetIfAbsent(): boolean {
+    const root = getCraftRoot()
+    const caps = root?.capabilities
+    const supported = Array.isArray(caps) ? caps.includes('secureStorageSetIfAbsent') : caps?.secureStorageSetIfAbsent === true
+    return supported && typeof root?.secureStorage?.setIfAbsent === 'function'
+  },
+
+  /**
+   * Store `value` only if `key` holds nothing (#612), atomically across every
+   * screen of the app. Resolves true when this call created it and false when
+   * a value was already there, which is kept with its protection; the caller
+   * that loses then reads the winner with {@link secureStorage.get}.
+   *
+   * Never falls back to a get then set: a host without it rejects with
+   * `SECURE_STORAGE_SET_IF_ABSENT_UNSUPPORTED`.
+   */
+  async setIfAbsent(key: string, value: string): Promise<boolean> {
+    if (!secureStorage.supportsSetIfAbsent())
+      throw Object.assign(new Error('This app build cannot atomically create a secure value'), { code: 'SECURE_STORAGE_SET_IF_ABSENT_UNSUPPORTED' })
+    if (typeof key !== 'string' || !key.trim() || typeof value !== 'string')
+      throw Object.assign(new Error('secureStorage.setIfAbsent needs a key and string value'), { code: 'INVALID_ARGUMENT' })
+    return getCraftRoot().secureStorage.setIfAbsent(key, value)
+  },
 }
 
 // ============================================================================

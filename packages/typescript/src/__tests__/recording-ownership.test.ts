@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test'
-import { crypto, heartRate, location, storage } from '../api/mobile'
+import { crypto, heartRate, location, secureStorage, storage } from '../api/mobile'
 
 const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
 afterEach(() => {
@@ -107,6 +107,33 @@ test('initial storage registration requires its own capability and forwards fals
   expect(storage.supportsSetIfAbsent()).toBe(true)
   expect(await storage.setIfAbsent('intent', null)).toBe(false)
   expect(calls).toEqual([['intent', null]])
+})
+
+test('secure setIfAbsent requires its own capability, forwards the host answer and never falls back (#612)', async () => {
+  const calls: unknown[][] = []
+  let winner: string | null = null
+  const native = {
+    get: async () => winner,
+    set: async () => { throw new Error('set is not a fallback for setIfAbsent') },
+    setIfAbsent: async (...args: unknown[]) => {
+      calls.push(args)
+      if (winner !== null) return false
+      winner = args[1] as string
+      return true
+    },
+  }
+  const craft = { capabilities: ['secureStorage'], secureStorage: native }
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { craft } })
+  expect(secureStorage.supportsSetIfAbsent()).toBe(false)
+  await expect(secureStorage.setIfAbsent('guest', 'home')).rejects.toMatchObject({ code: 'SECURE_STORAGE_SET_IF_ABSENT_UNSUPPORTED' })
+  expect(calls).toEqual([])
+  craft.capabilities.push('secureStorageSetIfAbsent')
+  expect(secureStorage.supportsSetIfAbsent()).toBe(true)
+  await expect(secureStorage.setIfAbsent('guest', 3 as unknown as string)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' })
+  await expect(secureStorage.setIfAbsent(' ', 'home')).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' })
+  expect(await Promise.all([secureStorage.setIfAbsent('guest', 'home'), secureStorage.setIfAbsent('guest', 'discover')])).toEqual([true, false])
+  expect(await secureStorage.get('guest')).toBe('home')
+  expect(calls).toEqual([['guest', 'home'], ['guest', 'discover']])
 })
 
 for (const [name, api] of [['GPS', location], ['heart rate', heartRate]] as const) {

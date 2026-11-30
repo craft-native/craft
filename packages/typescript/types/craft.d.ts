@@ -356,6 +356,13 @@ export interface CraftBridge {
     remove(key: string): Promise<boolean>;
     delete(key: string): Promise<boolean>;
     clear(): Promise<boolean>;
+    /**
+     * Store `value` only if `key` holds nothing, atomically across every
+     * screen: true when this call created it, false when a value was already
+     * there (kept, with its protection). **Native screens only**, where
+     * `capabilities.secureStorageSetIfAbsent` is set (#612).
+     */
+    setIfAbsent?(key: string, value: string): Promise<boolean>;
   };
 
   /**
@@ -1842,6 +1849,8 @@ export interface CraftCapabilities {
   storage?: boolean;
   storageCompareAndSet?: boolean;
   storageSetIfAbsent?: boolean;
+  /** `secureStorage.setIfAbsent` in WebView-free STX screens (#612). */
+  secureStorageSetIfAbsent?: boolean;
   /** SQLite persistence in WebView-free STX screens. */
   localDatabase?: boolean;
   /** Synchronous app state plus change events. */
