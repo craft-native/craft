@@ -2,6 +2,7 @@
 #import <WebKit/WebKit.h>
 #include <arpa/inet.h>
 #include <sys/socket.h>
+#include <string.h>
 #include <unistd.h>
 
 // A real loopback origin exercises URL loading and the public page -> native
@@ -31,13 +32,20 @@ unsigned short craft_test_tray_http_start(void) {
         int noSignal = 1;
         setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, sizeof(noSignal));
         char request[4096];
-        if (recv(client, request, sizeof(request), 0) > 0) {
+        ssize_t received = recv(client, request, sizeof(request) - 1, 0);
+        if (received > 0) {
+            request[received] = 0;
             NSString *page = @"<!doctype html><title>Tray HTTP regression</title><script>"
                 "globalThis.trayClicks=[]; globalThis.trayActions=[];"
                 "craft.tray.onClick(d=>trayClicks.push(d.button));"
                 "craft.tray.onMenuAction(d=>trayActions.push(d.action));"
                 "craft.tray.setMenu([{label:'HTTP Hello',action:'http-hello'}]);"
                 "globalThis.trayHTTPReady=true;</script>Tray HTTP regression";
+            if (strncmp(request, "GET /pick ", 10) == 0) {
+                page = @"<!doctype html><button id=selected style='position:absolute;left:16px;top:12px;width:64px;height:36px'>Pick</button>"
+                       "<script>(async()=>{let denied=false;try{await webkit.messageHandlers.craftEmbeddedElement.postMessage({x:.5,y:.5})}"
+                       "catch{denied=true} parent.postMessage({denied,relayHidden:!webkit.messageHandlers.craftEmbeddedElementRelay},'*')})()</script>";
+            }
             NSData *body = [page dataUsingEncoding:NSUTF8StringEncoding];
             NSMutableData *response = [[[NSString stringWithFormat:@"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: %lu\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", (unsigned long)body.length]
                 dataUsingEncoding:NSUTF8StringEncoding] mutableCopy];
@@ -323,4 +331,43 @@ int craft_test_webview_capture(void *rawView) {
             return -7;
     }
     return 1;
+}
+
+
+int craft_test_embedded_element(void *rawView, unsigned short port) {
+    WKWebView *view = (__bridge WKWebView *)rawView;
+    NSString *script = [NSString stringWithFormat:
+        @"globalThis.elementProof=null;"
+         "const targetFrame=document.createElement('iframe');"
+         "targetFrame.sandbox='allow-scripts allow-same-origin';"
+         "targetFrame.style='position:fixed;left:12px;top:12px;width:128px;height:96px;border:0';"
+         "addEventListener('message',async event=>{"
+           "if(event.source!==targetFrame.contentWindow)return;"
+           "try{const point={x:42/innerWidth,y:42/innerHeight};"
+           "const pick=craft.screenCapture.pickEmbeddedElement;"
+           "const first=pick(point);"
+           "const conflict=await pick(point).then(()=>false,()=>true);"
+           "const result=await first;"
+           "const outside=await pick({x:.99,y:.99}).then(()=>false,()=>true);"
+           "globalThis.elementProof={result,conflict,outside,...event.data}}"
+           "catch(error){globalThis.elementProof={error:String(error)}}"
+         "});targetFrame.src='http://127.0.0.1:%hu/pick';document.body.append(targetFrame);true", port];
+    if (![trayEvaluate(view, script) boolValue]) return -1;
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:15];
+    while (deadline.timeIntervalSinceNow > 0) {
+        pumpTrayEvent();
+        NSDictionary *proof = trayEvaluate(view, @"globalThis.elementProof");
+        if (![proof isKindOfClass:NSDictionary.class]) continue;
+        if (proof[@"error"]) {
+            NSLog(@"Embedded preview selection failed: %@", proof[@"error"]);
+            return -2;
+        }
+        NSDictionary *result = proof[@"result"];
+        if (![result[@"tag"] isEqual:@"button"] || ![result[@"id"] isEqual:@"selected"]) return -3;
+        if (![proof[@"conflict"] boolValue] || ![proof[@"outside"] boolValue]
+            || ![proof[@"denied"] boolValue] || ![proof[@"relayHidden"] boolValue]) return -4;
+        return [result[@"x"] doubleValue] == .125 && [result[@"y"] doubleValue] == .125
+            && [result[@"width"] doubleValue] == .5 && [result[@"height"] doubleValue] == .375 ? 1 : -5;
+    }
+    return -6;
 }

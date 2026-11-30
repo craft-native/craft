@@ -3,6 +3,7 @@ const macos = @import("macos.zig");
 const craft = @import("main.zig");
 
 extern "c" fn craft_test_webview_capture(view: macos.objc.id) c_int;
+extern "c" fn craft_test_embedded_element(view: macos.objc.id, port: c_ushort) c_int;
 extern "c" fn craft_test_webkit_pixel(view: macos.objc.id, rgba: *[4]f64) c_int;
 extern "c" fn craft_test_tray_window_begin(window: macos.objc.id, view: macos.objc.id, hidden: bool, hide_dock: bool) void;
 extern "c" fn craft_test_tray_window_result() c_int;
@@ -103,6 +104,10 @@ fn verifyWebViewCapture() !void {
     macos.showAllWindows();
     macos.activateWindowedApp();
     try std.testing.expectEqual(@as(c_int, 1), craft_test_webview_capture(webview));
+    const port = craft_test_tray_http_start();
+    try std.testing.expect(port != 0);
+    defer craft_test_tray_http_stop();
+    try std.testing.expectEqual(@as(c_int, 1), craft_test_embedded_element(webview, port));
     std.debug.print("Native WebKit capture verified: cropped pixels, concurrent replies and child frame denial.\n", .{});
 }
 
