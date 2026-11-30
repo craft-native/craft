@@ -10036,6 +10036,13 @@ class MainActivity : AppCompatActivity() {
         motionForeground = true
         armShakeGesture()
         if (::services.isInitialized) services.resumed()
+        // A translucent system dialog (a permission prompt) only pauses the
+        // activity, so closing it resumes without onStart (#611). onStart has
+        // already said active on the ordinary path; this covers the other.
+        if (nativeAppState != "active") {
+            nativeAppState = "active"
+            publish("APP_STATE", JSONObject().put("state", nativeAppState))
+        }
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {

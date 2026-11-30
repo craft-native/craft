@@ -105,6 +105,70 @@ class NativeNavigationTest {
         }
     }
 
+    /**
+     * #611: a permission prompt is a translucent activity. It pauses the app
+     * without stopping it, and closing it resumes the app without onStart.
+     * The screens heard "inactive" and never "active" again, and
+     * Lifecycle.getState stayed "inactive". Going home and coming back still
+     * says inactive, background and active, once each.
+     */
+    @Test
+    fun closingAPermissionPromptMakesTheAppActiveAgain() {
+        val scenario = androidx.test.core.app.ActivityScenario.launch(MainActivity::class.java)
+        try {
+            lateinit var activity: MainActivity
+            scenario.onActivity { activity = it }
+            awaitView(activity, "navigation-home-state")
+            val screen = requireNotNull(MainActivity::class.java.getDeclaredField("visibleScreen").apply { isAccessible = true }.get(activity))
+            val isolate = screen.javaClass.getDeclaredField("isolate").apply { isAccessible = true }.get(screen) as androidx.javascriptengine.JavaScriptIsolate
+            fun evaluate(javascript: String): String = isolate.evaluateJavaScriptAsync(javascript).get(5, java.util.concurrent.TimeUnit.SECONDS)
+            // What Lifecycle.getState answers.
+            fun appState(): String {
+                var state = ""
+                scenario.onActivity { state = it.nativeAppState }
+                return state
+            }
+            fun heard(): String = evaluate("__appStates.join('|')")
+            fun await(message: String, ready: () -> Boolean) {
+                val deadline = SystemClock.uptimeMillis() + 10_000
+                while (!ready()) {
+                    if (SystemClock.uptimeMillis() > deadline) throw AssertionError("$message; native ${appState()}, heard ${heard()}")
+                    SystemClock.sleep(100)
+                }
+            }
+            evaluate("globalThis.__appStates = []; const prior = globalThis.__stxNativeCallback; " +
+                "globalThis.__stxNativeCallback = json => { const m = JSON.parse(json); if (m.type === 'APP_STATE') __appStates.push(m.payload.state); return prior && prior(json); }; 'ready'")
+            assertEquals("active", appState())
+
+            // No other test asks for this one. Dismissed rather than granted,
+            // so nothing is left granted; the flags cleared so an earlier
+            // dismissal cannot stop the prompt from showing.
+            val permission = android.Manifest.permission.ACTIVITY_RECOGNITION
+            instrumentation.uiAutomation.executeShellCommand("pm clear-permission-flags ${activity.packageName} $permission user-set user-fixed").close()
+            assertEquals(android.content.pm.PackageManager.PERMISSION_DENIED, activity.checkSelfPermission(permission))
+            scenario.onActivity { it.requestPermissions(arrayOf(permission), 611) }
+            await("the prompt pauses the app") { appState() == "inactive" }
+            await("the prompt is in front") {
+                instrumentation.uiAutomation.rootInActiveWindow?.packageName?.toString().let { it != null && it != activity.packageName }
+            }
+            assertEquals("a prompt pauses the app and does not stop it", androidx.lifecycle.Lifecycle.State.STARTED, scenario.state)
+            instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+            await("closing the prompt makes the app active again") { appState() == "active" && heard() == "inactive|active" }
+            assertEquals(androidx.lifecycle.Lifecycle.State.RESUMED, scenario.state)
+
+            // Home and back: onStart says active, and onResume does not say it twice.
+            scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)
+            await("going home puts the app in the background") { appState() == "background" }
+            scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
+            await("coming back makes the app active") { appState() == "active" && heard().split('|').size >= 5 }
+            instrumentation.waitForIdleSync()
+            SystemClock.sleep(300)
+            assertEquals("inactive|active|inactive|background|active", heard())
+        } finally {
+            scenario.close()
+        }
+    }
+
     @Test
     fun contextMenuUsesNativePopupAndDispatchesOnlyTheSelectedItem() {
         val context = instrumentation.targetContext
