@@ -1,6 +1,6 @@
 # Changelog
 
-[Compare changes](https://github.com/craft-native/craft/compare/v0.0.550...v0.0.556)
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.555...v0.0.556)
 
 ## 🚀 Features
 
@@ -14,20 +14,14 @@
 - **mobile**: clear the tab bar on pushed screens, and let a hero run under the bar ([d7bf926](https://github.com/craft-native/craft/commit/d7bf926)) _(by glennmichael123)_ ([#46](https://github.com/craft-native/craft/issues/46), [#45](https://github.com/craft-native/craft/issues/45))
 - **android**: the interactive row swipe, matching iOS ([f1262a2](https://github.com/craft-native/craft/commit/f1262a2)) _(by glennmichael123)_
 - **ios**: an interactive row swipe that follows the finger and springs open ([1b18652](https://github.com/craft-native/craft/commit/1b18652)) _(by glennmichael123)_
-- **ios**: a lingering end, a rating prompt and a detail accent for staged Live Activities ([28847a0](https://github.com/craft-native/craft/commit/28847a0)) _(by Chris Breuer)_
-- **ios**: staged progress, action links and push tokens for Live Activities ([121e451](https://github.com/craft-native/craft/commit/121e451)) _(by Chris Breuer)_
 
 ## 🐛 Bug Fixes
 
+- **macos**: clear callback targets when destroying the primary window ([909d732](https://github.com/craft-native/craft/commit/909d732)) _(by Chris)_ ([#609](https://github.com/craft-native/craft/issues/609), [stacksjs/postline#287](https://github.com/stacksjs/postline/issues/287))
 - **release**: correct native contract checks ([e5ba852](https://github.com/craft-native/craft/commit/e5ba852)) _(by Chris)_ ([#609](https://github.com/craft-native/craft/issues/609), [stacksjs/postline#287](https://github.com/stacksjs/postline/issues/287))
 - **release**: target Ventura for Apple Silicon webviews ([2a38197](https://github.com/craft-native/craft/commit/2a38197)) _(by Chris)_ ([#609](https://github.com/craft-native/craft/issues/609), [stacksjs/postline#287](https://github.com/stacksjs/postline/issues/287))
 - **android**: honour readRecording's since cursor ([2fff6f4](https://github.com/craft-native/craft/commit/2fff6f4)) _(by glennmichael123)_ ([#610](https://github.com/craft-native/craft/issues/610))
 - **android**: say active again when a permission prompt closes ([a5ae3f6](https://github.com/craft-native/craft/commit/a5ae3f6)) _(by glennmichael123)_ ([#611](https://github.com/craft-native/craft/issues/611))
-- retry remote pages from bundled mobile fallbacks ([299d1df](https://github.com/craft-native/craft/commit/299d1df)) _(by Chris)_ ([#607](https://github.com/craft-native/craft/issues/607))
-- **macos**: keep native sheets attached across appearance changes (#606) ([f6ad228](https://github.com/craft-native/craft/commit/f6ad228)) _(by Chris)_ ([#606](https://github.com/craft-native/craft/issues/606))
-- **ios**: retire generated entry points after app renames ([29bc780](https://github.com/craft-native/craft/commit/29bc780)) _(by Chris Breuer)_ ([#605](https://github.com/craft-native/craft/issues/605))
-- **ios**: expose durable storage to trusted web views ([f4f5111](https://github.com/craft-native/craft/commit/f4f5111)) _(by Chris Breuer)_ ([#602](https://github.com/craft-native/craft/issues/602))
-- honor silent desktop notifications ([855afff](https://github.com/craft-native/craft/commit/855afff)) _(by Chris Breuer)_
 
 ## 🧪 Tests
 
@@ -36,20 +30,14 @@
 - **ios**: keep the main render page its old height ([dab79d8](https://github.com/craft-native/craft/commit/dab79d8)) _(by glennmichael123)_
 - **android**: measure the under-bar layout from the root, not the window ([a04763f](https://github.com/craft-native/craft/commit/a04763f)) _(by glennmichael123)_
 - **window**: allow cold WebKit launches in isolation checks ([f752c00](https://github.com/craft-native/craft/commit/f752c00)) _(by Chris)_
-- **ios**: verify replies from shared Swift bridge handlers ([22f4d5f](https://github.com/craft-native/craft/commit/22f4d5f)) _(by Chris Breuer)_ ([#602](https://github.com/craft-native/craft/issues/602))
 
 ## 🧹 Chores
 
-- release v0.0.555 ([58e1ad6](https://github.com/craft-native/craft/commit/58e1ad6)) _(by Chris)_
-- release v0.0.554 ([01f4f57](https://github.com/craft-native/craft/commit/01f4f57)) _(by Chris)_
-- release v0.0.553 ([8a4e3b8](https://github.com/craft-native/craft/commit/8a4e3b8)) _(by Chris Breuer)_
-- release v0.0.552 ([a0c8cf2](https://github.com/craft-native/craft/commit/a0c8cf2)) _(by Chris)_
-- release v0.0.551 ([6450fb5](https://github.com/craft-native/craft/commit/6450fb5)) _(by Chris Breuer)_
+- release v0.0.556 ([76903d1](https://github.com/craft-native/craft/commit/76903d1)) _(by Chris)_
 
 ## Contributors
 
 - _Chris_
-- _Chris Breuer_
 - _glennmichael123_
 
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.554...v0.0.555)
