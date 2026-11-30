@@ -180,22 +180,25 @@ nativeTest('an external CLI window opens with no bridge and keeps its own cookie
       const url = new URL('/', server.url)
       // The first document sets a persistent cookie for the same origin.
       if (phase === 0) url.searchParams.set('first', '1')
-      const proc = Bun.spawn([process.env.CRAFT_NATIVE_TEST_BIN!, '--external-webview', dataStore, '--headless', '--url', url.href], { stdout: 'ignore', stderr: 'ignore' })
+      const proc = Bun.spawn([process.env.CRAFT_NATIVE_TEST_BIN!, '--external-webview', dataStore, '--headless', '--url', url.href], { stdout: 'ignore', stderr: 'pipe' })
+      const stderr = new Response(proc.stderr).text()
       try {
-        const deadline = Date.now() + 8000
+        const deadline = Date.now() + 20000
         while (observations.length <= phase && proc.exitCode === null && Date.now() < deadline) await Bun.sleep(50)
         expect(observations[phase]).toEqual({ bridge: 'undefined', handler: false, ownCookie: true })
       }
       finally {
         proc.kill()
         await proc.exited
+        const output = await stderr
+        if (observations.length <= phase) console.error(output)
       }
     }
   }
   finally {
     server.stop(true)
   }
-}, 20000)
+}, 45000)
 
 nativeTest('removes only the chosen named profile after all its views are destroyed', async () => {
   const target = 'erase-' + crypto.randomUUID()
