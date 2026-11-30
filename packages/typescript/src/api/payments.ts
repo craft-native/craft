@@ -109,7 +109,12 @@ export async function presentNativePaymentSheet(request: NativePaymentRequest): 
   }
 }
 
-export const payments = {
+export interface PaymentsAPI {
+  getCapabilities: typeof getNativePaymentCapabilities
+  presentSheet: typeof presentNativePaymentSheet
+}
+
+export const payments: PaymentsAPI = {
   getCapabilities: getNativePaymentCapabilities,
   presentSheet: presentNativePaymentSheet,
 }

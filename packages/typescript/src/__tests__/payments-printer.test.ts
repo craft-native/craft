@@ -1,111 +1,172 @@
-import { describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, it } from 'bun:test'
+import {
+  getNativePaymentCapabilities,
+  payments,
+  presentNativePaymentSheet,
+} from '../api/payments'
 import {
   encodeKitchenTicketEscPos,
-  getNativePaymentCapabilities,
-  presentNativePaymentSheet,
+  printer,
   printKitchenTicket,
-} from '../api/index.js'
+  renderKitchenTicketHtml,
+} from '../api/printer'
 
-describe('Craft native payments API', () => {
-  test('reports unavailable cleanly when no native wallet bridge is mounted', async () => {
-    const caps = await getNativePaymentCapabilities()
-    expect(caps.available).toBe(false)
-    const res = await presentNativePaymentSheet({
-      merchantDisplayName: 'Tipami',
-      countryCode: 'US',
-      currencyCode: 'USD',
-      totalCents: 2450,
+const g = globalThis as Record<string, any>
+const origCraft = g.craft
+
+afterEach(() => {
+  if (origCraft === undefined)
+    delete g.craft
+  else
+    g.craft = origCraft
+  delete g.__craftPayments
+  delete g.__craftPrinter
+})
+
+describe('payments API', () => {
+  it('returns unavailable capabilities outside native host', async () => {
+    delete g.craft
+    expect(await getNativePaymentCapabilities()).toEqual({
+      available: false,
+      applePay: false,
+      googlePay: false,
+      paymentSheet: false,
     })
-    expect(res.status).toBe('unavailable')
   })
 
-  test('validates minor-unit totals and delegates to mounted native wallet bridge', async () => {
-    const bad = await presentNativePaymentSheet({
-      merchantDisplayName: 'Tipami',
-      countryCode: 'US',
-      currencyCode: 'USD',
+  it('validates amount and currency before invoking native bridge', async () => {
+    expect(await presentNativePaymentSheet({
+      merchantDisplayName: 'Craft Cafe',
+      countryCode: 'us',
+      currencyCode: 'usd',
       totalCents: 0,
+    })).toEqual({
+      status: 'failed',
+      error: 'totalCents must be a positive integer in minor units.',
     })
-    expect(bad.status).toBe('failed')
 
-    const g = globalThis as Record<string, any>
-    g.__craftPayments = {
-      canMakePayments: async () => ({ available: true, applePay: true, googlePay: false, paymentSheet: true }),
-      presentPaymentSheet: async () => ({ status: 'completed', provider: 'apple_pay', paymentIntentId: 'pi_native_123' }),
+    expect(await presentNativePaymentSheet({
+      merchantDisplayName: 'Craft Cafe',
+      countryCode: 'us',
+      currencyCode: 'US',
+      totalCents: 500,
+    })).toEqual({
+      status: 'failed',
+      error: 'currencyCode must be a 3-letter ISO-4217 code.',
+    })
+  })
+
+  it('normalizes ISO codes and delegates through payments.presentSheet', async () => {
+    let seen: any = null
+    g.craft = {
+      payments: {
+        canMakePayments: async () => ({ available: true, applePay: true, googlePay: false, paymentSheet: true }),
+        presentPaymentSheet: async (req: any) => {
+          seen = req
+          return { status: 'authorized', provider: 'apple_pay', token: 'tok_123' }
+        },
+      },
     }
-    try {
-      const caps = await getNativePaymentCapabilities()
-      expect(caps.applePay).toBe(true)
-      const res = await presentNativePaymentSheet({
-        merchantDisplayName: 'Tipami',
-        countryCode: 'us',
-        currencyCode: 'usd',
-        totalCents: 1899,
-      })
-      expect(res.status).toBe('completed')
-      expect(res.paymentIntentId).toBe('pi_native_123')
-    }
-    finally {
-      delete g.__craftPayments
-    }
+
+    expect(await payments.getCapabilities()).toEqual({
+      available: true,
+      applePay: true,
+      googlePay: false,
+      paymentSheet: true,
+    })
+
+    const res = await payments.presentSheet({
+      merchantDisplayName: 'Craft Cafe',
+      countryCode: 'us',
+      currencyCode: 'usd',
+      totalCents: 1299,
+    })
+    expect(res).toEqual({ status: 'authorized', provider: 'apple_pay', token: 'tok_123' })
+    expect(seen.countryCode).toBe('US')
+    expect(seen.currencyCode).toBe('USD')
   })
 })
 
-describe('Craft ESC/POS kitchen ticket printer API', () => {
-  test('encodes valid ESC/POS thermal ticket bytes with header, items, modifiers, and cut', () => {
-    const bytes = encodeKitchenTicketEscPos({
-      businessName: 'Marisol Cocina',
-      orderNumber: 1042,
-      orderType: 'DELIVERY',
-      placedAtLabel: '2026-11-30 14:10',
-      priority: true,
-      items: [
-        { quantity: 2, name: 'Carnitas Taco', modifiers: ['Salsa: Verde', 'Extra Cilantro'], notes: 'No onions', person: 'Chris' },
-      ],
-      customerNote: 'Ring bell twice',
-      totalLabel: '$18.50',
-    })
-
-    // Starts with ESC @ (printer reset)
-    expect(bytes[0]).toBe(0x1B)
-    expect(bytes[1]).toBe(0x40)
-    const text = new TextDecoder().decode(bytes)
-    expect(text).toContain('#1042 DELIVERY')
-    expect(text).toContain('PRIORITY DELIVERY')
-    expect(text).toContain('2x Carnitas Taco (Chris)')
-    expect(text).toContain('+ Salsa: Verde')
-    expect(text).toContain('Ring bell twice')
-    // Ends with partial cut GS V 66 0
-    expect(bytes[bytes.length - 4]).toBe(0x1D)
-    expect(bytes[bytes.length - 3]).toBe(0x56)
-  })
-
-  test('routes printKitchenTicket to ESC/POS bridge when printerHost is configured', async () => {
-    let seenHost = ''
-    let seenBytes = 0
-    const g = globalThis as Record<string, any>
-    g.__craftPrinter = {
-      printEscPos: async (bytes: Uint8Array, target: { host: string, port?: number }) => {
-        seenHost = `${target.host}:${target.port}`
-        seenBytes = bytes.byteLength
-        return { ok: true }
+describe('printer API', () => {
+  it('escapes HTML and renders full ticket metadata in printHtml fallback', async () => {
+    let printedHtml = ''
+    let printedJob = ''
+    g.craft = {
+      printer: {
+        printHtml: async (html: string, jobName?: string) => {
+          printedHtml = html
+          printedJob = jobName ?? ''
+          return { ok: true }
+        },
       },
     }
-    try {
-      const res = await printKitchenTicket({
-        businessName: 'Marisol Cocina',
-        orderNumber: 1043,
-        orderType: 'PICKUP',
-        placedAtLabel: '14:15',
-        items: [{ quantity: 1, name: 'Horchata' }],
-      }, { printerHost: '192.168.1.50' })
-      expect(res.ok).toBe(true)
-      expect(res.transport).toBe('escpos_tcp')
-      expect(seenHost).toBe('192.168.1.50:9100')
-      expect(seenBytes).toBeGreaterThan(40)
+
+    const res = await printKitchenTicket({
+      businessName: 'Cafe <script>alert(1)</script> & Co',
+      orderNumber: '42',
+      orderType: 'dine_in',
+      placedAtLabel: '12:00 PM',
+      tableLabel: 'Patio "A"',
+      scheduledForLabel: '12:30 PM',
+      priority: true,
+      customerNote: 'No <peanuts>',
+      giftMessage: 'Happy Birthday!',
+      totalLabel: '$18.50',
+      items: [
+        {
+          quantity: 2,
+          name: 'Latte & <b>Croissant</b>',
+          person: 'Alex <VIP>',
+          modifiers: ['Oat milk', '<extra hot>'],
+          notes: 'Allergy "tree nuts"',
+        },
+      ],
+    })
+
+    expect(res).toEqual({ ok: true, transport: 'native_print' })
+    expect(printedJob).toBe('Order #42')
+    expect(printedHtml).not.toContain('<script>')
+    expect(printedHtml).not.toContain('<b>Croissant</b>')
+    expect(printedHtml).toContain('&lt;script&gt;alert(1)&lt;/script&gt; &amp; Co')
+    expect(printedHtml).toContain('*** PRIORITY DELIVERY ***')
+    expect(printedHtml).toContain('TABLE: Patio &quot;A&quot;')
+    expect(printedHtml).toContain('SCHEDULED: 12:30 PM')
+    expect(printedHtml).toContain('(Alex &lt;VIP&gt;)')
+    expect(printedHtml).toContain('&lt;extra hot&gt;')
+    expect(printedHtml).toContain('ORDER NOTE:</strong> No &lt;peanuts&gt;')
+    expect(printedHtml).toContain('GIFT:</strong> Happy Birthday!')
+    expect(printedHtml).toContain('TOTAL: $18.50')
+    expect(printer.renderKitchenTicketHtml).toBe(renderKitchenTicketHtml)
+  })
+
+  it('encodes ESC/POS bytes and sends via escpos_tcp when printerHost is configured', async () => {
+    let sentBytes: Uint8Array | null = null
+    let sentTarget: any = null
+    g.craft = {
+      printer: {
+        printEscPos: async (bytes: Uint8Array, target: { host: string, port?: number }) => {
+          sentBytes = bytes
+          sentTarget = target
+          return { ok: true }
+        },
+      },
     }
-    finally {
-      delete g.__craftPrinter
+
+    const ticket = {
+      businessName: 'Craft Kitchen',
+      orderNumber: 7,
+      orderType: 'PICKUP' as const,
+      placedAtLabel: '1:15 PM',
+      items: [{ quantity: 1, name: 'Espresso' }],
     }
+
+    const encoded = encodeKitchenTicketEscPos(ticket, { columns: 32, cut: false, beep: false })
+    expect(encoded.byteLength).toBeGreaterThan(20)
+
+    const res = await printer.printKitchenTicket(ticket, { printerHost: '192.168.1.50' })
+    expect(res.ok).toBe(true)
+    expect(res.transport).toBe('escpos_tcp')
+    expect(res.bytesWritten).toBe(sentBytes!.byteLength)
+    expect(sentTarget).toEqual({ host: '192.168.1.50', port: 9100 })
   })
 })

@@ -181,6 +181,53 @@ function getPrinterBridge(): CraftPrinterBridge | null {
   return bridge && typeof bridge === 'object' ? (bridge as CraftPrinterBridge) : null
 }
 
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
+/**
+ * Render a kitchen ticket as self-contained, HTML-escaped markup suitable for
+ * AirPrint / Android Print or print-preview webviews.
+ */
+export function renderKitchenTicketHtml(ticket: KitchenTicket): string {
+  const orderNumber = escapeHtml(String(ticket.orderNumber))
+  const orderType = escapeHtml(String(ticket.orderType).toUpperCase())
+  const businessName = escapeHtml(ticket.businessName)
+  const placedAt = escapeHtml(ticket.placedAtLabel)
+
+  const meta: string[] = []
+  if (ticket.priority)
+    meta.push('<p><strong>*** PRIORITY DELIVERY ***</strong></p>')
+  if (ticket.tableLabel)
+    meta.push(`<p>TABLE: ${escapeHtml(ticket.tableLabel)}</p>`)
+  if (ticket.scheduledForLabel)
+    meta.push(`<p>SCHEDULED: ${escapeHtml(ticket.scheduledForLabel)}</p>`)
+
+  const linesHtml = ticket.items.map((item) => {
+    const person = item.person ? ` (${escapeHtml(item.person)})` : ''
+    const modifiers = item.modifiers?.length
+      ? `<div>${item.modifiers.map(mod => `+ ${escapeHtml(mod)}`).join('<br />')}</div>`
+      : ''
+    const notes = item.notes ? `<div><em>NOTE: ${escapeHtml(item.notes)}</em></div>` : ''
+    return `<li><strong>${escapeHtml(String(item.quantity))}x ${escapeHtml(item.name)}${person}</strong>${modifiers}${notes}</li>`
+  }).join('')
+
+  const footer: string[] = []
+  if (ticket.customerNote)
+    footer.push(`<p><strong>ORDER NOTE:</strong> ${escapeHtml(ticket.customerNote)}</p>`)
+  if (ticket.giftMessage)
+    footer.push(`<p><strong>GIFT:</strong> ${escapeHtml(ticket.giftMessage)}</p>`)
+  if (ticket.totalLabel)
+    footer.push(`<p><strong>TOTAL: ${escapeHtml(ticket.totalLabel)}</strong></p>`)
+
+  return `<html><body style="font-family:monospace"><h2>#${orderNumber} ${orderType}</h2><p>${businessName} - ${placedAt}</p>${meta.join('')}<ul>${linesHtml}</ul>${footer.join('')}</body></html>`
+}
+
 /**
  * Send raw ESC/POS bytes to a network thermal printer (port 9100 default) via
  * Craft's native socket bridge, or render via OS AirPrint/Android Print when
@@ -204,8 +251,7 @@ export async function printKitchenTicket(
   }
 
   if (bridge?.printHtml) {
-    const linesHtml = ticket.items.map(item => `<li><strong>${item.quantity}x ${item.name}</strong>${item.modifiers?.length ? `<div>${item.modifiers.join(', ')}</div>` : ''}${item.notes ? `<div><em>${item.notes}</em></div>` : ''}</li>`).join('')
-    const html = `<html><body style="font-family:monospace"><h2>#${ticket.orderNumber} ${ticket.orderType}</h2><p>${ticket.businessName} - ${ticket.placedAtLabel}</p><ul>${linesHtml}</ul></body></html>`
+    const html = renderKitchenTicketHtml(ticket)
     const res = await bridge.printHtml(html, `Order #${ticket.orderNumber}`)
     return {
       ok: res.ok,
@@ -217,7 +263,14 @@ export async function printKitchenTicket(
   return { ok: false, transport: 'unavailable', error: 'No native printer bridge available.' }
 }
 
-export const printer = {
+export interface PrinterAPI {
+  encodeKitchenTicketEscPos: typeof encodeKitchenTicketEscPos
+  renderKitchenTicketHtml: typeof renderKitchenTicketHtml
+  printKitchenTicket: typeof printKitchenTicket
+}
+
+export const printer: PrinterAPI = {
   encodeKitchenTicketEscPos,
+  renderKitchenTicketHtml,
   printKitchenTicket,
 }
