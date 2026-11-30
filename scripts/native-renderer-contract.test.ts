@@ -464,9 +464,11 @@ describe('native renderer component contract', () => {
     // appearance and no Android shell installs it.
     const groupNoteFor = (group: string) => docAbove(`  ${group}?: {`) || docAbove(`  ${group}: {`)
     const saysWhichHost = (text: string) => /\*\*(iOS|Android) only\.\*\*/.test(text)
+    // A mobile helper such as captureScreenshot does not expose captureScreen.
+    const declaresMember = (source: string, name: string) => new RegExp(`\\b${name}\\b`).test(source)
     const undeclaredAsymmetries = members.filter(([group, name]) => {
       const key = `${group}.${name}`
-      const onIos = iosHostTemplates.includes(name), onAndroid = androidHostTemplates.includes(name)
+      const onIos = declaresMember(iosHostTemplates, name), onAndroid = declaresMember(androidHostTemplates, name)
       if (onIos === onAndroid) return false
       if (hostNeutralDeclarations.has(key)) return false
       return !saysWhichHost(noteFor(name)) && !saysWhichHost(groupNoteFor(group))
@@ -482,7 +484,7 @@ describe('native renderer component contract', () => {
       // the listener rewired to a different event.
       expect(androidHostTemplates, `${key} is exempt but Android never dispatches ${event}`).toContain(`runOnce(applicationContext, "${event}")`)
       expect(mobileApi, `${key} is exempt but its SDK helper does not listen for ${event}`).toContain(`onCraftEvent('${event}'`)
-      expect(iosHostTemplates.includes(method) !== androidHostTemplates.includes(method),
+      expect(declaresMember(iosHostTemplates, method) !== declaresMember(androidHostTemplates, method),
         `${key} is no longer asymmetric, so its exemption is dead`).toBe(true)
     }
   })

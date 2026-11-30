@@ -10,6 +10,7 @@ declare global {
 }
 
 export interface CraftBridge {
+  /** macOS WebView screen, native window, and page capture. */
   screenCapture?: {
     /** macOS only. Capture the page area in normalized, top-left viewport coordinates as a PNG data URL. */
     captureWebView?(rect: { x: number; y: number; width: number; height: number }): Promise<string>;

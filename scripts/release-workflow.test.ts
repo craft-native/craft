@@ -1128,6 +1128,7 @@ printf 'cmd LC_BUILD_VERSION\\ncmdsize 32\\nplatform MACOS\\nminos %s\\nsdk 27.0
 `)
   chmodSync(otool, 0o755)
   const run = (runtime = '') => Bun.spawnSync(['bash', '-euo', 'pipefail', '-c', verify!], {
+    timeout: 5_000,
     env: { ...process.env, ...job.env, PATH: `${dir}:${process.env.PATH}`, MISMATCHED_RUNTIME: runtime },
   })
 
@@ -1139,7 +1140,7 @@ printf 'cmd LC_BUILD_VERSION\\ncmdsize 32\\nplatform MACOS\\nminos %s\\nsdk 27.0
     expect(mismatch.exitCode).not.toBe(0)
     expect(mismatch.stderr.toString()).toContain(`${runtime} declares minos=15.0, expected 13.0`)
   }
-})
+}, 20_000)
 
 /**
  * A pinned action's comment is the only readable record of which release the
