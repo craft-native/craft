@@ -1111,8 +1111,8 @@ export interface ModalProps extends BaseProps {
   /** When non-modal, consume an outside tap and call onRequestClose. */
   dismissOnOutsideTap?: boolean
   presentationStyle?: 'fullScreen' | 'pageSheet' | 'formSheet' | 'overFullScreen'
-  sheetDetents?: Array<'medium' | 'large'>
-  selectedDetent?: 'medium' | 'large'
+  sheetDetents?: Array<'fit' | 'medium' | 'large'>
+  selectedDetent?: 'fit' | 'medium' | 'large'
   grabberVisible?: boolean
   animationType?: 'none' | 'fade' | 'slide'
   onShow?: () => void

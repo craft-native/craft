@@ -1165,7 +1165,7 @@ selected segments. Reconciliation does not emit a user selection.
 `{text: '', clear: true}`; Android also exposes a TalkBack clear action.
 
 `Modal` accepts `presentationStyle: 'pageSheet' | 'formSheet'` with
-`sheetDetents: ['medium', 'large']`, `selectedDetent` and `grabberVisible`.
+`sheetDetents: ['fit', 'medium', 'large']`, `selectedDetent` and `grabberVisible`.
 iOS presents a real `UISheetPresentationController`, including system pan
 and detents; Android sizes its native bottom panel to the selected detent
 without an extra dependency. Omitting presentationStyle keeps the existing

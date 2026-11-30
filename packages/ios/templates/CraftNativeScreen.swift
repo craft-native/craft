@@ -2999,8 +2999,10 @@ extension UIView {
             // which Apple names first among render-phase hitches. Clipped
             // like the mask was.
             let clamped = limit > 0 ? min(shared.radius, limit) : min(shared.radius, 9_998)
+            let curve: CALayerCornerCurve = (clamped > 0 && (limit <= 0 || clamped < limit - 0.5)) ? .continuous : .circular
             layer.mask = nil
             if layer.cornerRadius != clamped { layer.cornerRadius = clamped }
+            if layer.cornerCurve != curve { layer.cornerCurve = curve }
             if layer.maskedCorners != shared.corners { layer.maskedCorners = shared.corners }
             if !layer.masksToBounds { layer.masksToBounds = true }
         } else if let radii = craftRequestedCornerRadii {
@@ -3011,9 +3013,11 @@ extension UIView {
             layer.mask = mask
             layer.cornerRadius = 0
         } else {
+            let curve: CALayerCornerCurve = (radius > 0 && (limit <= 0 || radius < limit - 0.5)) ? .continuous : .circular
             if layer.mask != nil { layer.mask = nil }
             if layer.maskedCorners != craftAllCorners { layer.maskedCorners = craftAllCorners }
             if layer.cornerRadius != radius { layer.cornerRadius = radius }
+            if layer.cornerCurve != curve { layer.cornerCurve = curve }
         }
         // A box shadow, as CSS draws it: the shape of the rounded box. Given
         // no path, Core Animation renders the layer offscreen every frame to
@@ -3022,7 +3026,9 @@ extension UIView {
             let cornerRadius = layer.mask == nil ? layer.cornerRadius : 0
             let shape: CGPath = layer.mask == nil
                 ? (layer.maskedCorners == craftAllCorners || cornerRadius == 0
-                    ? CGPath(roundedRect: bounds, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil)
+                    ? (layer.cornerCurve == .continuous && cornerRadius > 0
+                        ? UIBezierPath(roundedRect: bounds, cornerRadius: cornerRadius).cgPath
+                        : CGPath(roundedRect: bounds, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil))
                     : craftRoundedPath(bounds, [CACornerMask.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMaxXMaxYCorner, .layerMinXMaxYCorner].map { layer.maskedCorners.contains($0) ? cornerRadius : 0 }))
                 : craftRoundedPath(bounds, craftRequestedCornerRadii ?? [])
             if layer.shadowPath != shape { layer.shadowPath = shape }
@@ -3201,6 +3207,7 @@ enum CraftNativeFlexLayout {
         while let ancestor = current, !(ancestor is UICollectionViewCell) {
             if let flow = ancestor as? CraftNativeFlowView { flow.invalidateMeasurements() }
             if let scroll = ancestor as? CraftNativeScrollView { scroll.setContentNeedsLayout() }
+            if let sheet = ancestor.next as? CraftNativeSheetController { sheet.scheduleFitDetentUpdate() }
             current = ancestor.superview
         }
     }
@@ -4883,9 +4890,21 @@ private final class CraftNativeSegmentedControl: UISegmentedControl {
 
 private final class CraftNativeSheetController: UIViewController {
     weak var screen: CraftNativeScreenController?
+    weak var modal: CraftNativeModalView?
     weak var content: CraftNativeFlowView?
     /// Held here because a transitioning delegate is weak.
     var compactTransitioning: CraftCompactSheetTransitioning?
+    private var fitUpdateScheduled = false
+
+    func scheduleFitDetentUpdate() {
+        guard !fitUpdateScheduled, modal?.usesFitDetent == true else { return }
+        fitUpdateScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.fitUpdateScheduled = false
+            self.modal?.updateSheetDetentIfNeeded()
+        }
+    }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
@@ -4911,10 +4930,12 @@ private final class CraftNativeSheetController: UIViewController {
 final class CraftCompactSheetTransitioning: NSObject, UIViewControllerTransitioningDelegate {
     weak var delegate: UIAdaptivePresentationControllerDelegate?
     let grabberVisible: Bool
+    var fitHeight: ((CGFloat, CGFloat) -> CGFloat)?
 
-    init(delegate: UIAdaptivePresentationControllerDelegate?, grabberVisible: Bool) {
+    init(delegate: UIAdaptivePresentationControllerDelegate?, grabberVisible: Bool, fitHeight: ((CGFloat, CGFloat) -> CGFloat)? = nil) {
         self.delegate = delegate
         self.grabberVisible = grabberVisible
+        self.fitHeight = fitHeight
     }
 
     /// Whether a sheet presented now from `presenter` is presented sideways
@@ -4928,12 +4949,14 @@ final class CraftCompactSheetTransitioning: NSObject, UIViewControllerTransition
         let controller = CraftCompactSheetPresentationController(presentedViewController: presented, presenting: presenting)
         controller.delegate = delegate
         controller.grabberVisible = grabberVisible
+        controller.fitHeight = fitHeight
         return controller
     }
 }
 
 final class CraftCompactSheetPresentationController: UIPresentationController, UIGestureRecognizerDelegate {
     var grabberVisible = true
+    var fitHeight: ((CGFloat, CGFloat) -> CGFloat)?
     private let dimming = UIView()
     private let grabber = UIView()
     private static let topGap: CGFloat = 8
@@ -4943,13 +4966,20 @@ final class CraftCompactSheetPresentationController: UIPresentationController, U
 
     /// As wide as the screen's short side, which is the sheet's upright
     /// width, centred and attached to the bottom edge. Upright again it is
-    /// simply that width, the whole screen.
+    /// simply that width, the whole screen. When the sheet asks to fit its
+    /// content, its height hugs the content up to the available height.
     override var frameOfPresentedViewInContainerView: CGRect {
         guard let container = containerView else { return .zero }
         let bounds = container.bounds
         let width = min(bounds.width, bounds.height)
         let top = container.safeAreaInsets.top + Self.topGap
-        return CGRect(x: (bounds.width - width) / 2, y: top, width: width, height: bounds.height - top)
+        let maxHeight = max(0, bounds.height - top)
+        if let fitHeight {
+            let content = fitHeight(width, max(0, maxHeight - container.safeAreaInsets.bottom))
+            let height = min(maxHeight, max(44, content + container.safeAreaInsets.bottom))
+            return CGRect(x: (bounds.width - width) / 2, y: bounds.height - height, width: width, height: height)
+        }
+        return CGRect(x: (bounds.width - width) / 2, y: top, width: width, height: maxHeight)
     }
 
     override func presentationTransitionWillBegin() {
@@ -4962,6 +4992,7 @@ final class CraftCompactSheetPresentationController: UIPresentationController, U
         container.insertSubview(dimming, at: 0)
         if let sheet = presentedView {
             sheet.layer.cornerRadius = 24
+            sheet.layer.cornerCurve = .continuous
             sheet.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
             sheet.clipsToBounds = true
             grabber.backgroundColor = .tertiaryLabel
@@ -5048,7 +5079,67 @@ private final class CraftNativeModalView: UIView, UIGestureRecognizerDelegate, U
     var selectedDetent: String?
     var grabberVisible = true
     private var sheetController: CraftNativeSheetController?
+    private var lastFittedHeight: CGFloat = 0
     var isPresentedAsSheet: Bool { sheetController != nil }
+    var usesFitDetent: Bool { sheetDetents.contains("fit") }
+
+    @available(iOS 16.0, *)
+    static let fitDetentIdentifier = UISheetPresentationController.Detent.Identifier("craft.fit")
+
+    /// Measures the sheet's intrinsic content height for a `"fit"` detent,
+    /// clamping to the available detent height so tall content scrolls cleanly
+    /// inside the sheet while short content hugs tightly with no dead space.
+    func fitContentHeight(forWidth width: CGFloat, maxHeight: CGFloat) -> CGFloat {
+        let resolvedWidth = max(1, width)
+        contentStack.invalidateMeasurements()
+        let measured = contentStack.measure(
+            width: resolvedWidth,
+            height: nil,
+            maxWidth: resolvedWidth,
+            maxHeight: CraftNativeFlexLayout.unbounded
+        ).height
+        guard measured.isFinite else { return min(maxHeight, 44) }
+        return min(maxHeight, max(44, ceil(measured)))
+    }
+
+    /// Keeps the sheet controller's own background matched to the modal's
+    /// surface colour so the bottom safe area never shows a contrasting seam.
+    func syncSheetSurfaceColor() {
+        guard let controller = sheetController else { return }
+        if let bg = contentStack.backgroundColor, bg.cgColor.alpha > 0 {
+            controller.view.backgroundColor = bg
+        } else {
+            controller.view.backgroundColor = .systemBackground
+        }
+    }
+
+    /// Re-evaluates a presented `"fit"` sheet's height after dynamic content
+    /// changes (for example switching menus or showing inline validation).
+    func updateSheetDetentIfNeeded() {
+        guard let controller = sheetController else { return }
+        syncSheetSurfaceColor()
+        guard usesFitDetent else { return }
+        let width = controller.view.bounds.width > 1
+            ? controller.view.bounds.width
+            : (sheetPresenter?.view.bounds.width ?? UIScreen.main.bounds.width)
+        let maxHeight = controller.view.window?.bounds.height ?? UIScreen.main.bounds.height
+        let next = fitContentHeight(forWidth: width, maxHeight: maxHeight)
+        guard abs(next - lastFittedHeight) > 0.5 else { return }
+        lastFittedHeight = next
+        if #available(iOS 16.0, *), let sheet = controller.sheetPresentationController {
+            if UIAccessibility.isReduceMotionEnabled {
+                sheet.invalidateDetents()
+            } else {
+                sheet.animateChanges { sheet.invalidateDetents() }
+            }
+        }
+        if let compact = controller.presentationController as? CraftCompactSheetPresentationController {
+            compact.containerView?.setNeedsLayout()
+            if !UIAccessibility.isReduceMotionEnabled {
+                UIView.animate(withDuration: 0.25) { compact.containerView?.layoutIfNeeded() }
+            }
+        }
+    }
 
     /// The Modal's name. While UIKit presents the content as a sheet this
     /// view is hidden and the sheet's own view is what a reader is in, so
@@ -5067,11 +5158,33 @@ private final class CraftNativeModalView: UIView, UIGestureRecognizerDelegate, U
     private func configureSheet(_ controller: CraftNativeSheetController) {
         controller.isModalInPresentation = onRequestClose == nil
         controller.view.accessibilityViewIsModal = true
+        syncSheetSurfaceColor()
         nameSheet()
         guard let sheet = controller.sheetPresentationController else { return }
-        let choices = sheetDetents.filter { $0 == "medium" || $0 == "large" }
-        let values = choices.isEmpty ? ["large"] : Array(Set(choices)).sorted { $0 == "medium" && $1 == "large" }
-        sheet.detents = values.map { $0 == "medium" ? .medium() : .large() }
+        let order: [String: Int] = ["fit": 0, "medium": 1, "large": 2]
+        let choices = sheetDetents.filter { order[$0] != nil }
+        let values = choices.isEmpty ? ["large"] : Array(Set(choices)).sorted { (order[$0] ?? 9) < (order[$1] ?? 9) }
+        sheet.detents = values.map { name -> UISheetPresentationController.Detent in
+            switch name {
+            case "fit":
+                if #available(iOS 16.0, *) {
+                    return .custom(identifier: Self.fitDetentIdentifier) { [weak self, weak controller] context in
+                        guard let self else { return nil }
+                        let width = (controller?.view.bounds.width ?? 0) > 1
+                            ? controller!.view.bounds.width
+                            : (self.sheetPresenter?.view.bounds.width ?? UIScreen.main.bounds.width)
+                        let fitted = self.fitContentHeight(forWidth: width, maxHeight: context.maximumDetentValue)
+                        self.lastFittedHeight = fitted
+                        return fitted
+                    }
+                }
+                return .medium()
+            case "medium":
+                return .medium()
+            default:
+                return .large()
+            }
+        }
         sheet.prefersGrabberVisible = grabberVisible
         // A sheet presented upright and then turned sideways stays UIKit's.
         // At compact height UIKit would make it full screen, with no dimmed
@@ -5079,7 +5192,12 @@ private final class CraftNativeModalView: UIView, UIGestureRecognizerDelegate, U
         // sheet presented sideways is the host's own, with room beside it.
         sheet.prefersEdgeAttachedInCompactHeight = true
         if let selectedDetent, values.contains(selectedDetent) {
-            sheet.selectedDetentIdentifier = selectedDetent == "medium" ? .medium : .large
+            if selectedDetent == "fit" {
+                if #available(iOS 16.0, *) { sheet.selectedDetentIdentifier = Self.fitDetentIdentifier }
+                else { sheet.selectedDetentIdentifier = .medium }
+            } else {
+                sheet.selectedDetentIdentifier = selectedDetent == "medium" ? .medium : .large
+            }
         }
         sheet.delegate = self
     }
@@ -5144,15 +5262,18 @@ private final class CraftNativeModalView: UIView, UIGestureRecognizerDelegate, U
                   let presenter = self.sheetPresenter, presenter.view.window != nil else { return }
             let controller = CraftNativeSheetController()
             controller.screen = presenter
+            controller.modal = self
             if CraftCompactSheetTransitioning.applies(to: presenter) {
-                let transitioning = CraftCompactSheetTransitioning(delegate: self, grabberVisible: self.grabberVisible)
+                let fitResolver: ((CGFloat, CGFloat) -> CGFloat)? = (self.usesFitDetent && (self.selectedDetent == nil || self.selectedDetent == "fit"))
+                    ? { [weak self] width, maxHeight in self?.fitContentHeight(forWidth: width, maxHeight: maxHeight) ?? maxHeight }
+                    : nil
+                let transitioning = CraftCompactSheetTransitioning(delegate: self, grabberVisible: self.grabberVisible, fitHeight: fitResolver)
                 controller.compactTransitioning = transitioning
                 controller.transitioningDelegate = transitioning
                 controller.modalPresentationStyle = .custom
             } else {
                 controller.modalPresentationStyle = self.presentationStyle == "formSheet" ? .formSheet : .pageSheet
             }
-            controller.view.backgroundColor = .systemBackground
             self.contentStack.removeFromSuperview()
             controller.view.addSubview(self.contentStack)
             controller.content = self.contentStack
@@ -6744,8 +6865,10 @@ final class CraftNativeSolidSwitch: UIControl {
     var offColor: UIColor? { didSet { setNeedsDisplay() } }
     var thumbColor: UIColor? { didSet { setNeedsDisplay() } }
     private let naturalSize = UISwitch().intrinsicContentSize
+    private let toggleHaptic = UIImpactFeedbackGenerator(style: .light)
     private var touchOrigin: CGPoint?
     private var dragPosition: CGFloat?
+    private var dragCrossedOn: Bool?
     /// Where the thumb is *drawn*, which is where it rests except while a
     /// change travels there. `thumbRect` keeps reporting the resting position,
     /// so hit-testing, the drag maths and tests all read one instant,
@@ -7023,12 +7146,20 @@ final class CraftNativeSolidSwitch: UIControl {
         guard isEnabled else { return false }
         touchOrigin = touch.location(in: self)
         dragPosition = nil
+        dragCrossedOn = isOn
+        toggleHaptic.prepare()
         press(1)
         return true
     }
     func updateDrag(to point: CGPoint) {
         let track = trackRect.insetBy(dx: 2, dy: 2)
-        dragPosition = min(1, max(0, (point.x - track.minX - track.height / 2) / max(1, track.width - track.height)))
+        let nextPosition = min(1, max(0, (point.x - track.minX - track.height / 2) / max(1, track.width - track.height)))
+        dragPosition = nextPosition
+        let draggedOn = (nextPosition >= 0.5) == (effectiveUserInterfaceLayoutDirection != .rightToLeft)
+        if let previous = dragCrossedOn, previous != draggedOn {
+            dragCrossedOn = draggedOn
+            toggleHaptic.impactOccurred()
+        }
         setNeedsDisplay()
     }
     override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
@@ -7044,18 +7175,25 @@ final class CraftNativeSolidSwitch: UIControl {
             touchOrigin = nil
             if let released = dragPosition { drawnPosition = released }
             dragPosition = nil
+            dragCrossedOn = nil
             press(0)
             moveThumb()
         }
         guard isEnabled, let touch, touchOrigin != nil,
               bounds.insetBy(dx: -10, dy: -10).contains(touch.location(in: self)) else { return }
+        let wasDragged = dragPosition != nil
         let next = dragPosition.map { ($0 >= 0.5) == (effectiveUserInterfaceLayoutDirection != .rightToLeft) } ?? !isOn
-        if next != isOn { setOn(next); sendActions(for: .valueChanged) }
+        if next != isOn {
+            if !wasDragged { toggleHaptic.impactOccurred() }
+            setOn(next)
+            sendActions(for: .valueChanged)
+        }
     }
     override func cancelTracking(with event: UIEvent?) {
         touchOrigin = nil
         if let released = dragPosition { drawnPosition = released }
         dragPosition = nil
+        dragCrossedOn = nil
         press(0)
         moveThumb()
     }
@@ -7617,6 +7755,7 @@ final class CraftNativePickerView: UIButton {
         contentHorizontalAlignment = .fill
         titleLabel?.adjustsFontForContentSizeCategory = true
         layer.cornerRadius = 10
+        layer.cornerCurve = .continuous
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
@@ -11600,6 +11739,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
             }
             configureStack(modal.contentStack, style: style)
             reconcileChildren(children, in: modal.contentStack, parent: current, path: path, style: style)
+            if modal.isPresentedAsSheet { modal.updateSheetDetentIfNeeded() }
         case "TouchableOpacity", "TouchableHighlight", "Pressable":
             let pressable = result as! CraftNativeFlowView
             configureStack(pressable, style: style)
@@ -12711,7 +12851,10 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         }
         if pressDimmedFrom[id] != nil { return }
         guard on else {
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(0.15)
             pressHighlights[id]?.opacity = 0
+            CATransaction.commit()
             return
         }
         let highlight = pressHighlights[id] ?? {
@@ -12722,7 +12865,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
             return layer
         }()
         if highlight.superlayer !== view.layer { view.layer.addSublayer(highlight) }
-        // Placed without animation; only its opacity is animated.
+        // Instant touch-down highlight like UITableViewCell; fade smoothly on release.
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         highlight.frame = view.bounds
@@ -12730,8 +12873,8 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         highlight.cornerCurve = view.layer.cornerCurve
         highlight.maskedCorners = view.layer.maskedCorners
         highlight.backgroundColor = UIColor.label.withAlphaComponent(0.12).resolvedColor(with: view.traitCollection).cgColor
-        CATransaction.commit()
         highlight.opacity = 1
+        CATransaction.commit()
     }
 
     /// A pressable drawn only by its content: no fill or border of its own

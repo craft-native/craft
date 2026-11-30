@@ -4245,6 +4245,7 @@ private class CraftNativeSheetLayout(
     private val panel = FrameLayout(context)
     private val behavior = BottomSheetBehavior<FrameLayout>()
     private val grip = View(context)
+    private var fit = false
     private var medium = true
     private var large = true
     private var selected: String? = null
@@ -4298,12 +4299,12 @@ private class CraftNativeSheetLayout(
                     BottomSheetBehavior.STATE_HIDDEN -> if (!cancelingDrag) onDraggedClosed()
                     BottomSheetBehavior.STATE_HALF_EXPANDED, BottomSheetBehavior.STATE_COLLAPSED -> {
                         if (!cancelingDrag) lastDetent = newState
-                        compact = medium
+                        compact = fit || medium
                         requestLayout()
                     }
                     BottomSheetBehavior.STATE_EXPANDED -> {
                         if (!cancelingDrag) lastDetent = newState
-                        compact = !large
+                        compact = !large && (!medium || !fit)
                         requestLayout()
                     }
                 }
@@ -4312,13 +4313,17 @@ private class CraftNativeSheetLayout(
     }
 
     fun configure(detents: Set<String>, selection: String?, grabber: Boolean, dismissible: Boolean) {
+        val supportsFit = "fit" in detents
         val supportsMedium = "medium" in detents
         val supportsLarge = "large" in detents
-        val changed = medium != supportsMedium || large != supportsLarge || selected != selection
+        val changed = fit != supportsFit || medium != supportsMedium || large != supportsLarge || selected != selection
+        fit = supportsFit
         medium = supportsMedium
         large = supportsLarge
         selected = selection
-        behavior.isDraggable = dismissible || (medium && large)
+        val count = (if (fit) 1 else 0) + (if (medium) 1 else 0) + (if (large) 1 else 0)
+        behavior.skipCollapsed = !(fit && medium && large)
+        behavior.isDraggable = dismissible || count > 1
         if (behavior.isHideable != dismissible) behavior.isHideable = dismissible
         val gripVisibility = if (grabber) View.VISIBLE else View.GONE
         if (grip.visibility != gripVisibility) grip.visibility = gripVisibility
@@ -4326,8 +4331,23 @@ private class CraftNativeSheetLayout(
     }
 
     fun resetDetent() {
-        compact = medium && (!large || selected != "large")
-        lastDetent = if (compact && large) BottomSheetBehavior.STATE_HALF_EXPANDED else BottomSheetBehavior.STATE_EXPANDED
+        val initial = selected?.takeIf { (it == "fit" && fit) || (it == "medium" && medium) || (it == "large" && large) }
+            ?: when {
+                fit -> "fit"
+                medium -> "medium"
+                else -> "large"
+            }
+        lastDetent = when {
+            fit && medium && large -> when (initial) {
+                "fit" -> BottomSheetBehavior.STATE_COLLAPSED
+                "medium" -> BottomSheetBehavior.STATE_HALF_EXPANDED
+                else -> BottomSheetBehavior.STATE_EXPANDED
+            }
+            (fit && large) || (medium && large) -> if (initial == "large") BottomSheetBehavior.STATE_EXPANDED else BottomSheetBehavior.STATE_HALF_EXPANDED
+            fit && medium -> if (initial == "medium") BottomSheetBehavior.STATE_EXPANDED else BottomSheetBehavior.STATE_HALF_EXPANDED
+            else -> BottomSheetBehavior.STATE_EXPANDED
+        }
+        compact = lastDetent != BottomSheetBehavior.STATE_EXPANDED || (fit && !medium && !large) || (medium && !large)
         behavior.state = lastDetent
         requestLayout()
     }
@@ -4342,15 +4362,53 @@ private class CraftNativeSheetLayout(
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val viewportWidth = MeasureSpec.getSize(widthMeasureSpec)
         val viewportHeight = MeasureSpec.getSize(heightMeasureSpec)
-        val panelHeight = (viewportHeight * if (large) 0.92f else 0.5f).roundToInt()
+        val maxPanelHeight = (viewportHeight * 0.92f).roundToInt()
+        val topMarginPx = if (grip.visibility == View.VISIBLE) dp(16) else 0
+        val keyboard = keyboardOverlap(viewportHeight)
+        val fitHeight = if (fit && viewportWidth > 0 && viewportHeight > 0) {
+            body.measure(
+                MeasureSpec.makeMeasureSpec(viewportWidth, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED),
+            )
+            (body.measuredHeight + topMarginPx + keyboard).coerceIn(dp(44), max(dp(44), maxPanelHeight))
+        } else 0
+        val mediumHeight = (viewportHeight * 0.5f).roundToInt()
+        val panelHeight = when {
+            large -> maxPanelHeight
+            medium -> mediumHeight
+            fit -> fitHeight
+            else -> maxPanelHeight
+        }
         panel.layoutParams.height = panelHeight
-        val expandedOffset = viewportHeight - panelHeight
+        val expandedOffset = max(0, viewportHeight - panelHeight)
         if (behavior.expandedOffset != expandedOffset) behavior.expandedOffset = expandedOffset
-        val peek = if (medium) (viewportHeight * 0.5f).roundToInt() else panelHeight
-        if (behavior.peekHeight != peek) behavior.peekHeight = peek
+        val collapsedPeek = when {
+            fit && medium && large -> {
+                if (behavior.halfExpandedRatio != 0.5f) behavior.halfExpandedRatio = 0.5f
+                fitHeight
+            }
+            fit && large -> {
+                val ratio = if (viewportHeight > 0) (fitHeight.toFloat() / viewportHeight.toFloat()).coerceIn(0.05f, 0.90f) else 0.5f
+                if (abs(behavior.halfExpandedRatio - ratio) > 0.005f) behavior.halfExpandedRatio = ratio
+                fitHeight
+            }
+            fit && medium -> {
+                val ratio = if (viewportHeight > 0) (fitHeight.toFloat() / viewportHeight.toFloat()).coerceIn(0.05f, 0.49f) else 0.35f
+                if (abs(behavior.halfExpandedRatio - ratio) > 0.005f) behavior.halfExpandedRatio = ratio
+                fitHeight
+            }
+            medium -> {
+                if (behavior.halfExpandedRatio != 0.5f) behavior.halfExpandedRatio = 0.5f
+                mediumHeight
+            }
+            else -> panelHeight
+        }
+        if (behavior.peekHeight != collapsedPeek) behavior.peekHeight = collapsedPeek
+        val peek = if (fit && medium && large && lastDetent == BottomSheetBehavior.STATE_HALF_EXPANDED) mediumHeight else collapsedPeek
         (body.layoutParams as FrameLayout.LayoutParams).apply {
-            topMargin = if (grip.visibility == View.VISIBLE) dp(16) else 0
+            topMargin = topMarginPx
             height = max(0, (if (compact) peek else panelHeight) - topMargin - keyboardOverlap(viewportHeight))
         }
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
@@ -7896,7 +7954,7 @@ class MainActivity : AppCompatActivity() {
                 val requestClose = craftNativeOptionalString(events.opt("onRequestClose")).orEmpty()
                 val sheetDetents = if (blocksBackground && (sheetStyle == "pageSheet" || sheetStyle == "formSheet")) {
                     if (detents == null) setOf("medium", "large") else {
-                        (0 until detents.length()).map { detents.optString(it) }.filter { it == "medium" || it == "large" }.toSet()
+                        (0 until detents.length()).map { detents.optString(it) }.filter { it == "fit" || it == "medium" || it == "large" }.toSet()
                             .ifEmpty { setOf("large") }
                     }
                 } else null
@@ -7906,6 +7964,7 @@ class MainActivity : AppCompatActivity() {
                 screen.view.setChildStyle(this, style, resources.displayMetrics.density)
                 content.configure(style, resources.displayMetrics.density)
                 reconcileChildren(screen, content, children, identity, next, style, previousControls)
+                if (sheetDetents != null && "fit" in sheetDetents) requestLayout()
                 // Dynamic :visible bindings arrive as a display style mutation;
                 // static visible props remain authoritative when present.
                 val visible = if (props.has("visible") && !props.isNull("visible")) {
