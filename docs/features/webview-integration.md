@@ -55,6 +55,14 @@ await show({ url: 'http://localhost:3000' }, {
 })
 ```
 
+### External HTTPS cookie relay on macOS
+
+`--external-webview` opens a remote site in a named data store. A launcher can opt in to a single cookie relay with `--external-cookie-relay <SOCKET> <COOKIE>`. The startup URL must be HTTPS. The socket must be owned by the current user and inside a directory accessible only to that user.
+
+The configured origin's main frame can call `window.webkit.messageHandlers.craftExternalCookieRelay.postMessage(request)` with a JSON object. Craft finds the single matching secure HttpOnly cookie for that host and the root path. It sends one newline-delimited JSON record containing `request` and the cookie value to the socket. The launcher validates the request and returns one newline-delimited record with a numeric `status` and a string `body`. The page receives those two fields. Keep credentials out of the launcher response and logs.
+
+The relay limits requests to 4 KiB of page data, replies to 32 KiB, and concurrent requests to four per window. Child frames and other origins cannot send requests through it.
+
 ## Webview Configuration
 
 ### Full Options

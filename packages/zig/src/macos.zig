@@ -234,6 +234,8 @@ pub const WindowStyle = struct {
     data_store: ?[]const u8 = null,
     /// Website content in an isolated store without access to the Craft bridge.
     untrusted_content: bool = false,
+    external_cookie_socket: ?[]const u8 = null,
+    external_cookie_name: ?[]const u8 = null,
     /// Whether Craft draws its own row of controls beside the window buttons —
     /// the sidebar toggle and the two history arrows.
     ///
@@ -1232,6 +1234,15 @@ pub fn createWindowWithStyle(title: []const u8, width: u32, height: u32, html: ?
             };
 
             _ = msgSend1(config, "setUserContentController:", userContentController);
+        }
+        if (style.untrusted_content and style.external_cookie_socket != null and style.external_cookie_name != null) {
+            const controller = msgSend0(config, "userContentController");
+            craft_install_external_cookie_relay(
+                controller,
+                createNSString(style.external_cookie_socket.?),
+                createNSString(style.external_cookie_name.?),
+                trustedMainFrameAllowed,
+            );
         }
 
         // Where the page's own storage lives.
@@ -6539,13 +6550,19 @@ extern "c" fn craft_install_webview_capture(
     controller: objc.id,
     allowed: *const fn (objc.id, objc.id) callconv(.c) bool,
 ) void;
+extern "c" fn craft_install_external_cookie_relay(
+    controller: objc.id,
+    socket: objc.id,
+    cookie: objc.id,
+    allowed: *const fn (objc.id, objc.id) callconv(.c) bool,
+) void;
 
 extern "c" fn craft_install_embedded_element(
     controller: objc.id,
     allowed: *const fn (objc.id, objc.id) callconv(.c) bool,
 ) void;
 
-fn captureFrameAllowed(webview: objc.id, frame: objc.id) callconv(.c) bool {
+fn trustedMainFrameAllowed(webview: objc.id, frame: objc.id) callconv(.c) bool {
     return bridgeFrameAllowed(webview, frame);
 }
 
@@ -6600,8 +6617,8 @@ pub fn setupScriptMessageHandler(userContentController: objc.id) !void {
     // Add the handler to the user content controller
     const handler_name = createNSString("craft");
     msgSendVoid2(userContentController, "addScriptMessageHandler:name:", handler, handler_name);
-    craft_install_webview_capture(userContentController, captureFrameAllowed);
-    craft_install_embedded_element(userContentController, captureFrameAllowed);
+    craft_install_webview_capture(userContentController, trustedMainFrameAllowed);
+    craft_install_embedded_element(userContentController, trustedMainFrameAllowed);
     // WKUserContentController retains registered handlers. Balance alloc/init
     // here so removing the handler or deallocating the controller can actually
     // reclaim it instead of leaving one leaked object per window.

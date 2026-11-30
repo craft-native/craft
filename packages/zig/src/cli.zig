@@ -7,6 +7,8 @@ pub const WindowOptions = struct {
     /// Use a named persistent store and expose no native bridge.
     external_webview: ?[]const u8 = null,
     external_return_label: ?[]const u8 = null,
+    external_cookie_socket: ?[]const u8 = null,
+    external_cookie_name: ?[]const u8 = null,
     /// URL handed to this installed app by its registered protocol handler.
     /// It is page data, not the document Craft should navigate to.
     deep_link: ?[]const u8 = null,
@@ -124,6 +126,8 @@ pub fn freeOptionStrings(allocator: std.mem.Allocator, options: *WindowOptions) 
     if (options.url) |s| allocator.free(s);
     if (options.external_webview) |s| allocator.free(s);
     if (options.external_return_label) |s| allocator.free(s);
+    if (options.external_cookie_socket) |s| allocator.free(s);
+    if (options.external_cookie_name) |s| allocator.free(s);
     if (options.deep_link) |s| allocator.free(s);
     if (options.single_instance) |s| allocator.free(s);
     for (options.instance_args) |s| allocator.free(s);
@@ -705,6 +709,20 @@ pub fn parseArgs(allocator: std.mem.Allocator, args: []const [:0]const u8) !Wind
                 if (!(std.ascii.isAlphanumeric(c) or c == '.' or c == '_' or c == '-')) return CliError.InvalidArgument;
             }
             options.external_webview = try allocator.dupe(u8, name);
+        } else if (std.mem.eql(u8, arg, "--external-cookie-relay")) {
+            if (i + 2 >= args.len) return CliError.MissingValue;
+            if (options.external_cookie_socket != null) return CliError.InvalidArgument;
+            const socket = args[i + 1];
+            const name = args[i + 2];
+            if (socket.len < 2 or socket.len > 103 or socket[0] != '/' or
+                std.mem.indexOfAny(u8, socket, "\r\n\t") != null or !std.unicode.utf8ValidateSlice(socket) or
+                name.len == 0 or name.len > 128) return CliError.InvalidArgument;
+            for (name) |c| {
+                if (!(std.ascii.isAlphanumeric(c) or c == '_' or c == '-')) return CliError.InvalidArgument;
+            }
+            options.external_cookie_socket = try allocator.dupe(u8, socket);
+            options.external_cookie_name = try allocator.dupe(u8, name);
+            i += 2;
         } else if (std.mem.eql(u8, arg, "--external-return-label")) {
             i += 1;
             if (i >= args.len) return CliError.MissingValue;
@@ -735,10 +753,14 @@ pub fn parseArgs(allocator: std.mem.Allocator, args: []const [:0]const u8) !Wind
 
     if (options.external_return_label != null and options.external_webview == null)
         return CliError.InvalidArgument;
+    if (options.external_cookie_socket != null and options.external_webview == null)
+        return CliError.InvalidArgument;
     if (options.external_webview != null) {
         const url = options.url orelse return CliError.InvalidArgument;
         const uri = std.Uri.parse(url) catch return CliError.InvalidArgument;
         const is_web = std.ascii.eqlIgnoreCase(uri.scheme, "https") or std.ascii.eqlIgnoreCase(uri.scheme, "http");
+        if (options.external_cookie_socket != null and !std.ascii.eqlIgnoreCase(uri.scheme, "https"))
+            return CliError.InvalidArgument;
         if (!is_web or uri.host == null or uri.user != null or uri.password != null or
             options.html != null or options.backend_executable != null or options.native_sidebar or
             options.system_tray or options.hot_reload or options.benchmark or
@@ -766,6 +788,7 @@ fn printHelp() void {
         \\  -u, --url <URL>          Load URL in the window
         \\      --external-webview <NAME>   Load a web URL with a separate persistent store and no native bridge (macOS 14+)
         \\      --external-return-label <LABEL>  Replace Settings with a native return action (exit 42). Requires --external-webview.
+        \\      --external-cookie-relay <SOCKET> <COOKIE>  Relay requests and one secure HttpOnly cookie to a private Unix socket from the HTTPS main frame (macOS).
         \\      --deep-link <URL>    Deliver a protocol URL to the page without navigating to it
         \\      --single-instance <ID>  Windows and Linux: keep one running instance per ID; a
         \\                           later launch brings it forward and hands it its arguments
@@ -1105,5 +1128,23 @@ test "the native return action is restricted to isolated external webviews" {
     try std.testing.expectEqualStrings("Open Local Environment", options.external_return_label.?);
     try std.testing.expectError(CliError.InvalidArgument, parseArgs(a, args[0..5]));
     args[2] = "invalid\nlabel";
+    try std.testing.expectError(CliError.InvalidArgument, parseArgs(a, &args));
+}
+
+test "the external cookie relay requires an isolated HTTPS window and a local socket path" {
+    const a = std.testing.allocator;
+    var args = [_][:0]const u8{ "craft", "--external-cookie-relay", "/tmp/private/relay.sock", "session_token", "--url", "https://example.com", "--external-webview", "remote" };
+    var options = try parseArgs(a, &args);
+    defer freeOptionStrings(a, &options);
+    try std.testing.expectEqualStrings("/tmp/private/relay.sock", options.external_cookie_socket.?);
+    try std.testing.expectEqualStrings("session_token", options.external_cookie_name.?);
+    try std.testing.expectError(CliError.InvalidArgument, parseArgs(a, args[0..6]));
+    args[5] = "http://example.com";
+    try std.testing.expectError(CliError.InvalidArgument, parseArgs(a, &args));
+    args[5] = "https://example.com";
+    args[2] = "relative.sock";
+    try std.testing.expectError(CliError.InvalidArgument, parseArgs(a, &args));
+    args[2] = "/tmp/private/relay.sock";
+    args[3] = "a=b";
     try std.testing.expectError(CliError.InvalidArgument, parseArgs(a, &args));
 }

@@ -615,6 +615,8 @@ fn windowStyle(options: cli.WindowOptions, dev_tools: bool) craft.WindowStyle {
         .persistent_storage = options.persistent_storage,
         .data_store = options.external_webview,
         .untrusted_content = options.external_webview != null,
+        .external_cookie_socket = options.external_cookie_socket,
+        .external_cookie_name = options.external_cookie_name,
     };
 }
 

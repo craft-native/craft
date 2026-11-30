@@ -161,6 +161,8 @@ pub const PortableWindowStyle = struct {
     data_store: ?[]const u8 = null,
     /// The secondary-window bridge for named WebKit profiles is macOS-only.
     untrusted_content: bool = false,
+    external_cookie_socket: ?[]const u8 = null,
+    external_cookie_name: ?[]const u8 = null,
     /// Accepted so `minimal.zig` can pass one `WindowStyle` on every platform,
     /// and ignored: remembering a window frame is `setFrameAutosaveName:`, an
     /// AppKit facility with no counterpart wired up on GTK or Win32 yet.
