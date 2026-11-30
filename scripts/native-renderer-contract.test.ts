@@ -3337,7 +3337,8 @@ describe('native renderer component contract', () => {
     expect(androidSecure).toContain('failure("SECURE_STORAGE_ERROR", "Secure storage could not be cleared")')
     // Every write goes through the commit that puts memory back on failure,
     // and none answers with the bare result of a commit or announces before it.
-    expect(androidSecure.match(/CraftNativeStorage\.commit\(encryptedSecureStorage\)/g)?.length).toBe(3)
+    // set, setIfAbsent (#612), remove and clear.
+    expect(androidSecure.match(/CraftNativeStorage\.commit\(encryptedSecureStorage\)/g)?.length).toBe(4)
     expect(androidSecure).not.toContain('.commit().also')
     expect(androidSecure).not.toMatch(/encryptedSecureStorage\.edit\(\)/)
     // And only a kept write is announced: each observer call follows its commit.

@@ -242,6 +242,8 @@ internal class CraftNativeCapabilities(
         if (config.optBoolean("enableBluetooth")) put("bluetooth")
         if (config.optBoolean("enableBiometric")) put("biometric")
         if (config.optBoolean("enableSecureStorage")) put("secureStorage")
+        // #612: secureStorage.setIfAbsent, for a value two screens may both create.
+        if (config.optBoolean("enableSecureStorage")) put("secureStorageSetIfAbsent")
         if (config.optBoolean("enableLocalDatabase")) put("database")
         if (config.optBoolean("enableDeepLinks")) put("deepLinks")
         if (config.optBoolean("enableLocalNotifications")) put("notifications")
@@ -1347,6 +1349,20 @@ internal class CraftNativeCapabilities(
             when (method) {
                 "set" -> {
                     if (args.length() != 2 || args.opt(1) !is String) return failure("INVALID_ARGUMENT", "SecureStorage.set needs a key and string value")
+                    val value = args.getString(1)
+                    if (CraftNativeStorage.commit(encryptedSecureStorage) { it.putString(key, value) }) {
+                        storeObserver?.invoke("secure", key, value)
+                        success(true)
+                    }
+                    else failure("SECURE_STORAGE_ERROR", "Secure storage could not be written")
+                }
+                // #612: true when this call created the value, false when one
+                // was already there, which keeps it. Every screen's secure
+                // storage goes through secureLock, so the check and the write
+                // are one step: two screens racing on a fresh key get one true.
+                "setIfAbsent" -> {
+                    if (args.length() != 2 || args.opt(1) !is String) return failure("INVALID_ARGUMENT", "SecureStorage.setIfAbsent needs a key and string value")
+                    if (encryptedSecureStorage.contains(key)) return success(false)
                     val value = args.getString(1)
                     if (CraftNativeStorage.commit(encryptedSecureStorage) { it.putString(key, value) }) {
                         storeObserver?.invoke("secure", key, value)

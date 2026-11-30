@@ -1839,6 +1839,66 @@ class NativeCapabilitiesTest {
         }
     }
 
+    /**
+     * #612: Home and Discover both find no guest id and both make one, each
+     * from its own screen's host. One insertion wins; every other caller
+     * hears false and reads the winner, and so does the next launch.
+     */
+    @Test
+    fun secureSetIfAbsentLetsOneConcurrentWriterWinAcrossScreens() {
+        val context = instrumentation.targetContext
+        val activity = instrumentation.startActivitySync(
+            Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        ) as MainActivity
+        val config = JSONObject().put("enableSecureStorage", true)
+        val home = CraftNativeCapabilities(activity, config)
+        val discover = CraftNativeCapabilities(activity, config)
+        val key = "guest-${UUID.randomUUID()}"
+        try {
+            assertTrue(home.names().toString().contains("\"secureStorageSetIfAbsent\""))
+            val off = CraftNativeCapabilities(activity, JSONObject())
+            assertFalse("advertised only where secure storage is on", off.names().toString().contains("secureStorageSetIfAbsent"))
+            off.close()
+
+            val values = (0 until 8).map { "guest-$it-${UUID.randomUUID()}" }
+            val answers = arrayOfNulls<CraftNativeCapabilityResult>(values.size)
+            val start = CountDownLatch(1)
+            val writers = values.mapIndexed { index, value ->
+                thread {
+                    start.await()
+                    answers[index] = call(if (index % 2 == 0) home else discover, "SecureStorage", "setIfAbsent", JSONArray().put(key).put(value))
+                }
+            }
+            start.countDown()
+            writers.forEach { it.join(15_000) }
+            val results = answers.map { requireNotNull(it) { "a writer did not settle" } }
+            assertTrue("every answer is a boolean: ${results.map { it.code ?: it.data }}", results.all { it.code == null && it.data is Boolean })
+            val winners = values.filterIndexed { index, _ -> results[index].data == true }
+            assertEquals("exactly one insertion wins: ${results.map { it.data }}", 1, winners.size)
+            val winner = winners.single()
+            assertEquals("the other screen reads the winner", winner, call(discover, "SecureStorage", "get", JSONArray().put(key)).data)
+            assertEquals(false, call(home, "SecureStorage", "setIfAbsent", JSONArray().put(key).put("late")).data)
+            assertEquals("INVALID_ARGUMENT", call(home, "SecureStorage", "setIfAbsent", JSONArray().put(key).put(3)).code)
+
+            home.close()
+            discover.close()
+            val relaunched = CraftNativeCapabilities(activity, config)
+            try {
+                assertEquals("the next launch reads the winner", winner, call(relaunched, "SecureStorage", "get", JSONArray().put(key)).data)
+                assertNull(call(relaunched, "SecureStorage", "remove", JSONArray().put(key)).code)
+                assertEquals("a removed key is absent again", true, call(relaunched, "SecureStorage", "setIfAbsent", JSONArray().put(key).put("again")).data)
+                assertNull(call(relaunched, "SecureStorage", "remove", JSONArray().put(key)).code)
+            } finally {
+                relaunched.close()
+            }
+        } finally {
+            home.close()
+            discover.close()
+            instrumentation.runOnMainSync { activity.finishAndRemoveTask() }
+        }
+    }
+
     @Test
     fun persistsStorageAndCommittedDatabaseTransactionsAcrossHosts() {
         val context = instrumentation.targetContext

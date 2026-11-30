@@ -58,6 +58,7 @@ class SharedPreferences {
     var diskFull = false
     val all: Map<String, Any?> get() = HashMap(memory)
     fun getString(key: String, fallback: String?): String? = memory[key] as? String ?: fallback
+    fun contains(key: String): Boolean = memory.containsKey(key)
     fun edit(): Editor = Editor()
     inner class Editor {
         private val puts = LinkedHashMap<String, Any?>()
@@ -146,6 +147,21 @@ fun main() {
     must(emptied.code == null && emptied.data == true && told() == listOf("secure:null=null")) { "a clear answered " + emptied }
     must(store.disk.isEmpty() && store.all.isEmpty()) { "a clear left " + store.disk.keys }
 
+    // #612: setIfAbsent keeps what is there, and a create the disk refuses
+    // is a failure nobody hears of and nobody can read.
+    told()
+    val created = host.call("setIfAbsent", "guest", "home")
+    must(created.code == null && created.data == true && told() == listOf("secure:guest=home")) { "a first setIfAbsent answered " + created }
+    val kept2 = host.call("setIfAbsent", "guest", "discover")
+    must(kept2.code == null && kept2.data == false && told().isEmpty()) { "a setIfAbsent on a held key answered " + kept2 }
+    must(host.call("get", "guest").data == "home" && store.disk["guest"] == "home") { "a setIfAbsent replaced the value it found" }
+    store.diskFull = true
+    val refusedCreate = host.call("setIfAbsent", "fresh", "x")
+    must(refusedCreate.code == "SECURE_STORAGE_ERROR" && told().isEmpty()) { "a setIfAbsent that did not reach the disk answered " + refusedCreate }
+    must(host.call("get", "fresh").data == JSONObject.NULL && !store.all.containsKey("fresh")) { "a refused setIfAbsent is readable" }
+    store.diskFull = false
+    must(host.call("setIfAbsent", "fresh", "y").data == true) { "the key a refused setIfAbsent left absent could not be created" }
+    must(host.call("setIfAbsent", "guest", 5).code == "INVALID_ARGUMENT") { "a setIfAbsent with a non-string value was not refused" }
     // Arguments are still refused before anything is touched.
     must(host.call("set", "auth.token", 5).code == "INVALID_ARGUMENT" && host.call("remove", "").code == "INVALID_ARGUMENT") { "a malformed call was not refused" }
     must(host.call("rotate", "auth.token").code == "UNKNOWN_ACTION") { "an unknown method was not refused" }
