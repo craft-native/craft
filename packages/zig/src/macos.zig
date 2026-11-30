@@ -4242,12 +4242,14 @@ pub fn destroyWindow(window_handle: anytype) void {
     detachParentWindow(window);
 
     const webview = webViewForWindow(window);
+    @import("tray_menu.zig").forgetWindow(window.?, webview orelse null);
     if (global_native_ui_bridge) |bridge| bridge.forgetWindow(window);
     forgetLegacySidebar(window);
     forgetScrollGesture(window);
     forgetWindowChrome(window);
     forgetWebMaterial(window);
     if (webview) |view| {
+        if (global_webview == view) global_webview = null;
         if (global_fs_bridge) |bridge| bridge.forgetWebView(@intFromPtr(view));
         forgetContent(view);
         @import("webview_recovery.zig").forget(@intFromPtr(view));

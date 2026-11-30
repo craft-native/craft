@@ -38,6 +38,11 @@ pub fn main(init: std.process.Init) !void {
     }
 
     try verifyWebViewCapture();
+    // The capture helper permanently destroyed the first window. The next
+    // app window must be able to receive native tray and menu callbacks.
+    try std.testing.expect(macos.getGlobalWebView() == null);
+    try std.testing.expect(@import("tray_menu.zig").getGlobalWebView() == null);
+    try std.testing.expect(@import("tray_menu.zig").getGlobalWindow() == null);
     if (args.len == 2 and std.mem.eql(u8, args[1], "--capture")) return;
 
     try verifyTrayCallbacks();

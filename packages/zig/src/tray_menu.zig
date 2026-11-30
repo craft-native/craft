@@ -198,6 +198,12 @@ pub fn setGlobalWindow(window: *anyopaque) void {
     if (global_window_handle == null) global_window_handle = window;
 }
 
+/// Keep the initial destination while it lives, and forget it on permanent teardown.
+pub fn forgetWindow(window: *anyopaque, webview: ?*anyopaque) void {
+    if (global_window_handle == window) global_window_handle = null;
+    if (webview != null and global_webview == webview) global_webview = null;
+}
+
 pub fn getGlobalWindow() ?*anyopaque {
     return global_window_handle;
 }
