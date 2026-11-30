@@ -231,6 +231,98 @@ final class NativeNavigationUnitTests: XCTestCase {
         await displayWait("its own value replaces the badge") { self.accessoryButtons().first?.accessibilityValue == "3 neu" }
     }
 
+    /// lastsoulultra#45: with no floating actions over a screen (a pushed one
+    /// hides them), a scroller UIKit's automatic inset does not reach (it sits
+    /// in a wrapper with empty siblings after it) still clears the visible
+    /// tab bar; one the automatic inset does reach gets nothing more.
+    func testAScrollerTheAutomaticInsetMissesStillClearsTheTabBar() async throws {
+        let home = try XCTUnwrap(stack("/")?.topViewController as? CraftNativeScreenController)
+        CraftChrome.shared.updateTabAccessory(nil)
+        home.render(["id": "root", "type": "View", "style": ["flex": 1], "children": [
+            ["id": "wrapper", "type": "View", "style": ["flex": 1], "children": [
+                ["id": "missed", "type": "ScrollView", "props": ["testID": "missed-scroll"], "style": ["flex": 1],
+                 "children": (0..<40).map { ["type": "Text", "children": ["Card \($0)"]] }],
+            ]],
+            ["id": "empty-after", "type": "View", "style": ["height": 0]],
+            ["id": "pill", "type": "View", "style": ["position": "absolute", "bottom": 0, "width": 0, "height": 0]],
+        ]])
+        func scroll(_ id: String) -> UIScrollView? {
+            func find(_ view: UIView) -> UIScrollView? {
+                if view.accessibilityIdentifier == id, let scroll = view as? UIScrollView { return scroll }
+                return view.subviews.lazy.compactMap(find).first
+            }
+            return find(home.view)
+        }
+        let missed = try XCTUnwrap(scroll("missed-scroll"))
+        let bar = shell.tabBar
+        await displayWait("the scroller clears the tab bar", diagnostic: {
+            "inset=\(missed.contentInset.bottom) adjusted=\(missed.adjustedContentInset.bottom) behavior=\(missed.contentInsetAdjustmentBehavior.rawValue)"
+        }) {
+            guard let window = missed.window else { return false }
+            let end = missed.convert(missed.bounds, to: window).maxY
+            let under = end - bar.convert(bar.bounds, to: window).minY
+            let automatic = missed.adjustedContentInset.bottom - missed.contentInset.bottom
+            return under > 0 && abs(missed.contentInset.bottom + automatic - under) < 1
+        }
+        // A scroller the automatic inset does reach gets no extra room.
+        home.render(["id": "plain", "type": "ScrollView", "props": ["testID": "plain-scroll"], "style": ["flex": 1],
+                     "children": (0..<40).map { ["type": "Text", "children": ["Row \($0)"]] }])
+        let plain = try XCTUnwrap(scroll("plain-scroll"))
+        await displayWait("the automatic inset is left alone", diagnostic: { "inset=\(plain.contentInset.bottom) adjusted=\(plain.adjustedContentInset.bottom)" }) {
+            plain.window != nil && plain.adjustedContentInset.bottom > 0 && plain.contentInset.bottom < 0.5
+        }
+    }
+
+    /// lastsoulultra#46: `contentUnderBar` starts a hero photo at the top of
+    /// the screen, behind the status bar and the transparent bar, keeps the
+    /// tab bar's room at the bottom, and tells the page how tall the bars are.
+    func testContentUnderBarStartsTheHeroAtTheTopAndKeepsTheBottomRoom() async throws {
+        let home = try XCTUnwrap(stack("/")?.topViewController as? CraftNativeScreenController)
+        home.evaluateScript("""
+            globalThis.__barInsets = [];
+            globalThis.__stxNativeCallback = function(json) {
+                const message = JSON.parse(json);
+                if (message.type === 'CRAFT_EVENT' && message.payload.event === 'craftNavigationBarInset') __barInsets.push(message.payload.detail.height);
+            };
+        """)
+        home.render(["id": "hero-root", "type": "ScrollView", "props": ["testID": "hero-scroll"], "style": ["flex": 1], "children": [
+            ["id": "hero", "type": "View", "props": ["testID": "hero-photo"], "style": ["height": 320, "backgroundColor": "#335533"]],
+        ] + (0..<30).map { ["type": "Text", "children": ["Row \($0)"]] }])
+        home.evaluateScript("craft.navigation.setOptions({title:'Backyard',contentUnderBar:true})")
+        func find(_ id: String) -> UIView? {
+            func walk(_ view: UIView) -> UIView? {
+                view.accessibilityIdentifier == id ? view : view.subviews.lazy.compactMap(walk).first
+            }
+            return walk(home.view)
+        }
+        let scroll = try XCTUnwrap(find("hero-scroll") as? UIScrollView)
+        let hero = try XCTUnwrap(find("hero-photo"))
+        await displayWait("the hero starts at the top of the screen", diagnostic: {
+            "top=\(hero.convert(hero.bounds, to: nil).minY) adjusted=\(scroll.adjustedContentInset) inset=\(scroll.contentInset)"
+        }) {
+            hero.window != nil && abs(hero.convert(hero.bounds, to: nil).minY) < 1
+        }
+        XCTAssertEqual(scroll.adjustedContentInset.top, 0, accuracy: 0.5)
+        XCTAssertGreaterThan(scroll.adjustedContentInset.bottom, 0, "the tab bar's room is kept")
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            XCTAssertTrue(scroll.topEdgeEffect.isHidden, "no edge effect over the hero at rest")
+            scroll.contentOffset.y = 60
+            XCTAssertFalse(scroll.topEdgeEffect.isHidden, "it comes back once content scrolls under the bar")
+            scroll.contentOffset.y = 0
+        }
+        #endif
+        let deadline = Date().addingTimeInterval(2)
+        while home.evaluateScript("__barInsets.length")?.toInt32() == 0, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        XCTAssertEqual(home.evaluateScript("__barInsets[__barInsets.length - 1]")?.toInt32(), Int32(home.view.safeAreaInsets.top.rounded()),
+                       "the page hears the status bar and bar height")
+
+        home.evaluateScript("craft.navigation.setOptions({contentUnderBar:false})")
+        await displayWait("the automatic inset comes back") { scroll.adjustedContentInset.top > 1 && scroll.contentInset.top == 0 }
+    }
+
     func testTopEdgeFadeComesInAsContentScrollsUnderTheBarAndIsGoneAtRest() async throws {
         let home = try XCTUnwrap(stack("/")?.topViewController as? CraftNativeScreenController)
         home.render(["id": "fade-root", "type": "ScrollView", "children": (0..<60).map { ["type": "Text", "children": ["Row \($0)"]] }])

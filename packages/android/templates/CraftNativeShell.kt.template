@@ -1016,7 +1016,7 @@ internal object CraftNativePrelude {
  *
  * `craft.navigation.setOptions({ title, largeTitle, titleColor, hidden,
  *   backgroundColor, backButton, leftButtons, rightButtons, tabItem, tabAccessory,
- *   tabBarHidden, tabBarHiddenWhenPushed, tabSwipeEnabled })`
+ *   tabBarHidden, tabBarHiddenWhenPushed, tabSwipeEnabled, contentUnderBar })`
  *
  * which `apply` below reads. That list is checked against `apply` itself
  * rather than kept by hand, and only the list is: the iOS comment named
@@ -1313,6 +1313,48 @@ internal class CraftNativeChrome(
     }
 
     /** Draws `options` (a screen's `setOptions`) for a screen `depth` deep in its stack. */
+    /**
+     * `contentUnderBar` (lastsoulultra#46): the screen's content starts at the
+     * top of the window, behind the status bar and the bar, for a hero photo.
+     * The bar stays where it was (moved down by the status bar the activity
+     * no longer pads for) and is drawn transparent over the content. The
+     * activity hands over that status-bar height; the page hears the status
+     * bar and bar height through [onBarInset], in dp, to size a top shade.
+     */
+    private var contentUnderBar = false
+    private var underBarStatusInset = 0
+    private var reportedBarInset = 0
+    internal val drawsUnderBar: Boolean get() = contentUnderBar
+    internal var onBarInset: ((Int) -> Unit)? = null
+
+    internal fun setUnderBarStatusInset(px: Int) {
+        if (underBarStatusInset == px) return
+        underBarStatusInset = px
+        layoutUnderBar()
+    }
+
+    private fun layoutUnderBar() {
+        val top = if (contentUnderBar) underBarStatusInset else 0
+        val reach = if (contentUnderBar) underBarStatusInset + dp(56) else 0
+        (bar.layoutParams as? LayoutParams)?.let { params ->
+            if (params.topMargin != top) { params.topMargin = top; bar.layoutParams = params }
+        }
+        (body.layoutParams as? LayoutParams)?.let { params ->
+            if (params.topMargin != -reach) { params.topMargin = -reach; body.layoutParams = params }
+        }
+        // Drawn after the body in this column, so lifted above it.
+        bar.translationZ = if (contentUnderBar) 1f else 0f
+        refreshColors()
+        // Reported again if the activity's status-bar height arrives later.
+        if (contentUnderBar) {
+            val height = kotlin.math.round(reach / resources.displayMetrics.density).toInt()
+            if (height != reportedBarInset) {
+                reportedBarInset = height
+                onBarInset?.invoke(height)
+            }
+        } else if (!contentUnderBar) reportedBarInset = 0
+    }
+
     fun apply(options: JSONObject, depth: Int, fallbackTitle: String?, path: String? = null) {
         visiblePath = path
         screenBackgroundColor = options.opt("backgroundColor")
@@ -1326,6 +1368,7 @@ internal class CraftNativeChrome(
         options.optJSONObject("tabItem")?.let(::updateTab)
         val hidden = options.optBoolean("hidden", false)
         val large = options.optBoolean("largeTitle", false) && depth == 0
+        contentUnderBar = options.optBoolean("contentUnderBar", false) && !hidden
         val title = options.optString("title").takeIf { options.has("title") } ?: fallbackTitle.orEmpty()
         bar.visibility = if (hidden) View.GONE else View.VISIBLE
         shownDepth = depth
@@ -1336,6 +1379,7 @@ internal class CraftNativeChrome(
         titleView.text = if (large) "" else title
         largeTitleView.text = title
         largeTitleView.visibility = if (!hidden && large && title.isNotBlank()) View.VISIBLE else View.GONE
+        layoutUnderBar()
         val leading = options.optJSONArray("leftButtons") ?: JSONArray()
         val list = options.optJSONArray("rightButtons") ?: JSONArray()
         // The activity passes cumulative screen options, even for a live BPM
@@ -1719,7 +1763,7 @@ internal class CraftNativeChrome(
         val muted = if (dark) Color.parseColor("#8E8E93") else Color.parseColor("#6C6C70")
         val accent = accentColor(dark)
         setBackgroundColor(background)
-        bar.setBackgroundColor(background)
+        bar.setBackgroundColor(if (contentUnderBar) Color.TRANSPARENT else background)
         largeTitleView.setBackgroundColor(background)
         titleView.setTextColor(navigationTitleColor ?: text)
         largeTitleView.setTextColor(navigationTitleColor ?: text)

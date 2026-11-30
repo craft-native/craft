@@ -2796,6 +2796,16 @@ export interface CraftNavigationOptions {
    */
   topEdge?: 'fade' | 'system' | 'none';
   /**
+   * Start the screen's content at the top of the window, behind the status
+   * bar and the (transparent) bar, for a hero photo. The bar's buttons stay;
+   * the bottom inset for the tab bar is kept. iOS: the leading scroll view's
+   * top inset is dropped, and its edge effect (or `topEdge: 'fade'`) waits
+   * until content scrolls under the bar. Android: the bar is drawn over the
+   * content. Both send `craftNavigationBarInset` with `{ height }` (status
+   * bar plus bar, in points/dp) so a hero can size its top shade.
+   */
+  contentUnderBar?: boolean;
+  /**
    * **iOS only.** Lay the screen out across the whole view, under the status
    * bar and the home indicator, instead of inside the safe area. For an
    * immersive screen whose own background should reach every edge; wrap its

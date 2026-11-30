@@ -4593,14 +4593,18 @@ describe('native renderer component contract', () => {
     // less what the safe area already clears, and only in its own shell.
     expect(ios).toContain('func insetScrollViewsForFloatingActions() {')
     expect(ios).toContain('let host = chrome.floatingActionsHost.flatMap { view.isDescendant(of: $0) ? $0 : nil }')
-    expect(ios).toContain('return max(0, end - actions.minY - automaticBottom)')
+    // The obstruction is the floating actions, or the visible tab bar on a
+    // screen they don't float over (lastsoulultra#45).
+    expect(ios).toContain('let obstruction = [actions?.minY, barTop].compactMap { $0 }.min()')
+    expect(ios).toContain('return max(0, end - obstruction - automaticBottom)')
     // 0.0.500 gave the room to two things that are not behind the actions
     // (#525). A sheet is presented in front of the shell: its scroll view
     // got 162 points and could be dragged up into blank space. A list inside
     // the screen's scroll view was measured where it sat in the page, below
     // the fold, and got the height of the page above it.
-    expect(ios).toContain('guard let actions, let host, let window = scroll.window, scroll.isDescendant(of: host) else { return 0 }')
-    expect(ios).toContain('let end = min(frame.maxY, host.convert(host.bounds, to: window).maxY)')
+    expect(ios).toContain('guard let obstruction, let window = scroll.window else { return 0 }')
+    expect(ios).toContain('if actions != nil, let host, !scroll.isDescendant(of: host) { return 0 }')
+    expect(ios).toContain('let end = min(frame.maxY, shell.map { $0.convert($0.bounds, to: window).maxY } ?? window.bounds.maxY)')
     expect(ios).toContain('scroll.floatingCover = inside ? 0 : cover(scroll)')
     expect(ios).toContain('list.floatingCover = inside ? 0 : cover(list)')
     expect(ios).not.toContain('node.children.forEach(visit)\n        }\n        visit(renderedRoot)\n        floatingClearanceApplied')

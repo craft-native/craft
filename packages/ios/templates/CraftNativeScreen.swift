@@ -8910,7 +8910,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
     /// - `craft.navigation.setOptions({ title, titleColor, largeTitle, hidden,
     ///   backTitle, backButton, tabBarHidden, tabBarHiddenWhenPushed, tabItem, swipeBack,
     ///   contentSwipeBack,
-    ///   tabSwipeEnabled, backgroundColor, navigationBarSolid, topEdge, edgeToEdge, preventRemove, leftButtons,
+    ///   tabSwipeEnabled, backgroundColor, navigationBarSolid, topEdge, contentUnderBar, edgeToEdge, preventRemove, leftButtons,
     ///   rightButtons, tabAccessory })`; a button's tap is the event
     ///   `navButton`. `craft.d.ts` types no navigation surface, so this list
     ///   is the public description of it — keep it in step with the keys
@@ -9483,6 +9483,13 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
     /// default) is UIKit's own scroll edge effect; "fade" a blur band that
     /// fades out downward; "none" nothing at all.
     private var topEdge = "system"
+    /// `contentUnderBar` (lastsoulultra#46): the leading scroll view's content
+    /// starts at the top of the screen, behind the status bar and the
+    /// transparent bar, for a hero photo. Its bottom inset is kept.
+    private var contentUnderBar = false
+    private weak var underBarScroll: UIScrollView?
+    private var underBarObservation: NSKeyValueObservation?
+    private var reportedBarInset: Int?
     private let topEdgeFade = CraftTopEdgeFadeView()
     private var topEdgeFadeObservation: NSKeyValueObservation?
     private weak var topEdgeFadeScroll: UIScrollView?
@@ -9566,6 +9573,10 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         }
         if let edge = options["topEdge"] as? String, ["fade", "system", "none"].contains(edge), edge != topEdge {
             topEdge = edge
+            trackContentScrollView()
+        }
+        if let under = options["contentUnderBar"] as? Bool, under != contentUnderBar {
+            contentUnderBar = under
             trackContentScrollView()
         }
         if let full = options["edgeToEdge"] as? Bool, full != contentEdgeToEdge {
@@ -10049,10 +10060,50 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
             if topEdgeToEdge, !navigationBarSolid, topEdge != "system" { scroll?.topEdgeEffect.isHidden = true }
         }
         #endif
+        applyContentUnderBar(edgeToEdge && !navigationBarSolid ? scroll : nil)
         let fades = topEdgeToEdge && !navigationBarSolid && topEdge == "fade"
         updateTopEdgeFade(fades ? scroll : nil)
         // The band covers the status bar too, so it replaces that strip.
         updateStatusBarBackdrop(edgeToEdge && !fullEdgeToEdge && topEdge == "system" ? scroll : nil)
+    }
+
+    /// `contentUnderBar`: cancel only the top of UIKit's automatic inset, so
+    /// the content starts behind the status bar and the bar; the bottom (the
+    /// tab bar's room) is untouched. iOS's own edge effect waits until
+    /// content actually scrolls under the bar. The screen is told how tall the
+    /// status bar and the bar are (`craftNavigationBarInset`), for a hero's
+    /// top shade.
+    private func applyContentUnderBar(_ edgeToEdgeScroll: UIScrollView?) {
+        let target = contentUnderBar ? edgeToEdgeScroll : nil
+        if let previous = underBarScroll, previous !== target {
+            previous.contentInset.top = 0
+            underBarObservation = nil
+        }
+        if underBarScroll !== target {
+            underBarScroll = target
+            underBarObservation = target?.observe(\.contentOffset) { [weak self] _, _ in self?.refreshUnderBarEdge() }
+        }
+        guard let target else { return }
+        let automaticTop = max(0, target.adjustedContentInset.top - target.contentInset.top)
+        let atRest = target.contentOffset.y <= -target.adjustedContentInset.top + 0.5
+        if abs(target.contentInset.top + automaticTop) > 0.5 {
+            target.contentInset.top = -automaticTop
+            if atRest { target.contentOffset.y = -target.adjustedContentInset.top }
+        }
+        refreshUnderBarEdge()
+        let height = Int(automaticTop.rounded())
+        if height > 0, height != reportedBarInset {
+            reportedBarInset = height
+            send(type: "CRAFT_EVENT", payload: ["event": "craftNavigationBarInset", "detail": ["height": height]])
+        }
+    }
+
+    private func refreshUnderBarEdge() {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *), let scroll = underBarScroll, topEdge == "system" {
+            scroll.topEdgeEffect.isHidden = scroll.contentOffset.y <= 0.5
+        }
+        #endif
     }
 
     /// `topEdge: "fade"`: a blur band behind the clock and the bar's buttons,
@@ -10371,19 +10422,38 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
     /// not yet scrolled to it says nothing about the glass; a short list
     /// below the fold was given the height of the page above it. Internal
     /// for XCTest.
+    /// The top of the tab bar in window points, while it is drawn over this
+    /// screen: a pushed screen hides the floating actions but not the bar.
+    private func visibleTabBarTop() -> CGFloat? {
+        guard let bar = tabBarController?.tabBar, !bar.isHidden, bar.alpha > 0.01,
+              let window = view.window, bar.window === window else { return nil }
+        let frame = bar.convert(bar.bounds, to: window)
+        guard frame.intersects(view.convert(view.bounds, to: window)) else { return nil }
+        return frame.minY
+    }
+
     func insetScrollViewsForFloatingActions() {
         let chrome = CraftChrome.shared
         let host = chrome.floatingActionsHost.flatMap { view.isDescendant(of: $0) ? $0 : nil }
         let actions = host == nil ? nil : chrome.floatingActions
+        // What content must clear: the floating actions if any float over
+        // this screen, else the visible tab bar (lastsoulultra#45: a pushed
+        // screen's last card stayed under the bar when UIKit's automatic
+        // inset did not reach its scroller, behind wrappers that follow it).
+        let barTop = visibleTabBarTop()
+        let obstruction = [actions?.minY, barTop].compactMap { $0 }.min()
+        let shell = host ?? tabBarController?.view
         func cover(_ scroll: UIScrollView) -> CGFloat {
-            guard let actions, let host, let window = scroll.window, scroll.isDescendant(of: host) else { return 0 }
+            guard let obstruction, let window = scroll.window else { return 0 }
+            if actions != nil, let host, !scroll.isDescendant(of: host) { return 0 }
             let frame = scroll.convert(scroll.bounds, to: window)
             // Nothing past the end of the shell is on the glass.
-            let end = min(frame.maxY, host.convert(host.bounds, to: window).maxY)
+            let end = min(frame.maxY, shell.map { $0.convert($0.bounds, to: window).maxY } ?? window.bounds.maxY)
             // An edge-to-edge scroller already clears the tab bar through
-            // UIKit's safe area. Add only what the actions reach above it.
+            // UIKit's safe area. Add only what is left above it, so a screen
+            // where that works gets nothing more: no big gap.
             let automaticBottom = max(0, scroll.adjustedContentInset.bottom - scroll.contentInset.bottom)
-            return max(0, end - actions.minY - automaticBottom)
+            return max(0, end - obstruction - automaticBottom)
         }
         func visit(_ node: RenderedNode?, inside: Bool) {
             guard let node else { return }
@@ -10398,7 +10468,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
             node.children.forEach { visit($0, inside: inside) }
         }
         visit(renderedRoot, inside: false)
-        floatingClearanceApplied = actions != nil
+        floatingClearanceApplied = obstruction != nil
         reportFloatingActions(actions.map { view.convert($0, from: nil) })
     }
 
@@ -10427,7 +10497,8 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
     /// A layout moved a view, or the actions moved: measured again once the
     /// pass is over, where each scroll view now ends.
     fileprivate func scheduleFloatingClearance() {
-        guard CraftChrome.shared.floatingActions != nil || floatingClearanceApplied, !floatingClearanceScheduled else { return }
+        guard CraftChrome.shared.floatingActions != nil || floatingClearanceApplied || visibleTabBarTop() != nil,
+              !floatingClearanceScheduled else { return }
         floatingClearanceScheduled = true
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }

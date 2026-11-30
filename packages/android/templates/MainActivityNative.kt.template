@@ -6090,6 +6090,9 @@ class MainActivity : AppCompatActivity() {
         }
         bars.isBlockingModal = { it is CraftNativeModalView && it.blocksBackground && it.visibility == View.VISIBLE }
         bars.onTabSwipeStart = { dx, x, y -> beginTabSwipe(dx, x, y) }
+        bars.onBarInset = { height ->
+            visibleScreen?.takeIf { it.active }?.let { send(it, "CRAFT_EVENT", JSONObject().put("event", "craftNavigationBarInset").put("detail", JSONObject().put("height", height))) }
+        }
         bars.onFloatingActions = { detail ->
             visibleScreen?.takeIf { it.active }?.let { send(it, "CRAFT_EVENT", JSONObject().put("event", "craftFloatingActionsLayout").put("detail", JSONObject(detail.toString()))) }
         }
@@ -6845,6 +6848,8 @@ class MainActivity : AppCompatActivity() {
         // A cover's first screen is not a tab's: it has no tab's title.
         val fallback = if (depth == 0 && cover == null) routes.tabs.getOrNull(currentTab)?.title else null
         bars.apply(screen.options, depth, fallback, screen.path)
+        // Whether this screen draws under the bar decides the root's top padding.
+        if (screen === visibleScreen) updateSafeAreaViews()
     }
 
     /** Applies a screen-specific background, falling back to the dynamic app colour. */
@@ -7030,9 +7035,13 @@ class MainActivity : AppCompatActivity() {
         val active = visibleScreen ?: screens.lastOrNull { it.active }
         val rootNode = active?.mutations?.document()
         val safeRoot = rootNode?.let { canonicalType(it.optString("type")) == "SafeAreaView" } == true
+        // `contentUnderBar` (#46): the chrome moves its bar below the status
+        // bar itself and lets the content run up behind both.
+        val underBar = chrome?.drawsUnderBar == true
+        chrome?.setUnderBarStatusInset(if (underBar && !safeRoot) windowSafeInsets[1] else 0)
         root.setPadding(
             if (safeRoot) 0 else windowSafeInsets[0],
-            if (safeRoot) 0 else windowSafeInsets[1],
+            if (safeRoot || underBar) 0 else windowSafeInsets[1],
             if (safeRoot) 0 else windowSafeInsets[2],
             if (safeRoot) 0 else windowSafeInsets[3],
         )

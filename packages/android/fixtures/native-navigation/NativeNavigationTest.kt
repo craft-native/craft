@@ -1350,6 +1350,53 @@ class NativeNavigationTest {
     }
 
     /**
+     * lastsoulultra#46: `contentUnderBar` lets a screen's content run up behind
+     * the status bar and the bar, which stays below the status bar and is drawn
+     * transparent on top; the page hears the bar inset once, in dp.
+     */
+    @Test
+    fun contentUnderBarRunsTheContentBehindATransparentBar() {
+        val context = instrumentation.targetContext
+        val activity = instrumentation.startActivitySync(
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        ) as MainActivity
+        try {
+            awaitView(activity, "navigation-home-state")
+            val updateSafeArea = MainActivity::class.java.getDeclaredMethod("updateSafeAreaViews").apply { isAccessible = true }
+            lateinit var chrome: CraftNativeChrome
+            val insets = mutableListOf<Int>()
+            var statusTop = 0
+            instrumentation.runOnMainSync {
+                chrome = findType(activity.window.decorView, CraftNativeChrome::class.java) ?: throw AssertionError("native chrome did not mount")
+                statusTop = (chrome.parent as View).paddingTop
+                chrome.onBarInset = { insets += it }
+                chrome.apply(org.json.JSONObject().put("title", "Backyard").put("contentUnderBar", true), 0, "Home")
+                updateSafeArea.invoke(activity)
+            }
+            instrumentation.waitForIdleSync()
+            instrumentation.runOnMainSync {
+                val root = chrome.parent as View
+                assertEquals("the root no longer pads for the status bar", 0, root.paddingTop)
+                val body = chrome.getChildAt(chrome.childCount - 2)
+                val bodyAt = IntArray(2).also { body.getLocationInWindow(it) }
+                assertEquals("the content starts at the top of the window", 0, bodyAt[1])
+                val bar = chrome.getChildAt(0)
+                val barAt = IntArray(2).also { bar.getLocationInWindow(it) }
+                assertEquals("the bar stays below the status bar", statusTop, barAt[1])
+                assertTrue("the bar is drawn over the content", bar.translationZ > body.translationZ)
+                val density = activity.resources.displayMetrics.density
+                assertEquals(listOf(kotlin.math.round((statusTop + 56 * density) / density).toInt()), insets)
+                chrome.apply(org.json.JSONObject().put("title", "Home"), 0, "Home")
+                updateSafeArea.invoke(activity)
+                assertEquals("off again, the root pads for the status bar", statusTop, root.paddingTop)
+            }
+        } finally {
+            instrumentation.runOnMainSync { activity.finishAndRemoveTask() }
+            instrumentation.waitForIdleSync()
+        }
+    }
+
+    /**
      * lastsoulultra#38, option A: `layout: 'beside'` keeps the primary action
      * alone in the tab row, round and as tall as the pill, and the pill
      * narrows by exactly the room it takes.
