@@ -319,8 +319,12 @@
               { type: 'Button', props: { key: 'open-solid' }, events: { onPress: 'openSolid' }, children: ['Solid switch'] },
               ...['native', 'solid'].map(kind => ({ type: 'Button', props: { key: `open-agreement-${kind}` }, events: { onPress: `open-agreement-${kind}` }, children: [`Agree ${kind}`] })),
             ] },
-            { type: 'Button', props: { key: 'open-checkpoint' }, events: { onPress: 'openCheckpoint' }, children: ['Checkpoint recovery'] },
-            { type: 'Button', props: { key: 'open-swipe' }, events: { onPress: 'openSwipe' }, children: ['Swipe row'] },
+            // One row: a taller page pushed the notes input out of reach of
+            // the keyboard in testMultilineTextInputTakesTyping.
+            { type: 'View', style: { flexDirection: 'row' }, children: [
+              { type: 'Button', props: { key: 'open-checkpoint' }, events: { onPress: 'openCheckpoint' }, children: ['Checkpoint recovery'] },
+              { type: 'Button', props: { key: 'open-swipe' }, events: { onPress: 'openSwipe' }, children: ['Swipe row'] },
+            ] },
             { type: 'Button', props: { key: 'open-picker' }, events: { onPress: 'openPicker' }, children: ['Document picker lifecycle'] },
             { type: 'Button', props: { key: 'open-form' }, events: { onPress: 'openForm' }, children: ['Scrolling form'] },
           ],
