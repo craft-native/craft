@@ -370,3 +370,30 @@ export type {
   SwipeListener,
   Unsubscribe
 } from './gestures.js'
+
+// Native Payments API (Apple Pay / Google Pay / PaymentSheet)
+export {
+  payments,
+  getNativePaymentCapabilities,
+  presentNativePaymentSheet
+} from './payments.js'
+export type {
+  NativePaymentProvider,
+  NativePaymentLineItem,
+  NativePaymentRequest,
+  NativePaymentResult,
+  NativePaymentCapabilities
+} from './payments.js'
+
+// Native Receipt & Kitchen Ticket Printer API (ESC/POS + OS Print)
+export {
+  printer,
+  encodeKitchenTicketEscPos,
+  printKitchenTicket
+} from './printer.js'
+export type {
+  KitchenTicketLine,
+  KitchenTicket,
+  EscPosEncodeOptions,
+  PrintReceiptResult
+} from './printer.js'
