@@ -3392,6 +3392,10 @@ fn linkMenuBarVisibility(b: *std.Build, module: *std.Build.Module) void {
         .file = b.path("src/webview_capture.m"),
         .flags = flags,
     });
+    module.addCSourceFile(.{
+        .file = b.path("src/external_cookie_relay.m"),
+        .flags = flags,
+    });
 }
 
 fn linkPlatformLibraries(b: *std.Build, module: *std.Build.Module, target_os: std.Target.Os.Tag, sdk_path: ?[]const u8) void {
