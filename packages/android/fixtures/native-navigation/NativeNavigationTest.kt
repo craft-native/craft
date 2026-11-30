@@ -1377,12 +1377,16 @@ class NativeNavigationTest {
             instrumentation.runOnMainSync {
                 val root = chrome.parent as View
                 assertEquals("the root no longer pads for the status bar", 0, root.paddingTop)
+                // Measured from the root, not the window: before API 35 the
+                // activity is not edge to edge, so the system keeps the whole
+                // root below the status bar and statusTop is 0.
+                val rootAt = IntArray(2).also { root.getLocationInWindow(it) }
                 val body = chrome.getChildAt(chrome.childCount - 2)
                 val bodyAt = IntArray(2).also { body.getLocationInWindow(it) }
-                assertEquals("the content starts at the top of the window", 0, bodyAt[1])
+                assertEquals("the content starts at the top of the root", rootAt[1], bodyAt[1])
                 val bar = chrome.getChildAt(0)
                 val barAt = IntArray(2).also { bar.getLocationInWindow(it) }
-                assertEquals("the bar stays below the status bar", statusTop, barAt[1])
+                assertEquals("the bar stays below the status bar", rootAt[1] + statusTop, barAt[1])
                 assertTrue("the bar is drawn over the content", bar.translationZ > body.translationZ)
                 val density = activity.resources.displayMetrics.density
                 assertEquals(listOf(kotlin.math.round((statusTop + 56 * density) / density).toInt()), insets)
