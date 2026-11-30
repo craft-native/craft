@@ -706,7 +706,6 @@
     cancelAll:         function ()     { return _send('notification', 'cancelAll') },
     setBadge:          function (n)    { return _send('notification', 'setBadge', _stringify({ count: Number(n) || 0 })) },
     clearBadge:        function ()     { return _send('notification', 'clearBadge') },
-    destroy:               function ()      { return _send('menubarCollapse', 'destroy') },
     requestPermission: function (opts) { return _req('notification', 'requestPermission', opts ? _stringify(opts) : undefined).then(function (r) { return r === 'granted' || (r && r.granted) === true }) },
     getPermissionStatus: function () { return _req('notification', 'getPermissionStatus').then(function (r) { return typeof r === 'string' ? r : 'unknown' }) },
     // macOS: query Notification Center for one delivered request ID.
@@ -1388,10 +1387,11 @@
         const stack = (r && r.stack) || ''
         return window.craft.crashReporter.report({ severity: 'error', message: msg, source: 'js', stack: stack })
       }
-      window.addEventListener('error', function (e) { errH(e.message, e.filename, e.lineno, e.colno, e.error) })
+      const onErr = function (e) { errH(e.message, e.filename, e.lineno, e.colno, e.error) }
+      window.addEventListener('error', onErr)
       window.addEventListener('unhandledrejection', rejH)
       return function () {
-        window.removeEventListener('error', errH)
+        window.removeEventListener('error', onErr)
         window.removeEventListener('unhandledrejection', rejH)
       }
     },
@@ -1417,7 +1417,6 @@
   // location — CoreLocation
   // -------------------------------------------------------------------------
   window.craft.location = {
-    destroy:               function ()      { return _send('menubarCollapse', 'destroy') },
     requestPermission:  function (mode) { return _req('location', 'requestPermission', _stringify({ mode: String(mode || 'whenInUse') })).then(function (r) { return (r && r.status) || 'undetermined' }) },
     getAuthorization:   function () { return _req('location', 'getAuthorization').then(function (r) { return (r && r.status) || 'undetermined' }) },
     getCurrentLocation: function () { return _req('location', 'getCurrentLocation') },
