@@ -8368,11 +8368,18 @@ fn isCraftWindow(window: objc.id) bool {
 }
 
 var app_delegate_installed = false;
+var external_return_label: ?[]const u8 = null;
+var external_return_requested = false;
+
+pub fn setExternalReturnLabel(label: []const u8) void {
+    external_return_label = label;
+}
 
 /// `applicationWillTerminate:` — stop every `craft.fs.watch` stream before the
 /// process goes, rather than leave FSEvents to notice.
 fn appWillTerminate(_: objc.id, _: objc.SEL, _: objc.id) callconv(.c) void {
     if (global_fs_bridge) |bridge| bridge.stopAllWatches();
+    if (external_return_requested) std.process.exit(42);
 }
 
 /// Install craft's `NSApplicationDelegate`.
@@ -8501,6 +8508,15 @@ fn menuRole(comptime name: []const u8) [*:0]const u8 {
 /// AppKit, which is how craft once shipped a menu bar of grey text.
 pub const settings_action_selector: [*:0]const u8 = "craftOpenSettings:";
 
+const external_return_selector: [*:0]const u8 = "craftReturnFromExternalWebView:";
+
+fn craftReturnFromExternalWebView(_: objc.id, _: objc.SEL, _: objc.id) callconv(.c) void {
+    if (external_return_label == null) return;
+    external_return_requested = true;
+    const app = msgSend0(getClass("NSApplication"), "sharedApplication");
+    msgSendVoid1(app, "terminate:", @as(objc.id, null));
+}
+
 var settingsTargetClass: objc.Class = null;
 var settings_target: ?objc.id = null;
 
@@ -8534,6 +8550,12 @@ pub fn ensureSettingsTarget() ?objc.id {
             settingsTargetClass,
             sel(settings_action_selector),
             @ptrCast(@constCast(&craftOpenSettingsCallback)),
+            "v@:@",
+        );
+        _ = objc.class_addMethod(
+            settingsTargetClass,
+            sel(external_return_selector),
+            @ptrCast(@constCast(&craftReturnFromExternalWebView)),
             "v@:@",
         );
         objc.objc_registerClassPair(settingsTargetClass);
@@ -8717,7 +8739,8 @@ pub fn createApplicationMenu() void {
             // "Quit" when we could not — a bare verb is a worse label than the
             // full one, but it is still the right item.
             var title_buf: [160]u8 = undefined;
-            const title = if (item.with_app_name) blk: {
+            const return_label = if (item.craft_target) external_return_label else null;
+            const title = if (return_label) |label| label else if (item.with_app_name) blk: {
                 const name = app_name orelse break :blk item.title;
                 break :blk std.fmt.bufPrint(&title_buf, "{s} {s}", .{ item.title, name }) catch item.title;
             } else item.title;
@@ -8726,8 +8749,8 @@ pub fn createApplicationMenu() void {
                 msgSend0(NSMenuItem, "alloc"),
                 "initWithTitle:action:keyEquivalent:",
                 createNSString(title),
-                sel(selector),
-                createNSString(item.key),
+                sel(if (return_label != null) external_return_selector else selector),
+                createNSString(if (return_label != null) "" else item.key),
             );
             if (item.craft_target) {
                 const target = ensureSettingsTarget() orelse {

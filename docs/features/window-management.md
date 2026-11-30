@@ -678,6 +678,15 @@ window. The creating app keeps its window handle and can evaluate page
 JavaScript through it. Reopen the name with the same store and mode. Older
 runtime versions reject external sessions.
 
+A desktop launcher can use an isolated webview as its primary window.
+
+```sh
+craft --url https://example.com --external-webview remote-session \
+  --external-return-label "Open Local Workspace"
+```
+
+The optional label replaces Settings in the macOS application menu. Selecting it returns status 42 to the launcher. The web page has no bridge to this action, and ordinary Quit retains its usual status.
+
 ## Next Steps
 
 

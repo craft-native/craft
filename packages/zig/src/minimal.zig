@@ -150,6 +150,7 @@ pub fn main(init: std.process.Init) !void {
     // process name once, and both branches below reach it.
     if (comptime builtin.os.tag == .macos) {
         if (options.app_name) |name| craft.macos.setProcessName(name);
+        if (options.external_return_label) |label| craft.macos.setExternalReturnLabel(label);
     }
 
     // A menubar-only app has no window by definition, so asking for both is a

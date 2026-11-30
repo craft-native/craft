@@ -6,6 +6,7 @@ pub const WindowOptions = struct {
     url: ?[]const u8 = null,
     /// Use a named persistent store and expose no native bridge.
     external_webview: ?[]const u8 = null,
+    external_return_label: ?[]const u8 = null,
     /// URL handed to this installed app by its registered protocol handler.
     /// It is page data, not the document Craft should navigate to.
     deep_link: ?[]const u8 = null,
@@ -122,6 +123,7 @@ pub fn freeOptionStrings(allocator: std.mem.Allocator, options: *WindowOptions) 
     if (options.backend_executable) |s| allocator.free(s);
     if (options.url) |s| allocator.free(s);
     if (options.external_webview) |s| allocator.free(s);
+    if (options.external_return_label) |s| allocator.free(s);
     if (options.deep_link) |s| allocator.free(s);
     if (options.single_instance) |s| allocator.free(s);
     for (options.instance_args) |s| allocator.free(s);
@@ -703,6 +705,14 @@ pub fn parseArgs(allocator: std.mem.Allocator, args: []const [:0]const u8) !Wind
                 if (!(std.ascii.isAlphanumeric(c) or c == '.' or c == '_' or c == '-')) return CliError.InvalidArgument;
             }
             options.external_webview = try allocator.dupe(u8, name);
+        } else if (std.mem.eql(u8, arg, "--external-return-label")) {
+            i += 1;
+            if (i >= args.len) return CliError.MissingValue;
+            const label = args[i];
+            if (label.len == 0 or label.len > 160 or options.external_return_label != null or
+                std.mem.indexOfAny(u8, label, "\r\n\t") != null or !std.unicode.utf8ValidateSlice(label))
+                return CliError.InvalidArgument;
+            options.external_return_label = try allocator.dupe(u8, label);
         } else if (std.mem.eql(u8, arg, "--icon")) {
             i += 1;
             if (i >= args.len) return CliError.MissingValue;
@@ -723,6 +733,8 @@ pub fn parseArgs(allocator: std.mem.Allocator, args: []const [:0]const u8) !Wind
         }
     }
 
+    if (options.external_return_label != null and options.external_webview == null)
+        return CliError.InvalidArgument;
     if (options.external_webview != null) {
         const url = options.url orelse return CliError.InvalidArgument;
         const uri = std.Uri.parse(url) catch return CliError.InvalidArgument;
@@ -753,6 +765,7 @@ fn printHelp() void {
         \\Window Content:
         \\  -u, --url <URL>          Load URL in the window
         \\      --external-webview <NAME>   Load a web URL with a separate persistent store and no native bridge (macOS 14+)
+        \\      --external-return-label <LABEL>  Replace Settings with a native return action (exit 42). Requires --external-webview.
         \\      --deep-link <URL>    Deliver a protocol URL to the page without navigating to it
         \\      --single-instance <ID>  Windows and Linux: keep one running instance per ID; a
         \\                           later launch brings it forward and hands it its arguments
@@ -1082,4 +1095,15 @@ test "external webviews require a web URL and a valid store name" {
     try std.testing.expectError(CliError.InvalidArgument, parseArgs(allocator, args[0..3]));
     var tray = [_][:0]const u8{ "craft", "--external-webview", "my-session", "--url", "https://example.com", "--system-tray" };
     try std.testing.expectError(CliError.InvalidArgument, parseArgs(allocator, &tray));
+}
+
+test "the native return action is restricted to isolated external webviews" {
+    const a = std.testing.allocator;
+    var args = [_][:0]const u8{ "craft", "--external-return-label", "Open Local Environment", "--url", "https://example.com", "--external-webview", "remote" };
+    var options = try parseArgs(a, &args);
+    defer freeOptionStrings(a, &options);
+    try std.testing.expectEqualStrings("Open Local Environment", options.external_return_label.?);
+    try std.testing.expectError(CliError.InvalidArgument, parseArgs(a, args[0..5]));
+    args[2] = "invalid\nlabel";
+    try std.testing.expectError(CliError.InvalidArgument, parseArgs(a, &args));
 }
