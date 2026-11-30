@@ -1444,6 +1444,13 @@
   }
 
 
+  const embeddedElement = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.craftEmbeddedElement
+  if (embeddedElement) {
+    window.craft.screenCapture.pickEmbeddedElement = function (point) {
+      return embeddedElement.postMessage(point)
+    }
+  }
+
   // -------------------------------------------------------------------------
   // focus — Do Not Disturb / Focus status (read) and control (via Shortcuts)
   // -------------------------------------------------------------------------

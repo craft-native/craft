@@ -6538,6 +6538,11 @@ extern "c" fn craft_install_webview_capture(
     allowed: *const fn (objc.id, objc.id) callconv(.c) bool,
 ) void;
 
+extern "c" fn craft_install_embedded_element(
+    controller: objc.id,
+    allowed: *const fn (objc.id, objc.id) callconv(.c) bool,
+) void;
+
 fn captureFrameAllowed(webview: objc.id, frame: objc.id) callconv(.c) bool {
     return bridgeFrameAllowed(webview, frame);
 }
@@ -6594,6 +6599,7 @@ pub fn setupScriptMessageHandler(userContentController: objc.id) !void {
     const handler_name = createNSString("craft");
     msgSendVoid2(userContentController, "addScriptMessageHandler:name:", handler, handler_name);
     craft_install_webview_capture(userContentController, captureFrameAllowed);
+    craft_install_embedded_element(userContentController, captureFrameAllowed);
     // WKUserContentController retains registered handlers. Balance alloc/init
     // here so removing the handler or deallocating the controller can actually
     // reclaim it instead of leaving one leaked object per window.

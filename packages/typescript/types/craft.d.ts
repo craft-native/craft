@@ -13,6 +13,8 @@ export interface CraftBridge {
   screenCapture?: {
     /** macOS only. Capture the page area in normalized, top-left viewport coordinates as a PNG data URL. */
     captureWebView?(rect: { x: number; y: number; width: number; height: number }): Promise<string>;
+    /** macOS only. Select an element at a normalized point inside a sandboxed iframe. The returned bounds are relative to that iframe. */
+    pickEmbeddedElement?(point: { x: number; y: number }): Promise<{ tag: string; id: string; x: number; y: number; width: number; height: number }>;
     captureScreen(): Promise<string | null>;
     captureWindow(id: number): Promise<string | null>;
     listWindows(): Promise<Array<{ id: number; name: string; ownerName: string; bounds: { x: number; y: number; width: number; height: number } }>>;
