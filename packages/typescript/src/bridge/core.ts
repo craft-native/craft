@@ -59,6 +59,10 @@ export const BridgeErrorCodes = {
    * the bridge's own string code when it sent one.
    */
   NATIVE_ERROR: -10,
+  /** Request was cancelled via an AbortSignal before native answered */
+  ABORTED: -11,
+  /** No native bridge transport is present (running outside a Craft host) */
+  NO_TRANSPORT: -12,
 } as const
 
 export type BridgeErrorCode = typeof BridgeErrorCodes[keyof typeof BridgeErrorCodes]
@@ -312,20 +316,38 @@ else {
   }
 
   /**
-   * Send a request to native and wait for response
+   * Send a request to native and wait for response.
+   * Supports an optional `AbortSignal` to cancel in-flight or queued requests
+   * immediately without waiting for timeout or retries.
    */
-  async request<T = unknown, R = unknown>(method: string, params?: T, options?: { timeout?: number }): Promise<R> {
-    return this.requestWithRetry(method, params, this.config.retries, options?.timeout)
+  async request<T = unknown, R = unknown>(
+    method: string,
+    params?: T,
+    options?: { timeout?: number; signal?: AbortSignal },
+  ): Promise<R> {
+    return this.requestWithRetry(method, params, this.config.retries, options?.timeout, options?.signal)
   }
 
-  private async requestWithRetry<T, R>(method: string, params: T | undefined, retriesLeft: number, timeout?: number): Promise<R> {
+  private async requestWithRetry<T, R>(
+    method: string,
+    params: T | undefined,
+    retriesLeft: number,
+    timeout?: number,
+    signal?: AbortSignal,
+  ): Promise<R> {
+    if (signal?.aborted) {
+      throw new BridgeError('Request aborted', BridgeErrorCodes.ABORTED)
+    }
     try {
-      return await this.sendRequest<T, R>(method, params, timeout)
+      return await this.sendRequest<T, R>(method, params, timeout, signal)
     }
 catch (error) {
-      if (retriesLeft > 0 && this.isRetryableError(error)) {
+      if (retriesLeft > 0 && !signal?.aborted && this.isRetryableError(error)) {
         await this.delay(this.config.retryDelay)
-        return this.requestWithRetry(method, params, retriesLeft - 1, timeout)
+        if (signal?.aborted) {
+          throw new BridgeError('Request aborted', BridgeErrorCodes.ABORTED)
+        }
+        return this.requestWithRetry(method, params, retriesLeft - 1, timeout, signal)
       }
       throw error
     }
@@ -333,13 +355,20 @@ catch (error) {
 
   private isRetryableError(error: unknown): boolean {
     if (error instanceof BridgeError) {
-      // Network errors, timeouts are retryable
+      if ((error.data as { noTransport?: boolean } | undefined)?.noTransport) {
+        return false
+      }
+      // Transient transport/timeout failures may be retried, but never retry
+      // explicit aborts, missing host transports, or native rejections.
       return error.code === BridgeErrorCodes.UNKNOWN || error.code === BridgeErrorCodes.TIMEOUT
     }
     return false
   }
 
-  private async sendRequest<T, R>(method: string, params?: T, timeout?: number): Promise<R> {
+  private async sendRequest<T, R>(method: string, params?: T, timeout?: number, signal?: AbortSignal): Promise<R> {
+    if (signal?.aborted) {
+      throw new BridgeError('Request aborted', BridgeErrorCodes.ABORTED)
+    }
     if (this.destroyed) {
       throw new BridgeError('Bridge destroyed', BridgeErrorCodes.BRIDGE_DESTROYED)
     }
@@ -363,45 +392,81 @@ catch (error) {
         throw new BridgeError('Offline queue full', BridgeErrorCodes.QUEUE_FULL)
       }
       this.offlineQueue.push(message)
-      // Return a promise that will be resolved when connected. Mirror the
-      // online timeout so requests that never connect are rejected rather
-      // than leaking forever — and remove from offlineQueue too so a late
-      // reconnect doesn't deliver to a dead request.
       return new Promise((resolve, reject) => {
+        const cleanupAbort = () => {
+          if (signal && onAbort) signal.removeEventListener('abort', onAbort)
+        }
+        const timer = setTimeout(() => {
+          cleanupAbort()
+          this.pendingRequests.delete(message.id)
+          const idx = this.offlineQueue.findIndex(m => m.id === message.id)
+          if (idx >= 0) this.offlineQueue.splice(idx, 1)
+          reject(new BridgeError('Request timeout (offline)', BridgeErrorCodes.TIMEOUT))
+        }, effectiveTimeout)
+        const onAbort = () => {
+          clearTimeout(timer)
+          cleanupAbort()
+          this.pendingRequests.delete(message.id)
+          const idx = this.offlineQueue.findIndex(m => m.id === message.id)
+          if (idx >= 0) this.offlineQueue.splice(idx, 1)
+          reject(new BridgeError('Request aborted', BridgeErrorCodes.ABORTED))
+        }
+        if (signal) signal.addEventListener('abort', onAbort, { once: true })
         this.pendingRequests.set(message.id, {
-          resolve: resolve as (value: unknown) => void,
-          reject,
-          timeout: setTimeout(() => {
-            this.pendingRequests.delete(message.id)
-            const idx = this.offlineQueue.findIndex(m => m.id === message.id)
-            if (idx >= 0) this.offlineQueue.splice(idx, 1)
-            reject(new BridgeError('Request timeout (offline)', BridgeErrorCodes.TIMEOUT))
-          }, effectiveTimeout),
+          resolve: (value: unknown) => {
+            cleanupAbort()
+            resolve(value as R)
+          },
+          reject: (err: Error) => {
+            cleanupAbort()
+            reject(err)
+          },
+          timeout: timer,
         })
       })
     }
 
     return new Promise((resolve, reject) => {
+      const cleanupAbort = () => {
+        if (signal && onAbort) signal.removeEventListener('abort', onAbort)
+      }
       const timer = setTimeout(() => {
+        cleanupAbort()
         this.pendingRequests.delete(message.id)
         reject(new BridgeError('Request timeout', BridgeErrorCodes.TIMEOUT))
       }, effectiveTimeout)
+      const onAbort = () => {
+        clearTimeout(timer)
+        cleanupAbort()
+        this.pendingRequests.delete(message.id)
+        reject(new BridgeError('Request aborted', BridgeErrorCodes.ABORTED))
+      }
+      if (signal) signal.addEventListener('abort', onAbort, { once: true })
 
       this.pendingRequests.set(message.id, {
-        resolve: resolve as (value: unknown) => void,
-        reject,
+        resolve: (value: unknown) => {
+          cleanupAbort()
+          resolve(value as R)
+        },
+        reject: (err: Error) => {
+          cleanupAbort()
+          reject(err)
+        },
         timeout: timer,
       })
 
       // Fail fast when no transport is wired (plain `bun build` / Vite dev
-      // without a Craft host). Otherwise the caller waits the full timeout
-      // for a request that was never delivered.
+      // without a Craft host). Keep UNKNOWN for back-compat while marking
+      // `noTransport: true` so retries don't burn seconds waiting on a host
+      // that does not exist.
       if (!this.send(message)) {
         clearTimeout(timer)
+        cleanupAbort()
         this.pendingRequests.delete(message.id)
         reject(new BridgeError(
           'No bridge transport available — not running inside a Craft host',
           BridgeErrorCodes.UNKNOWN,
+          { noTransport: true },
         ))
       }
     })

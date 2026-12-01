@@ -107,6 +107,7 @@ export class SplitViewInstance implements ComponentInstance {
   type = 'splitView'
   private _config: SplitViewConfig
   private _listeners: Map<string, Set<Function>> = new Map()
+  private _domListeners: Array<{ type: string; handler: EventListener }> = []
 
   constructor(id: string, config: SplitViewConfig) {
     this.id = id
@@ -116,10 +117,23 @@ export class SplitViewInstance implements ComponentInstance {
 
   private _setupListeners(): void {
     if (typeof window !== 'undefined') {
-      window.addEventListener(`craft:splitView:${this.id}:resize` as any, (e: CustomEvent) => {
+      const type = `craft:splitView:${this.id}:resize`
+      const handler = ((e: CustomEvent) => {
         this._emit('resize', e.detail)
-      })
+      }) as EventListener
+      window.addEventListener(type, handler)
+      this._domListeners.push({ type, handler })
     }
+  }
+
+  private _teardownListeners(): void {
+    if (typeof window !== 'undefined') {
+      for (const { type, handler } of this._domListeners) {
+        window.removeEventListener(type, handler)
+      }
+    }
+    this._domListeners = []
+    this._listeners.clear()
   }
 
   private _emit(event: string, data?: any): void {
@@ -140,7 +154,12 @@ export class SplitViewInstance implements ComponentInstance {
   }
 
   async destroy(): Promise<void> {
-    await callNative('component.destroy', { id: this.id })
+    try {
+      await callNative('component.destroy', { id: this.id })
+    }
+    finally {
+      this._teardownListeners()
+    }
   }
 
   async show(): Promise<void> {
@@ -254,6 +273,7 @@ export class FileBrowserInstance implements ComponentInstance {
   type = 'fileBrowser'
   private _config: FileBrowserConfig
   private _listeners: Map<string, Set<Function>> = new Map()
+  private _domListeners: Array<{ type: string; handler: EventListener }> = []
 
   constructor(id: string, config: FileBrowserConfig) {
     this.id = id
@@ -265,11 +285,24 @@ export class FileBrowserInstance implements ComponentInstance {
     if (typeof window !== 'undefined') {
       const events = ['select', 'open', 'navigate', 'context-menu']
       events.forEach(event => {
-        window.addEventListener(`craft:fileBrowser:${this.id}:${event}` as any, (e: CustomEvent) => {
+        const type = `craft:fileBrowser:${this.id}:${event}`
+        const handler = ((e: CustomEvent) => {
           this._emit(event, e.detail)
-        })
+        }) as EventListener
+        window.addEventListener(type, handler)
+        this._domListeners.push({ type, handler })
       })
     }
+  }
+
+  private _teardownListeners(): void {
+    if (typeof window !== 'undefined') {
+      for (const { type, handler } of this._domListeners) {
+        window.removeEventListener(type, handler)
+      }
+    }
+    this._domListeners = []
+    this._listeners.clear()
   }
 
   private _emit(event: string, data?: any): void {
@@ -290,7 +323,12 @@ export class FileBrowserInstance implements ComponentInstance {
   }
 
   async destroy(): Promise<void> {
-    await callNative('component.destroy', { id: this.id })
+    try {
+      await callNative('component.destroy', { id: this.id })
+    }
+    finally {
+      this._teardownListeners()
+    }
   }
 
   async show(): Promise<void> {
@@ -439,6 +477,7 @@ export class OutlineViewInstance implements ComponentInstance {
   type = 'outlineView'
   private _config: OutlineViewConfig
   private _listeners: Map<string, Set<Function>> = new Map()
+  private _domListeners: Array<{ type: string; handler: EventListener }> = []
 
   constructor(id: string, config: OutlineViewConfig) {
     this.id = id
@@ -450,11 +489,24 @@ export class OutlineViewInstance implements ComponentInstance {
     if (typeof window !== 'undefined') {
       const events = ['select', 'double-click', 'expand', 'collapse', 'reorder', 'edit']
       events.forEach(event => {
-        window.addEventListener(`craft:outlineView:${this.id}:${event}` as any, (e: CustomEvent) => {
+        const type = `craft:outlineView:${this.id}:${event}`
+        const handler = ((e: CustomEvent) => {
           this._emit(event, e.detail)
-        })
+        }) as EventListener
+        window.addEventListener(type, handler)
+        this._domListeners.push({ type, handler })
       })
     }
+  }
+
+  private _teardownListeners(): void {
+    if (typeof window !== 'undefined') {
+      for (const { type, handler } of this._domListeners) {
+        window.removeEventListener(type, handler)
+      }
+    }
+    this._domListeners = []
+    this._listeners.clear()
   }
 
   private _emit(event: string, data?: any): void {
@@ -475,7 +527,12 @@ export class OutlineViewInstance implements ComponentInstance {
   }
 
   async destroy(): Promise<void> {
-    await callNative('component.destroy', { id: this.id })
+    try {
+      await callNative('component.destroy', { id: this.id })
+    }
+    finally {
+      this._teardownListeners()
+    }
   }
 
   async show(): Promise<void> {
@@ -644,6 +701,7 @@ export class TableViewInstance implements ComponentInstance {
   type = 'tableView'
   private _config: TableViewConfig
   private _listeners: Map<string, Set<Function>> = new Map()
+  private _domListeners: Array<{ type: string; handler: EventListener }> = []
 
   constructor(id: string, config: TableViewConfig) {
     this.id = id
@@ -655,11 +713,24 @@ export class TableViewInstance implements ComponentInstance {
     if (typeof window !== 'undefined') {
       const events = ['select', 'double-click', 'sort', 'edit', 'column-resize', 'column-reorder']
       events.forEach(event => {
-        window.addEventListener(`craft:tableView:${this.id}:${event}` as any, (e: CustomEvent) => {
+        const type = `craft:tableView:${this.id}:${event}`
+        const handler = ((e: CustomEvent) => {
           this._emit(event, e.detail)
-        })
+        }) as EventListener
+        window.addEventListener(type, handler)
+        this._domListeners.push({ type, handler })
       })
     }
+  }
+
+  private _teardownListeners(): void {
+    if (typeof window !== 'undefined') {
+      for (const { type, handler } of this._domListeners) {
+        window.removeEventListener(type, handler)
+      }
+    }
+    this._domListeners = []
+    this._listeners.clear()
   }
 
   private _emit(event: string, data?: any): void {
@@ -680,7 +751,12 @@ export class TableViewInstance implements ComponentInstance {
   }
 
   async destroy(): Promise<void> {
-    await callNative('component.destroy', { id: this.id })
+    try {
+      await callNative('component.destroy', { id: this.id })
+    }
+    finally {
+      this._teardownListeners()
+    }
   }
 
   async show(): Promise<void> {

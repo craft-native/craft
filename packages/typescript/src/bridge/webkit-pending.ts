@@ -106,37 +106,47 @@ export function postWebKit(message: unknown): boolean {
 export function webkitRequest<T>(
   bucket: string,
   message: unknown,
-  options: { timeoutMs?: number } = {},
+  options: { timeoutMs?: number; signal?: AbortSignal } = {},
 ): Promise<T> {
+  if (options.signal?.aborted) {
+    return Promise.reject(new Error(`[WKWebView] ${bucket} aborted`))
+  }
   if (!isWebKitHost()) {
     return Promise.reject(new Error('No WKWebView host'))
   }
   ensureGlobalHooks()
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
+  const signal = options.signal
   const w = host()!
   return new Promise<T>((resolve, reject) => {
     let settled = false
     const list = (w.__craftBridgePending![bucket] = w.__craftBridgePending![bucket] || [])
     let timer: ReturnType<typeof setTimeout>
+    const onAbort = () => {
+      entry.reject(new Error(`[WKWebView] ${bucket} aborted`))
+    }
+    const cleanup = () => {
+      clearTimeout(timer)
+      if (signal) signal.removeEventListener('abort', onAbort)
+      const idx = list.indexOf(entry)
+      if (idx >= 0) list.splice(idx, 1)
+    }
     const entry: PendingEntry<T> = {
       resolve: (v: T) => {
         if (settled) return
         settled = true
-        clearTimeout(timer)
-        const idx = list.indexOf(entry)
-        if (idx >= 0) list.splice(idx, 1)
+        cleanup()
         resolve(v)
       },
       reject: (e: unknown) => {
         if (settled) return
         settled = true
-        clearTimeout(timer)
-        const idx = list.indexOf(entry)
-        if (idx >= 0) list.splice(idx, 1)
+        cleanup()
         reject(e)
       },
     }
     list.push(entry)
+    if (signal) signal.addEventListener('abort', onAbort, { once: true })
     timer = setTimeout(() => {
       entry.reject(new Error(`[WKWebView] ${bucket} timed out after ${timeoutMs}ms`))
     }, timeoutMs)
