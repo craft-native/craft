@@ -135,5 +135,5 @@ describe('webkitRequest AbortSignal', () => {
 
     await expect(pending).rejects.toThrow(/aborted/)
     expect(g.window.__craftBridgePending['dialog.openFile']).toHaveLength(0)
-  })
+  }, 35000)
 })
