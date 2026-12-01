@@ -14,7 +14,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Process
 import android.util.Log
-import android.view.View
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceError
 import android.webkit.WebResourceResponse
@@ -109,11 +108,15 @@ class MainActivity : AppCompatActivity() {
         applySystemBarAppearance()
 
         setContentView(R.layout.activity_main)
-        val root = findViewById<View>(R.id.craft_web_root)
-        root.foreground = navigationBarProtection
-        ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
-            applySystemBarAppearance(insets.getInsets(WindowInsetsCompat.Type.tappableElement()))
-            insets
+        val decor = window.decorView
+        decor.overlay.add(navigationBarProtection)
+        // Let CoordinatorLayout keep its own inset listener and content
+        // geometry. The overlay lives in the window's full view coordinates.
+        decor.viewTreeObserver.addOnGlobalLayoutListener {
+            navigationBarProtection.setBounds(0, 0, decor.width, decor.height)
+            val buttons = ViewCompat.getRootWindowInsets(decor)
+                ?.getInsets(WindowInsetsCompat.Type.tappableElement()) ?: Insets.NONE
+            applySystemBarAppearance(buttons)
         }
 
         webView = findViewById(R.id.webview)
