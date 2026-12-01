@@ -128,6 +128,7 @@ internal class CraftNativeFlatList(context: Context) : RecyclerView(context) {
     private var keyboardShouldPersistTaps = "never"
     private var submissionGeneration = 0
     private var isSubmittingList = false
+    private var userScrolledDuringSubmit = false
     private var pendingThemeRefresh = false
     var onScrollEvent: (() -> Unit)? = null
     var onScrollBeginDrag: (() -> Unit)? = null
@@ -144,12 +145,14 @@ internal class CraftNativeFlatList(context: Context) : RecyclerView(context) {
         private var momentum = false
 
         override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+            if (isSubmittingList && (dx != 0 || dy != 0)) userScrolledDuringSubmit = true
             onScrollEvent?.invoke()
             onLayoutChanged?.invoke()
             evaluateEndReached()
         }
 
         override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+            if (isSubmittingList && newState != RecyclerView.SCROLL_STATE_IDLE) userScrolledDuringSubmit = true
             when (newState) {
                 RecyclerView.SCROLL_STATE_DRAGGING -> if (!dragging) {
                     dragging = true
@@ -342,6 +345,7 @@ internal class CraftNativeFlatList(context: Context) : RecyclerView(context) {
         val slop = android.view.ViewConfiguration.get(context).scaledTouchSlop.toFloat()
         var downX = 0f
         var downY = 0f
+        var moved = false
         var dismissed = false
         setOnTouchListener { _, event ->
             if (!CraftNativePointers.ownsTouch(this) && event.actionMasked != MotionEvent.ACTION_CANCEL) return@setOnTouchListener false
@@ -349,17 +353,19 @@ internal class CraftNativeFlatList(context: Context) : RecyclerView(context) {
                 android.view.MotionEvent.ACTION_DOWN -> {
                     downX = event.x
                     downY = event.y
+                    moved = false
                     dismissed = false
                 }
                 android.view.MotionEvent.ACTION_MOVE -> if (
-                    !dismissed
-                    && mode in setOf("on-drag", "interactive")
-                    && kotlin.math.hypot((event.x - downX).toDouble(), (event.y - downY).toDouble()) > slop
+                    kotlin.math.hypot((event.x - downX).toDouble(), (event.y - downY).toDouble()) > slop
                 ) {
-                    dismissed = true
-                    dismissKeyboard()
+                    moved = true
+                    if (!dismissed && mode in setOf("on-drag", "interactive")) {
+                        dismissed = true
+                        dismissKeyboard()
+                    }
                 }
-                android.view.MotionEvent.ACTION_UP -> if (shouldDismissKeyboard(event)) dismissKeyboard()
+                android.view.MotionEvent.ACTION_UP -> if (!moved && shouldDismissKeyboard(event)) dismissKeyboard()
             }
             false
         }
@@ -372,18 +378,29 @@ internal class CraftNativeFlatList(context: Context) : RecyclerView(context) {
     private fun tapTarget(view: View, x: Float, y: Float): View? {
         if (x < 0 || y < 0 || x >= view.width || y >= view.height || view.visibility != View.VISIBLE) return null
         if (view is ViewGroup) {
+            val contentX = x + view.scrollX
+            val contentY = y + view.scrollY
             for (index in view.childCount - 1 downTo 0) {
                 val child = view.getChildAt(index)
-                tapTarget(child, x - child.left, y - child.top)?.let { return it }
+                tapTarget(child, contentX - child.left, contentY - child.top)?.let { return it }
             }
         }
         return view
     }
 
+    private fun hasInteractiveAncestor(target: View?): Boolean {
+        var current = target
+        while (current != null && current !== this) {
+            if (current.isClickable || current is android.widget.EditText) return true
+            current = current.parent as? View
+        }
+        return false
+    }
+
     private fun shouldDismissKeyboard(event: android.view.MotionEvent): Boolean {
         if (keyboardShouldPersistTaps == "always") return false
         if (keyboardShouldPersistTaps == "never") return true
-        return tapTarget(this, event.x, event.y)?.isClickable != true
+        return !hasInteractiveAncestor(tapTarget(this, event.x, event.y))
     }
 
     fun setContentContainerStyle(style: JSONObject?, density: Float) {
@@ -396,7 +413,7 @@ internal class CraftNativeFlatList(context: Context) : RecyclerView(context) {
             craftNativePadding(style, "paddingRight", horizontal, density),
             craftNativePadding(style, "paddingBottom", vertical, density),
         )
-        clipToPadding = true
+        clipToPadding = false
         requestLayout()
     }
 
@@ -452,10 +469,14 @@ internal class CraftNativeFlatList(context: Context) : RecyclerView(context) {
         if (contentSignature != endReachedSignature) endReachedSignature = null
         val generation = ++submissionGeneration
         isSubmittingList = true
+        userScrolledDuringSubmit = false
         listAdapter.submitList(next) {
             if (generation != submissionGeneration) return@submitList
-            retainedState?.let { layoutManager?.onRestoreInstanceState(it) }
+            if (scrollState == RecyclerView.SCROLL_STATE_IDLE && !userScrolledDuringSubmit && pendingScrollTarget == null) {
+                retainedState?.let { layoutManager?.onRestoreInstanceState(it) }
+            }
             isSubmittingList = false
+            userScrolledDuringSubmit = false
             if (pendingThemeRefresh) {
                 pendingThemeRefresh = false
                 refreshThemeDefaults()
@@ -564,6 +585,7 @@ internal class CraftNativeFlatList(context: Context) : RecyclerView(context) {
     }.takeIf { it >= 0 }
 
     private fun scrollToPendingTarget(attempt: Int) {
+        if (isSubmittingList) return
         val target = pendingScrollTarget ?: return
         val position = targetPosition(target.first)
         if (position == null || layoutManager == null || width <= 0 || height <= 0) {

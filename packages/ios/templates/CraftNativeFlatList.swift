@@ -422,9 +422,14 @@ final class CraftNativeFlatList: UICollectionView, UICollectionViewDelegateFlowL
         didSet { if abs(oldValue - floatingCover) > 0.5 { applyContentInsets() } }
     }
 
+    /// How far the software keyboard reaches over the bottom of this list.
+    var keyboardCover: CGFloat = 0 {
+        didSet { if abs(oldValue - keyboardCover) > 0.5 { applyContentInsets() } }
+    }
+
     private func applyContentInsets() {
         var inset = contentPadding
-        if flowLayout.scrollDirection == .vertical { inset.bottom += floatingCover }
+        if flowLayout.scrollDirection == .vertical { inset.bottom += max(floatingCover, keyboardCover) }
         guard contentInset != inset else { return }
         contentInset = inset
         // Row padding is inside the viewport. Keep the indicator in the

@@ -678,9 +678,7 @@ private enum CraftNativeTreeLayoutBridge {
         append(root, parent: -1)
 
         func put(_ input: inout StyleInput, _ node: TreeNode, parentWidth: CGFloat, parentHeight: CGFloat, rootNode: Bool, parentDirection: NSLayoutConstraint.Axis) {
-            let contentWidth = max(0, (rootNode ? width : node.intrinsic.width) - node.padding.left - node.padding.right)
-            let contentHeight = max(0, (rootNode ? height : node.intrinsic.height) - node.padding.top - node.padding.bottom)
-            let mainSize = node.direction == .horizontal ? contentWidth : contentHeight
+            let parentMainSize = parentDirection == .horizontal ? parentWidth : parentHeight
             input.direction = node.direction == .horizontal ? 0 : 1
             input.width = rootNode ? Float(width) : length(node.style.width, base: parentWidth)
             input.height = rootNode ? Float(height) : length(node.style.height, base: parentHeight)
@@ -688,14 +686,14 @@ private enum CraftNativeTreeLayoutBridge {
             input.intrinsicHeight = rootNode ? .nan : Float(max(0, node.intrinsic.height))
             input.baseline = rootNode ? .nan : Float(max(0, node.baseline))
             input.aspectRatio = finite(node.style.aspectRatio)
-            input.flexBasis = length(node.style.flexBasis, base: mainSize)
+            input.flexBasis = length(node.style.flexBasis, base: parentMainSize)
             input.flexGrow = rootNode ? 0 : Float(max(0, node.style.flexGrow))
             let defaultShrink: CGFloat = node.view is UIScrollView || (node.view is UILabel && parentDirection == .horizontal) ? 1 : 0
             input.flexShrink = rootNode ? 0 : Float(max(0, node.style.flexShrink ?? defaultShrink))
-            input.minWidth = length(node.style.minWidth, base: contentWidth)
-            input.maxWidth = length(node.style.maxWidth, base: contentWidth)
-            input.minHeight = length(node.style.minHeight, base: contentHeight)
-            input.maxHeight = length(node.style.maxHeight, base: contentHeight)
+            input.minWidth = length(node.style.minWidth, base: parentWidth)
+            input.maxWidth = length(node.style.maxWidth, base: parentWidth)
+            input.minHeight = length(node.style.minHeight, base: parentHeight)
+            input.maxHeight = length(node.style.maxHeight, base: parentHeight)
             input.gap = Float(max(0, node.gap))
             input.justifyContent = justify(node.justifyContent)
             input.alignItems = alignment(node.alignItems)
@@ -783,9 +781,7 @@ private enum CraftNativeTreeLayoutBridge {
         append(root, parent: -1)
 
         func put(_ input: inout StyleInputV2, _ node: TreeNode, parentWidth: CGFloat, parentHeight: CGFloat, rootNode: Bool, parentDirection: NSLayoutConstraint.Axis) {
-            let contentWidth = max(0, (rootNode ? width : node.intrinsic.width) - node.padding.left - node.padding.right)
-            let contentHeight = max(0, (rootNode ? height : node.intrinsic.height) - node.padding.top - node.padding.bottom)
-            let mainSize = node.direction == .horizontal ? contentWidth : contentHeight
+            let parentMainSize = parentDirection == .horizontal ? parentWidth : parentHeight
             input.direction = node.direction == .horizontal ? 0 : 1
             input.width = rootNode ? Float(width) : length(node.style.width, base: parentWidth)
             input.height = rootNode ? Float(height) : length(node.style.height, base: parentHeight)
@@ -793,14 +789,14 @@ private enum CraftNativeTreeLayoutBridge {
             input.intrinsicHeight = rootNode ? .nan : Float(max(0, node.intrinsic.height))
             input.baseline = rootNode ? .nan : Float(max(0, node.baseline))
             input.aspectRatio = finite(node.style.aspectRatio)
-            input.flexBasis = length(node.style.flexBasis, base: mainSize)
+            input.flexBasis = length(node.style.flexBasis, base: parentMainSize)
             input.flexGrow = rootNode ? 0 : Float(max(0, node.style.flexGrow))
             let defaultShrink: CGFloat = node.view is UIScrollView || (node.view is UILabel && parentDirection == .horizontal) ? 1 : 0
             input.flexShrink = rootNode ? 0 : Float(max(0, node.style.flexShrink ?? defaultShrink))
-            input.minWidth = length(node.style.minWidth, base: contentWidth)
-            input.maxWidth = length(node.style.maxWidth, base: contentWidth)
-            input.minHeight = length(node.style.minHeight, base: contentHeight)
-            input.maxHeight = length(node.style.maxHeight, base: contentHeight)
+            input.minWidth = length(node.style.minWidth, base: parentWidth)
+            input.maxWidth = length(node.style.maxWidth, base: parentWidth)
+            input.minHeight = length(node.style.minHeight, base: parentHeight)
+            input.maxHeight = length(node.style.maxHeight, base: parentHeight)
             input.gap = Float(max(0, node.gap))
             input.justifyContent = justify(node.justifyContent)
             input.alignItems = alignment(node.alignItems)
@@ -876,9 +872,8 @@ private enum CraftNativeTreeLayoutBridge {
         append(root, parent: -1)
 
         func put(_ input: inout StyleInputV4, _ node: TreeNode, parentWidth: CGFloat, parentHeight: CGFloat, rootNode: Bool, parentDirection: NSLayoutConstraint.Axis) {
-            let contentWidth = max(0, (rootNode ? width : node.intrinsic.width) - node.padding.left - node.padding.right)
             let contentHeight = max(0, (rootNode ? height : node.intrinsic.height) - node.padding.top - node.padding.bottom)
-            let mainSize = node.direction == .horizontal ? contentWidth : contentHeight
+            let parentMainSize = parentDirection == .horizontal ? parentWidth : parentHeight
             input.direction = node.direction == .horizontal ? 0 : 1
             input.width = rootNode ? Float(width) : length(node.style.width, base: parentWidth)
             input.height = rootNode ? Float(height) : length(node.style.height, base: parentHeight)
@@ -886,14 +881,14 @@ private enum CraftNativeTreeLayoutBridge {
             input.intrinsicHeight = rootNode ? .nan : Float(max(0, node.intrinsic.height))
             input.baseline = rootNode ? .nan : Float(max(0, node.baseline))
             input.aspectRatio = finite(node.style.aspectRatio)
-            input.flexBasis = length(node.style.flexBasis, base: mainSize)
+            input.flexBasis = length(node.style.flexBasis, base: parentMainSize)
             input.flexGrow = rootNode ? 0 : Float(max(0, node.style.flexGrow))
             let defaultShrink: CGFloat = node.view is UIScrollView || (node.view is UILabel && parentDirection == .horizontal) ? 1 : 0
             input.flexShrink = rootNode ? 0 : Float(max(0, node.style.flexShrink ?? defaultShrink))
-            input.minWidth = length(node.style.minWidth, base: contentWidth)
-            input.maxWidth = length(node.style.maxWidth, base: contentWidth)
-            input.minHeight = length(node.style.minHeight, base: contentHeight)
-            input.maxHeight = length(node.style.maxHeight, base: contentHeight)
+            input.minWidth = length(node.style.minWidth, base: parentWidth)
+            input.maxWidth = length(node.style.maxWidth, base: parentWidth)
+            input.minHeight = length(node.style.minHeight, base: parentHeight)
+            input.maxHeight = length(node.style.maxHeight, base: parentHeight)
             input.gap = Float(max(0, node.gap))
             input.justifyContent = justify(node.justifyContent)
             input.alignItems = alignment(node.alignItems)
@@ -969,9 +964,8 @@ private enum CraftNativeTreeLayoutBridge {
         append(root, parent: -1)
 
         func put(_ input: inout StyleInputV5, _ node: TreeNode, parentWidth: CGFloat, parentHeight: CGFloat, rootNode: Bool, parentDirection: NSLayoutConstraint.Axis) {
-            let contentWidth = max(0, (rootNode ? width : node.intrinsic.width) - node.padding.left - node.padding.right)
             let contentHeight = max(0, (rootNode ? height : node.intrinsic.height) - node.padding.top - node.padding.bottom)
-            let mainSize = node.direction == .horizontal ? contentWidth : contentHeight
+            let parentMainSize = parentDirection == .horizontal ? parentWidth : parentHeight
             input.direction = node.direction == .horizontal ? 0 : 1
             input.width = rootNode ? Float(width) : length(node.style.width, base: parentWidth)
             input.height = rootNode ? Float(height) : length(node.style.height, base: parentHeight)
@@ -979,14 +973,14 @@ private enum CraftNativeTreeLayoutBridge {
             input.intrinsicHeight = rootNode ? .nan : Float(max(0, node.intrinsic.height))
             input.baseline = rootNode ? .nan : Float(max(0, node.baseline))
             input.aspectRatio = finite(node.style.aspectRatio)
-            input.flexBasis = length(node.style.flexBasis, base: mainSize)
+            input.flexBasis = length(node.style.flexBasis, base: parentMainSize)
             input.flexGrow = rootNode ? 0 : Float(max(0, node.style.flexGrow))
             let defaultShrink: CGFloat = node.view is UIScrollView || (node.view is UILabel && parentDirection == .horizontal) ? 1 : 0
             input.flexShrink = rootNode ? 0 : Float(max(0, node.style.flexShrink ?? defaultShrink))
-            input.minWidth = length(node.style.minWidth, base: contentWidth)
-            input.maxWidth = length(node.style.maxWidth, base: contentWidth)
-            input.minHeight = length(node.style.minHeight, base: contentHeight)
-            input.maxHeight = length(node.style.maxHeight, base: contentHeight)
+            input.minWidth = length(node.style.minWidth, base: parentWidth)
+            input.maxWidth = length(node.style.maxWidth, base: parentWidth)
+            input.minHeight = length(node.style.minHeight, base: parentHeight)
+            input.maxHeight = length(node.style.maxHeight, base: parentHeight)
             input.gap = Float(max(0, node.gap))
             input.justifyContent = justify(node.justifyContent)
             input.alignItems = alignment(node.alignItems)
@@ -5080,6 +5074,8 @@ private final class CraftNativeModalView: UIView, UIGestureRecognizerDelegate, U
     var grabberVisible = true
     private var sheetController: CraftNativeSheetController?
     private var lastFittedHeight: CGFloat = 0
+    private var appliedSheetDetents: [String]?
+    private var appliedSelectedDetent: String?
     var isPresentedAsSheet: Bool { sheetController != nil }
     var usesFitDetent: Bool { sheetDetents.contains("fit") }
 
@@ -5164,25 +5160,28 @@ private final class CraftNativeModalView: UIView, UIGestureRecognizerDelegate, U
         let order: [String: Int] = ["fit": 0, "medium": 1, "large": 2]
         let choices = sheetDetents.filter { order[$0] != nil }
         let values = choices.isEmpty ? ["large"] : Array(Set(choices)).sorted { (order[$0] ?? 9) < (order[$1] ?? 9) }
-        sheet.detents = values.map { name -> UISheetPresentationController.Detent in
-            switch name {
-            case "fit":
-                if #available(iOS 16.0, *) {
-                    return .custom(identifier: Self.fitDetentIdentifier) { [weak self, weak controller] context in
-                        guard let self else { return nil }
-                        let width = (controller?.view.bounds.width ?? 0) > 1
-                            ? controller!.view.bounds.width
-                            : (self.sheetPresenter?.view.bounds.width ?? UIScreen.main.bounds.width)
-                        let fitted = self.fitContentHeight(forWidth: width, maxHeight: context.maximumDetentValue)
-                        self.lastFittedHeight = fitted
-                        return fitted
+        if appliedSheetDetents != values {
+            appliedSheetDetents = values
+            sheet.detents = values.map { name -> UISheetPresentationController.Detent in
+                switch name {
+                case "fit":
+                    if #available(iOS 16.0, *) {
+                        return .custom(identifier: Self.fitDetentIdentifier) { [weak self, weak controller] context in
+                            guard let self else { return nil }
+                            let width = (controller?.view.bounds.width ?? 0) > 1
+                                ? controller!.view.bounds.width
+                                : (self.sheetPresenter?.view.bounds.width ?? UIScreen.main.bounds.width)
+                            let fitted = self.fitContentHeight(forWidth: width, maxHeight: context.maximumDetentValue)
+                            self.lastFittedHeight = fitted
+                            return fitted
+                        }
                     }
+                    return .medium()
+                case "medium":
+                    return .medium()
+                default:
+                    return .large()
                 }
-                return .medium()
-            case "medium":
-                return .medium()
-            default:
-                return .large()
             }
         }
         sheet.prefersGrabberVisible = grabberVisible
@@ -5191,12 +5190,15 @@ private final class CraftNativeModalView: UIView, UIGestureRecognizerDelegate, U
         // space around it; edge-attached it at least stays a sheet (#561). A
         // sheet presented sideways is the host's own, with room beside it.
         sheet.prefersEdgeAttachedInCompactHeight = true
-        if let selectedDetent, values.contains(selectedDetent) {
-            if selectedDetent == "fit" {
-                if #available(iOS 16.0, *) { sheet.selectedDetentIdentifier = Self.fitDetentIdentifier }
-                else { sheet.selectedDetentIdentifier = .medium }
-            } else {
-                sheet.selectedDetentIdentifier = selectedDetent == "medium" ? .medium : .large
+        if appliedSelectedDetent != selectedDetent {
+            appliedSelectedDetent = selectedDetent
+            if let selectedDetent, values.contains(selectedDetent) {
+                if selectedDetent == "fit" {
+                    if #available(iOS 16.0, *) { sheet.selectedDetentIdentifier = Self.fitDetentIdentifier }
+                    else { sheet.selectedDetentIdentifier = .medium }
+                } else {
+                    sheet.selectedDetentIdentifier = selectedDetent == "medium" ? .medium : .large
+                }
             }
         }
         sheet.delegate = self
@@ -5221,6 +5223,9 @@ private final class CraftNativeModalView: UIView, UIGestureRecognizerDelegate, U
         contentStack.removeFromSuperview()
         addSubview(contentStack)
         sheetController = nil
+        appliedSheetDetents = nil
+        appliedSelectedDetent = nil
+        lastFittedHeight = 0
         setNeedsLayout()
     }
 
@@ -5280,8 +5285,21 @@ private final class CraftNativeModalView: UIView, UIGestureRecognizerDelegate, U
             self.sheetController = controller
             self.configureSheet(controller)
             var top: UIViewController = presenter
-            while let presented = top.presentedViewController { top = presented }
-            top.present(controller, animated: animated)
+            while let presented = top.presentedViewController, !presented.isBeingDismissed { top = presented }
+            let activeCoordinator = top.presentedViewController?.transitionCoordinator ?? top.transitionCoordinator
+            if let coordinator = activeCoordinator {
+                coordinator.animate(alongsideTransition: nil) { [weak self, weak top, weak controller] _ in
+                    guard let self, let top, let controller,
+                          self.renderedVisible, self.sheetController === controller,
+                          controller.presentingViewController == nil,
+                          top.view.window != nil else { return }
+                    var current = top
+                    while let presented = current.presentedViewController, !presented.isBeingDismissed { current = presented }
+                    current.present(controller, animated: animated)
+                }
+            } else {
+                top.present(controller, animated: animated)
+            }
         }
     }
 
@@ -5404,6 +5422,9 @@ private final class CraftNativeModalView: UIView, UIGestureRecognizerDelegate, U
         onDismissComplete = nil
         sheetDismissalInFlight = false
         closeRequested = false
+        appliedSheetDetents = nil
+        appliedSelectedDetent = nil
+        lastFittedHeight = 0
         accessibilityViewIsModal = false
         sheetPresenter = nil
         // The content stays in a sheet that is still up until it has gone:
@@ -6036,6 +6057,10 @@ final class CraftChartInspection: NSObject, UIGestureRecognizerDelegate {
         [tap, pan, hold].forEach { view.addGestureRecognizer($0); $0.isEnabled = false }
     }
 
+    deinit {
+        unwatchOutside()
+    }
+
     func configure(_ raw: Any?) {
         let next = raw as? [String: Any] ?? [:]
         guard !configuration.isEqual(to: next) else { return }
@@ -6419,6 +6444,7 @@ final class CraftNativeSvgView: UIView {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        if window == nil { inspection.dismiss() }
         updateFrames()
     }
 
@@ -6838,6 +6864,7 @@ private final class CraftNativeButton: UIButton {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        craftApplyCornerRadius()
         guard padding != .zero, let label = titleLabel else { return }
         let area = bounds.inset(by: padding)
         let fitted = label.sizeThatFits(area.size)
@@ -6923,9 +6950,7 @@ final class CraftNativeSolidSwitch: UIControl {
     }
 
     private var canAnimate: Bool {
-        // Do not gate animation on `isEnabled`: disabling a switch during an
-        // async round-trip must still let the thumb finish its spring travel.
-        guard !UIAccessibility.isReduceMotionEnabled, let window,
+        guard isEnabled, !UIAccessibility.isReduceMotionEnabled, let window,
               convert(bounds, to: window).intersects(window.bounds) else { return false }
         var ancestor: UIView? = self
         while let view = ancestor {
@@ -7221,6 +7246,11 @@ private final class CraftNativeCheckboxButton: UIButton {
     }
 
     var indeterminate = false
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        craftApplyCornerRadius()
+    }
 }
 
 private final class CraftNativeLabel: UILabel {
@@ -7350,6 +7380,11 @@ final class CraftNativeTextField: UITextField {
         let size = super.intrinsicContentSize
         return CGSize(width: size.width + padding.left + padding.right, height: size.height + padding.top + padding.bottom)
     }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        craftApplyCornerRadius()
+    }
 }
 
 private final class CraftNativeFlexSpacer: UIView {}
@@ -7461,6 +7496,7 @@ private final class CraftNativeTextView: UITextView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        craftApplyCornerRadius()
         // A multiline input grows with its text up to its `maxHeight`, then
         // scrolls inside itself. Never scrolling, the text past that height
         // was cut off and could not be reached (a long workout comment).
@@ -10545,10 +10581,15 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
     /// took account of) insets its content by that much, so everything in it
     /// can be scrolled above the keyboard. Internal for XCTest.
     func insetScrollViewsForKeyboard() {
-        var scrolls: [CraftNativeScrollView] = []
+        var scrolls: [UIScrollView] = []
         func collect(_ node: RenderedNode?) {
             guard let node else { return }
-            if let scroll = node.view as? CraftNativeScrollView, scroll.isVertical { scrolls.append(scroll) }
+            if let scroll = node.view as? CraftNativeScrollView, scroll.isVertical {
+                scrolls.append(scroll)
+            } else if let list = node.view as? CraftNativeFlatList,
+                      (list.collectionViewLayout as? UICollectionViewFlowLayout)?.scrollDirection != .horizontal {
+                scrolls.append(list)
+            }
             node.children.forEach(collect)
         }
         collect(renderedRoot)
@@ -10563,7 +10604,11 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
                 overlap = max(0, overlap - automaticBottom)
             }
             // Its own inset is what is being measured, not part of the answer.
-            scroll.keyboardCover = overlap
+            if let scroll = scroll as? CraftNativeScrollView {
+                scroll.keyboardCover = overlap
+            } else if let list = scroll as? CraftNativeFlatList {
+                list.keyboardCover = overlap
+            }
         }
     }
 
@@ -10709,12 +10754,16 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         scroll.scrollRectToVisible(rect, animated: animated)
     }
 
-    /// The vertical scroll view `view` sits in, if any.
-    private func enclosingVerticalScroll(of view: UIView) -> CraftNativeScrollView? {
+    /// The vertical scroll view or list `view` sits in, if any.
+    private func enclosingVerticalScroll(of view: UIView) -> UIScrollView? {
         var ancestor = view.superview
-        while let current = ancestor, !(current is CraftNativeScrollView) { ancestor = current.superview }
-        guard let scroll = ancestor as? CraftNativeScrollView, scroll.isVertical else { return nil }
-        return scroll
+        while let current = ancestor {
+            if let scroll = current as? CraftNativeScrollView, scroll.isVertical { return scroll }
+            if let list = current as? CraftNativeFlatList,
+               (list.collectionViewLayout as? UICollectionViewFlowLayout)?.scrollDirection != .horizontal { return list }
+            ancestor = current.superview
+        }
+        return nil
     }
 
     /// A focused input's caret in `scroll`'s coordinates, with a little room
@@ -11769,11 +11818,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
             configureStack(pressable, style: style)
             reconcileChildren(children, in: pressable, parent: current, path: path, style: style)
             let disabled = props["disabled"] as? Bool == true
-            // Only TouchableOpacity defaults to 0.5 opacity dim. Pressable without
-            // an explicit activeOpacity uses Craft's shape-aware highlight (#538/#566).
-            pressable.pressActiveOpacity = disabled
-                ? nil
-                : number(props["activeOpacity"]) ?? (type == "TouchableOpacity" ? 0.5 : nil)
+            pressable.pressActiveOpacity = disabled ? nil : (number(props["activeOpacity"]) ?? 0.5)
             pressable.pressBaseOpacity = styleNumber(style["opacity"]) ?? 1
             pressable.pressUnderlayColor = type == "TouchableHighlight" && !disabled ? color(props["underlayColor"]) : nil
         case "Switch":
@@ -12597,7 +12642,8 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         inputEventCounts.removeValue(forKey: id)
         if node.type == "TextInput" && !preservingInputDrafts { inputDrafts.removeValue(forKey: node.identity) }
         rowSwipeHandlers.removeValue(forKey: id)
-        if let recognizer = rowSwipeRecognizers.removeValue(forKey: id) { view.removeGestureRecognizer(recognizer) }
+        if let recognizer = rowSwipeRecognizers.removeValue(forKey: id) { node.view.removeGestureRecognizer(recognizer) }
+        rowSwipeReveals.removeValue(forKey: id)?.detach()
         longPressHandlers.removeValue(forKey: id)
         contextMenus.removeValue(forKey: id)?.detach()
         accessibilityActionHandlers.removeValue(forKey: id)
@@ -13370,6 +13416,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
             // Per-corner rounding clips its content, as its mask did.
             || hasCornerRadii
         view.layer.masksToBounds = view.clipsToBounds
+        view.craftApplyCornerRadius()
         view.craftLayoutStyle = CraftNativeLayoutStyle(style)
         (view as? CraftNativeFlowView)?.invalidateMeasurements()
         (view as? CraftNativeScrollView)?.setContentNeedsLayout()

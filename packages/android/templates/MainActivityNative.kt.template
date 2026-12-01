@@ -1434,6 +1434,7 @@ internal class CraftNativePointerRadioGroup(context: Context) : android.widget.R
 }
 
 internal class CraftNativePointerSpinner(context: Context) : Spinner(context) {
+    internal var lastOptions: List<Triple<String, String, Boolean>>? = null
     override fun dispatchTouchEvent(event: MotionEvent): Boolean =
         CraftNativePointers.dispatch(this, event) { super.dispatchTouchEvent(it) }
 
@@ -1551,9 +1552,15 @@ internal class CraftNativeFlexLayout(context: Context) : LinearLayout(context) {
         rowSwipe = callback
     }
 
-    fun acceptsRowSwipe(direction: String): Boolean =
-        rowSwipe != null && CraftNativePointers.ownsTouch(this) &&
+    fun acceptsRowSwipe(direction: String): Boolean {
+        if (!CraftNativePointers.ownsTouch(this)) return false
+        if (revealWidth > 0f) {
+            val revealDir = if (revealSign < 0f) "left" else "right"
+            return revealOpen || direction == revealDir
+        }
+        return rowSwipe != null &&
             (rowSwipeDirection !in setOf("left", "right") || rowSwipeDirection == direction)
+    }
 
     private fun resetRowSwipe() {
         swipeClaimed = false
@@ -1862,6 +1869,12 @@ internal class CraftNativeFlexLayout(context: Context) : LinearLayout(context) {
     }
     override fun onDetachedFromWindow() {
         resetRowSwipe()
+        watchRevealScroll(false)
+        animate().cancel()
+        revealVelocity?.recycle()
+        revealVelocity = null
+        revealClaimed = false
+        revealCandidate = false
         celebration?.stop()
         super.onDetachedFromWindow()
     }
@@ -2466,7 +2479,7 @@ internal class CraftNativeFlexLayout(context: Context) : LinearLayout(context) {
         // previous fixed LayoutParams width after a reactive width is removed;
         // using that value here prevents intrinsic sizing from being restored.
         val authored = style.width?.resolve(base)
-        val explicit = authored ?: style.aspectRatio?.let { ratio -> style.height?.resolve(base)?.times(ratio)?.roundToInt() } ?: flexBasis
+        val explicit = authored ?: style.aspectRatio?.let { ratio -> style.height?.points?.coerceAtLeast(0)?.times(ratio)?.roundToInt() } ?: flexBasis
         if (explicit != null) {
             probe(
                 child,
@@ -2513,12 +2526,15 @@ internal class CraftNativeFlexLayout(context: Context) : LinearLayout(context) {
         val flexBasis = if (orientation == VERTICAL) style.flexBasis?.resolve(base) else null
         // Match width measurement: do not let stale native LayoutParams keep
         // a removed reactive height fixed.
+        val width = widthOverride ?: lastProbe[child]?.let(::probedWidth) ?: child.measuredWidth
         val authored = style.height?.resolve(base)
-        val explicit = authored ?: style.aspectRatio?.let { ratio -> style.width?.resolve(base)?.div(ratio)?.roundToInt() } ?: flexBasis
+        val explicit = authored ?: style.aspectRatio?.let { ratio ->
+            val ratioWidth = style.width?.points?.coerceAtLeast(0) ?: width.takeIf { it > 0 }
+            ratioWidth?.div(ratio)?.roundToInt()
+        } ?: flexBasis
         val target = explicit ?: base
         val spec = if (explicit != null) View.MeasureSpec.makeMeasureSpec(target, View.MeasureSpec.EXACTLY)
         else View.MeasureSpec.makeMeasureSpec(base, View.MeasureSpec.AT_MOST)
-        val width = widthOverride ?: lastProbe[child]?.let(::probedWidth) ?: child.measuredWidth
         val size = probe(child, View.MeasureSpec.makeMeasureSpec(max(0, width), View.MeasureSpec.EXACTLY), spec)
         return clamp(if (explicit != null) target else probedHeight(size), style.minHeight?.resolve(base), style.maxHeight?.resolve(base))
     }
@@ -2695,7 +2711,7 @@ internal class CraftNativeFlexLayout(context: Context) : LinearLayout(context) {
             val measuredHeight = if (rootNode) height else node.style.height?.resolve(parentHeight) ?: node.intrinsicHeight.roundToInt()
             val contentWidth = max(0, measuredWidth - node.padding[0] - node.padding[1])
             val contentHeight = max(0, measuredHeight - node.padding[2] - node.padding[3])
-            val mainSize = if (node.direction == 0) contentWidth else contentHeight
+            val parentMainSize = if (parentDirection == 0) parentWidth else parentHeight
             putEnum(base, 0, node.direction)
             put(base, 1, if (rootNode) width.toFloat() else sharedLength(node.style.width, parentWidth))
             put(base, 2, if (rootNode) height.toFloat() else sharedLength(node.style.height, parentHeight))
@@ -2703,13 +2719,13 @@ internal class CraftNativeFlexLayout(context: Context) : LinearLayout(context) {
             put(base, 4, if (rootNode) Float.NaN else node.intrinsicHeight)
             put(base, 5, if (rootNode) Float.NaN else node.baseline)
             put(base, 6, node.style.aspectRatio?.toFloat() ?: Float.NaN)
-            put(base, 7, sharedLength(node.style.flexBasis, mainSize))
+            put(base, 7, sharedLength(node.style.flexBasis, parentMainSize))
             put(base, 8, if (rootNode) 0f else node.style.flexGrow.toFloat().coerceAtLeast(0f))
             put(base, 9, if (rootNode) 0f else (node.style.flexShrink ?: node.view?.let { defaultFlexShrink(it, parentDirection == 0) } ?: 0.0).toFloat().coerceAtLeast(0f))
-            put(base, 10, sharedLength(node.style.minWidth, contentWidth))
-            put(base, 11, sharedLength(node.style.maxWidth, contentWidth))
-            put(base, 12, sharedLength(node.style.minHeight, contentHeight))
-            put(base, 13, sharedLength(node.style.maxHeight, contentHeight))
+            put(base, 10, sharedLength(node.style.minWidth, parentWidth))
+            put(base, 11, sharedLength(node.style.maxWidth, parentWidth))
+            put(base, 12, sharedLength(node.style.minHeight, parentHeight))
+            put(base, 13, sharedLength(node.style.maxHeight, parentHeight))
             put(base, 14, node.gap)
             putEnum(base, 15, sharedJustifyCode(node.justify))
             putEnum(base, 16, sharedAlignItemsCode(node.alignItems))
@@ -3622,7 +3638,7 @@ internal class CraftNativeScrollView(context: Context) : SwipeRefreshLayout(cont
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
             )
-            params.width = if (authoredPageIndex != null) content.measuredWidth else max(params.width, content.measuredWidth)
+            params.width = content.measuredWidth
             content.layoutParams = params
         }
         fun fit(mode: Int, size: Int, wanted: Int): Int = when (mode) {
@@ -3753,18 +3769,29 @@ internal class CraftNativeScrollView(context: Context) : SwipeRefreshLayout(cont
     private fun tapTarget(view: View, x: Float, y: Float): View? {
         if (x < 0 || y < 0 || x >= view.width || y >= view.height || view.visibility != View.VISIBLE) return null
         if (view is ViewGroup) {
+            val contentX = x + view.scrollX
+            val contentY = y + view.scrollY
             for (index in view.childCount - 1 downTo 0) {
                 val child = view.getChildAt(index)
-                tapTarget(child, x - child.left, y - child.top)?.let { return it }
+                tapTarget(child, contentX - child.left, contentY - child.top)?.let { return it }
             }
         }
         return view
     }
 
+    private fun hasInteractiveAncestor(target: View?, stopAt: View): Boolean {
+        var current = target
+        while (current != null && current !== stopAt) {
+            if (current.isClickable || current is EditText) return true
+            current = current.parent as? View
+        }
+        return false
+    }
+
     private fun shouldDismissKeyboard(scroller: View, event: android.view.MotionEvent): Boolean {
         if (keyboardShouldPersistTaps == "always") return false
         return when (keyboardShouldPersistTaps) {
-            "handled" -> (scroller as? ViewGroup)?.let { tapTarget(it, event.x, event.y)?.isClickable != true } ?: true
+            "handled" -> (scroller as? ViewGroup)?.let { !hasInteractiveAncestor(tapTarget(it, event.x, event.y), it) } ?: true
             else -> true
         }
     }
@@ -3993,7 +4020,7 @@ internal class CraftNativeScrollView(context: Context) : SwipeRefreshLayout(cont
                         }
                     }
                     android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
-                        if (event.actionMasked == android.view.MotionEvent.ACTION_UP && shouldDismissKeyboard(scroller, event)) {
+                        if (event.actionMasked == android.view.MotionEvent.ACTION_UP && !moved && shouldDismissKeyboard(scroller, event)) {
                             dismissKeyboard?.invoke()
                         }
                         if (dragging) onEndDrag?.invoke()
@@ -4969,6 +4996,7 @@ private class CraftNativeVideoView(context: Context) : VideoView(context) {
         private set
     /** Playback started or stopped, or the choice changed: the activity's PiP params follow. */
     var onPictureInPictureChanged: (() -> Unit)? = null
+    private var controlsEnabled: Boolean? = null
     private val progressHandler = Handler(Looper.getMainLooper())
     private val progressTick = object : Runnable {
         override fun run() {
@@ -5020,7 +5048,10 @@ private class CraftNativeVideoView(context: Context) : VideoView(context) {
         }
         this.resizeMode = resizeMode?.lowercase()?.takeIf { it in setOf("cover", "contain", "stretch", "center") } ?: "contain"
         applyScalingMode()
-        setMediaController(if (controls) MediaController(context).also { it.setAnchorView(this) } else null)
+        if (controlsEnabled != controls) {
+            controlsEnabled = controls
+            setMediaController(if (controls) MediaController(context).also { it.setAnchorView(this) } else null)
+        }
         if (uri != sourceUri) {
             sourceUri = uri
             pendingSeekSeconds = requestedTimeSeconds
@@ -6322,6 +6353,7 @@ class MainActivity : AppCompatActivity() {
         if (screenX < location[0] || screenY < location[1]
             || screenX > location[0] + view.width || screenY > location[1] + view.height) return false
         if (view is android.widget.HorizontalScrollView && view.canScrollHorizontally(if (dx < 0) 1 else -1)) return true
+        if (view is CraftNativeFlexLayout && view.acceptsRowSwipe(if (dx < 0) "left" else "right")) return true
         if (view !is ViewGroup) return false
         for (index in view.childCount - 1 downTo 0) {
             if (horizontalScrollCanConsume(view.getChildAt(index), screenX, screenY, dx)) return true
@@ -7776,7 +7808,8 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 setOnEditorActionListener { view, actionId, event ->
-                    val submitted = actionId != EditorInfo.IME_ACTION_NONE || event?.keyCode == KeyEvent.KEYCODE_ENTER
+                    val submitted = actionId != EditorInfo.IME_ACTION_NONE ||
+                        (event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN)
                     if (!submitted) return@setOnEditorActionListener false
                     val current = screen.submitHandlers[view] ?: return@setOnEditorActionListener false
                     send(screen, "EVENT", JSONObject().put("handlerName", current).put("nativeEvent", JSONObject().put("text", text.toString())))
@@ -7826,7 +7859,7 @@ class MainActivity : AppCompatActivity() {
                 if (valuesChanged) removeAllViews()
                 val requested = props.opt("value") as? String ?: craftNativePickerValue(props.opt("value")) ?: props.opt("selectedValue") as? String ?: craftNativePickerValue(props.opt("selectedValue"))
                 val disabled = craftNativeBoolean(props.opt("disabled"))
-                val foreground = color(craftNativeOptionalString(style.opt("color")).orEmpty(), Color.BLACK)
+                val foreground = color(craftNativeOptionalString(style.opt("color")).orEmpty(), defaultTextColor)
                 val values = mutableMapOf<Int, Pair<String, Int>>()
                 for (index in 0 until items.length()) {
                     val item = items.optJSONObject(index) ?: continue
@@ -7866,11 +7899,14 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             "Picker" -> (previous as? Spinner ?: CraftNativePointerSpinner(this)).apply {
+                val pointerSpinner = this as? CraftNativePointerSpinner
                 val itemOptions = props.optJSONArray("items")?.let { items ->
                     (0 until items.length()).mapNotNull { index ->
                         val item = items.optJSONObject(index) ?: return@mapNotNull null
                         val label = (item.opt("label") as? String)?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-                        craftNativePickerValue(item.opt("value"))?.let { it to label } ?: (label to label)
+                        val optionDisabled = craftNativeBoolean(item.opt("disabled"))
+                        val value = craftNativePickerValue(item.opt("value")) ?: label
+                        Triple(value, label, optionDisabled)
                     }
                 }.orEmpty()
                 val options = if (itemOptions.isNotEmpty()) itemOptions else (0 until children.length()).mapNotNull { index ->
@@ -7882,38 +7918,46 @@ class MainActivity : AppCompatActivity() {
                     if (label.isBlank()) return@mapNotNull null
                     val optionProps = option.optJSONObject("props")
                     val value = craftNativePickerValue(optionProps?.opt("value")) ?: label
-                    value to label
+                    Triple(value, label, craftNativeBoolean(optionProps?.opt("disabled")))
                 }
                 val handler = craftNativeEventName(events, "onValueChange", "onChange")
                 if (handler.isNotBlank()) screen.handlers[this] = handler else screen.handlers.remove(this)
-                // Detach the old listener before replacing the adapter or selection.
-                // Both operations can synchronously dispatch an Android selection
-                // callback during reconciliation, but neither is user input.
-                onItemSelectedListener = null
-                adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_item, options.map { it.second }).also {
-                    it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
-                }
                 val requested = craftNativePickerValue(props.opt("selectedValue"))
                     ?: craftNativePickerValue(props.opt("value")).orEmpty()
                 val selected = options.indexOfFirst { it.first == requested }.takeIf { it >= 0 } ?: 0
                 isEnabled = !craftNativeBoolean(props.opt("disabled"))
+                val optionsChanged = pointerSpinner == null || pointerSpinner.lastOptions != options || adapter == null
+                // Detach the old listener before replacing the adapter or selection.
+                // Both operations can synchronously dispatch an Android selection
+                // callback during reconciliation, but neither is user input.
+                onItemSelectedListener = null
+                if (optionsChanged) {
+                    pointerSpinner?.lastOptions = options
+                    adapter = object : ArrayAdapter<String>(this@MainActivity, android.R.layout.simple_spinner_item, options.map { it.second }) {
+                        override fun areAllItemsEnabled(): Boolean = options.none { it.third }
+                        override fun isEnabled(position: Int): Boolean = options.getOrNull(position)?.third != true
+                    }.also {
+                        it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+                    }
+                }
                 // Mounting a controlled picker must not look like a user
                 // change. Android may dispatch the initial adapter selection
                 // during the first layout pass; iOS only reports a choice
                 // after the picker is interacted with.
-                var suppressInitialSelection = true
+                var suppressInitialSelection = optionsChanged || selectedItemPosition != selected
                 onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
                     override fun onNothingSelected(parent: AdapterView<*>?) = Unit
                     override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
                         if (suppressInitialSelection) return
                         val current = screen.handlers[this@apply] ?: return
                         val option = options.getOrNull(position) ?: return
+                        if (option.third) return
                         send(screen, "EVENT", JSONObject().put("handlerName", current).put("nativeEvent", JSONObject()
                             .put("value", option.first).put("index", position)))
                     }
                 }
-                setSelection(selected, false)
-                post { suppressInitialSelection = false }
+                if (optionsChanged || selectedItemPosition != selected) setSelection(selected, false)
+                if (suppressInitialSelection) post { suppressInitialSelection = false }
             }
             "DatePicker" -> (previous as? CraftNativeDatePickerView ?: CraftNativeDatePickerView(this)).apply {
                 configure(props)
@@ -8013,13 +8057,10 @@ class MainActivity : AppCompatActivity() {
                 configureContainer(this, style)
                 val disabled = craftNativeBoolean(props.opt("disabled"))
                 val feedback = craftNativePressFeedback(props)
-                // Only TouchableOpacity defaults to 0.5 opacity dim. Pressable without
-                // an explicit activeOpacity uses Material ripple highlight instead.
-                val hasExplicitOpacity = props.has("activeOpacity") && !props.isNull("activeOpacity")
-                if (feedback && (type == "TouchableOpacity" || hasExplicitOpacity)) {
+                if (feedback) {
                     screen.pressActiveOpacities[this] = craftNativeFiniteFloat(props, "activeOpacity", 0.5f)
                 } else {
-                    screen.pressActiveOpacities.remove(this)
+                    screen.pressActiveOpacities[this] = 1f
                 }
                 screen.pressBaseOpacities[this] = craftNativeFiniteFloat(style, "opacity", 1f)
                 if (type == "TouchableHighlight" && !disabled && feedback) {
@@ -8412,11 +8453,7 @@ class MainActivity : AppCompatActivity() {
             if ((handler.isNotBlank() || target != null || (type in setOf("TouchableOpacity", "TouchableHighlight", "Pressable") && hasPressLifecycle)) && !disabled) {
                 if (handler.isNotBlank()) screen.handlers[control] = handler else screen.handlers.remove(control)
                 control.isClickable = true
-                val useNativeRipple = type == "Pressable"
-                    && !screen.pressActiveOpacities.containsKey(control)
-                    && !screen.pressUnderlayColors.containsKey(control)
-                    && !hasUnderlay
-                if (type in setOf("TouchableOpacity", "TouchableHighlight", "Pressable") && !useNativeRipple) {
+                if (type in setOf("TouchableOpacity", "TouchableHighlight", "Pressable")) {
                     control.setOnClickListener {
                         dispatchNativePress(screen, it)
                     }
@@ -8917,7 +8954,7 @@ class MainActivity : AppCompatActivity() {
                     craftNativePadding(style, "paddingRight", horizontal, density),
                     craftNativePadding(style, "paddingBottom", vertical, density),
                 )
-            } else if (view.javaClass == TextView::class.java || view.javaClass == Button::class.java) {
+            } else if (view is CraftNativePointerTextView || view is CraftNativePointerButton || view.javaClass == TextView::class.java || view.javaClass == Button::class.java) {
                 // Plain Android buttons start with zero padding in the native
                 // contract. A keyed button may lose a reactive padding style;
                 // clear that old value just as iOS reapplies its padding every
@@ -9016,12 +9053,13 @@ class MainActivity : AppCompatActivity() {
             val shadowRadius = craftNativeNonNegativeDouble(style, "shadowRadius", 0.0)
             view.elevation = max(view.elevation, dp(shadowRadius * 2.0).toFloat())
             val offset = style.optJSONObject("shadowOffset")
-            val offsetX = dp(craftNativeFiniteDouble(offset, "width", 0.0))
-            val offsetY = dp(craftNativeFiniteDouble(offset, "height", 0.0))
-            val radius = dp(shadowRadius).toFloat()
+            val offsetX = if (view.clipToOutline) 0 else dp(craftNativeFiniteDouble(offset, "width", 0.0))
+            val offsetY = if (view.clipToOutline) 0 else dp(craftNativeFiniteDouble(offset, "height", 0.0))
+            val outlineCornerRadius = dp(radius).toFloat()
             view.outlineProvider = object : ViewOutlineProvider() {
                 override fun getOutline(target: View, outline: Outline) {
-                    outline.setRoundRect(offsetX, offsetY, target.width + offsetX, target.height + offsetY, radius)
+                    val clampedRadius = outlineCornerRadius.coerceAtMost(min(target.width, target.height) / 2f)
+                    outline.setRoundRect(offsetX, offsetY, target.width + offsetX, target.height + offsetY, clampedRadius)
                 }
             }
             view.invalidateOutline()
@@ -10616,7 +10654,10 @@ class MainActivity : AppCompatActivity() {
             if (it !is android.widget.AdapterView<*>) it.setOnClickListener(null)
             it.setOnTouchListener(null)
             it.setOnLongClickListener(null)
-            if (it is CraftNativeFlexLayout) it.configureRowSwipe("", null, null)
+            if (it is CraftNativeFlexLayout) {
+                it.configureRowSwipe("", null, null)
+                it.configureReveal(null, false, null)
+            }
             it.setOnFocusChangeListener(null)
             it.isClickable = false
             it.isLongClickable = false
