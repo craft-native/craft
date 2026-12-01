@@ -6107,26 +6107,29 @@ struct CraftWebView: UIViewRepresentable {
             (function installNotificationTapReplay(craft) {
                 var replay = window.__craftNotificationTapReplay;
                 if (!replay) {
-                    replay = window.__craftNotificationTapReplay = {undelivered: [], subscribed: false};
+                    replay = window.__craftNotificationTapReplay = {undelivered: [], listeners: 0};
                     window.addEventListener('craftNotificationResponse', function(e) {
-                        if (!replay.subscribed) replay.undelivered.push(e.detail);
+                        if (replay.listeners && !replay.undelivered.length) return;
+                        if (replay.undelivered.length >= 32) replay.undelivered.shift();
+                        replay.undelivered.push(e.detail);
                     });
                 }
                 craft._subscribeNotificationTaps = function(callback) {
                     var active = true;
-                    var listener = function(e) { callback(e.detail); };
+                    var listener = function(e) {
+                        if (!replay.undelivered.length) callback(e.detail);
+                    };
+                    replay.listeners += 1;
                     window.addEventListener('craftNotificationResponse', listener);
-                    if (!replay.subscribed) {
-                        replay.subscribed = true;
+                    if (replay.undelivered.length) {
                         setTimeout(function() {
-                            var pending = replay.undelivered;
-                            replay.undelivered = [];
-                            if (!active) return;
-                            pending.forEach(function(detail) { callback(detail); });
+                            while (active && replay.undelivered.length) callback(replay.undelivered.shift());
                         }, 0);
                     }
                     return function() {
+                        if (!active) return;
                         active = false;
+                        replay.listeners -= 1;
                         window.removeEventListener('craftNotificationResponse', listener);
                     };
                 };

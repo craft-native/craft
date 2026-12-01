@@ -415,6 +415,23 @@ describe('the injected iOS page script', () => {
     expect(seen).toEqual([])
   })
 
+  it('replays taps in order to the active listener after a route remount', async () => {
+    const page = loadPage()
+    const before: unknown[] = []
+    const after: unknown[] = []
+    const unsubscribe = page.craft.notifications.onTap((detail: unknown) => before.push(detail))
+    unsubscribe()
+    unsubscribe()
+    page.tap({ screen: 'first' })
+    page.craft.notifications.onTap((detail: unknown) => after.push(detail))
+    page.tap({ screen: 'second' })
+    await tick()
+    page.tap({ screen: 'third' })
+
+    expect(before).toEqual([])
+    expect(after).toEqual([{ screen: 'first' }, { screen: 'second' }, { screen: 'third' }])
+  })
+
   // #256: a notification that arrives while the page is open reaches it,
   // live, on the notifications object the page ends up with.
   it('hands a notification that arrived while the page was open to onReceive', () => {
