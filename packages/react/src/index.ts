@@ -8,26 +8,43 @@ import type { CraftBindingsAPI as CraftAPI } from 'craft-native';
  * @returns The Craft API object or null if not available
  */
 export function useCraft() {
-  const [craft, setCraft] = useState<CraftAPI | null>(null);
-  const [isReady, setIsReady] = useState(false);
+  const [craft, setCraft] = useState<CraftAPI | null>(() => {
+    if (typeof window !== 'undefined' && window.craft) {
+      return window.craft as unknown as CraftAPI;
+    }
+    return null;
+  });
+  const [isReady, setIsReady] = useState(() => typeof window !== 'undefined' && Boolean(window.craft));
 
   useEffect(() => {
-    if (window.craft) {
-      setCraft(window.craft as unknown as CraftAPI);
-      setIsReady(true);
-    }
-else {
-      // Wait for craft to be ready
-      const checkCraft = setInterval(() => {
-        if (window.craft) {
-          setCraft(window.craft as unknown as CraftAPI);
-          setIsReady(true);
-          clearInterval(checkCraft);
-        }
-      }, 100);
+    if (typeof window === 'undefined') return;
 
-      return () => clearInterval(checkCraft);
-    }
+    const attach = () => {
+      if (window.craft) {
+        setCraft(window.craft as unknown as CraftAPI);
+        setIsReady(true);
+        return true;
+      }
+      return false;
+    };
+
+    if (attach()) return;
+
+    const onReady = () => {
+      if (attach()) clearInterval(checkCraft);
+    };
+    window.addEventListener('craft:ready', onReady);
+    const checkCraft = setInterval(() => {
+      if (attach()) {
+        clearInterval(checkCraft);
+        window.removeEventListener('craft:ready', onReady);
+      }
+    }, 100);
+
+    return () => {
+      clearInterval(checkCraft);
+      window.removeEventListener('craft:ready', onReady);
+    };
   }, []);
 
   return { craft, isReady };
@@ -230,9 +247,10 @@ export function useIsDesktop() {
 }
 
 // Re-export everything
-export * from './hooks/useWindow';
-export * from './hooks/useTray';
-export * from './hooks/useNotification';
-export * from './hooks/useFileSystem';
-export * from './hooks/useDatabase';
-export * from './hooks/useHttp';
+export * from './hooks/useWindow.js';
+export * from './hooks/useTray.js';
+export * from './hooks/useNotification.js';
+export * from './hooks/useFileSystem.js';
+export * from './hooks/useDatabase.js';
+export * from './hooks/useHttp.js';
+export * from './hooks/useNative.js';
