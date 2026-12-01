@@ -5,7 +5,8 @@
  * @module @craft-native/api/sidebar
  */
 
-import { getPlatform, type Platform } from './process.js'
+import { getHostPlatform, type CraftHostPlatform } from './runtime.js'
+import type { Platform } from './process.js'
 
 // ============================================================================
 // Types
@@ -467,9 +468,18 @@ function getIcon(name: string, tintColor?: string): string {
 // Sidebar Class
 // ============================================================================
 
+function detectSidebarPlatform(): Platform {
+  const host: CraftHostPlatform = getHostPlatform()
+  if (host === 'macos' || host === 'windows' || host === 'linux' || host === 'ios' || host === 'android') {
+    return host
+  }
+  return 'unknown'
+}
+
 export class Sidebar {
   private config: SidebarConfig
   private element: HTMLElement | null = null
+  private styleEl: HTMLStyleElement | null = null
   private onSelectHandler?: (event: SidebarSelectEvent) => void
   private onSearchHandler?: (event: SidebarSearchEvent) => void
   // Cleanup callbacks for the listeners attached by attachEventListeners.
@@ -480,14 +490,14 @@ export class Sidebar {
   private listenerCleanups: Array<() => void> = []
 
   constructor(config: SidebarConfig = {}) {
-    const platform = getPlatform()
+    const platform = detectSidebarPlatform()
     const defaults = getDefaults(platform)
     this.config = { ...defaults, ...config }
   }
 
   /** Render the sidebar and return HTML + CSS */
   render(): { html: string; css: string } {
-    const platform = getPlatform()
+    const platform = detectSidebarPlatform()
     return {
       html: generateHTML(this.config),
       css: generateCSS(this.config, platform)
@@ -505,12 +515,14 @@ export class Sidebar {
       return
     }
 
+    this.destroy()
     const { html, css } = this.render()
 
-    // Inject styles
+    // Inject styles (tracked so destroy() removes them cleanly without leaking <style> tags)
     const styleEl = document.createElement('style')
     styleEl.textContent = css
     document.head.appendChild(styleEl)
+    this.styleEl = styleEl
 
     // Inject HTML
     target.insertAdjacentHTML('afterbegin', html)
@@ -524,19 +536,26 @@ export class Sidebar {
     this.config = { ...this.config, ...config }
     if (this.element) {
       this.detachEventListeners()
-      const { html } = this.render()
+      const { html, css } = this.render()
+      if (this.styleEl) {
+        this.styleEl.textContent = css
+      }
       this.element.outerHTML = html
       this.element = document.querySelector('.craft-sidebar')
       this.attachEventListeners()
     }
   }
 
-  /** Tear down listeners and remove the sidebar from the DOM. */
+  /** Tear down listeners, remove injected styles, and remove the sidebar from the DOM. */
   destroy(): void {
     this.detachEventListeners()
     if (this.element) {
       this.element.remove()
       this.element = null
+    }
+    if (this.styleEl) {
+      this.styleEl.remove()
+      this.styleEl = null
     }
   }
 
@@ -675,7 +694,7 @@ export function createSidebar(config: SidebarConfig = {}): Sidebar {
 
 /** Create a file-browser style sidebar (Finder/Explorer) */
 export function createFileSidebar(sections?: SidebarSection[]): Sidebar {
-  const p = getPlatform()
+  const p = detectSidebarPlatform()
   const isMac = p === 'macos' || p === 'darwin'
   const defaultSections: SidebarSection[] = [
     {

@@ -626,6 +626,20 @@ export class Window {
   }
 
   /**
+   * Lock the window to a specific width:height aspect ratio (e.g. 16, 9).
+   */
+  async setAspectRatio(width: number, height: number): Promise<void> {
+    await this._call('setAspectRatio', { width, height })
+  }
+
+  /**
+   * Collapse or expand the native vibrancy backdrop behind a web-rendered sidebar.
+   */
+  async setWebSidebarCollapsed(collapsed: boolean): Promise<void> {
+    await this._call('setWebSidebarCollapsed', { collapsed: Boolean(collapsed) })
+  }
+
+  /**
    * Set window opacity
    */
   async setOpacity(opacity: number): Promise<void> {

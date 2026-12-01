@@ -488,6 +488,47 @@ class AppManager {
   }
 
   /**
+   * Extract the OS file-type or application icon for `path` as a data URL
+   * (macOS `NSWorkspace.iconForFile:`), or `null` when unavailable.
+   */
+  async getFileIcon(path: string): Promise<string | null> {
+    const nativeApp = typeof window !== 'undefined' ? (window as any).craft?.app : null
+    if (nativeApp?.icon) {
+      const icon = await nativeApp.icon(path)
+      return typeof icon === 'string' && icon.length > 0 ? icon : null
+    }
+    const res = await this._call<{ image?: string | null } | string | null>('icon', { path })
+    if (typeof res === 'string') return res
+    return typeof res?.image === 'string' ? res.image : null
+  }
+
+  /**
+   * Subscribe to second-instance launches on Windows/Linux when running with
+   * `--single-instance`. Receives `{ args, url }`. Returns an unsubscribe fn.
+   */
+  onSecondInstance(callback: (launch: { args: string[]; url: string | null }) => void): () => void {
+    const nativeApp = typeof window !== 'undefined' ? (window as any).craft?.app : null
+    if (nativeApp?.onSecondInstance) {
+      return nativeApp.onSecondInstance((detail: { args?: string[]; url?: string | null }) => {
+        callback({
+          args: Array.isArray(detail?.args) ? detail.args : [],
+          url: typeof detail?.url === 'string' ? detail.url : null,
+        })
+      })
+    }
+    if (typeof window === 'undefined') return () => {}
+    const handler = (event: Event): void => {
+      const detail = (event as CustomEvent<{ args?: string[]; url?: string | null }>).detail
+      callback({
+        args: Array.isArray(detail?.args) ? detail.args : [],
+        url: typeof detail?.url === 'string' ? detail.url : null,
+      })
+    }
+    window.addEventListener('craft:secondInstance', handler)
+    return () => window.removeEventListener('craft:secondInstance', handler)
+  }
+
+  /**
    * Get path to special directory
    */
   async getPath(name: 'home' | 'appData' | 'userData' | 'temp' | 'exe' | 'desktop' | 'documents' | 'downloads' | 'music' | 'pictures' | 'videos' | 'logs'): Promise<string> {
