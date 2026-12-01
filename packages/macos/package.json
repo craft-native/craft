@@ -1,6 +1,6 @@
 {
   "name": "@craft-native/macos",
-  "version": "0.0.561",
+  "version": "0.0.562",
   "private": true,
   "type": "module",
   "exports": {

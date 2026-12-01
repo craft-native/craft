@@ -1,5 +1,15 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.561...v0.0.562)
+
+## 🐛 Bug Fixes
+
+- **native**: preserve Android refresh across detach, fix swipeReveal velocity/NPE, FlatList key priority and gap, Android sp lineHeight, iOS KeyboardAvoidingView height ([7b6ba25](https://github.com/craft-native/craft/commit/7b6ba25)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.560...v0.0.561)
 
 ## 🐛 Bug Fixes
