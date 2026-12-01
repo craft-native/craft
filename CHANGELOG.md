@@ -1,5 +1,33 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.557...v0.0.558)
+
+## 🚀 Features
+
+- **svelte**: improve craft readiness, align fs api, and add native stores ([d8a435d](https://github.com/craft-native/craft/commit/d8a435d)) _(by Chris Breuer)_
+- **vue**: improve craft readiness, align fs composable, and add native composables ([71003b5](https://github.com/craft-native/craft/commit/71003b5)) _(by Chris Breuer)_
+- **react**: fix shadowed index.tsx, align fs hook, and add native hooks ([d061e5b](https://github.com/craft-native/craft/commit/d061e5b)) _(by Chris Breuer)_
+- **types**: align CraftBridgeAPI and craft.d.ts with complete native bridge surface ([40cc7fd](https://github.com/craft-native/craft/commit/40cc7fd)) _(by Chris Breuer)_
+- **sdk**: add browser-safe craft-native/client entrypoint and complete API exports ([d734f05](https://github.com/craft-native/craft/commit/d734f05)) _(by Chris Breuer)_
+- **sdk**: add shell, dragDrop, deepLink, localServer, system, printing, and pdf APIs ([41ed3d5](https://github.com/craft-native/craft/commit/41ed3d5)) _(by Chris Breuer)_
+- **sdk**: add prefs, settings, keychain, screen, and power native APIs ([95b178d](https://github.com/craft-native/craft/commit/95b178d)) _(by Chris Breuer)_
+- **sdk**: add runtime, menu, shortcuts, and theme native APIs ([ce832a9](https://github.com/craft-native/craft/commit/ce832a9)) _(by Chris Breuer)_
+
+## 🐛 Bug Fixes
+
+- **sdk**: keep deepLinks scoped to mobile and client entrypoints ([98718f4](https://github.com/craft-native/craft/commit/98718f4)) _(by Chris Breuer)_
+- **sdk**: align fs, dialog, clipboard, and app APIs with native desktop bridge ([c2a88a1](https://github.com/craft-native/craft/commit/c2a88a1)) _(by Chris Breuer)_
+- **bridge**: remove misplaced destroy methods and fix crashReporter detach ([c24b495](https://github.com/craft-native/craft/commit/c24b495)) _(by Chris Breuer)_
+- **sdk**: add explicit types and HTML escaping to payments and printer APIs ([43c9e97](https://github.com/craft-native/craft/commit/43c9e97)) _(by Chris Breuer)_
+
+## 📚 Documentation
+
+- **sdk**: document craft-native/client entrypoint and native JS/TS APIs ([bfcbbe3](https://github.com/craft-native/craft/commit/bfcbbe3)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.555...v0.0.557)
 
 ## 🚀 Features
