@@ -200,7 +200,7 @@ final class DriverTests: XCTestCase {
     func exact(_ label: String) -> XCUIElement? {
         let predicate = NSPredicate(format: "label == %@", label)
         for scope in presentedScopes() {
-            for query in [scope.buttons, scope.links, scope.staticTexts] {
+            for query in [scope.buttons, scope.links, scope.staticTexts, scope.textFields, scope.textViews] {
                 let matches = query.matching(predicate)
                 for index in 0..<min(matches.count, 25) {
                     let candidate = matches.element(boundBy: index)

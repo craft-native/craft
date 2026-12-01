@@ -105,6 +105,12 @@ describe('package-owned iOS shells', () => {
     expect(tap).toContain('screen.coordinate(withNormalizedOffset: center).tap()')
   })
 
+  it('includes editable controls in exact-label searches', async () => {
+    const source = await Bun.file(new URL('../templates/testing/DriverTests.swift.template', import.meta.url)).text()
+    const exact = source.slice(source.indexOf('func exact('), source.indexOf('func poll('))
+    expect(exact).toContain('scope.textFields, scope.textViews')
+  })
+
   it('serializes typed journeys and rejects extra wire commands and invalid coordinates', () => {
     expect(serializeSimulatorSteps([
       { command: 'launch' }, { command: 'field', index: 0, text: 'demo@example.org' },
