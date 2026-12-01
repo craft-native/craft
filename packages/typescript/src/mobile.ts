@@ -35,5 +35,57 @@ export type {
   PrintReceiptResult,
 } from './api/printer.js'
 
+export {
+  viewport,
+  getViewportMetrics,
+  onViewportChange,
+  onKeyboardChange,
+  selectByFormFactor,
+  matchSizeClass,
+  classifySizeClass,
+  detectFormFactor,
+} from './api/viewport.js'
+export type {
+  ViewportAPI,
+  FormFactor,
+  SizeClass,
+  Orientation,
+  SafeAreaInsets,
+  KeyboardMetrics,
+  WindowControlsMetrics,
+  ViewportMetrics,
+  FormFactorMap,
+  SizeClassMap,
+} from './api/viewport.js'
+
+export {
+  timers,
+  sleep,
+  createFrameScheduler,
+  rafThrottle,
+} from './api/timers.js'
+export type {
+  TimersAPI,
+  SleepOptions,
+  FrameScheduler,
+  RafThrottledFunction,
+} from './api/timers.js'
+
+export {
+  audio,
+  playAudio,
+  playSystemSound,
+  stopAudio,
+  isAudioPlaying,
+  startRecordingAudio,
+  stopRecordingAudio,
+  isAudioRecording,
+} from './api/audio.js'
+export type {
+  AudioAPI,
+  AudioPlayOptions,
+  AudioRecordOptions,
+} from './api/audio.js'
+
 export { matchNativePath, normalizeNativePath } from './native-routing.js'
 export type { NativePathMatch, NativeParameterConstraint, NativeRouteConstraints } from './native-routing.js'

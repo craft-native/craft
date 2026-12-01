@@ -374,10 +374,104 @@ export type {
 
 // Data, HTTP, Media, Sidebar, Spaces, Gestures
 export { db, openDatabase, Database, KeyValueStore } from './api/db.js'
-export type { ExecuteResult, TableColumn } from './api/db.js'
+export type { ExecuteResult, TableColumn, BatchStatement, DatabaseMigration, MigrationResult } from './api/db.js'
 
 export { http, HttpClient, WebSocketClient, createClient, HttpError } from './api/http.js'
-export type { HttpClientOptions, RequestOptions, HttpResponse, WebSocketOptions } from './api/http.js'
+export type {
+  HttpClientOptions,
+  RequestOptions,
+  HttpResponse,
+  HttpRequestContext,
+  HttpRequestInterceptor,
+  HttpResponseInterceptor,
+  WebSocketOptions,
+} from './api/http.js'
+
+// Adaptive Viewport (Phone / Tablet / Desktop), Background Timers, Frame Scheduler & Audio
+export {
+  viewport,
+  getViewportMetrics,
+  onViewportChange,
+  onKeyboardChange,
+  selectByFormFactor,
+  matchSizeClass,
+  classifySizeClass,
+  detectFormFactor,
+} from './api/viewport.js'
+export type {
+  ViewportAPI,
+  FormFactor,
+  SizeClass,
+  Orientation,
+  SafeAreaInsets,
+  KeyboardMetrics,
+  WindowControlsMetrics,
+  ViewportMetrics,
+  FormFactorMap,
+  SizeClassMap,
+} from './api/viewport.js'
+
+export {
+  timers,
+  sleep,
+  createFrameScheduler,
+  rafThrottle,
+} from './api/timers.js'
+export type {
+  TimersAPI,
+  SleepOptions,
+  FrameScheduler,
+  RafThrottledFunction,
+} from './api/timers.js'
+
+export {
+  audio,
+  playAudio,
+  playSystemSound,
+  stopAudio,
+  isAudioPlaying,
+  startRecordingAudio,
+  stopRecordingAudio,
+  isAudioRecording,
+} from './api/audio.js'
+export type {
+  AudioAPI,
+  AudioPlayOptions,
+  AudioRecordOptions,
+} from './api/audio.js'
+
+// Native Platform Integration APIs
+export {
+  focus as focusMode,
+  bluetooth,
+  bonjour,
+  updater,
+  iap,
+  nativeLog,
+  tags,
+  fileAssociations,
+} from './api/native-extras.js'
+export type {
+  FocusAPI,
+  FocusStatusResult,
+  FocusShortcutsListResult,
+  BluetoothAPI,
+  BluetoothDeviceInfo,
+  BonjourAPI,
+  BonjourServiceEvent,
+  NativeUpdaterAPI,
+  NativeUpdateEvent,
+  IapAPI,
+  IapProduct,
+  IapTransactionEvent,
+  NativeLogAPI,
+  TagsAPI,
+  FileAssociationsAPI,
+} from './api/native-extras.js'
+
+// Startup & Lazy-Loading Performance Utilities
+export { LazyLoader, ModuleRegistry } from './performance/startup.js'
+export type { LazyModule, PrecompiledAsset, StartupMetrics } from './performance/startup.js'
 
 export { media } from './api/media.js'
 export type {

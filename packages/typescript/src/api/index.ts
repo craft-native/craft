@@ -101,11 +101,19 @@ export type { FileStats, DirEntry, WatchOptions } from './fs.js'
 
 // Database API
 export { db, openDatabase, Database, KeyValueStore } from './db.js'
-export type { ExecuteResult, TableColumn } from './db.js'
+export type { ExecuteResult, TableColumn, BatchStatement, DatabaseMigration, MigrationResult } from './db.js'
 
 // HTTP Client API
 export { http, HttpClient, WebSocketClient, createClient, HttpError } from './http.js'
-export type { HttpClientOptions, RequestOptions, HttpResponse, WebSocketOptions } from './http.js'
+export type {
+  HttpClientOptions,
+  RequestOptions,
+  HttpResponse,
+  HttpRequestContext,
+  HttpRequestInterceptor,
+  HttpResponseInterceptor,
+  WebSocketOptions,
+} from './http.js'
 
 // Crypto API
 export {
@@ -627,3 +635,87 @@ export {
   extractPdfText,
 } from './printing.js'
 export type { PrintingAPI, PdfAPI } from './printing.js'
+
+// Adaptive Viewport, Safe-Area & Virtual Keyboard API (Phone / Tablet / Desktop)
+export {
+  viewport,
+  getViewportMetrics,
+  onViewportChange,
+  onKeyboardChange,
+  selectByFormFactor,
+  matchSizeClass,
+  classifySizeClass,
+  detectFormFactor,
+} from './viewport.js'
+export type {
+  ViewportAPI,
+  FormFactor,
+  SizeClass,
+  Orientation,
+  SafeAreaInsets,
+  KeyboardMetrics,
+  WindowControlsMetrics,
+  ViewportMetrics,
+  FormFactorMap,
+  SizeClassMap,
+} from './viewport.js'
+
+// Background-Safe Timers & 60Hz/120Hz Frame Scheduler
+export {
+  timers,
+  sleep,
+  createFrameScheduler,
+  rafThrottle,
+} from './timers.js'
+export type {
+  TimersAPI,
+  SleepOptions,
+  FrameScheduler,
+  RafThrottledFunction,
+} from './timers.js'
+
+// Native Audio Playback & Recording API
+export {
+  audio,
+  playAudio,
+  playSystemSound,
+  stopAudio,
+  isAudioPlaying,
+  startRecordingAudio,
+  stopRecordingAudio,
+  isAudioRecording,
+} from './audio.js'
+export type {
+  AudioAPI,
+  AudioPlayOptions,
+  AudioRecordOptions,
+} from './audio.js'
+
+// Native Platform Integration APIs (Focus Mode, Bluetooth, Bonjour, Updater, IAP, OS Log, Tags, File Associations)
+export {
+  focus as focusMode,
+  bluetooth,
+  bonjour,
+  updater,
+  iap,
+  nativeLog,
+  tags,
+  fileAssociations,
+} from './native-extras.js'
+export type {
+  FocusAPI,
+  FocusStatusResult,
+  FocusShortcutsListResult,
+  BluetoothAPI,
+  BluetoothDeviceInfo,
+  BonjourAPI,
+  BonjourServiceEvent,
+  NativeUpdaterAPI,
+  NativeUpdateEvent,
+  IapAPI,
+  IapProduct,
+  IapTransactionEvent,
+  NativeLogAPI,
+  TagsAPI,
+  FileAssociationsAPI,
+} from './native-extras.js'
