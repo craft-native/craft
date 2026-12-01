@@ -12093,7 +12093,28 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
             contextMenus.removeValue(forKey: menuID)?.detach()
         }
         (result as? CraftNativeFlowView)?.configureCelebration(props["celebration"])
+        applyPulseAnimation(props["pulse"], to: result)
         return current
+    }
+
+    private func applyPulseAnimation(_ raw: Any?, to view: UIView) {
+        let enabled = (raw as? Bool) == true || (raw as? String) == "true"
+        let key = "craft.pulse"
+        if enabled && !UIAccessibility.isReduceMotionEnabled {
+            if view.layer.animation(forKey: key) == nil {
+                let pulse = CABasicAnimation(keyPath: "opacity")
+                pulse.fromValue = 1.0
+                pulse.toValue = 0.42
+                pulse.duration = 0.9
+                pulse.autoreverses = true
+                pulse.repeatCount = .infinity
+                pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                pulse.isRemovedOnCompletion = false
+                view.layer.add(pulse, forKey: key)
+            }
+        } else if view.layer.animation(forKey: key) != nil {
+            view.layer.removeAnimation(forKey: key)
+        }
     }
 
     private func stopCelebrations(in root: UIView) {

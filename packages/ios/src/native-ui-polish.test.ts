@@ -42,3 +42,16 @@ test('touch-down press highlight applies immediately and fades smoothly on relea
   expect(opacityAt).toBeGreaterThan(disableAt)
   expect(opacityAt).toBeLessThan(commitAt)
 })
+
+test('pulse prop drives a Reduce Motion aware native skeleton animation', () => {
+  expect(template).toContain('applyPulseAnimation(props["pulse"], to: result)')
+  expect(template).toContain('let key = "craft.pulse"')
+  expect(template).toContain('CABasicAnimation(keyPath: "opacity")')
+  expect(template).toContain('!UIAccessibility.isReduceMotionEnabled')
+})
+
+test('splash dismissal honours Reduce Motion and smoothly lifts away', () => {
+  const appTemplate = readFileSync(join(import.meta.dir, '../templates/CraftApp.swift'), 'utf8')
+  expect(appTemplate).toContain('withAnimation(motion(.easeOut(duration: 0.28))) { splashVisible = false }')
+  expect(appTemplate).toContain('.transition(UIAccessibility.isReduceMotionEnabled ? .opacity : .opacity.combined(with: .scale(scale: 1.03)))')
+})

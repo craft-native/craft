@@ -8390,6 +8390,7 @@ class MainActivity : AppCompatActivity() {
         } else if (control is CraftNativeKeyboardAvoidingView) {
             control.content.onLayoutChanged = { if (screen.active) emitLayoutEvents(screen) }
         }
+        applyNativePulse(control, props.opt("pulse"))
         val pressInHandler = craftNativeEventName(events, "onPressIn").takeIf { it.isNotBlank() }
         val pressOutHandler = craftNativeEventName(events, "onPressOut").takeIf { it.isNotBlank() }
         if (pressInHandler != null) screen.pressInHandlers[control] = pressInHandler else screen.pressInHandlers.remove(control)
@@ -8632,6 +8633,29 @@ class MainActivity : AppCompatActivity() {
             )
         }
         return control
+    }
+
+    private val pulseAnimators = java.util.WeakHashMap<View, android.animation.ObjectAnimator>()
+
+    private fun applyNativePulse(view: View, raw: Any?) {
+        val enabled = craftNativeBoolean(raw) && ValueAnimator.areAnimatorsEnabled()
+        val existing = pulseAnimators[view]
+        if (enabled) {
+            if (existing == null || !existing.isRunning) {
+                existing?.cancel()
+                val animator = android.animation.ObjectAnimator.ofFloat(view, View.ALPHA, 1f, 0.42f).apply {
+                    duration = 900L
+                    repeatCount = ValueAnimator.INFINITE
+                    repeatMode = ValueAnimator.REVERSE
+                }
+                pulseAnimators[view] = animator
+                animator.start()
+            }
+        } else if (existing != null) {
+            existing.cancel()
+            pulseAnimators.remove(view)
+            view.alpha = 1f
+        }
     }
 
     private fun childText(children: JSONArray): String = buildString {
