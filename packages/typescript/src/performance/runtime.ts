@@ -140,16 +140,18 @@ else if (transform.scaleX !== undefined || transform.scaleY !== undefined) {
 export class MemoryOptimizer {
   private pools = new Map<string, ObjectPoolImpl<unknown>>()
   private pressureCallbacks: Array<(level: 'none' | 'moderate' | 'critical') => void> = []
+  private pressureTimer: ReturnType<typeof setInterval> | null = null
+  private pollIntervalMs: number
 
-  constructor() {
-    this.setupMemoryPressureListener()
+  constructor(options: { pollIntervalMs?: number } = {}) {
+    this.pollIntervalMs = options.pollIntervalMs ?? 10000
   }
 
   /**
    * Get current memory info
    */
   getMemoryInfo(): MemoryInfo | null {
-    const memory = (performance as any).memory
+    const memory = typeof performance !== 'undefined' ? (performance as any).memory : null
     if (!memory) return null
 
     return {
@@ -184,34 +186,46 @@ export class MemoryOptimizer {
   }
 
   /**
-   * Register memory pressure callback
+   * Register memory pressure callback.
+   * Starts periodic polling lazily when the first listener subscribes and stops
+   * automatically when the last listener unsubscribes.
    */
   onMemoryPressure(callback: (level: 'none' | 'moderate' | 'critical') => void): () => void {
     this.pressureCallbacks.push(callback)
+    this.ensurePolling()
     return () => {
       const index = this.pressureCallbacks.indexOf(callback)
       if (index > -1) this.pressureCallbacks.splice(index, 1)
+      if (this.pressureCallbacks.length === 0) this.stopPolling()
     }
   }
 
   /**
-   * Force garbage collection hint
+   * Force garbage collection hint and trim object pools.
    */
   requestGC(): void {
-    // Clear pools' available objects
     for (const pool of this.pools.values()) {
       pool.trim()
     }
 
-    // Hint to GC (if available)
-    if (typeof (window as any).gc === 'function') {
-      ;(window as any).gc()
+    const g = globalThis as Record<string, any>
+    if (typeof g.gc === 'function') {
+      g.gc()
     }
   }
 
-  private setupMemoryPressureListener(): void {
-    // Check memory periodically
-    setInterval(() => {
+  /**
+   * Stop memory-pressure polling and clear all callbacks.
+   */
+  destroy(): void {
+    this.stopPolling()
+    this.pressureCallbacks = []
+    this.pools.clear()
+  }
+
+  private ensurePolling(): void {
+    if (this.pressureTimer !== null) return
+    this.pressureTimer = setInterval(() => {
       const info = this.getMemoryInfo()
       if (!info) return
 
@@ -219,16 +233,23 @@ export class MemoryOptimizer {
       if (info.usedPercentage > 90) {
         level = 'critical'
       }
-else if (info.usedPercentage > 70) {
+      else if (info.usedPercentage > 70) {
         level = 'moderate'
       }
 
       if (level !== 'none') {
-        for (const callback of this.pressureCallbacks) {
+        for (const callback of [...this.pressureCallbacks]) {
           callback(level)
         }
       }
-    }, 10000)
+    }, this.pollIntervalMs)
+  }
+
+  private stopPolling(): void {
+    if (this.pressureTimer !== null) {
+      clearInterval(this.pressureTimer)
+      this.pressureTimer = null
+    }
   }
 }
 
@@ -331,11 +352,14 @@ else if (this.cache.size >= this.maxSize) {
   }
 }
 
-// Animation Performance Monitor
+// Animation Performance Monitor (zero-allocation 60-slot ring buffer)
 export class AnimationMonitor {
+  private static readonly WINDOW_SIZE = 60
   private frameCount = 0
   private lastFrameTime = 0
-  private frameTimes: number[] = []
+  private frameRing = new Float64Array(AnimationMonitor.WINDOW_SIZE)
+  private ringIndex = 0
+  private ringCount = 0
   private droppedFrames = 0
   private rafId: number | null = null
   private callbacks: Array<(metrics: AnimationMetrics) => void> = []
@@ -345,10 +369,10 @@ export class AnimationMonitor {
    * Start monitoring
    */
   start(): void {
-    if (this.running) return
+    if (this.running || typeof requestAnimationFrame !== 'function') return
     this.running = true
     this.lastFrameTime = performance.now()
-    this.tick()
+    this.rafId = requestAnimationFrame(() => this.tick())
   }
 
   /**
@@ -356,26 +380,44 @@ export class AnimationMonitor {
    */
   stop(): void {
     this.running = false
-    if (this.rafId !== null) {
+    if (this.rafId !== null && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(this.rafId)
       this.rafId = null
     }
   }
 
   /**
+   * Record a frame duration manually (useful in custom render loops and tests).
+   */
+  recordFrame(frameTimeMs: number): void {
+    this.frameRing[this.ringIndex] = frameTimeMs
+    this.ringIndex = (this.ringIndex + 1) % AnimationMonitor.WINDOW_SIZE
+    if (this.ringCount < AnimationMonitor.WINDOW_SIZE) this.ringCount++
+    if (frameTimeMs > 50) this.droppedFrames++
+    this.frameCount++
+  }
+
+  /**
    * Get current metrics
    */
   getMetrics(): AnimationMetrics {
-    const avgFrameTime = this.frameTimes.length > 0 ? this.frameTimes.reduce((a, b) => a + b, 0) / this.frameTimes.length : 16.67
+    if (this.ringCount === 0) {
+      return { fps: 60, frameTime: 16.67, droppedFrames: this.droppedFrames, jank: 0 }
+    }
 
-    const fps = 1000 / avgFrameTime
+    let sum = 0
+    for (let i = 0; i < this.ringCount; i++) sum += this.frameRing[i]
+    const avgFrameTime = sum / this.ringCount
+    const fps = avgFrameTime > 0 ? 1000 / avgFrameTime : 0
 
-    // Calculate jank (variance in frame times)
     let jank = 0
-    if (this.frameTimes.length > 1) {
-      const mean = avgFrameTime
-      const variance = this.frameTimes.reduce((sum, t) => sum + Math.pow(t - mean, 2), 0) / this.frameTimes.length
-      jank = Math.sqrt(variance)
+    if (this.ringCount > 1) {
+      let varianceSum = 0
+      for (let i = 0; i < this.ringCount; i++) {
+        const diff = this.frameRing[i] - avgFrameTime
+        varianceSum += diff * diff
+      }
+      jank = Math.sqrt(varianceSum / this.ringCount)
     }
 
     return {
@@ -402,7 +444,8 @@ export class AnimationMonitor {
    */
   reset(): void {
     this.frameCount = 0
-    this.frameTimes = []
+    this.ringIndex = 0
+    this.ringCount = 0
     this.droppedFrames = 0
   }
 
@@ -411,101 +454,136 @@ export class AnimationMonitor {
 
     const now = performance.now()
     const frameTime = now - this.lastFrameTime
-
-    this.frameTimes.push(frameTime)
-    if (this.frameTimes.length > 60) {
-      this.frameTimes.shift()
-    }
-
-    // Detect dropped frames (> 50ms = dropped at 60fps)
-    if (frameTime > 50) {
-      this.droppedFrames++
-    }
-
-    this.frameCount++
     this.lastFrameTime = now
+    this.recordFrame(frameTime)
 
     // Report every 60 frames
-    if (this.frameCount % 60 === 0) {
+    if (this.frameCount % 60 === 0 && this.callbacks.length > 0) {
       const metrics = this.getMetrics()
-      for (const callback of this.callbacks) {
+      for (const callback of [...this.callbacks]) {
         callback(metrics)
       }
     }
 
-    this.rafId = requestAnimationFrame(() => this.tick())
+    if (this.running) {
+      this.rafId = requestAnimationFrame(() => this.tick())
+    }
   }
 }
 
-// Animation Frame Scheduler
+// Animation Frame Scheduler (O(1) priority buckets, auto-stops when idle)
 export class FrameScheduler {
-  private tasks: Array<{ callback: () => void; priority: number }> = []
+  private highQueue: Array<() => void> = []
+  private normalQueue: Array<() => void> = []
+  private lowQueue: Array<() => void> = []
   private rafId: number | null = null
+  private timerId: ReturnType<typeof setTimeout> | null = null
   private running = false
-  private frameDeadline = 16 // Target 60fps
+  private frameDeadline: number
+
+  constructor(options: { frameDeadlineMs?: number } = {}) {
+    this.frameDeadline = options.frameDeadlineMs ?? 12
+  }
 
   /**
-   * Schedule a task for next frame
+   * Schedule a task for next frame in O(1) time.
    */
   schedule(callback: () => void, priority: 'high' | 'normal' | 'low' = 'normal'): void {
-    const priorityValue = priority === 'high' ? 0 : priority === 'normal' ? 1 : 2
-    this.tasks.push({ callback, priority: priorityValue })
-    this.tasks.sort((a, b) => a.priority - b.priority)
+    if (priority === 'high') this.highQueue.push(callback)
+    else if (priority === 'low') this.lowQueue.push(callback)
+    else this.normalQueue.push(callback)
 
     if (!this.running) {
       this.start()
     }
   }
 
-  /**
-   * Start scheduler
-   */
-  start(): void {
-    if (this.running) return
-    this.running = true
-    this.processFrame()
+  /** Number of pending scheduled tasks across all priority levels. */
+  pendingCount(): number {
+    return this.highQueue.length + this.normalQueue.length + this.lowQueue.length
+  }
+
+  /** Whether a frame drain is currently scheduled. */
+  isRunning(): boolean {
+    return this.running
   }
 
   /**
-   * Stop scheduler
+   * Start scheduler (no-op if no tasks are queued).
+   */
+  start(): void {
+    if (this.running || this.pendingCount() === 0) return
+    this.running = true
+    this.scheduleNextFrame()
+  }
+
+  /**
+   * Stop scheduler and cancel any pending animation frame.
    */
   stop(): void {
     this.running = false
-    if (this.rafId !== null) {
+    if (this.rafId !== null && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(this.rafId)
       this.rafId = null
+    }
+    if (this.timerId !== null) {
+      clearTimeout(this.timerId)
+      this.timerId = null
     }
   }
 
   /**
-   * Clear all pending tasks
+   * Clear all pending tasks and stop the frame loop.
    */
   clear(): void {
-    this.tasks = []
+    this.highQueue.length = 0
+    this.normalQueue.length = 0
+    this.lowQueue.length = 0
+    this.stop()
+  }
+
+  private scheduleNextFrame(): void {
+    if (typeof requestAnimationFrame === 'function') {
+      this.rafId = requestAnimationFrame(() => this.processFrame())
+    }
+    else {
+      this.timerId = setTimeout(() => this.processFrame(), 16)
+    }
+  }
+
+  private dequeue(): (() => void) | undefined {
+    if (this.highQueue.length > 0) return this.highQueue.shift()
+    if (this.normalQueue.length > 0) return this.normalQueue.shift()
+    if (this.lowQueue.length > 0) return this.lowQueue.shift()
+    return undefined
   }
 
   private processFrame(): void {
+    this.rafId = null
+    this.timerId = null
     if (!this.running) return
 
     const frameStart = performance.now()
 
-    while (this.tasks.length > 0) {
-      const elapsed = performance.now() - frameStart
-      if (elapsed >= this.frameDeadline) break
-
-      const task = this.tasks.shift()
+    while (this.pendingCount() > 0) {
+      const task = this.dequeue()
       if (task) {
         try {
-          task.callback()
+          task()
         }
-catch (error) {
+        catch (error) {
           console.error('Frame task error:', error)
         }
       }
+      if (performance.now() - frameStart >= this.frameDeadline) break
     }
 
-    if (this.tasks.length > 0 || this.running) {
-      this.rafId = requestAnimationFrame(() => this.processFrame())
+    // Auto-stop when idle so we never spin 60–120fps draining battery.
+    if (this.pendingCount() > 0 && this.running) {
+      this.scheduleNextFrame()
+    }
+    else {
+      this.running = false
     }
   }
 }
@@ -601,24 +679,30 @@ export class GPUTransition {
 
 // Reduce Motion Support
 export class ReduceMotion {
-  private static mediaQuery = typeof window !== 'undefined' ? window.matchMedia('(prefers-reduced-motion: reduce)') : null
+  private static getMediaQuery(): MediaQueryList | null {
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      return window.matchMedia('(prefers-reduced-motion: reduce)')
+    }
+    return null
+  }
 
   /**
    * Check if reduced motion is preferred
    */
   static isEnabled(): boolean {
-    return this.mediaQuery?.matches ?? false
+    return this.getMediaQuery()?.matches ?? false
   }
 
   /**
    * Listen for changes
    */
   static onChange(callback: (enabled: boolean) => void): () => void {
-    if (!this.mediaQuery) return () => {}
+    const mq = this.getMediaQuery()
+    if (!mq) return () => {}
 
     const handler = (e: MediaQueryListEvent) => callback(e.matches)
-    this.mediaQuery.addEventListener('change', handler)
-    return () => this.mediaQuery?.removeEventListener('change', handler)
+    mq.addEventListener('change', handler)
+    return () => mq.removeEventListener('change', handler)
   }
 
   /**
