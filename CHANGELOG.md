@@ -1,5 +1,15 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.560...v0.0.561)
+
+## 🐛 Bug Fixes
+
+- **android**: preserve Material ripple highlight on Pressable without explicit activeOpacity ([59541e2](https://github.com/craft-native/craft/commit/59541e2)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.559...v0.0.560)
 
 ## 🚀 Features
