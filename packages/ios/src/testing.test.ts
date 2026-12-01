@@ -94,6 +94,17 @@ describe('package-owned iOS shells', () => {
     expect(source).toContain('continueAfterFailure = false')
   })
 
+  it('routes Photos picker gestures through the system screen', async () => {
+    const source = await Bun.file(new URL('../templates/testing/DriverTests.swift.template', import.meta.url)).text()
+    const picker = source.slice(source.indexOf('case "pickmedia":'), source.indexOf('case "systemtree":'))
+    const tap = source.slice(source.indexOf('func tapPhotosControl('), source.indexOf('func switchTestNetwork('))
+    expect(picker).toContain('let target, tapPhotosControl(target)')
+    expect(picker).toContain('let button, tapPhotosControl(button)')
+    expect(picker).not.toContain('press(target')
+    expect(tap).toContain('XCUIApplication(bundleIdentifier: "com.apple.springboard")')
+    expect(tap).toContain('screen.coordinate(withNormalizedOffset: center).tap()')
+  })
+
   it('serializes typed journeys and rejects extra wire commands and invalid coordinates', () => {
     expect(serializeSimulatorSteps([
       { command: 'launch' }, { command: 'field', index: 0, text: 'demo@example.org' },
@@ -103,6 +114,8 @@ describe('package-owned iOS shells', () => {
     expect(() => serializeSimulatorSteps([{ command: 'tap', text: 'One\nterminate' }])).toThrow()
     expect(() => serializeSimulatorSteps([{ command: 'tapxy', x: 2, y: 0 }])).toThrow()
     expect(serializeSimulatorSteps([{ command: 'pickmedia' }, { command: 'pickmedia', item: 2, seconds: 45 }])).toBe('pickmedia 0\npickmedia 2 | 45\n')
+    expect(serializeSimulatorSteps([{ command: 'pickmedia', item: 1, seconds: 40, confirm: true }]))
+      .toBe('pickmedia 1 confirm | 40\n')
     expect(() => serializeSimulatorSteps([{ command: 'pickmedia', item: 1.5 }])).toThrow()
     expect(() => serializeSimulatorSteps([{ command: 'wait', seconds: NaN }])).toThrow()
     expect(() => serializeSimulatorSteps([{ command: 'typeid', id: 'two words', text: 'x' }])).toThrow()

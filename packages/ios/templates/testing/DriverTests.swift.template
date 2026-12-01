@@ -357,6 +357,17 @@ final class DriverTests: XCTestCase {
         return (parts[0], parts.count > 1 ? Double(parts[1]) ?? 10 : 10)
     }
 
+    func tapPhotosControl(_ target: XCUIElement) -> Bool {
+        let screen = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let viewport = screen.frame
+        let frame = settledFrame(target)
+        guard visibleScrollFrame(frame, in: viewport) else { return false }
+        let center = CGVector(dx: (frame.midX - viewport.minX) / viewport.width,
+                              dy: (frame.midY - viewport.minY) / viewport.height)
+        screen.coordinate(withNormalizedOffset: center).tap()
+        return true
+    }
+
     /// The switch answers `/exec` with 200 whatever the hook did, its first
     /// word the hook's exit code: only `exit 0` is a hook that worked.
     func switchTestNetwork(_ state: String) -> Bool {
@@ -543,11 +554,13 @@ final class DriverTests: XCTestCase {
             if let target { press(target, within: springboard.frame); note("systemtap \(arg): ok") }
             else { XCTFail("Exact system element not found"); note("FAIL systemtap \(arg): NOT FOUND") }
         case "pickmedia":
-            // The system Photos picker (PHPicker) draws in its own process,
-            // never in the app's tree, and takes seconds to fill on a busy
-            // machine. Wait for its grid to show the item, then choose it.
-            let (which, seconds) = split(arg)
-            let index = max(0, Int(which) ?? 0)
+            // The Photos picker is a remote view controller. An XCUIElement
+            // tap attempts to activate its extension on iOS 27, which cannot
+            // launch as an app. Use its accessibility frame for a screen tap.
+            let (selection, seconds) = split(arg)
+            let parts = selection.split(separator: " ", maxSplits: 1)
+            let index = max(0, parts.first.flatMap { Int($0) } ?? 0)
+            let confirm = parts.count == 2 && parts[1] == "confirm"
             let picker = XCUIApplication(bundleIdentifier: "com.apple.mobileslideshow.photospicker")
             let target = poll(seconds) {
                 let items = picker.images.matching(identifier: "PXGGridLayout-Info")
@@ -555,8 +568,24 @@ final class DriverTests: XCTestCase {
                 let item = items.element(boundBy: index)
                 return item.exists && item.isHittable ? item : nil
             }
-            if let target { press(target, within: picker.frame); note("pickmedia \(index): ok") }
-            else { XCTFail("Photos picker item \(index) not found"); note("FAIL pickmedia \(index): NOT FOUND") }
+            guard let target, tapPhotosControl(target) else {
+                check(false, "pickmedia \(index): visible Photos picker item not found")
+                return
+            }
+            note("pickmedia \(index): ok")
+            if confirm {
+                let label = NSPredicate(format: "label ==[c] %@ OR label ==[c] %@ OR label BEGINSWITH[c] %@", "Add", "Done", "Add (")
+                let button = poll(seconds) {
+                    let match = picker.buttons.matching(label).firstMatch
+                    return match.exists && match.isEnabled && match.isHittable ? match : nil
+                }
+                guard let button, tapPhotosControl(button) else {
+                    post("/save?name=photos-picker.txt", Data(picker.debugDescription.utf8))
+                    check(false, "pickmedia: enabled Photo Library confirmation not found")
+                    return
+                }
+                note("pickmedia confirmation: ok")
+            }
         case "systemtree":
             let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
             post("/save?name=\(arg).txt", Data(springboard.debugDescription.utf8))
