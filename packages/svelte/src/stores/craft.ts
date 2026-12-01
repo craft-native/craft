@@ -8,14 +8,26 @@ function createCraftStore(): Readable<CraftAPI | null> {
   const { subscribe, set } = writable<CraftAPI | null>(null);
 
   if (typeof window !== 'undefined') {
-    if (window.craft) {
-      set(window.craft as unknown as CraftAPI);
-    }
-else {
-      const checkCraft = setInterval(() => {
-        if (window.craft) {
-          set(window.craft as unknown as CraftAPI);
+    const attach = () => {
+      if (window.craft) {
+        set(window.craft as unknown as CraftAPI);
+        return true;
+      }
+      return false;
+    };
+
+    if (!attach()) {
+      const onReady = () => {
+        if (attach()) {
           clearInterval(checkCraft);
+          window.removeEventListener('craft:ready', onReady);
+        }
+      };
+      window.addEventListener('craft:ready', onReady);
+      const checkCraft = setInterval(() => {
+        if (attach()) {
+          clearInterval(checkCraft);
+          window.removeEventListener('craft:ready', onReady);
         }
       }, 100);
     }
