@@ -1,23 +1,30 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  audio,
+  biometrics,
   clipboard,
   deepLink,
   dialog,
   dragDrop,
+  focusMode,
+  network,
   payments,
   prefs,
   printer,
   runtime,
   shortcuts,
   theme,
+  viewport,
   type CapabilitiesManifest,
   type EscPosEncodeOptions,
+  type KeyboardMetrics,
   type KitchenTicket,
   type NativePaymentCapabilities,
   type NativePaymentRequest,
   type ShortcutEvent,
   type ShortcutOptions,
   type ThemeAppearance,
+  type ViewportMetrics,
 } from 'craft-native/client';
 
 /**
@@ -265,5 +272,120 @@ export function usePrinter() {
     printTicket,
     encodeEscPos: printer.encodeKitchenTicketEscPos,
     renderHtml: printer.renderKitchenTicketHtml,
+  };
+}
+
+/**
+ * Live adaptive viewport metrics across phones, tablets, and desktop windows
+ * (dimensions, `formFactor`, `sizeClass`, `orientation`, `safeArea`, `keyboardHeight`).
+ */
+export function useViewport(): ViewportMetrics {
+  const [metrics, setMetrics] = useState<ViewportMetrics>(() => viewport.getMetrics());
+
+  useEffect(() => {
+    setMetrics(viewport.getMetrics());
+    return viewport.onChange(setMetrics);
+  }, []);
+
+  return metrics;
+}
+
+/**
+ * Track virtual keyboard visibility and height on iOS/Android phones and tablets.
+ */
+export function useKeyboard(): KeyboardMetrics {
+  const [keyboard, setKeyboard] = useState<KeyboardMetrics>(() => {
+    const m = viewport.getMetrics();
+    return { visible: m.isKeyboardVisible, height: m.keyboardHeight };
+  });
+
+  useEffect(() => {
+    return viewport.onKeyboard(setKeyboard);
+  }, []);
+
+  return keyboard;
+}
+
+/**
+ * Live network connectivity status across iOS, Android, desktop, and web.
+ */
+export function useNetwork() {
+  const [status, setStatus] = useState<{ type: string; isConnected: boolean }>({
+    type: 'unknown',
+    isConnected: typeof navigator === 'undefined' ? true : navigator.onLine,
+  });
+
+  useEffect(() => {
+    let active = true;
+    network.getStatus().then((s) => {
+      if (active) setStatus(s);
+    }).catch(() => {});
+    const off = network.onChange((s) => {
+      if (active) setStatus(s);
+    });
+    return () => {
+      active = false;
+      off();
+    };
+  }, []);
+
+  return status;
+}
+
+/**
+ * Unified Face ID / Touch ID / Fingerprint biometrics hook across iOS, Android, and macOS.
+ */
+export function useBiometrics() {
+  const [available, setAvailable] = useState(false);
+  const [biometricType, setBiometricType] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let active = true;
+    Promise.all([biometrics.isAvailable(), biometrics.getBiometricType()])
+      .then(([avail, type]) => {
+        if (!active) return;
+        setAvailable(avail);
+        setBiometricType(type);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const authenticate = useCallback((reason: string) => biometrics.authenticate(reason), []);
+
+  return { available, biometricType, loading, authenticate };
+}
+
+/**
+ * Native audio playback and recording hook.
+ */
+export function useAudio() {
+  return {
+    play: audio.play,
+    playSystemSound: audio.playSystemSound,
+    stop: audio.stop,
+    isPlaying: audio.isPlaying,
+    startRecording: audio.startRecording,
+    stopRecording: audio.stopRecording,
+    isRecording: audio.isRecording,
+  };
+}
+
+/**
+ * Native Focus / Do Not Disturb & Shortcuts hook.
+ */
+export function useFocusMode() {
+  return {
+    getStatus: focusMode.getStatus,
+    requestAuthorization: focusMode.requestAuthorization,
+    setEnabled: focusMode.setEnabled,
+    runShortcut: focusMode.runShortcut,
+    listShortcuts: focusMode.listShortcuts,
   };
 }

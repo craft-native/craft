@@ -134,6 +134,14 @@ const picked = await dialog.openFile({ multiple: true })
 await clipboard.writeText('Copied from Craft')
 const stopDrop = dragDrop.onFileDrop(({ paths }) => console.log('Dropped:', paths))
 const stopDeepLink = deepLink.onUrl(({ url }) => console.log('Opened URL:', url))
+
+// Adaptive phone / tablet / desktop layout + frame-paced perf
+import { viewport, createFrameScheduler, timers, audio, biometrics, network } from 'craft-native/client'
+
+const metrics = viewport.getMetrics() // formFactor: 'phone' | 'tablet' | 'desktop', sizeClass, safeArea, keyboardHeight
+const navStyle = viewport.select({ phone: 'tabs', tablet: 'split', desktop: 'sidebar' })
+const scheduler = createFrameScheduler()
+scheduler.schedule('header', () => { /* runs once per 60Hz/120Hz frame */ })
 ```
 
 ### Entrypoints

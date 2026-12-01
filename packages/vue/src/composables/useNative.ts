@@ -1,23 +1,30 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 import {
+  audio,
+  biometrics,
   clipboard,
   deepLink,
   dialog,
   dragDrop,
+  focusMode,
+  network,
   payments,
   prefs,
   printer,
   runtime,
   shortcuts,
   theme,
+  viewport,
   type CapabilitiesManifest,
   type EscPosEncodeOptions,
+  type KeyboardMetrics,
   type KitchenTicket,
   type NativePaymentCapabilities,
   type NativePaymentRequest,
   type ShortcutEvent,
   type ShortcutOptions,
   type ThemeAppearance,
+  type ViewportMetrics,
 } from 'craft-native/client';
 
 /**
@@ -227,5 +234,147 @@ export function usePrinter() {
     printTicket,
     encodeEscPos: printer.encodeKitchenTicketEscPos,
     renderHtml: printer.renderKitchenTicketHtml,
+  };
+}
+
+/**
+ * Reactive adaptive viewport composable across phones, tablets, and desktop windows.
+ */
+export function useViewport() {
+  const metrics = ref<ViewportMetrics>(viewport.getMetrics());
+  let off: (() => void) | null = null;
+
+  onMounted(() => {
+    metrics.value = viewport.getMetrics();
+    off = viewport.onChange((next) => {
+      metrics.value = next;
+    });
+  });
+
+  onUnmounted(() => {
+    off?.();
+    off = null;
+  });
+
+  return {
+    metrics,
+    formFactor: computed(() => metrics.value.formFactor),
+    sizeClass: computed(() => metrics.value.sizeClass),
+    orientation: computed(() => metrics.value.orientation),
+    isKeyboardVisible: computed(() => metrics.value.isKeyboardVisible),
+    keyboardHeight: computed(() => metrics.value.keyboardHeight),
+  };
+}
+
+/**
+ * Reactive virtual keyboard composable for phones and tablets.
+ */
+export function useKeyboard() {
+  const initial = viewport.getMetrics();
+  const keyboard = ref<KeyboardMetrics>({
+    visible: initial.isKeyboardVisible,
+    height: initial.keyboardHeight,
+  });
+  let off: (() => void) | null = null;
+
+  onMounted(() => {
+    off = viewport.onKeyboard((next) => {
+      keyboard.value = next;
+    });
+  });
+
+  onUnmounted(() => {
+    off?.();
+    off = null;
+  });
+
+  return {
+    keyboard,
+    visible: computed(() => keyboard.value.visible),
+    height: computed(() => keyboard.value.height),
+  };
+}
+
+/**
+ * Reactive network reachability composable across iOS, Android, desktop, and web.
+ */
+export function useNetwork() {
+  const status = ref<{ type: string; isConnected: boolean }>({
+    type: 'unknown',
+    isConnected: typeof navigator === 'undefined' ? true : navigator.onLine,
+  });
+  let off: (() => void) | null = null;
+
+  onMounted(() => {
+    network.getStatus().then((s) => {
+      status.value = s;
+    }).catch(() => {});
+    off = network.onChange((s) => {
+      status.value = s;
+    });
+  });
+
+  onUnmounted(() => {
+    off?.();
+    off = null;
+  });
+
+  return {
+    status,
+    isConnected: computed(() => status.value.isConnected),
+    type: computed(() => status.value.type),
+  };
+}
+
+/**
+ * Unified Face ID / Touch ID / Fingerprint biometrics composable across iOS, Android, and macOS.
+ */
+export function useBiometrics() {
+  const available = ref(false);
+  const biometricType = ref<string | null>(null);
+  const loading = ref(true);
+
+  onMounted(() => {
+    Promise.all([biometrics.isAvailable(), biometrics.getBiometricType()])
+      .then(([avail, type]) => {
+        available.value = avail;
+        biometricType.value = type;
+      })
+      .catch(() => {})
+      .finally(() => {
+        loading.value = false;
+      });
+  });
+
+  const authenticate = (reason: string): Promise<boolean> => biometrics.authenticate(reason);
+
+  return { available, biometricType, loading, authenticate };
+}
+
+/**
+ * Native audio playback and recording composable.
+ */
+export function useAudio() {
+  return {
+    play: (path: string, opts?: Parameters<typeof audio.play>[1]): Promise<boolean> => audio.play(path, opts),
+    playSystemSound: (name: string): Promise<boolean> => audio.playSystemSound(name),
+    stop: (): Promise<void> => audio.stop(),
+    isPlaying: (): Promise<boolean> => audio.isPlaying(),
+    startRecording: (path: string, opts?: Parameters<typeof audio.startRecording>[1]): Promise<boolean> => audio.startRecording(path, opts),
+    stopRecording: (): Promise<void> => audio.stopRecording(),
+    isRecording: (): Promise<boolean> => audio.isRecording(),
+  };
+}
+
+/**
+ * Native Focus / Do Not Disturb & Shortcuts composable.
+ */
+export function useFocusMode() {
+  return {
+    getStatus: () => focusMode.getStatus(),
+    requestAuthorization: () => focusMode.requestAuthorization(),
+    setEnabled: (enabled: boolean, opts?: { shortcutName?: string; [key: string]: unknown }) => focusMode.setEnabled(enabled, opts),
+    runShortcut: (name: string) => focusMode.runShortcut(name),
+    listShortcuts: () => focusMode.listShortcuts(),
   };
 }
