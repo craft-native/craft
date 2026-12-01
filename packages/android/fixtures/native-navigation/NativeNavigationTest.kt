@@ -4764,10 +4764,43 @@ class NativeNavigationTest {
             val shown = SystemClock.uptimeMillis() + 5_000
             while (!imeVisible() && SystemClock.uptimeMillis() < shown) SystemClock.sleep(50)
             org.junit.Assume.assumeTrue("this device shows no soft keyboard", imeVisible())
+            // Back is for a keyboard that is up, not one still arriving. The
+            // insets say "visible" as soon as the show is asked for, while a
+            // second show request from the compat controller is still in
+            // flight; a hide in that window is undone when it lands, and the
+            // next Back then goes to hiding the keyboard again.
+            fun imeHeight(): Int {
+                var height = 0
+                instrumentation.runOnMainSync {
+                    val insets = androidx.core.view.ViewCompat.getRootWindowInsets(field)
+                    if (insets?.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime()) == true) height = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.ime()).bottom
+                }
+                return height
+            }
+            val steady = SystemClock.uptimeMillis() + 5_000
+            var lastHeight = imeHeight()
+            var steadySince = SystemClock.uptimeMillis()
+            while (SystemClock.uptimeMillis() < steady) {
+                SystemClock.sleep(50)
+                val height = imeHeight()
+                if (height == 0 || height != lastHeight) {
+                    lastHeight = height
+                    steadySince = SystemClock.uptimeMillis()
+                } else if (SystemClock.uptimeMillis() - steadySince >= 300) break
+            }
+            assertTrue("the keyboard settled before Back", lastHeight > 0 && SystemClock.uptimeMillis() - steadySince >= 300)
             back()
             val hidden = SystemClock.uptimeMillis() + 5_000
             while (imeVisible() && SystemClock.uptimeMillis() < hidden) SystemClock.sleep(50)
             assertFalse("Back closed the keyboard", imeVisible())
+            // If it comes back anyway, say so, rather than failing later as
+            // a missing close request.
+            instrumentation.waitForIdleSync()
+            val settled = SystemClock.uptimeMillis() + 500
+            while (SystemClock.uptimeMillis() < settled) {
+                assertFalse("the keyboard stayed hidden after Back", imeVisible())
+                SystemClock.sleep(50)
+            }
             assertEquals("and asked no modal to close", expected, events())
             back()
             awaitEvents("$expected|request-outer")
