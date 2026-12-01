@@ -8057,10 +8057,13 @@ class MainActivity : AppCompatActivity() {
                 configureContainer(this, style)
                 val disabled = craftNativeBoolean(props.opt("disabled"))
                 val feedback = craftNativePressFeedback(props)
-                if (feedback) {
+                // Only TouchableOpacity defaults to 0.5 opacity dim. Pressable without
+                // an explicit activeOpacity uses Material ripple highlight instead.
+                val hasExplicitOpacity = props.has("activeOpacity") && !props.isNull("activeOpacity")
+                if (feedback && (type == "TouchableOpacity" || hasExplicitOpacity)) {
                     screen.pressActiveOpacities[this] = craftNativeFiniteFloat(props, "activeOpacity", 0.5f)
                 } else {
-                    screen.pressActiveOpacities[this] = 1f
+                    screen.pressActiveOpacities.remove(this)
                 }
                 screen.pressBaseOpacities[this] = craftNativeFiniteFloat(style, "opacity", 1f)
                 if (type == "TouchableHighlight" && !disabled && feedback) {
@@ -8453,7 +8456,11 @@ class MainActivity : AppCompatActivity() {
             if ((handler.isNotBlank() || target != null || (type in setOf("TouchableOpacity", "TouchableHighlight", "Pressable") && hasPressLifecycle)) && !disabled) {
                 if (handler.isNotBlank()) screen.handlers[control] = handler else screen.handlers.remove(control)
                 control.isClickable = true
-                if (type in setOf("TouchableOpacity", "TouchableHighlight", "Pressable")) {
+                val useNativeRipple = type == "Pressable"
+                    && !screen.pressActiveOpacities.containsKey(control)
+                    && !screen.pressUnderlayColors.containsKey(control)
+                    && !hasUnderlay
+                if (type in setOf("TouchableOpacity", "TouchableHighlight", "Pressable") && !useNativeRipple) {
                     control.setOnClickListener {
                         dispatchNativePress(screen, it)
                     }
