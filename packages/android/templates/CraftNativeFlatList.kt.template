@@ -339,12 +339,23 @@ internal class CraftNativeFlatList(context: Context) : RecyclerView(context) {
             setOnTouchListener(null)
             return
         }
+        val slop = android.view.ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+        var downX = 0f
+        var downY = 0f
         var dismissed = false
         setOnTouchListener { _, event ->
             if (!CraftNativePointers.ownsTouch(this) && event.actionMasked != MotionEvent.ACTION_CANCEL) return@setOnTouchListener false
             when (event.actionMasked) {
-                android.view.MotionEvent.ACTION_DOWN -> dismissed = false
-                android.view.MotionEvent.ACTION_MOVE -> if (!dismissed) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    downX = event.x
+                    downY = event.y
+                    dismissed = false
+                }
+                android.view.MotionEvent.ACTION_MOVE -> if (
+                    !dismissed
+                    && mode in setOf("on-drag", "interactive")
+                    && kotlin.math.hypot((event.x - downX).toDouble(), (event.y - downY).toDouble()) > slop
+                ) {
                     dismissed = true
                     dismissKeyboard()
                 }

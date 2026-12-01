@@ -6923,7 +6923,9 @@ final class CraftNativeSolidSwitch: UIControl {
     }
 
     private var canAnimate: Bool {
-        guard isEnabled, !UIAccessibility.isReduceMotionEnabled, let window,
+        // Do not gate animation on `isEnabled`: disabling a switch during an
+        // async round-trip must still let the thumb finish its spring travel.
+        guard !UIAccessibility.isReduceMotionEnabled, let window,
               convert(bounds, to: window).intersects(window.bounds) else { return false }
         var ancestor: UIView? = self
         while let view = ancestor {
@@ -7392,6 +7394,28 @@ private let craftNativeInputPlaceholderColor = UIColor { traits in
 private final class CraftNativeTextView: UITextView {
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         craftPointerHitTest(point, with: event) { super.hitTest(point, with: event) }
+    }
+
+    /// Match `CraftNativeTextField`'s #573 scroll-vs-focus fix: dragging an
+    /// unfocused non-scrolling multiline input lets the enclosing form scroll
+    /// instead of hijacking the gesture and focusing on lift.
+    override func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+        if !isFirstResponder, !isScrollEnabled, recognizer.view === self {
+            let name = String(describing: type(of: recognizer))
+            if recognizer is UIPanGestureRecognizer || name.contains("Pan") || name.contains("Loupe") { return false }
+        }
+        return super.gestureRecognizerShouldBegin(recognizer)
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        if !isFirstResponder {
+            var ancestor = superview
+            while let view = ancestor {
+                if let scroll = view as? CraftNativeScrollView, scroll.touchScrolled { return false }
+                ancestor = view.superview
+            }
+        }
+        return super.becomeFirstResponder()
     }
 
     private let placeholderLabel = UILabel()
@@ -11745,8 +11769,11 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
             configureStack(pressable, style: style)
             reconcileChildren(children, in: pressable, parent: current, path: path, style: style)
             let disabled = props["disabled"] as? Bool == true
+            // Only TouchableOpacity defaults to 0.5 opacity dim. Pressable without
+            // an explicit activeOpacity uses Craft's shape-aware highlight (#538/#566).
             pressable.pressActiveOpacity = disabled
-                ? nil : number(props["activeOpacity"]) ?? 0.5
+                ? nil
+                : number(props["activeOpacity"]) ?? (type == "TouchableOpacity" ? 0.5 : nil)
             pressable.pressBaseOpacity = styleNumber(style["opacity"]) ?? 1
             pressable.pressUnderlayColor = type == "TouchableHighlight" && !disabled ? color(props["underlayColor"]) : nil
         case "Switch":
@@ -13112,11 +13139,16 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
             textView.font = textFont(style, default: .systemFont(ofSize: 16))
             textView.textAlignment = textAlignment(style["textAlign"])
             textView.tintColor = color(props["selectionColor"])
-            textView.keyboardType = keyboardType(props["keyboardType"])
-            textView.returnKeyType = returnKeyType(props["returnKeyType"])
-            textView.autocorrectionType = props["autoCorrect"] as? Bool == false ? .no : .default
-            textView.autocapitalizationType = capitalizationType(props["autoCapitalize"])
-            textView.isSecureTextEntry = props["secureTextEntry"] as? Bool == true
+            let nextKeyboard = keyboardType(props["keyboardType"])
+            if textView.keyboardType != nextKeyboard { textView.keyboardType = nextKeyboard }
+            let nextReturn = returnKeyType(props["returnKeyType"])
+            if textView.returnKeyType != nextReturn { textView.returnKeyType = nextReturn }
+            let nextAutocorrect: UITextAutocorrectionType = props["autoCorrect"] as? Bool == false ? .no : .default
+            if textView.autocorrectionType != nextAutocorrect { textView.autocorrectionType = nextAutocorrect }
+            let nextSecure = props["secureTextEntry"] as? Bool == true
+            if textView.isSecureTextEntry != nextSecure { textView.isSecureTextEntry = nextSecure }
+            let nextCap = capitalizationType(props["autoCapitalize"])
+            if textView.autocapitalizationType != nextCap { textView.autocapitalizationType = nextCap }
             applyAutofill(to: textView, props: props)
         }
         textView.isEditable = props["editable"] as? Bool != false
@@ -13758,9 +13790,26 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         imageTasks.removeValue(forKey: id)?.cancel()
         imageSources[id] = requestKey
         imageErrors.removeValue(forKey: id)
+        view.accessibilityValue = nil
+
+        if let url = imageURL(for: uri), CraftNativeMedia.local(uri) == nil {
+            let pixels = Self.displayPixels(of: view)
+            let fill = view.objectCovers || view.contentMode == .scaleAspectFill
+            let cacheKey = pixels.map { "\(requestKey)@\(Int($0.size.width))x\(Int($0.size.height))\(fill ? "f" : "")" } ?? requestKey
+            // Fast-path cache hit: apply immediately without blanking the image
+            // or triggering a redundant layout invalidation pass.
+            if let decoded = Self.decodedImages.object(forKey: cacheKey as NSString) {
+                emitImageEvent(view, handler: imageLoadStartHandlers[id])
+                view.image = imageForDisplay(decoded, view: view)
+                imageDidChange(view)
+                emitImageEvent(view, handler: imageLoadHandlers[id])
+                emitImageEvent(view, handler: imageLoadEndHandlers[id])
+                return
+            }
+        }
+
         view.image = immediateImage(defaultSource).map { imageForDisplay($0, view: view) }
         imageDidChange(view)
-        view.accessibilityValue = nil
         emitImageEvent(view, handler: imageLoadStartHandlers[id])
 
         if uri.hasPrefix("data:image/") {
@@ -13801,21 +13850,14 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
                 return
             }
             let cacheKey = pixels.map { "\(requestKey)@\(Int($0.size.width))x\(Int($0.size.height))\(fill ? "f" : "")" } ?? requestKey
-            // Shown before: on screen in this same frame, already decoded.
-            if let decoded = Self.decodedImages.object(forKey: cacheKey as NSString) {
-                view.image = imageForDisplay(decoded, view: view)
-                imageDidChange(view)
-                emitImageEvent(view, handler: imageLoadHandlers[id])
-                emitImageEvent(view, handler: imageLoadEndHandlers[id])
-                return
-            }
             var request = URLRequest(url: url)
             for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
-            let task = URLSession.shared.dataTask(with: request) { [weak self, weak view] data, _, _ in
+            let task = URLSession.shared.dataTask(with: request) { [weak self, weak view] data, response, error in
+                let statusOk = (response as? HTTPURLResponse).map { (200..<300).contains($0.statusCode) } ?? true
                 // Decoded here, off the main thread. A UIImage made from data
                 // is only decoded when it first draws, on the main thread, in
                 // the frame it scrolls into view: Apple's "prepare" hitch.
-                let decoded = data.flatMap { Self.decodeImage($0, fitting: pixels, fill: fill) }
+                let decoded = (error == nil && statusOk) ? data.flatMap { Self.decodeImage($0, fitting: pixels, fill: fill) } : nil
                 if let decoded {
                     let bytes = decoded.size.width * decoded.scale * decoded.size.height * decoded.scale * 4
                     Self.decodedImages.setObject(decoded, forKey: cacheKey as NSString, cost: Int(bytes))
@@ -13991,6 +14033,10 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
             }
             if state["selected"] as? Bool == true { traits.insert(.selected) }
             if state["checked"] as? Bool == true { traits.insert(.selected) }
+            if state["busy"] as? Bool == true { traits.insert(.updatesFrequently) }
+            if let expanded = state["expanded"] as? Bool, props["accessibilityValue"] == nil {
+                view.accessibilityValue = expanded ? "expanded" : "collapsed"
+            }
         }
         if let control = view as? UIControl, !control.isEnabled { traits.insert(.notEnabled) }
         // A disabled Pressable or touchable takes no touches; it says so too.

@@ -3961,10 +3961,17 @@ internal class CraftNativeScrollView(context: Context) : SwipeRefreshLayout(cont
                 }
                 onScroll?.invoke(x, y)
             }
+            val slop = android.view.ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+            var downX = 0f
+            var downY = 0f
+            var dragging = false
             scroller.setOnTouchListener { _, event ->
                 if (!CraftNativePointers.ownsTouch(scroller) && event.actionMasked != MotionEvent.ACTION_CANCEL) return@setOnTouchListener false
                 when (event.actionMasked) {
                     android.view.MotionEvent.ACTION_DOWN -> {
+                        downX = event.x
+                        downY = event.y
+                        dragging = false
                         pageDragging = true
                         pageInMotion = false
                         pageSettleGeneration += 1
@@ -3974,21 +3981,25 @@ internal class CraftNativeScrollView(context: Context) : SwipeRefreshLayout(cont
                         }
                         dismissed = false
                         moved = false
-                        onBeginDrag?.invoke()
                     }
                     android.view.MotionEvent.ACTION_MOVE -> {
-                        moved = true
-                        if (!dismissed && keyboardDismissMode in setOf("on-drag", "interactive")) {
-                            dismissed = true
-                            dismissKeyboard?.invoke()
+                        if (!dragging && kotlin.math.hypot((event.x - downX).toDouble(), (event.y - downY).toDouble()) > slop) {
+                            dragging = true
+                            moved = true
+                            onBeginDrag?.invoke()
+                            if (!dismissed && keyboardDismissMode in setOf("on-drag", "interactive")) {
+                                dismissed = true
+                                dismissKeyboard?.invoke()
+                            }
                         }
                     }
                     android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
                         if (event.actionMasked == android.view.MotionEvent.ACTION_UP && shouldDismissKeyboard(scroller, event)) {
                             dismissKeyboard?.invoke()
                         }
-                        onEndDrag?.invoke()
+                        if (dragging) onEndDrag?.invoke()
                         if (pagingEnabled) snapToPage(scroller)
+                        dragging = false
                         pageDragging = false
                         if (authoredPageIndex != null) schedulePageSettle(scroller)
                         if (moved && !momentumActive) {
@@ -5904,6 +5915,13 @@ class MainActivity : AppCompatActivity() {
     private var useMessagePorts = false
     private val imageExecutor = Executors.newFixedThreadPool(2)
     private val imageCache by lazy { CraftNativeImageCache(File(cacheDir, "craft-native-images")) }
+    /** Decoded in-memory bitmap cache so recycled list cells paint without blank flashes. */
+    private val decodedImages by lazy {
+        val budgetKb = minOf((Runtime.getRuntime().maxMemory() / 1024L / 8L).toInt(), 32 * 1024)
+        object : android.util.LruCache<String, Bitmap>(maxOf(budgetKb, 4 * 1024)) {
+            override fun sizeOf(key: String, value: Bitmap): Int = maxOf(1, value.allocationByteCount / 1024)
+        }
+    }
     /** Lays out each isolate's prelude (the synchronous stores) off the main thread. */
     private val preludeExecutor = Executors.newSingleThreadExecutor()
     private val bundledFonts: Map<String, Typeface> by lazy {
@@ -8027,7 +8045,14 @@ class MainActivity : AppCompatActivity() {
                 configureContainer(this, style)
                 val disabled = craftNativeBoolean(props.opt("disabled"))
                 val feedback = craftNativePressFeedback(props)
-                screen.pressActiveOpacities[this] = if (feedback) craftNativeFiniteFloat(props, "activeOpacity", 0.5f) else 1f
+                // Only TouchableOpacity defaults to 0.5 opacity dim. Pressable without
+                // an explicit activeOpacity uses Material ripple highlight instead.
+                val hasExplicitOpacity = props.has("activeOpacity") && !props.isNull("activeOpacity")
+                if (feedback && (type == "TouchableOpacity" || hasExplicitOpacity)) {
+                    screen.pressActiveOpacities[this] = craftNativeFiniteFloat(props, "activeOpacity", 0.5f)
+                } else {
+                    screen.pressActiveOpacities.remove(this)
+                }
                 screen.pressBaseOpacities[this] = craftNativeFiniteFloat(style, "opacity", 1f)
                 if (type == "TouchableHighlight" && !disabled && feedback) {
                     craftNativeOptionalString(props.opt("underlayColor"))?.let { screen.pressUnderlayColors[this] = color(it, Color.TRANSPARENT) }
@@ -8048,6 +8073,8 @@ class MainActivity : AppCompatActivity() {
                     isChecked = requestedChecked
                 }
                 isEnabled = !craftNativeBoolean(props.opt("disabled"))
+                val nightMode = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES
+                val defaultOffTrack = if (nightMode) 0x5C787880 else 0x33787880
                 props.optJSONObject("trackColor")?.let { track ->
                     val falseRaw = craftNativeOptionalString(track.opt("false"))
                     val trueRaw = craftNativeOptionalString(track.opt("true"))
@@ -8056,7 +8083,7 @@ class MainActivity : AppCompatActivity() {
                     trackTintList = if ((falseRaw != null && falseColor == null) || (trueRaw != null && trueColor == null)) {
                         null
                     } else {
-                        val resolvedFalse = falseColor ?: Color.GRAY
+                        val resolvedFalse = falseColor ?: defaultOffTrack
                         ColorStateList(
                             arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
                             intArrayOf(trueColor ?: resolvedFalse, resolvedFalse),
@@ -8064,7 +8091,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 } ?: run {
                     val tint = craftNativeOptionalString(style.opt("color"))?.let { runCatching { craftNativeColor(it) }.getOrNull() }
-                    trackTintList = tint?.let { ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(it, Color.GRAY)) }
+                    trackTintList = tint?.let { ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(it, defaultOffTrack)) }
                 }
                 craftNativeOptionalString(props.opt("thumbColor"))
                     ?.let { runCatching { craftNativeColor(it) }.getOrNull() }
@@ -8416,7 +8443,11 @@ class MainActivity : AppCompatActivity() {
             if ((handler.isNotBlank() || target != null || (type in setOf("TouchableOpacity", "TouchableHighlight", "Pressable") && hasPressLifecycle)) && !disabled) {
                 if (handler.isNotBlank()) screen.handlers[control] = handler else screen.handlers.remove(control)
                 control.isClickable = true
-                if (type in setOf("TouchableOpacity", "TouchableHighlight", "Pressable")) {
+                val useNativeRipple = type == "Pressable"
+                    && !screen.pressActiveOpacities.containsKey(control)
+                    && !screen.pressUnderlayColors.containsKey(control)
+                    && !hasUnderlay
+                if (type in setOf("TouchableOpacity", "TouchableHighlight", "Pressable") && !useNativeRipple) {
                     control.setOnClickListener {
                         dispatchNativePress(screen, it)
                     }
@@ -8424,10 +8455,20 @@ class MainActivity : AppCompatActivity() {
                         if (!CraftNativePointers.ownsTouch(view) && event.actionMasked != MotionEvent.ACTION_CANCEL) return@setOnTouchListener false
                         when (event.actionMasked) {
                             android.view.MotionEvent.ACTION_DOWN -> {
-                                val active = screen.pressActiveOpacities[view] ?: 0.5f
+                                val active = screen.pressActiveOpacities[view] ?: 1f
                                 val base = screen.pressBaseOpacities[view] ?: 1f
                                 view.alpha = base * active
-                                screen.pressUnderlayColors[view]?.let { view.background = ColorDrawable(it) }
+                                screen.pressUnderlayColors[view]?.let { underlay ->
+                                    val baseBg = screen.pressBaseBackgrounds[view]
+                                    if (baseBg is GradientDrawable) {
+                                        val overlay = (baseBg.constantState?.newDrawable()?.mutate() as? GradientDrawable)
+                                            ?: GradientDrawable()
+                                        overlay.setColor(underlay)
+                                        view.background = overlay
+                                    } else {
+                                        view.background = ColorDrawable(underlay)
+                                    }
+                                }
                                 screen.pressInHandlers[view]?.let { current ->
                                     send(screen, "EVENT", JSONObject().put("handlerName", current).put("nativeEvent", JSONObject()))
                                 }
@@ -8453,9 +8494,10 @@ class MainActivity : AppCompatActivity() {
                                 screen.pressUnderlayHideHandlers[view]?.let { current ->
                                     send(screen, "EVENT", JSONObject().put("handlerName", current).put("nativeEvent", JSONObject()))
                                 }
-                                // A hold that sent its long press, or opened
-                                // its menu, is not a press as well.
-                                if (event.actionMasked == android.view.MotionEvent.ACTION_UP && !held) {
+                                // A hold that sent its long press, or a finger dragged
+                                // outside the control before lifting, is not a press.
+                                val inside = event.x in 0f..view.width.toFloat() && event.y in 0f..view.height.toFloat()
+                                if (event.actionMasked == android.view.MotionEvent.ACTION_UP && !held && inside) {
                                     dispatchNativePress(screen, view)
                                 }
                                 true
@@ -8466,7 +8508,21 @@ class MainActivity : AppCompatActivity() {
                     // A touchable dims or shows its underlay; it has no highlight.
                     applyPressHighlight(control, style, false)
                 } else {
-                    control.setOnTouchListener(null)
+                    if (pressInHandler != null || pressOutHandler != null) {
+                        control.setOnTouchListener { view, event ->
+                            when (event.actionMasked) {
+                                android.view.MotionEvent.ACTION_DOWN -> screen.pressInHandlers[view]?.let { current ->
+                                    send(screen, "EVENT", JSONObject().put("handlerName", current).put("nativeEvent", JSONObject()))
+                                }
+                                android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> screen.pressOutHandlers[view]?.let { current ->
+                                    send(screen, "EVENT", JSONObject().put("handlerName", current).put("nativeEvent", JSONObject()))
+                                }
+                            }
+                            false
+                        }
+                    } else {
+                        control.setOnTouchListener(null)
+                    }
                     if (screen.pressBaseBackgrounds.containsKey(control)) control.background = screen.pressBaseBackgrounds[control]
                     control.setOnClickListener {
                         dispatchNativePress(screen, control)
@@ -9340,15 +9396,15 @@ class MainActivity : AppCompatActivity() {
         imageJobs.remove(view)?.cancel(true)
         imageSources[view] = requestKey
         imageErrors.remove(view)
-        view.setImageDrawable(null)
-        imageDidChange(view)
-        immediateImage(imageUri(defaultSource))?.let(view::setImageBitmap)
-        if (view.drawable != null) imageDidChange(view)
-        emitImageEvent(screen, view, screen.imageLoadStartHandlers[view])
+        val targetWidth = view.width.takeIf { it > 0 } ?: view.layoutParams?.width?.takeIf { it > 0 } ?: 0
+        val targetHeight = view.height.takeIf { it > 0 } ?: view.layoutParams?.height?.takeIf { it > 0 } ?: 0
 
         if (uri.startsWith("data:image/") && uri.contains(',')) {
+            view.setImageDrawable(null)
+            imageDidChange(view)
+            emitImageEvent(screen, view, screen.imageLoadStartHandlers[view])
             val bytes = runCatching { Base64.decode(uri.substringAfter(','), Base64.DEFAULT) }.getOrNull()
-            val bitmap = bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+            val bitmap = bytes?.let { decodeSampledBitmap(it, targetWidth, targetHeight) }
             if (bitmap != null) {
                 view.setImageBitmap(bitmap)
                 imageDidChange(view)
@@ -9358,7 +9414,10 @@ class MainActivity : AppCompatActivity() {
             return
         }
         if (!uri.startsWith("/") && !uri.contains(':')) {
-            val bitmap = runCatching { assets.open(uri).use { BitmapFactory.decodeStream(it) } }.getOrNull()
+            view.setImageDrawable(null)
+            imageDidChange(view)
+            emitImageEvent(screen, view, screen.imageLoadStartHandlers[view])
+            val bitmap = runCatching { assets.open(uri).use { decodeSampledBitmap(it.readBytes(), targetWidth, targetHeight) } }.getOrNull()
             if (bitmap != null) {
                 view.setImageBitmap(bitmap)
                 imageDidChange(view)
@@ -9368,24 +9427,47 @@ class MainActivity : AppCompatActivity() {
             return
         }
         if (!loadsImage(Uri.parse(requestUri))) {
+            view.setImageDrawable(null)
+            imageDidChange(view)
+            emitImageEvent(screen, view, screen.imageLoadStartHandlers[view])
             if (uri.startsWith("/")) imageFailure(screen, view, uri, "Relative image source requires devServerURL")
             else imageFailure(screen, view, uri, "Unsupported image source")
             return
         }
+        val keptLocal = CraftNativeMedia.local(this, uri)
+        val publicMemoryKey = if (headers.isEmpty() && keptLocal == null) "$requestKey@${targetWidth}x$targetHeight" else null
+        if (publicMemoryKey != null) {
+            decodedImages.get(publicMemoryKey)?.takeIf { !it.isRecycled }?.let { cached ->
+                emitImageEvent(screen, view, screen.imageLoadStartHandlers[view])
+                view.setImageBitmap(cached)
+                imageDidChange(view)
+                emitImageEvent(screen, view, screen.imageLoadHandlers[view])
+                emitImageEvent(screen, view, screen.imageLoadEndHandlers[view])
+                return
+            }
+        }
+        view.setImageDrawable(null)
+        imageDidChange(view)
+        immediateImage(imageUri(defaultSource))?.let(view::setImageBitmap)
+        if (view.drawable != null) imageDidChange(view)
+        emitImageEvent(screen, view, screen.imageLoadStartHandlers[view])
         imageJobs[view] = imageExecutor.submit {
             val bitmap = runCatching {
                 // Prefer the authored URL's private/offline copy. Never put
                 // these pixels in the public HTTP cache: media.clear owns them.
                 CraftNativeMedia.local(this, uri)?.let { kept ->
-                    val decoded = kept.inputStream().use(BitmapFactory::decodeStream)
+                    val decoded = decodeSampledBitmap(kept.readBytes(), targetWidth, targetHeight)
                     return@runCatching decoded.takeIf { CraftNativeMedia.local(this, uri) == kept }
                 }
                 val publicRequest = headers.isEmpty() && Uri.parse(requestUri).userInfo.isNullOrEmpty()
                 if (publicRequest) {
                     val bytes = imageCache.read(requestUri)
                     if (bytes != null) {
-                        val saved = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                        if (saved != null) return@runCatching saved
+                        val saved = decodeSampledBitmap(bytes, targetWidth, targetHeight)
+                        if (saved != null) {
+                            if (publicMemoryKey != null) decodedImages.put(publicMemoryKey, saved)
+                            return@runCatching saved
+                        }
                         imageCache.remove(requestUri)
                     }
                 }
@@ -9398,17 +9480,25 @@ class MainActivity : AppCompatActivity() {
                     headers.forEach { (name, value) -> setRequestProperty(name, value) }
                 }
                 try {
-                    val downloaded = connection.inputStream.use(BitmapFactory::decodeStream)
+                    val statusCode = connection.responseCode
+                    if (statusCode !in 200..299) {
+                        if (publicRequest) imageCache.remove(requestUri)
+                        return@runCatching null
+                    }
+                    val rawBytes = connection.inputStream.use { it.readBytes() }
+                    val downloaded = decodeSampledBitmap(rawBytes, targetWidth, targetHeight)
                     if (publicRequest) {
                         val responseHeaders = connection.headerFields.entries.filter { it.key != null }
                             .associate { it.key!! to it.value.orEmpty() }
-                        val policy = if (connection.responseCode == HttpURLConnection.HTTP_OK)
+                        val policy = if (statusCode == HttpURLConnection.HTTP_OK)
                             craftNativeImagePolicy(headers, responseHeaders, System.currentTimeMillis()) else null
                         if (downloaded != null && policy != null) {
-                            // Encode only after a complete decode, then commit
-                            // before onLoad so a cold offline reopen is safe.
-                            imageCache.write(requestUri, policy) { downloaded.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                            // Store the validated encoded bytes rather than re-encoding as 100% PNG.
+                            imageCache.write(requestUri, policy) { it.write(rawBytes); true }
                         } else imageCache.remove(requestUri)
+                    }
+                    if (downloaded != null && publicMemoryKey != null) {
+                        decodedImages.put(publicMemoryKey, downloaded)
                     }
                     downloaded
                 } finally { connection.disconnect() }
@@ -9424,6 +9514,20 @@ class MainActivity : AppCompatActivity() {
                 } else imageFailure(screen, view, uri, "Image download failed")
             }
         }
+    }
+
+    private fun decodeSampledBitmap(bytes: ByteArray, reqWidth: Int, reqHeight: Int): Bitmap? {
+        if (bytes.isEmpty()) return null
+        if (reqWidth <= 0 || reqHeight <= 0) return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sampleSize = 1
+        while (bounds.outWidth / (sampleSize * 2) >= reqWidth && bounds.outHeight / (sampleSize * 2) >= reqHeight) {
+            sampleSize *= 2
+        }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
     }
 
     private fun imageFailure(screen: Screen, view: ImageView, uri: String, message: String) {
@@ -9549,7 +9653,9 @@ class MainActivity : AppCompatActivity() {
             !craftNativeOptionalString(props.opt(key)).isNullOrBlank()
         }
         val linkedControl = type in setOf("Link", "TouchableOpacity", "TouchableHighlight", "Pressable") && hasLinkTarget
-        val role = craftNativeOptionalString(props.opt("accessibilityRole")) ?: run {
+        val authoredRole = craftNativeOptionalString(props.opt("accessibilityRole"))
+        val authoredLabel = craftNativeOptionalString(props.opt("accessibilityLabel"))
+        val role = authoredRole ?: run {
             when {
                 linkedControl -> "link"
                 type in setOf("TouchableOpacity", "TouchableHighlight", "Pressable") -> "button"
@@ -9565,10 +9671,14 @@ class MainActivity : AppCompatActivity() {
         } else if (disabled) {
             view.isEnabled = false
         }
-        ViewCompat.setStateDescription(
-            view,
-            if (type == "Checkbox" && (props.opt("indeterminate") as? Boolean) == true) "mixed" else null,
-        )
+        val stateDesc = when {
+            type == "Checkbox" && (props.opt("indeterminate") as? Boolean) == true -> "mixed"
+            state?.opt("checked") as? String == "mixed" -> "mixed"
+            state?.has("expanded") == true -> if (craftNativeBoolean(state.opt("expanded"))) "expanded" else "collapsed"
+            state?.optBoolean("busy") == true -> "busy"
+            else -> null
+        }
+        ViewCompat.setStateDescription(view, stateDesc)
         ViewCompat.setAccessibilityDelegate(view, object : AccessibilityDelegateCompat() {
             override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfoCompat) {
                 super.onInitializeAccessibilityNodeInfo(host, info)
@@ -9586,7 +9696,7 @@ class MainActivity : AppCompatActivity() {
                     else -> info.className
                 }
                 info.isHeading = role == "header"
-                info.roleDescription = role.takeIf { it !in setOf("view", "text", "textinput", "scrollview") }
+                info.roleDescription = role.takeIf { it !in setOf("view", "text", "textinput", "scrollview", "none") }
                 // With no authored accessibility hint, retain the native
                 // placeholder populated by TextView/EditText above.
                 if (host.tooltipText != null) info.hintText = host.tooltipText
@@ -9599,7 +9709,15 @@ class MainActivity : AppCompatActivity() {
                     info.isSelected = craftNativeBoolean(state.opt("selected"))
                 }
                 if (state?.has("checked") == true) {
+                    info.isCheckable = true
                     info.isChecked = craftNativeBoolean(state.opt("checked"))
+                }
+                if (state?.has("expanded") == true) {
+                    val expanded = craftNativeBoolean(state.opt("expanded"))
+                    info.addAction(
+                        if (expanded) AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_COLLAPSE
+                        else AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_EXPAND,
+                    )
                 }
                 info.text = craftNativeSpokenText(info.text, language)
                 info.contentDescription = craftNativeSpokenText(info.contentDescription, language)
@@ -9611,6 +9729,7 @@ class MainActivity : AppCompatActivity() {
             when {
                 craftNativeBoolean(props.opt("accessibilityHidden")) -> ViewCompat.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
                 role == "none" -> ViewCompat.IMPORTANT_FOR_ACCESSIBILITY_NO
+                type == "Icon" && authoredLabel == null && authoredRole == null -> ViewCompat.IMPORTANT_FOR_ACCESSIBILITY_NO
                 else -> ViewCompat.IMPORTANT_FOR_ACCESSIBILITY_YES
             },
         )
@@ -9645,9 +9764,16 @@ class MainActivity : AppCompatActivity() {
             "sentences" -> InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             else -> 0
         }
-        val correction = if (craftNativeBoolean(props.opt("autoCorrect"), true)) InputType.TYPE_TEXT_FLAG_AUTO_CORRECT else 0
-        val secure = if (craftNativeBoolean(props.opt("secureTextEntry"))) InputType.TYPE_TEXT_VARIATION_PASSWORD else 0
-        return keyboard or capitalization or correction or secure
+        val isTextClass = (keyboard and InputType.TYPE_MASK_CLASS) == InputType.TYPE_CLASS_TEXT
+        val isNumberClass = (keyboard and InputType.TYPE_MASK_CLASS) == InputType.TYPE_CLASS_NUMBER
+        val correction = if (isTextClass) {
+            if (craftNativeBoolean(props.opt("autoCorrect"), true)) InputType.TYPE_TEXT_FLAG_AUTO_CORRECT
+            else InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        } else 0
+        val secure = if (craftNativeBoolean(props.opt("secureTextEntry"))) {
+            if (isNumberClass) InputType.TYPE_NUMBER_VARIATION_PASSWORD else InputType.TYPE_TEXT_VARIATION_PASSWORD
+        } else 0
+        return keyboard or (if (isTextClass) capitalization else 0) or correction or secure
     }
 
     /// The autofill hint for `textContentType` (iOS's names) or `autoComplete`
