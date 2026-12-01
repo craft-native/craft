@@ -4025,8 +4025,12 @@ class NativeNavigationTest {
             lateinit var control: View
             fun evaluate(source: String): String = isolate.evaluateJavaScriptAsync(source)
                 .get(5, java.util.concurrent.TimeUnit.SECONDS)
+            // Straight onto the main thread: scenario.onActivity waits for
+            // it to go idle first, and with a highlight animating on a slow
+            // emulator that wait alone outlasted the long-press timeout, so
+            // a 40 ms tap arrived as a hold.
             fun touch(action: Int, x: Float, y: Float, began: Long) {
-                scenario.onActivity {
+                instrumentation.runOnMainSync {
                     val event = MotionEvent.obtain(began, SystemClock.uptimeMillis(), action, x, y, 0)
                     try { control.dispatchTouchEvent(event) } finally { event.recycle() }
                 }
@@ -4040,6 +4044,8 @@ class NativeNavigationTest {
                 if (drift != 0f) touch(MotionEvent.ACTION_MOVE, x + drift, y, began)
                 SystemClock.sleep(held)
                 touch(MotionEvent.ACTION_UP, x + drift, y, began)
+                val took = SystemClock.uptimeMillis() - began
+                if (held < timeout) assertTrue("$type: the test's ${held} ms touch took $took ms, past the long-press timeout", took < timeout)
             }
             fun expectEvents(expected: String, message: String) {
                 val deadline = SystemClock.uptimeMillis() + 3000
@@ -4089,23 +4095,24 @@ class NativeNavigationTest {
                 // A tap is still a press.
                 press(held = 40)
                 expectEvents("held,pressed", "a tap is a press")
-                // A finger that slid off before the hold was up is not holding.
+                // A finger that slid off before the hold was up is not holding,
+                // and lifted off the control it is not a press either.
                 press(held = timeout + 300, drift = 400f)
-                expectEvents("held,pressed,pressed", "a finger that moved away did not hold")
+                expectEvents("held,pressed", "a finger that moved away neither held nor pressed")
                 // Lifted just before the time: a press, and no long press after.
                 press(held = timeout / 3)
                 SystemClock.sleep(timeout)
-                expectEvents("held,pressed,pressed,pressed", "a hold given up early is a press, with nothing sent later")
+                expectEvents("held,pressed,pressed", "a hold given up early is a press, with nothing sent later")
 
                 // A long press with nothing to take it is still a press on lift.
                 render("""{"onPress":"pressed"}""")
                 press(held = timeout + 300)
-                expectEvents("held,pressed,pressed,pressed,pressed", "with no long-press handler a slow press is a press")
+                expectEvents("held,pressed,pressed,pressed", "with no long-press handler a slow press is a press")
 
                 // The long press alone was always timed by the platform.
                 render("""{"onLongPress":"held"}""")
                 press(held = timeout + 300)
-                expectEvents("held,pressed,pressed,pressed,pressed,held", "a long press alone")
+                expectEvents("held,pressed,pressed,pressed,held", "a long press alone")
             } finally { scenario.close() }
         }
     }
@@ -4235,7 +4242,9 @@ class NativeNavigationTest {
                 row("quiet", props = ""","pressFeedback":false"""),
                 row("lowercased", props = ""","pressfeedback":"none""""),
                 row("plain", events = "{}"),
-                row("dim", type = "Pressable"),
+                row("pressable", type = "Pressable"),
+                row("dim", type = "Pressable", props = ""","activeOpacity":0.6"""),
+                row("opacity", type = "TouchableOpacity"),
                 row("label", type = "Text"),
             ).joinToString(","))
             val row = awaitView(activity, "row") { it.width > 0 && it.height > 0 }
@@ -4248,7 +4257,10 @@ class NativeNavigationTest {
                 assertNull("opted out", find(activity.window.decorView, "quiet")!!.foreground)
                 assertNull("opted out, as STX's parser spells it", find(activity.window.decorView, "lowercased")!!.foreground)
                 assertNull("nothing to press, nothing to show", find(activity.window.decorView, "plain")!!.foreground)
-                assertNull("a Pressable dims instead", find(activity.window.decorView, "dim")!!.foreground)
+                // As in React Native, a Pressable does not dim unless asked to.
+                assertTrue("a Pressable shows the highlight", find(activity.window.decorView, "pressable")!!.foreground is CraftNativePressHighlight)
+                assertNull("a Pressable given an activeOpacity dims instead", find(activity.window.decorView, "dim")!!.foreground)
+                assertNull("a TouchableOpacity dims instead", find(activity.window.decorView, "opacity")!!.foreground)
                 assertTrue("a pressable Text is highlighted too", find(activity.window.decorView, "label")!!.foreground is CraftNativePressHighlight)
             }
 
