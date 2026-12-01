@@ -469,9 +469,54 @@ export type {
   FileAssociationsAPI,
 } from './api/native-extras.js'
 
-// Startup & Lazy-Loading Performance Utilities
+// Startup & Runtime Performance Utilities (100% browser-safe)
 export { LazyLoader, ModuleRegistry } from './performance/startup.js'
 export type { LazyModule, PrecompiledAsset, StartupMetrics } from './performance/startup.js'
+
+export {
+  GPUAccelerator,
+  MemoryOptimizer,
+  LRUCache,
+  AnimationMonitor,
+  FrameScheduler as PriorityFrameScheduler,
+  GPUTransition,
+  ReduceMotion,
+  getGPUAccelerator,
+  getMemoryOptimizer,
+  getAnimationMonitor,
+  getFrameScheduler,
+} from './performance/runtime.js'
+export type { GPUCapabilities, MemoryInfo, AnimationMetrics, ObjectPool } from './performance/runtime.js'
+
+// 120fps Virtual List & Adaptive Grid Engine
+export { createVirtualList } from './api/virtual-list.js'
+export type {
+  ScrollAlignment,
+  VirtualListOptions,
+  VirtualItem,
+  VirtualRange,
+  VirtualList,
+} from './api/virtual-list.js'
+
+// Offline-First Persistent Sync Queue
+export { createOfflineQueue } from './api/offline-queue.js'
+export type {
+  OfflineQueueStorage,
+  QueuedAction,
+  OfflineQueueStatus,
+  OfflineQueueOptions,
+  OfflineQueue,
+} from './api/offline-queue.js'
+
+// Cross-Platform Native Navigation Stack
+export { createNavigationStack } from './api/navigation.js'
+export type {
+  NavigationEntry,
+  NavigationEvent,
+  BeforePopGuard,
+  NavigationStackOptions,
+  NavigationStack,
+} from './api/navigation.js'
 
 export { media } from './api/media.js'
 export type {

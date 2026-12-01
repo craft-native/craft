@@ -719,3 +719,33 @@ export type {
   TagsAPI,
   FileAssociationsAPI,
 } from './native-extras.js'
+
+// 120fps Virtual List & Adaptive Multi-Column Grid Engine
+export { createVirtualList } from './virtual-list.js'
+export type {
+  ScrollAlignment,
+  VirtualListOptions,
+  VirtualItem,
+  VirtualRange,
+  VirtualList,
+} from './virtual-list.js'
+
+// Offline-First Persistent Action Outbox / Sync Queue
+export { createOfflineQueue } from './offline-queue.js'
+export type {
+  OfflineQueueStorage,
+  QueuedAction,
+  OfflineQueueStatus,
+  OfflineQueueOptions,
+  OfflineQueue,
+} from './offline-queue.js'
+
+// Cross-Platform Native Navigation Stack & Hardware Back-Button Controller
+export { createNavigationStack } from './navigation.js'
+export type {
+  NavigationEntry,
+  NavigationEvent,
+  BeforePopGuard,
+  NavigationStackOptions,
+  NavigationStack,
+} from './navigation.js'

@@ -87,5 +87,32 @@ export type {
   AudioRecordOptions,
 } from './api/audio.js'
 
+export { createVirtualList } from './api/virtual-list.js'
+export type {
+  ScrollAlignment,
+  VirtualListOptions,
+  VirtualItem,
+  VirtualRange,
+  VirtualList,
+} from './api/virtual-list.js'
+
+export { createOfflineQueue } from './api/offline-queue.js'
+export type {
+  OfflineQueueStorage,
+  QueuedAction,
+  OfflineQueueStatus,
+  OfflineQueueOptions,
+  OfflineQueue,
+} from './api/offline-queue.js'
+
+export { createNavigationStack } from './api/navigation.js'
+export type {
+  NavigationEntry,
+  NavigationEvent,
+  BeforePopGuard,
+  NavigationStackOptions,
+  NavigationStack,
+} from './api/navigation.js'
+
 export { matchNativePath, normalizeNativePath } from './native-routing.js'
 export type { NativePathMatch, NativeParameterConstraint, NativeRouteConstraints } from './native-routing.js'
