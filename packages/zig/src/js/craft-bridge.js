@@ -1377,17 +1377,20 @@
      * boot — after that you can lazily flush the queue on a timer.
      */
     attachGlobalHandlers: function () {
-      const errH = function (msg, src, line, col, err) {
-        const stack = (err && err.stack) || (msg + '\n  at ' + src + ':' + line + ':' + col)
-        return window.craft.crashReporter.report({ severity: 'error', message: String(msg), source: 'js', stack: String(stack) })
+      const reportUncaught = function (message, stack) {
+        // A bridge failure while reporting must not create another unhandled rejection.
+        return window.craft.crashReporter.report({ severity: 'error', message, source: 'js', stack }).catch(function () {})
+      }
+      const onErr = function (e) {
+        const stack = (e.error && e.error.stack) || (e.message + '\n  at ' + e.filename + ':' + e.lineno + ':' + e.colno)
+        return reportUncaught(String(e.message), String(stack))
       }
       const rejH = function (e) {
         const r = e && e.reason
         const msg = r ? (r.message || String(r)) : 'unhandledrejection'
         const stack = (r && r.stack) || ''
-        return window.craft.crashReporter.report({ severity: 'error', message: msg, source: 'js', stack: stack })
+        return reportUncaught(msg, stack)
       }
-      const onErr = function (e) { errH(e.message, e.filename, e.lineno, e.colno, e.error) }
       window.addEventListener('error', onErr)
       window.addEventListener('unhandledrejection', rejH)
       return function () {

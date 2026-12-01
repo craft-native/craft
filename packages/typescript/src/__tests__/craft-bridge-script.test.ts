@@ -89,6 +89,7 @@ describe('craft-bridge.js', () => {
     })
     const reportsBeforeDetach = posted.filter(m => m.t === 'crashReporter' && m.a === 'report')
     expect(reportsBeforeDetach.length).toBe(1)
+    window.__craftBridgeResult('report', {}, reportsBeforeDetach[0].i)
 
     detach()
     expect(listeners.get('error')?.size).toBe(0)
@@ -104,5 +105,21 @@ describe('craft-bridge.js', () => {
     })
     const reportsAfterDetach = posted.filter(m => m.t === 'crashReporter' && m.a === 'report')
     expect(reportsAfterDetach.length).toBe(1)
+  })
+
+  it('contains automatic reporting failures while surfacing failures to explicit report callers', async () => {
+    const { window, posted, listeners } = loadBridgeInSandbox()
+    window.__craftBridgeRequestTimeoutMs = 5
+    const detach = window.craft.crashReporter.attachGlobalHandlers()
+    try {
+      const onRejection = [...listeners.get('unhandledrejection')!][0]!
+      await expect(onRejection({ reason: new Error('application rejection') })).resolves.toBeUndefined()
+      const onError = [...listeners.get('error')!][0]!
+      await expect(onError({ message: 'application error', filename: 'app.js', lineno: 1, colno: 1 })).resolves.toBeUndefined()
+      await expect(window.craft.crashReporter.report(new Error('manual report'))).rejects.toThrow('craft bridge timed out')
+      const reports = posted.filter(m => m.t === 'crashReporter' && m.a === 'report')
+      expect(reports.map(m => JSON.parse(m.d).message)).toEqual(['application rejection', 'application error', 'manual report'])
+    }
+    finally { detach() }
   })
 })
