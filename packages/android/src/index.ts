@@ -1073,10 +1073,12 @@ import com.google.android.gms.pay.PayClient` : '')
 `)
 }
 
+const localNotificationReceiver = '        <receiver android:name=".CraftNativeNotificationReceiver" android:exported="false" />'
+
 /** What the native renderer adds to the manifest's application element. */
 function renderNativeShellManifest(config: CraftAndroidConfig): string {
   const parts = [
-    '        <receiver android:name=".CraftNativeNotificationReceiver" android:exported="false" />',
+    localNotificationReceiver,
     `        <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${config.packageName}.craftfiles"
@@ -1343,7 +1345,6 @@ export async function init(options: InitOptions): Promise<void> {
     const flatListTemplate = readFileSync(join(TEMPLATES_DIR, 'CraftNativeFlatList.kt.template'), 'utf-8')
     const refreshableFlatListTemplate = readFileSync(join(TEMPLATES_DIR, 'CraftNativeRefreshableFlatList.kt.template'), 'utf-8')
     const capabilityTemplate = readFileSync(join(TEMPLATES_DIR, 'CraftNativeCapabilities.kt.template'), 'utf-8')
-    const notificationTemplate = readFileSync(join(TEMPLATES_DIR, 'CraftNativeNotificationReceiver.kt.template'), 'utf-8')
     writeFileSync(
       join(output, 'app/src/main/java', packagePath, 'CraftNativeMutation.kt'),
       mutationTemplate.replace(/\{\{PACKAGE_NAME\}\}/g, finalPackageName),
@@ -1360,10 +1361,6 @@ export async function init(options: InitOptions): Promise<void> {
       join(output, 'app/src/main/java', packagePath, 'CraftNativeCapabilities.kt'),
       capabilityTemplate.replace(/\{\{PACKAGE_NAME\}\}/g, finalPackageName),
     )
-    writeFileSync(
-      join(output, 'app/src/main/java', packagePath, 'CraftNativeNotificationReceiver.kt'),
-      notificationTemplate.replace(/\{\{PACKAGE_NAME\}\}/g, finalPackageName),
-    )
     // #595: the Media3 exporter only where the app asked for it.
     const videoExportTemplate = readFileSync(join(
       TEMPLATES_DIR,
@@ -1375,6 +1372,18 @@ export async function init(options: InitOptions): Promise<void> {
     )
     writeNativeShellSources(output, packagePath, finalPackageName, config)
   }
+
+  const hasLocalNotifications = config.enableLocalNotifications ?? Boolean(config.enablePushNotifications)
+  const nativeNotificationActions = config.renderer === 'native'
+  const notificationTemplate = readFileSync(join(TEMPLATES_DIR, 'CraftNativeNotificationReceiver.kt.template'), 'utf8')
+  writeFileSync(
+    join(output, 'app/src/main/java', packagePath, 'CraftNativeNotificationReceiver.kt'),
+    notificationTemplate.replace(/\{\{PACKAGE_NAME\}\}/g, finalPackageName)
+      .replace('{{CRAFT_NOTIFICATION_ACTIONS}}', String(nativeNotificationActions))
+      .replace('{{CRAFT_NOTIFICATION_ACTION_DISPATCH}}', nativeNotificationActions
+        ? 'CraftNativeBackground.runOnce(context, "craftNotificationAction", detail, queued)'
+        : 'queued?.invoke()'),
+  )
 
   const permissionPolicy = readFileSync(join(TEMPLATES_DIR, 'CraftPermissionPolicy.kt.template'), 'utf8')
   writeFileSync(join(output, 'app/src/main/java', packagePath, 'CraftPermissionPolicy.kt'), permissionPolicy.replace(/\{\{PACKAGE_NAME\}\}/g, finalPackageName))
@@ -1396,6 +1405,7 @@ export async function init(options: InitOptions): Promise<void> {
     .replace(/\{\{ENABLE_CAMERA\}\}/g, String(Boolean(config.enableCamera)))
     .replace(/\{\{ENABLE_BIOMETRIC\}\}/g, String(Boolean(config.enableBiometric)))
     .replace(/\{\{ENABLE_PUSH\}\}/g, String(Boolean(config.enablePushNotifications)))
+    .replace(/\{\{ENABLE_LOCAL_NOTIFICATIONS\}\}/g, String(hasLocalNotifications))
     .replace(/\{\{ENABLE_SECURE_STORAGE\}\}/g, String(Boolean(config.enableSecureStorage)))
     .replace(/\{\{ENABLE_GEOLOCATION\}\}/g, String(Boolean(config.enableGeolocation)))
     .replace(/\{\{ENABLE_BACKGROUND_LOCATION\}\}/g, String(Boolean(config.enableBackgroundLocation)))
@@ -1494,7 +1504,7 @@ export async function init(options: InitOptions): Promise<void> {
       : '')
     .replace(/\{\{NATIVE_NOTIFICATION_RECEIVER\}\}/g, config.renderer === 'native'
       ? renderNativeShellManifest(config)
-      : '')
+      : hasLocalNotifications ? localNotificationReceiver : '')
     // Starts the crash reporter before Application.onCreate, for every way
     // the process starts (CraftCrashReporter.kt). Inert without a key.
     .replace(/\{\{CRASH_REPORTER_PROVIDER\}\}/g, `        <provider android:name=".CraftCrashReporterInit" android:authorities="\${applicationId}.craft-crash" android:exported="false" android:initOrder="1000" />`)

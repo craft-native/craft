@@ -1,12 +1,15 @@
 package {{PACKAGE_NAME}}
 
 import android.Manifest
+import android.app.AlarmManager
+import android.app.PendingIntent
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -24,12 +27,7 @@ internal class CraftNativeNotificationReceiver : BroadcastReceiver() {
             CraftNativeNotifications.receiveAction(context, intent) { pending.finish() }
             return
         }
-        val id = intent.getStringExtra("id").orEmpty()
-        if (id.isEmpty()) return
-        val storage = context.getSharedPreferences("craft-native-notifications", Context.MODE_PRIVATE)
-        val value = storage.getString(id, null)?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return
-        storage.edit().remove(id).commit()
-        CraftNativeNotifications.show(context, value, id, "craft_notifications")
+        intent.getStringExtra("id")?.let { CraftNativeNotifications.deliverLocal(context, it) }
     }
 }
 
@@ -93,7 +91,7 @@ internal object CraftNativeNotifications {
             androidx.core.app.RemoteInput.getResultsFromIntent(intent)?.getCharSequence(REPLY))
         if (detail == null) { queued?.invoke(); return true }
         cancel(context, detail.optString("notificationId"))
-        CraftNativeBackground.runOnce(context, "craftNotificationAction", detail, queued)
+        {{CRAFT_NOTIFICATION_ACTION_DISPATCH}}
         return true
     }
 
@@ -194,6 +192,61 @@ internal object CraftNativeNotifications {
         else android.app.PendingIntent.getBroadcast(context, 0, target, flags)
     }
 
+    private fun localStorage(context: Context) = context.getSharedPreferences("craft-native-notifications", Context.MODE_PRIVATE)
+
+    private fun localAlarm(context: Context, id: String): PendingIntent = PendingIntent.getBroadcast(
+        context, 0, Intent(context, CraftNativeNotificationReceiver::class.java)
+            .setData(Uri.Builder().scheme("craft-native").authority("notification").appendPath(id).build())
+            .putExtra("id", id),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+
+    @Synchronized
+    fun deliverLocal(context: Context, id: String) {
+        if (id.isBlank()) return
+        val storage = localStorage(context)
+        val value = storage.getString(id, null)?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return
+        // A broadcast for a replaced alarm may already be queued.
+        if (value.optLong("fireAt") > System.currentTimeMillis()) return
+        if (!storage.edit().remove(id).commit()) return
+        show(context, value, id, "craft_notifications")
+    }
+
+    @Synchronized
+    fun scheduleLocal(context: Context, value: JSONObject, id: String, delay: Long) {
+        val storage = localStorage(context)
+        val alarm = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val target = localAlarm(context, id)
+        if (delay <= 0) {
+            check(storage.edit().remove(id).commit()) { "Could not replace the notification" }
+            alarm.cancel(target)
+            target.cancel()
+            show(context, value, id, "craft_notifications")
+        } else {
+            val now = System.currentTimeMillis()
+            val fireAt = now + delay.coerceAtMost(Long.MAX_VALUE - now)
+            val scheduled = JSONObject(value.toString()).put("id", id).put("fireAt", fireAt)
+            check(storage.edit().putString(id, scheduled.toString()).commit()) { "Could not save the notification" }
+            alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, fireAt, target)
+        }
+    }
+
+    @Synchronized
+    fun cancelLocal(context: Context, id: String) {
+        check(localStorage(context).edit().remove(id).commit()) { "Could not remove the scheduled notification" }
+        val alarm = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val target = localAlarm(context, id)
+        alarm.cancel(target)
+        target.cancel()
+        cancel(context, id)
+    }
+
+    @Synchronized
+    fun cancelAllLocal(context: Context) {
+        localStorage(context).all.keys.forEach { cancelLocal(context, it) }
+        cancelAll(context)
+    }
+
     @Synchronized
     fun show(context: Context, original: JSONObject, id: String, channel: String) {
         if (invalidOptions(original) != null) return
@@ -220,7 +273,8 @@ internal object CraftNativeNotifications {
             .setContentIntent(pending(context, value, null)).setSilent(silent).setAutoCancel(true)
         val thread = value.optString("threadIdentifier")
         if (thread.isNotEmpty()) notification.setGroup(thread)
-        actions(config(context), value.optString("categoryId")).filter {
+        val choices = if ({{CRAFT_NOTIFICATION_ACTIONS}}) actions(config(context), value.optString("categoryId")) else emptyList()
+        choices.filter {
             // API <31 cannot enforce action authentication. Omit the action
             // instead of silently weakening the app's request.
             !it.optBoolean("authenticationRequired", false) || Build.VERSION.SDK_INT >= 31

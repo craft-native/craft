@@ -61,6 +61,28 @@ describe('Craft Android builder', () => {
     }
   })
 
+  it('opens opt-in WebView notifications through the generated local receiver', async () => {
+    const root = createTempDir('craft-android-web-notifications-')
+    for (const enabled of [false, true]) {
+      const output = join(root, String(enabled))
+      await init({ name: 'Web Alerts', packageName: 'dev.craft.webalerts', output, runtimeDir: null, config: { enableLocalNotifications: enabled } })
+      const manifest = readFileSync(join(output, 'app/src/main/AndroidManifest.xml'), 'utf8')
+      const java = join(output, 'app/src/main/java/dev/craft/webalerts')
+      const bridge = readFileSync(join(java, 'CraftBridge.kt'), 'utf8')
+      const receiver = readFileSync(join(java, 'CraftNativeNotificationReceiver.kt'), 'utf8')
+      const activity = readFileSync(join(java, 'MainActivity.kt'), 'utf8')
+      expect(manifest.includes('android.permission.POST_NOTIFICATIONS')).toBe(enabled)
+      expect(manifest.includes('android:name=".CraftNativeNotificationReceiver" android:exported="false"')).toBe(enabled)
+      expect(bridge).toContain('localNotifications: ' + enabled)
+      expect(bridge).toContain('supportsSilent: ' + enabled)
+      expect(bridge).toContain('craft.notifications.onTap = function(callback)')
+      expect(bridge).toContain('CraftNativeNotifications.receiveTap(activity, intent)')
+      expect(activity.match(/craftBridge.receiveNotificationTap\(intent\)/g)).toHaveLength(2)
+      expect(receiver).not.toContain('CraftNativeBackground.runOnce')
+      expect(receiver).not.toContain('{{')
+    }
+  })
+
   it('runs a declared postGenerate command from the project root with metadata', async () => {
     const output = createTempDir('craft-android-post-generate-')
     await init({ name: 'Hook App', output, runtimeDir: null, config: {

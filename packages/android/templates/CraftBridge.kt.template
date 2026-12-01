@@ -70,7 +70,6 @@ import android.content.ContentValues
 import android.database.Cursor
 import android.provider.CalendarContract
 import android.provider.ContactsContract
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.view.WindowManager
@@ -159,6 +158,8 @@ class CraftBridge(
      */
     private var navigationGeneration = 0
     private val pendingEvents = mutableListOf<Pair<String, Map<String, Any>>>()
+    private val pendingNotificationTaps = mutableListOf<JSONObject>()
+    private val localNotificationsEnabled = {{ENABLE_LOCAL_NOTIFICATIONS}}
 
     // What the app was built with (#209). The page refuses a disabled call
     // before it gets here; these are the second check, for a caller that
@@ -223,7 +224,6 @@ class CraftBridge(
     private var restoreBillingClient: BillingClient? = null
 
     // Notification channel ID
-    private val notificationChannelId = "craft_notifications"
 
     // Audio recording
     private var mediaRecorder: MediaRecorder? = null
@@ -339,7 +339,7 @@ class CraftBridge(
                     appState: true,
                     contacts: false,
                     calendar: false,
-                    localNotifications: {{ENABLE_PUSH}},
+                    localNotifications: {{ENABLE_LOCAL_NOTIFICATIONS}},
                     inAppPurchase: false,
                     keepAwake: {{ENABLE_KEEP_AWAKE}},
                     orientationLock: false,
@@ -569,16 +569,20 @@ class CraftBridge(
 
                 // Local Notifications
                 notifications: {
+                    supportsSilent: {{ENABLE_LOCAL_NOTIFICATIONS}},
+                    show: function(notification) {
+                        return window.craft.notifications.schedule(notification);
+                    },
                     schedule: function(notification) {
                         return window.__craftPromise('notification schedule', '_craftNotifResolve', '_craftNotifReject', function() {
                             CraftAndroid.scheduleNotification(JSON.stringify(notification));
                         });
                     },
                     cancel: function(id) {
-                        CraftAndroid.cancelNotification(id);
+                        return Promise.resolve().then(function() { CraftAndroid.cancelNotification(id); });
                     },
                     cancelAll: function() {
-                        CraftAndroid.cancelAllNotifications();
+                        return Promise.resolve().then(function() { CraftAndroid.cancelAllNotifications(); });
                     }
                 },
 
@@ -1606,6 +1610,34 @@ class CraftBridge(
                         pending.reject(new Error(message || 'Android bridge closed'));
                     });
                 };
+                // Keep native taps until the document subscribes, including taps
+                // that arrive between two mounts of the same route.
+                var notificationTaps = [];
+                var notificationListeners = 0;
+                window.addEventListener('craftNotificationResponse', function(event) {
+                    if (notificationListeners && !notificationTaps.length) return;
+                    if (notificationTaps.length >= 32) notificationTaps.shift();
+                    notificationTaps.push(event.detail);
+                });
+                craft.notifications.onTap = function(callback) {
+                    var active = true;
+                    var listener = function(event) {
+                        if (!notificationTaps.length) callback(event.detail);
+                    };
+                    notificationListeners += 1;
+                    window.addEventListener('craftNotificationResponse', listener);
+                    if (notificationTaps.length) {
+                        setTimeout(function() {
+                            while (active && notificationTaps.length) callback(notificationTaps.shift());
+                        }, 0);
+                    }
+                    return function() {
+                        if (!active) return;
+                        active = false;
+                        notificationListeners -= 1;
+                        window.removeEventListener('craftNotificationResponse', listener);
+                    };
+                };
                 craft.permissions = {
                     check: function(permission) {
                         return Promise.resolve().then(function() { return CraftAndroid.checkPermission(String(permission)); });
@@ -1875,6 +1907,9 @@ class CraftBridge(
                 val events = pendingEvents.toList()
                 pendingEvents.clear()
                 events.forEach { (name, data) -> sendEvent(name, data) }
+                val notificationTaps = pendingNotificationTaps.toList()
+                pendingNotificationTaps.clear()
+                notificationTaps.forEach(::dispatchNotificationTap)
                 // After the script, so the page's replay listener exists and
                 // the native deliverer is installed.
                 val links = pendingDeepLinks.toList()
@@ -2531,7 +2566,18 @@ class CraftBridge(
 
     // ==================== Geolocation ====================
 
+    private fun notificationPermissionHistory() = activity.getSharedPreferences("craft-web-notification-permission", Context.MODE_PRIVATE)
+
     private fun nativePermissionStatus(name: String): String {
+        if (name == "notifications") {
+            if (!localNotificationsEnabled && !{{ENABLE_PUSH}}) return "unavailable"
+            val manager = activity.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (manager.areNotificationsEnabled()) return "granted"
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                !isPermissionGranted(Manifest.permission.POST_NOTIFICATIONS) &&
+                !notificationPermissionHistory().getBoolean("requested", false)) return "undetermined"
+            return "denied"
+        }
         return CraftPermissionPolicy.status(name, Build.VERSION.SDK_INT, ::isPermissionGranted)
     }
 
@@ -2590,7 +2636,7 @@ class CraftBridge(
         activity.runOnUiThread {
             if (closed) return@runOnUiThread
             val status = nativePermissionStatus(permission)
-            if (status == "granted" || !enqueuePermissionRequest(permission, callbackId, 0)) {
+            if (status == "granted" || status == "unavailable" || !enqueuePermissionRequest(permission, callbackId, 0)) {
                 deliverPermissionResult(callbackId, status)
             }
         }
@@ -2617,6 +2663,7 @@ class CraftBridge(
             return true
         }
         val pending = pendingPermissionRequests.remove(requestCode) ?: return false
+        if (pending.permission == "notifications") notificationPermissionHistory().edit().putBoolean("requested", true).apply()
         // Re-read package state instead of interpreting the parallel callback
         // arrays. In particular, an approximate-location choice returns a
         // denied fine result and a granted coarse result, which is still a
@@ -3586,42 +3633,16 @@ class CraftBridge(
 
     @JavascriptInterface
     fun scheduleNotification(notificationJson: String) {
-        // Zig answers through the reply channel, so returning here is what
-        // stops the promise being settled twice. It declines a delayed
-        // notification before doing any of the work below.
-        if (CraftNative.scheduleNotification(activity, notificationJson)) return
-
         try {
-            val notif = JSONObject(notificationJson)
-            val title = notif.optString("title", "")
-            val body = notif.optString("body", "")
-            val id = notif.optString("id", System.currentTimeMillis().toString())
-
-            createNotificationChannel()
-
-            val notificationManager = activity.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-
-            val builder = androidx.core.app.NotificationCompat.Builder(activity, notificationChannelId)
-                .setSmallIcon(R.drawable.craft_notification_icon)
-                .setColor(ContextCompat.getColor(activity, R.color.craft_notification_color))
-                .setContentTitle(title)
-                .setContentText(body)
-                .setPriority(androidx.core.app.NotificationCompat.PRIORITY_DEFAULT)
-                .setAutoCancel(true)
-
-            // Schedule with delay if specified
-            val delay = notif.optLong("delay", 0)
-            if (delay > 0) {
-                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                    notificationManager.notify(id.hashCode(), builder.build())
-                }, delay)
-            } else {
-                notificationManager.notify(id.hashCode(), builder.build())
-            }
-
-            evaluatePromiseJavascript(
-                "window._craftNotifResolve && window._craftNotifResolve(${jsQuote(id)})"
-            )
+            check(localNotificationsEnabled) { "Local notifications are disabled" }
+            check(nativePermissionStatus("notifications") == "granted") { "Notification permission is required" }
+            val value = JSONObject(notificationJson)
+            require(value.opt("title") is String && value.optString("title").isNotBlank()) { "Notifications.schedule needs a title" }
+            CraftNativeNotifications.invalidOptions(value)?.let { throw IllegalArgumentException(it) }
+            val id = value.optString("id").takeIf { it.isNotBlank() } ?: java.util.UUID.randomUUID().toString()
+            val delay = if (value.has("timestamp")) value.optLong("timestamp") - System.currentTimeMillis() else value.optLong("delay", 0)
+            CraftNativeNotifications.scheduleLocal(activity, value, id, delay)
+            evaluatePromiseJavascript("window._craftNotifResolve && window._craftNotifResolve(${jsQuote(id)})")
         } catch (e: Exception) {
             evaluatePromiseJavascript(
                 "window._craftNotifReject && window._craftNotifReject(${jsQuote(e.message ?: "Notification could not be scheduled")})"
@@ -3629,33 +3650,37 @@ class CraftBridge(
         }
     }
 
-    private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val name = "Craft Notifications"
-            val descriptionText = "Notifications from Craft app"
-            val importance = NotificationManager.IMPORTANCE_DEFAULT
-            val channel = NotificationChannel(notificationChannelId, name, importance).apply {
-                description = descriptionText
-            }
-            val notificationManager = activity.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            notificationManager.createNotificationChannel(channel)
-        }
-    }
-
     @JavascriptInterface
     fun cancelNotification(id: String) {
-        if (CraftNative.cancelNotification(activity, id)) return
-
-        val notificationManager = activity.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        notificationManager.cancel(id.hashCode())
+        if (localNotificationsEnabled) CraftNativeNotifications.cancelLocal(activity, id)
     }
 
     @JavascriptInterface
     fun cancelAllNotifications() {
-        if (CraftNative.cancelAllNotifications(activity)) return
+        if (localNotificationsEnabled) CraftNativeNotifications.cancelAllLocal(activity)
+    }
 
-        val notificationManager = activity.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        notificationManager.cancelAll()
+    fun receiveNotificationTap(intent: Intent) {
+        if (!localNotificationsEnabled) return
+        val data = CraftNativeNotifications.receiveTap(activity, intent) ?: return
+        if (bridgeReady) dispatchNotificationTap(data)
+        else {
+            if (pendingNotificationTaps.size >= 32) pendingNotificationTaps.removeAt(0)
+            pendingNotificationTaps.add(data)
+        }
+    }
+
+    fun saveNotificationTaps(outState: Bundle) {
+        outState.putString("craft.pendingNotificationTaps", JSONArray(pendingNotificationTaps).toString())
+    }
+
+    fun restoreNotificationTaps(savedState: Bundle) {
+        val payloads = JSONArray(savedState.getString("craft.pendingNotificationTaps", "[]"))
+        for (index in 0 until payloads.length()) payloads.optJSONObject(index)?.let(pendingNotificationTaps::add)
+    }
+
+    private fun dispatchNotificationTap(data: JSONObject) {
+        evaluateJavascriptUnlessClosed("window.dispatchEvent(new CustomEvent('craftNotificationResponse', {detail: $data}));")
     }
 
     // ==================== In-App Purchase ====================
