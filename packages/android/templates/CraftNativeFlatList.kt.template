@@ -403,6 +403,35 @@ internal class CraftNativeFlatList(context: Context) : RecyclerView(context) {
         return !hasInteractiveAncestor(tapTarget(this, event.x, event.y))
     }
 
+    private var contentRowGapPx = 0
+    private var contentColumnGapPx = 0
+    private val gapDecoration = object : ItemDecoration() {
+        override fun getItemOffsets(outRect: android.graphics.Rect, view: View, parent: RecyclerView, state: State) {
+            if (contentRowGapPx <= 0 && contentColumnGapPx <= 0) return
+            val position = parent.getChildAdapterPosition(view)
+            val count = parent.adapter?.itemCount ?: 0
+            if (position == NO_POSITION || count <= 1) return
+            if (horizontal) {
+                val gap = if (contentColumnGapPx > 0) contentColumnGapPx else contentRowGapPx
+                if (position < count - 1) outRect.right = gap
+                return
+            }
+            if (columns > 1 && parent.layoutManager is GridLayoutManager) {
+                val lm = parent.layoutManager as GridLayoutManager
+                val spanIndex = lm.spanSizeLookup.getSpanIndex(position, columns)
+                val spanSize = lm.spanSizeLookup.getSpanSize(position)
+                if (spanSize < columns && contentColumnGapPx > 0) {
+                    outRect.left = (spanIndex * contentColumnGapPx) / columns
+                    outRect.right = contentColumnGapPx - ((spanIndex + spanSize) * contentColumnGapPx) / columns
+                }
+                if (position < count - 1 && contentRowGapPx > 0) outRect.bottom = contentRowGapPx
+            } else if (position < count - 1 && contentRowGapPx > 0) {
+                outRect.bottom = contentRowGapPx
+            }
+        }
+    }
+    private var gapDecorationAdded = false
+
     fun setContentContainerStyle(style: JSONObject?, density: Float) {
         val padding = craftNativePadding(style, "padding", 0, density)
         val horizontal = craftNativePadding(style, "paddingHorizontal", padding, density)
@@ -413,6 +442,19 @@ internal class CraftNativeFlatList(context: Context) : RecyclerView(context) {
             craftNativePadding(style, "paddingRight", horizontal, density),
             craftNativePadding(style, "paddingBottom", vertical, density),
         )
+        val gap = craftNativePadding(style, "gap", 0, density)
+        val nextRowGap = craftNativePadding(style, "rowGap", gap, density)
+        val nextColumnGap = craftNativePadding(style, "columnGap", gap, density)
+        if (nextRowGap != contentRowGapPx || nextColumnGap != contentColumnGapPx) {
+            contentRowGapPx = nextRowGap
+            contentColumnGapPx = nextColumnGap
+            if (!gapDecorationAdded && (contentRowGapPx > 0 || contentColumnGapPx > 0)) {
+                addItemDecoration(gapDecoration)
+                gapDecorationAdded = true
+            } else if (gapDecorationAdded) {
+                invalidateItemDecorations()
+            }
+        }
         clipToPadding = false
         requestLayout()
     }
@@ -636,7 +678,7 @@ internal class CraftNativeFlatList(context: Context) : RecyclerView(context) {
 
     private fun identity(node: JSONObject): String? {
         val props = node.optJSONObject("props") ?: JSONObject()
-        return listOf(node.optString("id"), node.optString("key"), props.optString("key"), props.optString("testID"))
+        return listOf(node.optString("key"), props.optString("key"), props.optString("testID"), node.optString("id"))
             .firstOrNull { it.isNotBlank() }
     }
 

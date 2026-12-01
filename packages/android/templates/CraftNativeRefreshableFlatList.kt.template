@@ -22,6 +22,7 @@ internal class CraftNativeRefreshableFlatList(context: Context) : SwipeRefreshLa
     @Suppress("SENSELESS_COMPARISON")
     override fun canScrollVertically(direction: Int): Boolean = list != null && list.canScrollVertically(direction)
     private var refreshHandler: (() -> Unit)? = null
+    private var authoredRefreshing = false
 
     init {
         addView(list, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
@@ -33,11 +34,12 @@ internal class CraftNativeRefreshableFlatList(context: Context) : SwipeRefreshLa
         refreshHandler = handler
         isEnabled = handler != null
         isRefreshing = handler != null && refreshing
-        if (handler == null) isRefreshing = false
+        authoredRefreshing = isRefreshing
     }
 
     fun resetForTeardown() {
         refreshHandler = null
+        authoredRefreshing = false
         isRefreshing = false
         isEnabled = false
     }
@@ -48,8 +50,18 @@ internal class CraftNativeRefreshableFlatList(context: Context) : SwipeRefreshLa
         setColorSchemeColors(resolved)
     }
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        isEnabled = refreshHandler != null
+        isRefreshing = refreshHandler != null && authoredRefreshing
+    }
+
     override fun onDetachedFromWindow() {
-        resetForTeardown()
+        // Tab switches and navigation pushes detach this view without disposing the
+        // screen. Pause the spinner transiently, preserving refreshHandler so
+        // pull-to-refresh keeps working when reattached. Full teardown uses
+        // resetForTeardown() from releaseViewState().
+        isRefreshing = false
         super.onDetachedFromWindow()
     }
 }

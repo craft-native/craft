@@ -407,9 +407,28 @@ final class CraftNativeFlatList: UICollectionView, UICollectionViewDelegateFlowL
             bottom: nonNegative(raw?["paddingBottom"]) ?? vertical,
             right: nonNegative(raw?["paddingRight"]) ?? horizontal
         )
+        let gap = nonNegative(raw?["gap"]) ?? 0
+        let nextRowGap = nonNegative(raw?["rowGap"]) ?? gap
+        let nextColumnGap = nonNegative(raw?["columnGap"]) ?? gap
+        let gapChanged = contentRowGap != nextRowGap || contentColumnGap != nextColumnGap
+        contentRowGap = nextRowGap
+        contentColumnGap = nextColumnGap
+        if gapChanged {
+            applyFlowSpacing()
+            flowLayout.invalidateLayout()
+        }
         guard contentPadding != inset else { return }
         contentPadding = inset
         applyContentInsets()
+    }
+
+    private var contentRowGap: CGFloat = 0
+    private var contentColumnGap: CGFloat = 0
+
+    private func applyFlowSpacing() {
+        let isHorizontal = flowLayout.scrollDirection == .horizontal
+        flowLayout.minimumLineSpacing = isHorizontal ? contentColumnGap : contentRowGap
+        flowLayout.minimumInteritemSpacing = isHorizontal ? contentRowGap : contentColumnGap
     }
 
     /// `contentContainerStyle`'s padding, which the list draws as its insets.
@@ -548,10 +567,7 @@ final class CraftNativeFlatList: UICollectionView, UICollectionViewDelegateFlowL
         itemsByIdentity = Dictionary(next.map { ($0.identity, $0) }, uniquingKeysWith: { first, _ in first })
 
         flowLayout.scrollDirection = horizontal ? .horizontal : .vertical
-        alwaysBounceHorizontal = horizontal
-        alwaysBounceVertical = !horizontal
-        showsHorizontalScrollIndicator = horizontal
-        showsVerticalScrollIndicator = !horizontal
+        applyFlowSpacing()
         if layoutChanged { flowLayout.invalidateLayout() }
 
         let nextIds = Set(itemsByIdentity.keys)
@@ -617,6 +633,8 @@ final class CraftNativeFlatList: UICollectionView, UICollectionViewDelegateFlowL
         onMomentumScrollBegin = nil
         onMomentumScrollEnd = nil
         pendingThemeRefresh = false
+        pendingApply = nil
+        endReachedSignature = nil
         scrollTargetKey = nil
         pendingScrollTarget = nil
         cancelEndSettle()

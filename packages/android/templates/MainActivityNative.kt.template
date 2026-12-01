@@ -1625,7 +1625,7 @@ internal class CraftNativeFlexLayout(context: Context) : LinearLayout(context) {
     fun configureReveal(widthDp: Float?, open: Boolean, callback: ((Boolean) -> Unit)?) {
         if (widthDp == null || !widthDp.isFinite() || widthDp <= 0f) {
             if (revealWidth > 0f) {
-                animate().cancel()
+                animate().setUpdateListener(null).cancel()
                 // Back to the style's own translation, while the width still counts.
                 setRevealed(0f)
                 revealWidth = 0f
@@ -1684,7 +1684,7 @@ internal class CraftNativeFlexLayout(context: Context) : LinearLayout(context) {
         revealOpen = open
         watchRevealScroll(open)
         val target = if (open) revealWidth else 0f
-        animate().cancel()
+        animate().setUpdateListener(null).cancel()
         if (!android.animation.ValueAnimator.areAnimatorsEnabled() || !isAttachedToWindow) {
             setRevealed(target)
         } else {
@@ -1692,7 +1692,10 @@ internal class CraftNativeFlexLayout(context: Context) : LinearLayout(context) {
             animate().translationX(base + revealSign * target).setDuration(if (velocity == 0f) 300L else 260L)
                 .setInterpolator(android.view.animation.DecelerateInterpolator(1.6f))
                 .setUpdateListener { revealed = revealSign * (translationX - base) }
-                .withEndAction { revealed = target }
+                .withEndAction {
+                    animate().setUpdateListener(null)
+                    revealed = target
+                }
                 .start()
         }
         if (byUser && changed) revealSettle?.invoke(open)
@@ -1746,13 +1749,14 @@ internal class CraftNativeFlexLayout(context: Context) : LinearLayout(context) {
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 tracker.computeCurrentVelocity(1000)
+                val vx = tracker.xVelocity
                 val wasClaimed = revealClaimed
                 revealClaimed = false
                 revealCandidate = false
                 revealVelocity?.recycle()
                 revealVelocity = null
                 if (wasClaimed) {
-                    trackReveal(event.actionMasked, event.rawX - revealStartX, tracker.xVelocity)
+                    trackReveal(event.actionMasked, event.rawX - revealStartX, vx)
                     return true
                 }
                 if (revealOpen && event.actionMasked == MotionEvent.ACTION_UP) {
@@ -1795,7 +1799,10 @@ internal class CraftNativeFlexLayout(context: Context) : LinearLayout(context) {
         }
         val target = trayTarget
         if (target != null) {
-            val row = target.parent as View
+            val row = target.parent as? View ?: run {
+                trayTarget = null
+                return null
+            }
             val moved = MotionEvent.obtain(event)
             moved.offsetLocation(-(row.left + row.translationX + target.left), -(row.top + target.top).toFloat())
             val handled = target.dispatchTouchEvent(moved)
@@ -1870,7 +1877,7 @@ internal class CraftNativeFlexLayout(context: Context) : LinearLayout(context) {
     override fun onDetachedFromWindow() {
         resetRowSwipe()
         watchRevealScroll(false)
-        animate().cancel()
+        animate().setUpdateListener(null).cancel()
         revealVelocity?.recycle()
         revealVelocity = null
         revealClaimed = false
@@ -8060,7 +8067,7 @@ class MainActivity : AppCompatActivity() {
                 // Only TouchableOpacity defaults to 0.5 opacity dim. Pressable without
                 // an explicit activeOpacity uses Material ripple highlight instead.
                 val hasExplicitOpacity = props.has("activeOpacity") && !props.isNull("activeOpacity")
-                if (feedback && (type == "TouchableOpacity" || hasExplicitOpacity)) {
+                if (!disabled && feedback && (type == "TouchableOpacity" || hasExplicitOpacity)) {
                     screen.pressActiveOpacities[this] = craftNativeFiniteFloat(props, "activeOpacity", 0.5f)
                 } else {
                     screen.pressActiveOpacities.remove(this)
@@ -9307,10 +9314,20 @@ class MainActivity : AppCompatActivity() {
             .takeIf { it.isFinite() }
             ?.let { if (view.textSize > 0) dp(it).toFloat() / view.textSize else 0f }
             ?: 0f
-        view.setLineSpacing(
-            craftNativeFiniteDouble(style, "lineHeight", Double.NaN).takeIf { it.isFinite() }?.let { dp(it) - view.textSize } ?: 0f,
-            1f
-        )
+        val lineHeightSp = craftNativeFiniteDouble(style, "lineHeight", Double.NaN).takeIf { it.isFinite() }
+        if (lineHeightSp != null && lineHeightSp > 0.0) {
+            val targetPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, lineHeightSp.toFloat(), resources.displayMetrics)
+            val fm = view.paint.fontMetrics
+            val naturalPx = (fm.descent - fm.ascent).coerceAtLeast(view.textSize)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                view.setLineSpacing(0f, 1f)
+                view.lineHeight = kotlin.math.ceil(targetPx.coerceAtLeast(naturalPx)).toInt()
+            } else {
+                view.setLineSpacing((targetPx - naturalPx).coerceAtLeast(0f), 1f)
+            }
+        } else {
+            view.setLineSpacing(0f, 1f)
+        }
         val shadowColor = craftNativeOptionalString(style.opt("textShadowColor"))?.takeIf { it.isNotBlank() }
         if (shadowColor == null) {
             view.paint.clearShadowLayer()

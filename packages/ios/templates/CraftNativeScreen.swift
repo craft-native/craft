@@ -4615,6 +4615,12 @@ private final class CraftNativeKeyboardAvoidingView: CraftNativeFlowView {
     private var appliedHeightInset: CGFloat = 0
     private var adjustingHeight = false
 
+    override var frame: CGRect {
+        didSet {
+            if !adjustingHeight { appliedHeightInset = 0 }
+        }
+    }
+
     func configureKeyboard(props: [String: Any]) {
         let requestedBehavior = (props["behavior"] as? String) ?? "padding"
         keyboardBehavior = ["height", "position", "padding"].contains(requestedBehavior) ? requestedBehavior : "padding"
@@ -4656,11 +4662,11 @@ private final class CraftNativeKeyboardAvoidingView: CraftNativeFlowView {
     override func layoutSubviews() {
         if keyboardBehavior == "height", !adjustingHeight {
             let inset = effectiveInset
-            let target = max(0, bounds.height + appliedHeightInset - inset)
-            if abs(target - bounds.height) > 0.5 {
+            let target = max(0, frame.size.height + appliedHeightInset - inset)
+            if abs(target - frame.size.height) > 0.5 {
                 adjustingHeight = true
                 appliedHeightInset = inset
-                bounds.size.height = target
+                frame.size.height = target
                 super.layoutSubviews()
                 adjustingHeight = false
                 return
@@ -12543,6 +12549,10 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         list.setScrollTarget(props["scrollTarget"])
         list.alwaysBounceVertical = props["alwaysBounceVertical"] as? Bool ?? !horizontal
         list.alwaysBounceHorizontal = props["alwaysBounceHorizontal"] as? Bool ?? horizontal
+        if !list.isScrollEnabled {
+            list.alwaysBounceVertical = false
+            list.alwaysBounceHorizontal = false
+        }
         // A row redraws when its own node changes; an ancestor's new family
         // leaves every node as it was, so rows drawn before are redrawn here.
         if familyChanged {
