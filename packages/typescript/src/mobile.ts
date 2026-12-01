@@ -114,5 +114,31 @@ export type {
   NavigationStack,
 } from './api/navigation.js'
 
+export { createNativeStore } from './api/store.js'
+export type {
+  NativeStoreStorage,
+  NativeStoreOptions,
+  StoreListener,
+  NativeStore,
+} from './api/store.js'
+
+export {
+  vision,
+  speechRecognition,
+  coreml,
+  handoff,
+} from './api/native-hardware.js'
+export type {
+  VisionDetectionResult,
+  VisionAPI,
+  SpeechRecognitionOptions,
+  SpeechRecognitionEvent,
+  SpeechRecognitionAPI,
+  CoreMLAPI,
+  HandoffActivityOptions,
+  HandoffActivity,
+  HandoffAPI,
+} from './api/native-hardware.js'
+
 export { matchNativePath, normalizeNativePath } from './native-routing.js'
 export type { NativePathMatch, NativeParameterConstraint, NativeRouteConstraints } from './native-routing.js'

@@ -749,3 +749,46 @@ export type {
   NavigationStackOptions,
   NavigationStack,
 } from './navigation.js'
+
+// Reactive Persisted Native Store with Cross-Window Sync
+export { createNativeStore } from './store.js'
+export type {
+  NativeStoreStorage,
+  NativeStoreOptions,
+  StoreListener,
+  NativeStore,
+} from './store.js'
+
+// Native Hardware, On-Device AI, Continuity & Menubar APIs
+export {
+  vision,
+  speechRecognition,
+  coreml,
+  midi,
+  serial,
+  handoff as nativeHandoff,
+  continuityCamera,
+  serviceMenu,
+  menubar,
+} from './native-hardware.js'
+export type {
+  VisionDetectionResult,
+  VisionAPI,
+  SpeechRecognitionOptions,
+  SpeechRecognitionEvent,
+  SpeechRecognitionAPI,
+  CoreMLAPI,
+  MidiEndpointInfo,
+  MidiMessageEvent,
+  MidiAPI,
+  SerialPortInfo,
+  SerialDataEvent,
+  SerialAPI,
+  HandoffActivityOptions,
+  HandoffActivity,
+  HandoffAPI,
+  ContinuityCameraInfo,
+  ContinuityCameraAPI,
+  ServiceMenuAPI,
+  MenubarAPI,
+} from './native-hardware.js'
