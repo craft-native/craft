@@ -1891,6 +1891,7 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
         // Once the actions are where this pass puts them.
         defer { CraftChrome.shared.floatingActionsMoved(to: floatingActionsFrame(), in: view) }
         defer { layoutModalScrims() }
+        if accessoryModel?.accessoryLayout != "beside" { restoreBesideTabBar() }
 #if compiler(>=6.2)
         if #available(iOS 26.0, *), accessoryModel?.iconOnly != true {
             // UIKit already supplies the native safe area. This measurement is
@@ -1949,22 +1950,26 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
     /// `layout: "beside"` (lastsoulultra#38): the primary action as a round
     /// button in the tab bar's own row, at its trailing end, as tall as the
     /// bar and of its material. The bar gives up the room: its frame is
-    /// narrowed on every pass (UIKit restores the full width when it lays the
-    /// controller out), and on iOS 26 its glass platter narrows with it, so
-    /// the pair keeps the bar's side margins.
+    /// narrowed on every pass, and on iOS 26 its glass platter narrows with
+    /// it, so the pair keeps the bar's side margins. The room comes off the
+    /// bar's full frame, never off one this already narrowed: not every
+    /// pass has UIKit put the full width back first, and cutting the room
+    /// again on each of those crushed the bar into a sliver.
     private func layoutAccessoryBeside() {
-        guard !tabBar.isHidden else { return }
+        guard !tabBar.isHidden else { restoreBesideTabBar(); return }
         let rightToLeft = view.effectiveUserInterfaceLayoutDirection == .rightToLeft
         let gap: CGFloat = 8
         // Before iOS 26 the bar is the screen's width with no margin of its
         // own; leave the button the same 8 points from the screen's edge.
         let edge: CGFloat = tabBarPlatter() == nil ? 8 : 0
         let diameter = tabBarRow().height
-        var frame = tabBar.frame
+        let full = besideTabBarFrames.map { tabBar.frame == $0.narrowed ? $0.full : tabBar.frame } ?? tabBar.frame
+        var frame = full
         let room = diameter + gap + edge
-        frame.size.width = max(0, frame.width - room)
-        if rightToLeft { frame.origin.x += room }
+        frame.size.width = max(0, full.width - room)
+        if rightToLeft { frame.origin.x = full.origin.x + room }
         tabBar.frame = frame
+        besideTabBarFrames = (full, frame)
         tabBar.layoutIfNeeded()
         let row = tabBarRow()
         let x = rightToLeft ? row.minX - gap - diameter : row.maxX + gap
@@ -1977,6 +1982,19 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
         if accessoryGlass.clipsToBounds { accessoryGlass.layer.cornerRadius = diameter / 2 }
         let badgeWidth = max(18, accessoryBadge.intrinsicContentSize.width + 8)
         accessoryBadge.frame = CGRect(x: circle.maxX - badgeWidth + 2, y: circle.minY - 2, width: badgeWidth, height: 18)
+    }
+
+    /// The bar's frame before `layoutAccessoryBeside` narrowed it, and the
+    /// narrowed frame it set. A bar still at the narrowed frame has not been
+    /// laid out since, so its full frame is the one remembered.
+    private var besideTabBarFrames: (full: CGRect, narrowed: CGRect)?
+
+    /// Gives the bar back the room a beside button took, unless UIKit has
+    /// laid the bar out since, and forgets the frames.
+    private func restoreBesideTabBar() {
+        guard let frames = besideTabBarFrames else { return }
+        besideTabBarFrames = nil
+        if tabBar.frame == frames.narrowed { tabBar.frame = frames.full }
     }
 
     /// The tab bar's glass platter on iOS 26, measured rather than assumed:

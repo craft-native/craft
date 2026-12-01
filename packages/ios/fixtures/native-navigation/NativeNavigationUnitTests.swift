@@ -425,6 +425,46 @@ final class NativeNavigationUnitTests: XCTestCase {
         await displayWait("the bar takes its width back") { abs(platter().width - full.width) < 1 }
     }
 
+    /// HQ build 214: every layout pass took the button's room off the bar's
+    /// width again, so as a page loaded the bar shrank step by step into a
+    /// sliver with its tabs on top of each other. Passes that change nothing
+    /// leave the bar and the button where they are, in either direction.
+    func testBesideAccessoryKeepsTheBarsWidthOverRepeatedLayoutPasses() async throws {
+        let chrome = CraftChrome.shared
+        chrome.updateTabAccessory(["path": "/m/add", "layout": "beside", "title": "Add", "symbol": "plus"], owner: shell)
+        defer {
+            chrome.updateTabAccessory(nil)
+            shell.view.semanticContentAttribute = .unspecified
+            shell.tabBar.semanticContentAttribute = .unspecified
+        }
+        await displayWait("the beside button is laid out") { (self.accessoryButtons().first?.frame.width ?? 0) > 0 }
+        let button = try XCTUnwrap(accessoryButtons().first)
+        for direction in [UISemanticContentAttribute.forceLeftToRight, .forceRightToLeft] {
+            shell.view.semanticContentAttribute = direction
+            shell.tabBar.semanticContentAttribute = direction
+            shell.view.setNeedsLayout()
+            shell.view.layoutIfNeeded()
+            let bar = shell.tabBar.frame
+            let circle = button.frame
+            XCTAssertGreaterThan(bar.width, shell.view.bounds.width / 2, "\(direction.rawValue): the bar keeps most of the width")
+            for pass in 1...8 {
+                shell.view.setNeedsLayout()
+                shell.view.layoutIfNeeded()
+                // A chrome update or an accessory sync lays the controller
+                // out again without UIKit touching the bar.
+                shell.viewDidLayoutSubviews()
+                XCTAssertEqual(shell.tabBar.frame, bar, "\(direction.rawValue), pass \(pass): the bar keeps its frame")
+                XCTAssertEqual(button.frame, circle, "\(direction.rawValue), pass \(pass): the button stays put")
+            }
+            let circleInView = button.convert(button.bounds, to: shell.view)
+            if direction == .forceRightToLeft {
+                XCTAssertLessThan(circleInView.midX, bar.midX, "right to left, the button is on the bar's left")
+            } else {
+                XCTAssertGreaterThan(circleInView.midX, bar.midX, "left to right, the button is on the bar's right")
+            }
+        }
+    }
+
     private func drag(_ distance: CGFloat, phase: UIGestureRecognizer.State = .changed, speed: CGFloat = 0) {
         pan.distance = distance
         pan.speed = speed
