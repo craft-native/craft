@@ -85,6 +85,69 @@ await loadURL('http://localhost:3000', {
 })
 ```
 
+## Frontend / WebView Client SDK (`craft-native/client`)
+
+When building native app UIs in JS/TS (React, Vue, Svelte, STX, Vite, Next.js, Nuxt, or vanilla TypeScript), import from **`craft-native/client`**. It is 100% browser-safe (zero `node:*` imports) and provides typed, readable wrappers for Craft's native desktop and mobile APIs with graceful browser fallbacks:
+
+```ts
+import {
+  runtime,
+  menu,
+  shortcuts,
+  theme,
+  prefs,
+  settings,
+  keychain,
+  dialog,
+  clipboard,
+  screen,
+  power,
+  shell,
+  dragDrop,
+  deepLink,
+  printing,
+  payments,
+  printer,
+} from 'craft-native/client'
+
+// Detect native runtime & live host capabilities
+await runtime.waitForReady()
+const caps = await runtime.getCapabilities()
+if (runtime.supports('shortcuts.register')) {
+  const dispose = await shortcuts.bind('quick-open', 'CmdOrCtrl+K', () => {
+    console.log('Quick Open triggered')
+  })
+}
+
+// Native menus, preferences, keychain, and system theme
+await menu.set({
+  menus: [
+    { id: 'file', label: 'File', items: [{ id: 'open', label: 'Open...', shortcut: 'CmdOrCtrl+O' }] },
+  ],
+})
+const currentTheme = await theme.get()
+await prefs.set('fontSize', 14)
+await keychain.set('com.example.app', 'session', 'secret-token')
+
+// Native dialogs, clipboard, deep links, and file drops
+const picked = await dialog.openFile({ multiple: true })
+await clipboard.writeText('Copied from Craft')
+const stopDrop = dragDrop.onFileDrop(({ paths }) => console.log('Dropped:', paths))
+const stopDeepLink = deepLink.onUrl(({ url }) => console.log('Opened URL:', url))
+```
+
+### Entrypoints
+
+| Entrypoint | Target | Purpose |
+| --- | --- | --- |
+| `craft-native` | Bun / Node | Full SDK including app launcher (`createApp`, `show`, `loadURL`), packaging, CLI, and filesystem/process APIs |
+| `craft-native/client` | Browser / WebView | Zero-`node:*` unified client SDK for all desktop + mobile native runtime APIs |
+| `craft-native/mobile` | Browser / WebView | Mobile-focused runtime APIs (device, haptics, biometrics, health, live activities, payments, printer) |
+| `craft-native/browser` | Browser | Browser fallback host shim for running Craft apps in regular web browsers |
+| `craft-native/window` | Ambient types | `Window.craft` global TypeScript definitions |
+
+Framework packages are also available: `@craft-native/react`, `@craft-native/vue`, and `@craft-native/svelte`.
+
 ## API Reference
 
 ### `createApp(config)`
