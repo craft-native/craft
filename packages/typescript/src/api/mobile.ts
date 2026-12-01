@@ -518,12 +518,17 @@ catch {
   },
 
   /**
-   * Open app settings (to change permissions manually).
+   * Open app/OS privacy settings (to change permissions manually).
+   * On desktop macOS, passing `permission` opens the specific privacy pane.
    */
-  async openSettings(): Promise<void> {
+  async openSettings(permission?: PermissionType | string): Promise<void> {
     const craft = getCraftMobile()
-    if (typeof window !== 'undefined' && craft?.permissions) {
-      return craft.permissions.openSettings()
+    if (typeof window !== 'undefined' && craft?.permissions?.openSettings) {
+      return (craft.permissions.openSettings as (perm?: string) => Promise<void>)(permission)
+    }
+    const desktopPerms = getCraftRoot()?.permissions
+    if (desktopPerms?.openSettings) {
+      return desktopPerms.openSettings(permission)
     }
   }
 }
@@ -775,14 +780,29 @@ catch (error) {
  * }
  * ```
  */
+function normalizeDesktopBiometryType(raw: unknown): BiometricType | null {
+  if (typeof raw !== 'string') return null
+  const normalized = raw.toLowerCase()
+  if (normalized === 'faceid' || normalized === 'face_id' || normalized === 'face') return 'faceId'
+  if (normalized === 'touchid' || normalized === 'touch_id') return 'touchId'
+  if (normalized === 'fingerprint') return 'fingerprint'
+  if (normalized === 'iris') return 'iris'
+  if (normalized === 'opticid') return 'faceId'
+  return null
+}
+
 export const biometrics = {
   /**
-   * Check if biometric authentication is available.
+   * Check if biometric authentication is available (iOS, Android, or macOS Touch ID).
    */
   async isAvailable(): Promise<boolean> {
     const craft = getCraftMobile()
     if (typeof window !== 'undefined' && craft?.biometrics) {
       return craft.biometrics.isAvailable()
+    }
+    const desktop = getCraftRoot()?.biometric
+    if (desktop?.isAvailable) {
+      return Boolean(await desktop.isAvailable())
     }
     return false
   },
@@ -795,11 +815,15 @@ export const biometrics = {
     if (typeof window !== 'undefined' && craft?.biometrics) {
       return craft.biometrics.getBiometricType()
     }
+    const desktop = getCraftRoot()?.biometric
+    if (desktop?.getBiometryType) {
+      return normalizeDesktopBiometryType(await desktop.getBiometryType())
+    }
     return null
   },
 
   /**
-   * Authenticate using biometrics.
+   * Authenticate using biometrics (Face ID, Touch ID, or Android BiometricPrompt).
    *
    * @param reason - Reason shown to user for authentication
    * @returns Promise resolving to true if authenticated
@@ -809,6 +833,11 @@ export const biometrics = {
     const craft = getCraftMobile()
     if (typeof window !== 'undefined' && craft?.biometrics) {
       return craft.biometrics.authenticate(reason)
+    }
+    const desktop = getCraftRoot()?.biometric
+    if (desktop?.evaluate) {
+      const result = await desktop.evaluate(reason)
+      return Boolean(result && (result === true || result.success === true))
     }
     throw new Error('Biometrics not available')
   },
@@ -1337,21 +1366,41 @@ let webLocationRecordingWatchId: number | null = null
  * location.clearWatch(watchId)
  * ```
  */
+let desktopLocationWatchSeq = 100000
+const desktopLocationWatchers = new Map<number, () => void>()
+
+function normalizeDesktopLocation(raw: any): Location {
+  return {
+    latitude: Number(raw?.latitude ?? raw?.lat ?? 0),
+    longitude: Number(raw?.longitude ?? raw?.lng ?? raw?.lon ?? 0),
+    altitude: typeof raw?.altitude === 'number' ? raw.altitude : undefined,
+    accuracy: Number(raw?.accuracy ?? raw?.horizontalAccuracy ?? 0),
+    heading: typeof raw?.heading === 'number' ? raw.heading : undefined,
+    speed: typeof raw?.speed === 'number' ? raw.speed : undefined,
+    timestamp: typeof raw?.timestamp === 'number' ? raw.timestamp : Date.now(),
+  }
+}
+
 export const location = {
   supportsRecordingOwnership: (): boolean => recordingOwnershipSupported('location'),
   supportsRecordingIntentIdentity: (): boolean => recordingIntentSupported('location'),
   /** `setRecordingPowerMode()` and `powerMode: 'auto'` work on this host. */
   supportsRecordingPowerMode: (): boolean => recordingPowerModeSupported(),
   /**
-   * Get current position.
+   * Get current position (iOS, Android, macOS CoreLocation, or browser Geolocation).
    *
    * @param options - Location options
    * @returns Promise resolving to Location
    */
   async getCurrentPosition(options: LocationOptions = {}): Promise<Location> {
     const craft = getCraftMobile()
-    if (typeof window !== 'undefined' && craft?.location) {
+    if (typeof window !== 'undefined' && craft?.location?.getCurrentPosition) {
       return craft.location.getCurrentPosition(options)
+    }
+    const desktopLoc = getCraftRoot()?.location
+    if (desktopLoc?.getCurrentLocation) {
+      const raw = await desktopLoc.getCurrentLocation()
+      return normalizeDesktopLocation(raw)
     }
     return new Promise((resolve, reject) => {
       navigator.geolocation.getCurrentPosition(
@@ -1383,8 +1432,18 @@ export const location = {
    */
   watchPosition(callback: (location: Location) => void, options: LocationOptions = {}): number {
     const craft = getCraftMobile()
-    if (typeof window !== 'undefined' && craft?.location) {
+    if (typeof window !== 'undefined' && craft?.location?.watchPosition) {
       return craft.location.watchPosition(callback, options)
+    }
+    const desktopLoc = getCraftRoot()?.location
+    if (desktopLoc?.startWatching && desktopLoc?.onUpdate) {
+      const id = ++desktopLocationWatchSeq
+      const off = desktopLoc.onUpdate((raw: any) => callback(normalizeDesktopLocation(raw)))
+      desktopLocationWatchers.set(id, off)
+      if (desktopLocationWatchers.size === 1) {
+        void desktopLoc.startWatching(options)
+      }
+      return id
     }
     return navigator.geolocation.watchPosition(
       (pos) => callback({
@@ -1412,8 +1471,17 @@ export const location = {
    */
   clearWatch(watchId: number): void {
     const craft = getCraftMobile()
-    if (typeof window !== 'undefined' && craft?.location) {
+    if (typeof window !== 'undefined' && craft?.location?.clearWatch) {
       return craft.location.clearWatch(watchId)
+    }
+    const desktopOff = desktopLocationWatchers.get(watchId)
+    if (desktopOff) {
+      desktopOff()
+      desktopLocationWatchers.delete(watchId)
+      if (desktopLocationWatchers.size === 0) {
+        void getCraftRoot()?.location?.stopWatching?.()
+      }
+      return
     }
     navigator.geolocation.clearWatch(watchId)
   },
@@ -2969,10 +3037,27 @@ export function normalizeDeepLinkURL(value: unknown): string | null {
   return typeof url === 'string' && url.trim() ? url : null
 }
 
+function normalizeDesktopNetworkType(raw: unknown): NetworkStatus['type'] {
+  if (typeof raw !== 'string') return 'unknown'
+  const normalized = raw.toLowerCase()
+  if (normalized === 'wifi' || normalized === 'wi-fi') return 'wifi'
+  if (normalized === 'cellular' || normalized === 'wwan') return 'cellular'
+  if (normalized === 'ethernet' || normalized === 'wired') return 'ethernet'
+  if (normalized === 'none' || normalized === 'offline' || normalized === 'disconnected') return 'none'
+  return 'unknown'
+}
+
 export const network = {
   async getStatus(): Promise<NetworkStatus> {
     const craft = getCraftRoot()
     if (craft?.getNetworkStatus) return await craft.getNetworkStatus()
+    if (craft?.network?.connectionType) {
+      const type = normalizeDesktopNetworkType(await craft.network.connectionType())
+      return {
+        type,
+        isConnected: type !== 'none',
+      }
+    }
     return {
       type: 'unknown',
       isConnected: typeof navigator === 'undefined' ? false : navigator.onLine,
@@ -2983,6 +3068,17 @@ export const network = {
     if (craft?.onNetworkChange) {
       craft.onNetworkChange(callback)
       return () => craft.offNetworkChange?.()
+    }
+    if (craft?.network?.onChange) {
+      return craft.network.onChange((detail: { type?: string; isConnected?: boolean; connected?: boolean }) => {
+        const type = normalizeDesktopNetworkType(detail?.type)
+        const isConnected = typeof detail?.isConnected === 'boolean'
+          ? detail.isConnected
+          : typeof detail?.connected === 'boolean'
+            ? detail.connected
+            : type !== 'none'
+        callback({ type, isConnected })
+      })
     }
     if (typeof globalThis === 'undefined') return () => {}
     const listener = () => callback({ type: 'unknown', isConnected: navigator.onLine })
