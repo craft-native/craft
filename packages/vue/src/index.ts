@@ -9,25 +9,45 @@ import type { CraftBindingsAPI as CraftAPI } from 'craft-native';
 export function useCraft() {
   const craft = ref<CraftAPI | null>(null);
   const isReady = ref(false);
+  let checkCraft: ReturnType<typeof setInterval> | null = null;
+  let readyListener: (() => void) | null = null;
+
+  const cleanup = () => {
+    if (checkCraft !== null) {
+      clearInterval(checkCraft);
+      checkCraft = null;
+    }
+    if (readyListener && typeof window !== 'undefined') {
+      window.removeEventListener('craft:ready', readyListener);
+      readyListener = null;
+    }
+  };
 
   onMounted(() => {
-    if (window.craft) {
-      craft.value = window.craft as unknown as CraftAPI;
-      isReady.value = true;
-    }
-else {
-      // Wait for craft to be ready
-      const checkCraft = setInterval(() => {
-        if (window.craft) {
-          craft.value = window.craft as unknown as CraftAPI;
-          isReady.value = true;
-          clearInterval(checkCraft);
-        }
-      }, 100);
+    if (typeof window === 'undefined') return;
 
-      onUnmounted(() => clearInterval(checkCraft));
-    }
+    const attach = () => {
+      if (window.craft) {
+        craft.value = window.craft as unknown as CraftAPI;
+        isReady.value = true;
+        cleanup();
+        return true;
+      }
+      return false;
+    };
+
+    if (attach()) return;
+
+    readyListener = () => {
+      attach();
+    };
+    window.addEventListener('craft:ready', readyListener);
+    checkCraft = setInterval(() => {
+      attach();
+    }, 100);
   });
+
+  onUnmounted(cleanup);
 
   return { craft, isReady };
 }
@@ -224,9 +244,10 @@ export function useIsDesktop() {
 }
 
 // Re-export composables
-export * from './composables/useWindow';
-export * from './composables/useTray';
-export * from './composables/useNotification';
-export * from './composables/useFileSystem';
-export * from './composables/useDatabase';
-export * from './composables/useHttp';
+export * from './composables/useWindow.js';
+export * from './composables/useTray.js';
+export * from './composables/useNotification.js';
+export * from './composables/useFileSystem.js';
+export * from './composables/useDatabase.js';
+export * from './composables/useHttp.js';
+export * from './composables/useNative.js';

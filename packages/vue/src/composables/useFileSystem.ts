@@ -12,6 +12,9 @@ export function useFileSystem() {
     error.value = null;
     try {
       const result = await craft.value.invoke('fs.readFile', { path, encoding });
+      if (result && typeof result === 'object' && typeof (result as { data?: unknown }).data === 'string') {
+        return (result as { data: string }).data;
+      }
       return result;
     }
 catch (err) {
@@ -45,6 +48,9 @@ finally {
     error.value = null;
     try {
       const result = await craft.value.invoke('fs.readDir', { path });
+      if (result && typeof result === 'object' && Array.isArray((result as { entries?: unknown }).entries)) {
+        return (result as { entries: Array<{ name: string; isDirectory: boolean }> }).entries;
+      }
       return result;
     }
 catch (err) {
@@ -77,7 +83,12 @@ finally {
     loading.value = true;
     error.value = null;
     try {
-      await craft.value.invoke('fs.remove', { path, recursive });
+      if (recursive) {
+        await craft.value.invoke('fs.rmdir', { path, recursive: true });
+      }
+      else {
+        await craft.value.invoke('fs.deleteFile', { path });
+      }
     }
 catch (err) {
       error.value = err as Error;
@@ -92,7 +103,10 @@ finally {
     if (!isReady.value || !craft.value) throw new Error('Craft not ready');
     try {
       const result = await craft.value.invoke('fs.exists', { path });
-      return result;
+      if (result && typeof result === 'object' && typeof (result as { exists?: unknown }).exists === 'boolean') {
+        return (result as { exists: boolean }).exists;
+      }
+      return Boolean(result);
     }
 catch (err) {
       error.value = err as Error;
