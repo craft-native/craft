@@ -71,9 +71,9 @@ internal object CraftNativeNotifications {
         return null
     }
 
-    internal fun consumeAction(storage: android.content.SharedPreferences, token: String): JSONObject? {
+    internal fun consumeAction(storage: android.content.SharedPreferences, token: String, isAction: Boolean = true): JSONObject? {
         val saved = storage.getString(token, null)?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return null
-        if (!storage.edit().remove(token).commit()) return null
+        if (saved.has("actionId") != isAction || !storage.edit().remove(token).commit()) return null
         return saved
     }
 
@@ -98,14 +98,29 @@ internal object CraftNativeNotifications {
     }
 
     @Synchronized
+    fun receiveTap(context: Context, intent: Intent?): JSONObject? {
+        val token = intent?.getStringExtra("craft.tapToken") ?: return null
+        val storage = context.getSharedPreferences("craft-native-notification-actions", Context.MODE_PRIVATE)
+        val saved = consumeAction(storage, token, isAction = false) ?: return null
+        intent.removeExtra("craft.tapToken")
+        intent.removeExtra("craft.notification")
+        val value = saved.optJSONObject("value") ?: return null
+        runCatching { cancel(context, value.optString("id")) }
+        return value.optJSONObject("data") ?: JSONObject()
+    }
+
+    @Synchronized
     fun revoke(context: Context, notificationId: String? = null) {
         val storage = context.getSharedPreferences("craft-native-notification-actions", Context.MODE_PRIVATE)
         if (notificationId == null) { storage.edit().clear().commit(); return }
-        val tokens = storage.all.filter { (key, raw) ->
+        val records = storage.all
+        val tokens = records.filter { (key, raw) ->
             !key.startsWith("index:") && runCatching { JSONObject(raw as String).optJSONObject("value")?.optString("id") == notificationId }.getOrDefault(false)
         }.keys
         val edit = storage.edit()
-        storage.all.forEach { (key, value) -> if (key in tokens || (key.startsWith("index:") && value is String && value in tokens)) edit.remove(key) }
+        records.forEach { (key, value) ->
+            if (key in tokens || (key.startsWith("index:") && value is String && (value in tokens || value !in records))) edit.remove(key)
+        }
         edit.commit()
     }
 
@@ -163,17 +178,15 @@ internal object CraftNativeNotifications {
         target.action = "craft.notification:" + android.net.Uri.encode(value.optString("id")) + ":" +
             (if (action == null) "tap" else "action:" + android.net.Uri.encode(action.optString("id")))
         target.putExtra("craft.notification", true)
-        if (action == null) target.putExtra("craft.notification.data", (value.optJSONObject("data") ?: JSONObject()).toString())
-        else {
-            val token = java.util.UUID.randomUUID().toString()
-            val storage = context.getSharedPreferences("craft-native-notification-actions", Context.MODE_PRIVATE)
-            val index = "index:" + target.action
-            val edit = storage.edit()
-            storage.getString(index, null)?.let { edit.remove(it) }
-            if (!edit.putString(index, token).putString(token, JSONObject().put("actionId", action.optString("id"))
-                .put("value", value).toString()).commit()) return null
-            target.putExtra("craft.actionToken", token)
-        }
+        val token = java.util.UUID.randomUUID().toString()
+        val storage = context.getSharedPreferences("craft-native-notification-actions", Context.MODE_PRIVATE)
+        val index = "index:" + target.action
+        val record = JSONObject().put("value", value)
+        if (action != null) record.put("actionId", action.optString("id"))
+        val edit = storage.edit()
+        storage.getString(index, null)?.let { edit.remove(it) }
+        if (!edit.putString(index, token).putString(token, record.toString()).commit()) return null
+        target.putExtra(if (action == null) "craft.tapToken" else "craft.actionToken", token)
         val mutable = action?.optJSONObject("textInput") != null
         val flags = android.app.PendingIntent.FLAG_UPDATE_CURRENT or
             (if (mutable) android.app.PendingIntent.FLAG_MUTABLE else android.app.PendingIntent.FLAG_IMMUTABLE)
@@ -190,10 +203,12 @@ internal object CraftNativeNotifications {
         val value = JSONObject(original.toString()).put("id", id)
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val level = value.optString("interruptionLevel", "active")
-        val channelId = if (level == "active") channel else "$channel.$level"
-        val importance = when (level) {
-            "passive" -> NotificationManager.IMPORTANCE_LOW
-            "timeSensitive" -> NotificationManager.IMPORTANCE_HIGH
+        val silent = value.optBoolean("silent")
+        val channelId = if (silent) "$channel.silent" else if (level == "active") channel else "$channel.$level"
+        val importance = when {
+            silent -> NotificationManager.IMPORTANCE_LOW
+            level == "passive" -> NotificationManager.IMPORTANCE_LOW
+            level == "timeSensitive" -> NotificationManager.IMPORTANCE_HIGH
             else -> NotificationManager.IMPORTANCE_DEFAULT
         }
         manager.createNotificationChannel(NotificationChannel(channelId, "${context.applicationInfo.loadLabel(context.packageManager)} ($level)", importance))
@@ -202,7 +217,7 @@ internal object CraftNativeNotifications {
             .setColor(ContextCompat.getColor(context, R.color.craft_notification_color))
             .setContentTitle(value.optString("title")).setContentText(value.optString("body"))
             .setStyle(NotificationCompat.BigTextStyle().bigText(value.optString("body")))
-            .setContentIntent(pending(context, value, null)).setAutoCancel(true)
+            .setContentIntent(pending(context, value, null)).setSilent(silent).setAutoCancel(true)
         val thread = value.optString("threadIdentifier")
         if (thread.isNotEmpty()) notification.setGroup(thread)
         actions(config(context), value.optString("categoryId")).filter {
@@ -235,7 +250,7 @@ internal object CraftNativeNotifications {
             manager.notify("craft.group:$thread", 1, NotificationCompat.Builder(context, channelId)
                 .setSmallIcon(R.drawable.craft_notification_icon)
                 .setContentTitle(context.applicationInfo.loadLabel(context.packageManager))
-                .setContentIntent(pending(context, value, null)).setGroup(thread).setGroupSummary(true).setAutoCancel(true).build())
+                .setContentIntent(pending(context, value, null)).setSilent(silent).setGroup(thread).setGroupSummary(true).setAutoCancel(true).build())
         }
         if (previousThread != thread) clearEmptyGroup(context, previousThread)
     }

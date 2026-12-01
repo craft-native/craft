@@ -127,3 +127,50 @@ fun main() {
 }
 `)
 }, 60_000)
+
+test('local notification taps read their saved data once and dismiss the owning notification', async () => {
+  const source = await Bun.file(new URL('../templates/CraftNativeNotificationReceiver.kt.template', import.meta.url)).text()
+  const consume = source.slice(source.indexOf('    internal fun consumeAction('), source.indexOf('    @Synchronized\n    fun receiveAction('))
+  const receive = source.slice(source.indexOf('    fun receiveTap('), source.indexOf('    @Synchronized\n    fun revoke('))
+  await runKotlinFixture(`
+import org.json.JSONObject
+class Preferences {
+    val values = mutableMapOf<String, String>()
+    fun getString(key: String, fallback: String?) = values[key] ?: fallback
+    fun edit() = Editor(this)
+    class Editor(val owner: Preferences) {
+        var key: String = ""
+        fun remove(value: String) = apply { key = value }
+        fun commit(): Boolean { owner.values.remove(key); return true }
+    }
+}
+class Context {
+    companion object { const val MODE_PRIVATE = 0 }
+    val storage = Preferences()
+    fun getSharedPreferences(name: String, mode: Int) = storage
+}
+class Intent(vararg extras: Pair<String, String>) {
+    private val values = extras.toMap().toMutableMap()
+    fun getStringExtra(name: String) = values[name]
+    fun removeExtra(name: String) { values.remove(name) }
+}
+object Notifications {
+    val cancelled = mutableListOf<String>()
+    fun cancel(context: Context, id: String) { cancelled.add(id) }
+${consume.replaceAll('android.content.SharedPreferences', 'Preferences')}
+${receive}
+}
+fun main() {
+    val context = Context()
+    val payload = JSONObject("""{"value":{"id":"one","data":{"thread":42}}}""")
+    context.storage.values["stored-tap"] = payload.toString()
+    check(Notifications.receiveTap(context, Intent("craft.notification.data" to "{}")) == null)
+    check(Notifications.receiveTap(context, Intent("craft.tapToken" to "missing")) == null)
+    val event = Intent("craft.tapToken" to "stored-tap", "craft.notification.data" to "{}")
+    check(Notifications.receiveTap(context, event)?.getInt("thread") == 42)
+    check(Notifications.receiveTap(context, event) == null)
+    check(Notifications.receiveTap(context, Intent("craft.tapToken" to "stored-tap")) == null)
+    check(Notifications.cancelled == listOf("one"))
+}
+`, ['org.json:json:20250517'])
+}, 60_000)

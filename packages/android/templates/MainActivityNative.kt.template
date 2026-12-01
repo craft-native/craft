@@ -10189,6 +10189,7 @@ class MainActivity : AppCompatActivity() {
      * host gives `craftNotificationResponse`: the payload's own keys.
      */
     private fun notificationTap(intent: Intent?): JSONObject? {
+        if (intent?.hasExtra("craft.tapToken") == true) return CraftNativeNotifications.receiveTap(this, intent)
         val extras = intent?.extras ?: return null
         if (!extras.containsKey("google.message_id") && !extras.containsKey("craft.notification")) return null
         extras.getString("craft.notification.data")?.let { raw ->
