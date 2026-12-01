@@ -620,6 +620,55 @@ else {
   }
 
   /**
+   * Execute a batch of SQL statements inside a single atomic transaction.
+   * Much faster than individual auto-committed statements for bulk inserts or
+   * offline-sync hydration (10x–100x faster on SQLite).
+   */
+  async executeBatch(statements: BatchStatement[]): Promise<ExecuteResult[]> {
+    if (statements.length === 0) return []
+    return this.transaction(async () => {
+      const results: ExecuteResult[] = []
+      for (const stmt of statements) {
+        results.push(await this.execute(stmt.sql, stmt.params))
+      }
+      return results
+    })
+  }
+
+  /**
+   * Apply ordered, versioned schema migrations atomically.
+   * Records applied versions in `_craft_migrations` so each migration runs once.
+   */
+  async migrate(migrations: DatabaseMigration[]): Promise<MigrationResult> {
+    await this.execute(
+      'CREATE TABLE IF NOT EXISTS _craft_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL)',
+    )
+    const rows = await this.query<{ version: number }>('SELECT version FROM _craft_migrations ORDER BY version ASC')
+    const appliedSet = new Set(rows.map(r => r.version))
+    const sorted = [...migrations].sort((a, b) => a.version - b.version)
+    const applied: number[] = []
+    let currentVersion = rows.length > 0 ? rows[rows.length - 1].version : 0
+
+    for (const migration of sorted) {
+      if (appliedSet.has(migration.version)) continue
+      await this.transaction(async () => {
+        const statements = Array.isArray(migration.up) ? migration.up : [migration.up]
+        for (const sql of statements) {
+          await this.execute(sql)
+        }
+        await this.execute(
+          'INSERT INTO _craft_migrations (version, name, applied_at) VALUES (?, ?, ?)',
+          [migration.version, migration.name ?? `v${migration.version}`, Date.now()],
+        )
+      })
+      applied.push(migration.version)
+      if (migration.version > currentVersion) currentVersion = migration.version
+    }
+
+    return { applied, currentVersion }
+  }
+
+  /**
    * Check if a table exists in the database.
    *
    * @param tableName - Name of the table to check
@@ -633,6 +682,32 @@ else {
     )
     return result.length > 0
   }
+}
+
+/**
+ * Statement item for {@link Database.executeBatch}.
+ */
+export interface BatchStatement {
+  sql: string
+  params?: unknown[]
+}
+
+/**
+ * Versioned schema migration for {@link Database.migrate}.
+ */
+export interface DatabaseMigration {
+  version: number
+  name?: string
+  /** One or more SQL statements to run in order inside a transaction. */
+  up: string | string[]
+}
+
+/**
+ * Summary returned by {@link Database.migrate}.
+ */
+export interface MigrationResult {
+  applied: number[]
+  currentVersion: number
 }
 
 /**

@@ -153,11 +153,43 @@ export class HttpClient {
   private baseUrl: string
   private defaultHeaders: Record<string, string>
   private timeout: number
+  private defaultRetries: number
+  private defaultRetryDelay: number
+  private defaultRetryOn: number[]
+  private requestInterceptors: Array<HttpRequestInterceptor> = []
+  private responseInterceptors: Array<HttpResponseInterceptor> = []
 
   constructor(options: HttpClientOptions = {}) {
     this.baseUrl = options.baseUrl || ''
-    this.defaultHeaders = options.headers || {}
-    this.timeout = options.timeout || 30000
+    this.defaultHeaders = { ...(options.headers || {}) }
+    this.timeout = options.timeout ?? 30000
+    this.defaultRetries = options.retries ?? 0
+    this.defaultRetryDelay = options.retryDelay ?? 300
+    this.defaultRetryOn = options.retryOn ?? [408, 429, 500, 502, 503, 504]
+  }
+
+  /**
+   * Register a request interceptor (e.g. dynamic auth headers or tracing).
+   * Returns an unsubscribe function.
+   */
+  onRequest(interceptor: HttpRequestInterceptor): () => void {
+    this.requestInterceptors.push(interceptor)
+    return () => {
+      const idx = this.requestInterceptors.indexOf(interceptor)
+      if (idx >= 0) this.requestInterceptors.splice(idx, 1)
+    }
+  }
+
+  /**
+   * Register a response interceptor (e.g. token refresh or telemetry).
+   * Returns an unsubscribe function.
+   */
+  onResponse(interceptor: HttpResponseInterceptor): () => void {
+    this.responseInterceptors.push(interceptor)
+    return () => {
+      const idx = this.responseInterceptors.indexOf(interceptor)
+      if (idx >= 0) this.responseInterceptors.splice(idx, 1)
+    }
   }
 
   /**
@@ -203,110 +235,166 @@ export class HttpClient {
   }
 
   /**
-   * General request method
+   * General request method with AbortSignal support, interceptors, and optional
+   * exponential-backoff retries on transient errors.
    */
   private async request<T>(
     method: string,
     path: string,
     options: RequestOptions = {}
   ): Promise<HttpResponse<T>> {
-    const url = this.buildUrl(path, options.params)
-    const headers = { ...this.defaultHeaders, ...options.headers }
-
-    // Encode the body once and only set Content-Type for JSON bodies that
-    // didn't already have one. The previous version used a case-sensitive
-    // `'Content-Type' in headers` check (so a caller-supplied
-    // `'content-type'` was missed and a duplicate header appeared) and
-    // JSON.stringify'd anything object-shaped — silently turning
-    // FormData/URLSearchParams/Uint8Array/Blob into useless
-    // `"[object Foo]"` strings.
-    const encoded = encodeRequestBody(options.body)
-    if (encoded.kind === 'json' && !hasHeader(headers, 'content-type')) {
-      headers['Content-Type'] = 'application/json'
+    let context: HttpRequestContext = {
+      method,
+      url: this.buildUrl(path, options.params),
+      headers: { ...this.defaultHeaders, ...options.headers },
+      body: options.body,
+      timeout: options.timeout ?? this.timeout,
+      signal: options.signal,
     }
 
-    const effectiveTimeout = options.timeout || this.timeout
-    const controller = new AbortController()
-    const timeoutId = setTimeout(() => controller.abort(), effectiveTimeout)
+    for (const interceptor of this.requestInterceptors) {
+      const next = await interceptor(context)
+      if (next) context = next
+    }
 
-    try {
-      // Forward the timeout to the native bridge as well — when the request
-      // is dispatched through the Craft host, the host has no signal-aware
-      // way to short-circuit a hung socket unless we tell it the deadline.
-      // The custom `timeoutMs` property is ignored by browsers and
-      // `globalThis.fetch` (it's not part of the WHATWG Fetch RequestInit
-      // type), so this is purely a Craft-host hint and a no-op everywhere
-      // else — no polyfill, no behavior change for non-Craft consumers.
-      const response = await http.fetch(url, {
-        method,
-        headers,
-        body: encoded.value as BodyInit | undefined,
-        signal: controller.signal,
-        ...(typeof options.timeout === 'number' || typeof this.timeout === 'number'
-          ? { timeoutMs: effectiveTimeout } as { timeoutMs: number }
-          : {}),
-      } as RequestInit & { timeoutMs?: number })
+    const encoded = encodeRequestBody(context.body)
+    if (encoded.kind === 'json' && !hasHeader(context.headers, 'content-type')) {
+      context.headers['Content-Type'] = 'application/json'
+    }
 
-      // Parse response. The previous version left `data` undefined for
-      // anything that wasn't JSON or text/* and then returned `data as T`,
-      // which lied to the type system: an image response would have
-      // `data: undefined` typed as `T`. We now branch on Content-Type so
-      // every code path produces a defined value (or null when the body
-      // is genuinely empty).
-      let data: T | null
-      const contentType = response.headers.get('content-type') ?? ''
+    const maxRetries = Math.max(0, options.retries ?? this.defaultRetries)
+    const baseDelay = Math.max(0, options.retryDelay ?? this.defaultRetryDelay)
+    const retryOn = options.retryOn ?? this.defaultRetryOn
 
-      if (contentType.includes('application/json')) {
-        try {
-          data = await response.json() as T
+    let attempt = 0
+    while (true) {
+      if (context.signal?.aborted) {
+        throw new HttpError('Request aborted', 0, 'ABORTED')
+      }
+
+      const effectiveTimeout = context.timeout
+      const controller = new AbortController()
+      let timedOut = false
+      const onCallerAbort = () => controller.abort()
+      if (context.signal) {
+        context.signal.addEventListener('abort', onCallerAbort, { once: true })
+      }
+      const timeoutId = setTimeout(() => {
+        timedOut = true
+        controller.abort()
+      }, effectiveTimeout)
+
+      try {
+        // Forward the timeout to the native bridge as well — when the request
+        // is dispatched through the Craft host, the host has no signal-aware
+        // way to short-circuit a hung socket unless we tell it the deadline.
+        // The custom `timeoutMs` property is ignored by browsers and
+        // `globalThis.fetch` (it's not part of the WHATWG Fetch RequestInit
+        // type), so this is purely a Craft-host hint and a no-op everywhere
+        // else — no polyfill, no behavior change for non-Craft consumers.
+        const response = await http.fetch(context.url, {
+          method: context.method,
+          headers: context.headers,
+          body: encoded.value as BodyInit | undefined,
+          signal: controller.signal,
+          ...(typeof effectiveTimeout === 'number'
+            ? { timeoutMs: effectiveTimeout } as { timeoutMs: number }
+            : {}),
+        } as RequestInit & { timeoutMs?: number })
+
+        if (attempt < maxRetries && retryOn.includes(response.status) && !context.signal?.aborted) {
+          attempt++
+          await this.sleepWithSignal(baseDelay * (2 ** (attempt - 1)), context.signal)
+          continue
         }
-        catch {
-          // Response body was not valid JSON despite content-type header
+
+        let data: T | null
+        const contentType = response.headers.get('content-type') ?? ''
+
+        if (contentType.includes('application/json')) {
+          try {
+            data = await response.json() as T
+          }
+          catch {
+            data = (await response.text()) as unknown as T
+          }
+        }
+        else if (contentType.startsWith('text/')) {
           data = (await response.text()) as unknown as T
         }
-      }
-      else if (contentType.startsWith('text/')) {
-        data = (await response.text()) as unknown as T
-      }
-      else if (
-        contentType.includes('octet-stream')
-        || contentType.startsWith('image/')
-        || contentType.startsWith('audio/')
-        || contentType.startsWith('video/')
-        || contentType.startsWith('application/')
-      ) {
-        // Binary — return ArrayBuffer; callers that need a Blob/Uint8Array
-        // can wrap. The cast is honest: we genuinely produced bytes.
-        data = (await response.arrayBuffer()) as unknown as T
-      }
-      else if (response.body === null) {
-        data = null
-      }
-      else {
-        // Unknown / missing Content-Type. Default to text rather than
-        // silently producing `undefined`.
-        data = (await response.text()) as unknown as T
-      }
+        else if (
+          contentType.includes('octet-stream')
+          || contentType.startsWith('image/')
+          || contentType.startsWith('audio/')
+          || contentType.startsWith('video/')
+          || contentType.startsWith('application/')
+        ) {
+          data = (await response.arrayBuffer()) as unknown as T
+        }
+        else if (response.body === null) {
+          data = null
+        }
+        else {
+          data = (await response.text()) as unknown as T
+        }
 
-      return {
-        data: data as T,
-        status: response.status,
-        statusText: response.statusText,
-        headers: Object.fromEntries(response.headers.entries()),
-        ok: response.ok,
+        let result: HttpResponse<T> = {
+          data: data as T,
+          status: response.status,
+          statusText: response.statusText,
+          headers: Object.fromEntries(response.headers.entries()),
+          ok: response.ok,
+        }
+
+        for (const interceptor of this.responseInterceptors) {
+          const next = await interceptor(result, context)
+          if (next) result = next as HttpResponse<T>
+        }
+
+        return result
       }
-    } catch (error) {
-      if (error instanceof Error && error.name === 'AbortError') {
-        throw new HttpError('Request timeout', 0, 'TIMEOUT')
+      catch (error) {
+        if (error instanceof Error && error.name === 'AbortError') {
+          if (context.signal?.aborted && !timedOut) {
+            throw new HttpError('Request aborted', 0, 'ABORTED')
+          }
+          if (attempt < maxRetries && !context.signal?.aborted) {
+            attempt++
+            await this.sleepWithSignal(baseDelay * (2 ** (attempt - 1)), context.signal)
+            continue
+          }
+          throw new HttpError('Request timeout', 0, 'TIMEOUT')
+        }
+        if (attempt < maxRetries && !context.signal?.aborted) {
+          attempt++
+          await this.sleepWithSignal(baseDelay * (2 ** (attempt - 1)), context.signal)
+          continue
+        }
+        throw error
       }
-      throw error
+      finally {
+        clearTimeout(timeoutId)
+        if (context.signal) {
+          context.signal.removeEventListener('abort', onCallerAbort)
+        }
+      }
     }
-    finally {
-      // Always clear the timer, even when fetch throws synchronously (e.g.
-      // body-stringify failure). The previous implementation cleared it in
-      // both branches of try/catch and missed the synchronous-throw path.
-      clearTimeout(timeoutId)
-    }
+  }
+
+  private sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+    if (ms <= 0) return Promise.resolve()
+    if (signal?.aborted) return Promise.reject(new HttpError('Request aborted', 0, 'ABORTED'))
+    return new Promise((resolve, reject) => {
+      const onAbort = () => {
+        clearTimeout(timer)
+        reject(new HttpError('Request aborted', 0, 'ABORTED'))
+      }
+      const timer = setTimeout(() => {
+        if (signal) signal.removeEventListener('abort', onAbort)
+        resolve()
+      }, ms)
+      if (signal) signal.addEventListener('abort', onAbort, { once: true })
+    })
   }
 
   /**
@@ -352,12 +440,39 @@ export class HttpClient {
 }
 
 /**
+ * Mutable context passed to request interceptors.
+ */
+export interface HttpRequestContext {
+  method: string
+  url: string
+  headers: Record<string, string>
+  body?: unknown
+  timeout: number
+  signal?: AbortSignal
+}
+
+export type HttpRequestInterceptor = (
+  context: HttpRequestContext,
+) => HttpRequestContext | void | Promise<HttpRequestContext | void>
+
+export type HttpResponseInterceptor = (
+  response: HttpResponse<any>,
+  context: HttpRequestContext,
+) => HttpResponse<any> | void | Promise<HttpResponse<any> | void>
+
+/**
  * HTTP client options
  */
 export interface HttpClientOptions {
   baseUrl?: string
   headers?: Record<string, string>
   timeout?: number
+  /** Number of automatic retries on transient errors (default 0). */
+  retries?: number
+  /** Base exponential backoff delay in ms (default 300). */
+  retryDelay?: number
+  /** HTTP status codes eligible for retry (default [408, 429, 500, 502, 503, 504]). */
+  retryOn?: number[]
 }
 
 /**
@@ -368,6 +483,14 @@ export interface RequestOptions {
   params?: Record<string, string | number | boolean>
   body?: unknown
   timeout?: number
+  /** Optional AbortSignal to cancel the request before completion. */
+  signal?: AbortSignal
+  /** Override retry count for this request. */
+  retries?: number
+  /** Override base retry delay (ms) for this request. */
+  retryDelay?: number
+  /** Override retryable HTTP status codes for this request. */
+  retryOn?: number[]
 }
 
 /**
