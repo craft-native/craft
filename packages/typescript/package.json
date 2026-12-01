@@ -44,6 +44,11 @@
       "types": "./dist/mobile-testing.d.ts",
       "import": "./dist/mobile-testing.js"
     },
+    "./client": {
+      "types": "./dist/client.d.ts",
+      "import": "./dist/client.js",
+      "default": "./dist/client.js"
+    },
     "./mobile": {
       "types": "./dist/mobile.d.ts",
       "import": "./dist/mobile.js",
@@ -78,6 +83,9 @@
     "*": {
       "testing": [
         "./dist/mobile-testing.d.ts"
+      ],
+      "client": [
+        "./dist/client.d.ts"
       ],
       "mobile": [
         "./dist/mobile.d.ts"

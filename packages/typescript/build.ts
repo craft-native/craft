@@ -44,7 +44,7 @@ await build(['src/index.ts'], 'dist')
 await build(['src/mobile-testing.ts'], 'dist')
 await Bun.$`bun ${resolve(root, "scripts/tsc.ts")} ${resolve(root, 'src/mobile-testing.ts')} --declaration --emitDeclarationOnly --module esnext --target esnext --moduleResolution bundler --types bun --skipLibCheck --ignoreConfig --outDir ${dist}`
 const mobileResult = await Bun.build({
-  entrypoints: [resolve(root, 'src/mobile.ts'), resolve(root, 'src/browser.ts')],
+  entrypoints: [resolve(root, 'src/mobile.ts'), resolve(root, 'src/browser.ts'), resolve(root, 'src/client.ts')],
   outdir: dist,
   target: 'browser',
   format: 'esm',

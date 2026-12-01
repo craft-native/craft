@@ -79,8 +79,25 @@ export type {
 } from './app.js'
 
 // File System API
-export { fs, readBinaryFile, writeBinaryFile, stat, copy, move, watch } from './fs.js'
-export type { FileStats } from './fs.js'
+export {
+  fs,
+  readBinaryFile,
+  writeBinaryFile,
+  stat,
+  copy,
+  move,
+  watch,
+  readDirEntries,
+  appendFile,
+  rmdir,
+  readJson,
+  writeJson,
+  homeDir as fsHomeDir,
+  tempDir as fsTempDir,
+  appDataDir,
+  validatePath,
+} from './fs.js'
+export type { FileStats, DirEntry, WatchOptions } from './fs.js'
 
 // Database API
 export { db, openDatabase, Database, KeyValueStore } from './db.js'
@@ -135,7 +152,33 @@ export {
   share,
   lifecycle,
   notifications,
-  notifications as notification
+  notifications as notification,
+  session,
+  keepAwake,
+  brightness,
+  speech,
+  crashReporter,
+  music,
+  heartRate,
+  scheduledWorkouts,
+  deepLinks,
+  network,
+  tabBar,
+  splash,
+  snapshots,
+  hybrid,
+  contextMenu,
+  browser,
+  symbols,
+  statusBar,
+  chrome,
+  refresh,
+  background,
+  appearance,
+  appReview,
+  pushNotifications,
+  health,
+  watchConnectivity,
 } from './mobile.js'
 export type {
   DeviceInfo,
@@ -290,7 +333,11 @@ export {
   saveFile,
   showAlert,
   showConfirm,
-  showPrompt
+  showPrompt,
+  requestFolderAccess,
+  grantedFolders,
+  revokeFolderAccess,
+  showColorPicker,
 } from './dialog.js'
 export type {
   FileFilter,
@@ -300,7 +347,11 @@ export type {
   AlertOptions,
   ConfirmOptions,
   OpenDialogResult,
-  SaveDialogResult
+  SaveDialogResult,
+  FolderAccessOptions,
+  FolderAccessResult,
+  RevokeFolderAccessResult,
+  ColorPickerResult,
 } from './dialog.js'
 
 // Clipboard API - System clipboard access
@@ -309,11 +360,13 @@ export {
   writeText,
   readText,
   writeHTML,
-  readHTML
+  readHTML,
+  historySnapshot,
 } from './clipboard.js'
 export type {
   ClipboardFormat,
-  ClipboardData
+  ClipboardData,
+  ClipboardHistorySnapshot,
 } from './clipboard.js'
 
 // Media API - Camera and microphone access
@@ -375,25 +428,203 @@ export type {
 export {
   payments,
   getNativePaymentCapabilities,
-  presentNativePaymentSheet
+  presentNativePaymentSheet,
 } from './payments.js'
 export type {
+  PaymentsAPI,
   NativePaymentProvider,
   NativePaymentLineItem,
   NativePaymentRequest,
   NativePaymentResult,
-  NativePaymentCapabilities
+  NativePaymentCapabilities,
 } from './payments.js'
 
 // Native Receipt & Kitchen Ticket Printer API (ESC/POS + OS Print)
 export {
   printer,
   encodeKitchenTicketEscPos,
-  printKitchenTicket
+  renderKitchenTicketHtml,
+  printKitchenTicket,
 } from './printer.js'
 export type {
+  PrinterAPI,
   KitchenTicketLine,
   KitchenTicket,
   EscPosEncodeOptions,
-  PrintReceiptResult
+  PrintReceiptResult,
 } from './printer.js'
+
+// Runtime & Capability Introspection API
+export {
+  runtime,
+  getHostPlatform,
+  getCapabilities,
+  getCapabilitiesSync,
+  supports,
+  onReady,
+  waitForReady,
+  invoke,
+} from './runtime.js'
+export type {
+  RuntimeAPI,
+  CapabilityStatus,
+  CapabilityActionInfo,
+  CapabilityNamespaceInfo,
+  CapabilitiesManifest,
+  CraftHostPlatform,
+} from './runtime.js'
+
+// Native Application & Dock Menu API
+export {
+  menu,
+  setAppMenu,
+  setDockMenu,
+  addMenuItem,
+  removeMenuItem,
+  enableMenuItem,
+  disableMenuItem,
+  checkMenuItem,
+  uncheckMenuItem,
+  setMenuItemLabel,
+  clearDockMenu,
+  onMenuAction,
+} from './menu.js'
+export type {
+  MenuAPI,
+  AppMenuItem,
+  AppMenu,
+  AppMenuOptions,
+  DockMenuOptions,
+  MenuActionEvent,
+} from './menu.js'
+
+// Global Shortcuts API
+export { shortcuts } from './shortcuts.js'
+export type {
+  ShortcutsAPI,
+  ShortcutOptions,
+  ShortcutInfo,
+  ShortcutEvent,
+  ShortcutErrorEvent,
+} from './shortcuts.js'
+
+// System Theme & Appearance API
+export { theme, getTheme, isDark, onThemeChange } from './theme.js'
+export type { ThemeAPI, ThemeAppearance, ThemeInfo } from './theme.js'
+
+// Native Preferences & Settings API
+export {
+  prefs,
+  settings,
+  getPref,
+  setPref,
+  deletePref,
+  hasPref,
+  listPrefKeys,
+  clearPrefs,
+  getPrefsInfo,
+  getPrefJson,
+  setPrefJson,
+  onSettingsOpen,
+  openSettings,
+} from './prefs.js'
+export type {
+  PrefsAPI,
+  SettingsAPI,
+  PrefsValue,
+  PrefsInfo,
+  SettingsOpenEvent,
+} from './prefs.js'
+
+// OS Keychain & Secure Secret Storage API
+export {
+  keychain,
+  setSecret,
+  getSecret,
+  deleteSecret,
+  hasSecret,
+} from './keychain.js'
+export type { KeychainAPI } from './keychain.js'
+
+// Screen, Screen Capture & Screen Sharing API
+export {
+  screen,
+  screenCapture,
+  screenSharing,
+  getDisplays,
+  getPrimaryDisplay,
+  onScreenChange,
+  captureScreen,
+  captureWindow,
+  listCaptureWindows,
+  captureWebView,
+  pickEmbeddedElement,
+  getScreenSharingState,
+  watchScreenSharing,
+  unwatchScreenSharing,
+  onScreenSharingChange,
+} from './screen.js'
+export type {
+  ScreenAPI,
+  ScreenCaptureAPI,
+  ScreenSharingAPI,
+  CaptureWindowInfo,
+  CaptureRect,
+  CapturePoint,
+  ScreenSharingState,
+} from './screen.js'
+
+// Power & Battery API
+export { power } from './power.js'
+export type { PowerAPI, BatteryState, ThermalState } from './power.js'
+
+// OS Integration APIs (Shell, Drag-Drop, Deep Links, Auto-Launch, Local Server, System)
+export {
+  shell,
+  dragDrop,
+  deepLink,
+  autoLaunch,
+  localServer,
+  system,
+  openExternal,
+  openPath,
+  showInFinder,
+  getEnv,
+  setEnv,
+  startDragOut,
+  onFileDrop,
+  getInitialDeepLink,
+  onDeepLink,
+  enableAutoLaunch,
+  disableAutoLaunch,
+  isAutoLaunchEnabled,
+  startLocalServer,
+  stopLocalServer,
+  respondLocalServer,
+  onLocalServerRequest,
+} from './shell.js'
+export type {
+  ShellAPI,
+  DragDropAPI,
+  DragOutOptions,
+  FileDropEvent,
+  DeepLinkAPI,
+  DeepLinkEvent,
+  AutoLaunchAPI,
+  LocalServerAPI,
+  LocalServerStartResult,
+  LocalServerRequestEvent,
+  LocalServerResponseOptions,
+  SystemAPI,
+} from './shell.js'
+
+// Page Printing & Native PDF API
+export {
+  printing,
+  pdf,
+  printPage,
+  printToPDF,
+  countPdfPages,
+  extractPdfText,
+} from './printing.js'
+export type { PrintingAPI, PdfAPI } from './printing.js'
