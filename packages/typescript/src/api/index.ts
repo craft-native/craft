@@ -161,7 +161,6 @@ export {
   music,
   heartRate,
   scheduledWorkouts,
-  deepLinks,
   network,
   tabBar,
   splash,
