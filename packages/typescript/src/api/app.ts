@@ -284,10 +284,11 @@ class AppManager {
         this._addDomListener(`craft:app:${event}`, handler)
       })
 
-      // Global shortcut events
+      // Global shortcut events (desktop bridge delivers `{ id, accelerator }`)
       const shortcutHandler = ((e: CustomEvent) => {
-        const accelerator = e.detail?.accelerator
-        const handler = this._shortcuts.get(accelerator)
+        const key = e.detail?.accelerator ?? e.detail?.id
+        const handler = (key ? this._shortcuts.get(key) : undefined)
+          ?? (e.detail?.id ? this._shortcuts.get(e.detail.id) : undefined)
         if (handler) handler()
       }) as EventListener
       this._addDomListener('craft:shortcut', shortcutHandler)
@@ -411,7 +412,13 @@ class AppManager {
    * Set dock icon badge
    */
   async setBadge(badge: string | number | null): Promise<void> {
-    await this._call('setBadge', { badge: badge?.toString() ?? '' })
+    if (typeof badge === 'number') {
+      await this._call('setBadge', { count: badge, badge: badge > 0 ? String(badge) : '' })
+      return
+    }
+    const text = badge ?? ''
+    const parsed = text.length > 0 && /^\d+$/.test(text) ? Number(text) : undefined
+    await this._call('setBadge', parsed !== undefined ? { count: parsed, badge: text } : { badge: text })
   }
 
   /**
@@ -517,6 +524,10 @@ class AppManager {
    * Get accent color
    */
   async getAccentColor(): Promise<string> {
+    const nativeSystem = typeof window !== 'undefined' ? (window as any).craft?.system : null
+    if (nativeSystem?.accentColor) {
+      return nativeSystem.accentColor()
+    }
     const prefs = await this.getSystemPreferences()
     return prefs.accentColor
   }
@@ -528,6 +539,10 @@ class AppManager {
     if (typeof window !== 'undefined' && window.matchMedia) {
       return window.matchMedia('(prefers-reduced-motion: reduce)').matches
     }
+    const nativeSystem = typeof window !== 'undefined' ? (window as any).craft?.system : null
+    if (nativeSystem?.reduceMotion) {
+      return nativeSystem.reduceMotion()
+    }
     const prefs = await this.getSystemPreferences()
     return prefs.reducedMotion
   }
@@ -536,6 +551,11 @@ class AppManager {
    * Get system locale
    */
   async getLocale(): Promise<string> {
+    const nativeSystem = typeof window !== 'undefined' ? (window as any).craft?.system : null
+    if (nativeSystem?.locale) {
+      const value = await nativeSystem.locale()
+      if (value) return value
+    }
     if (typeof navigator !== 'undefined') {
       return navigator.language || 'en-US'
     }
@@ -551,6 +571,17 @@ class AppManager {
    * Get all displays
    */
   async getDisplays(): Promise<DisplayInfo[]> {
+    const nativeScreen = typeof window !== 'undefined' ? (window as any).craft?.screen : null
+    if (nativeScreen?.getDisplays) {
+      return nativeScreen.getDisplays()
+    }
+    if (isWebKitHost()) {
+      const res = await webkitRequest<{ displays?: DisplayInfo[] } | DisplayInfo[]>(
+        'screen.getDisplays',
+        { type: 'screen', action: 'getDisplays' },
+      )
+      return Array.isArray(res) ? res : (res?.displays ?? [])
+    }
     return this._call('getDisplays')
   }
 
@@ -558,6 +589,16 @@ class AppManager {
    * Get primary display
    */
   async getPrimaryDisplay(): Promise<DisplayInfo> {
+    const nativeScreen = typeof window !== 'undefined' ? (window as any).craft?.screen : null
+    if (nativeScreen?.getPrimary) {
+      return nativeScreen.getPrimary()
+    }
+    if (isWebKitHost()) {
+      return webkitRequest<DisplayInfo>(
+        'screen.getPrimary',
+        { type: 'screen', action: 'getPrimary' },
+      )
+    }
     return this._call('getPrimaryDisplay')
   }
 
@@ -598,6 +639,11 @@ class AppManager {
    */
   async registerShortcut(accelerator: string, handler: ShortcutHandler): Promise<boolean> {
     this._shortcuts.set(accelerator, handler)
+    const nativeShortcuts = typeof window !== 'undefined' ? (window as any).craft?.shortcuts : null
+    if (nativeShortcuts?.register) {
+      await nativeShortcuts.register(accelerator, accelerator)
+      return true
+    }
     return this._call('registerShortcut', { accelerator })
   }
 
@@ -606,6 +652,11 @@ class AppManager {
    */
   async unregisterShortcut(accelerator: string): Promise<void> {
     this._shortcuts.delete(accelerator)
+    const nativeShortcuts = typeof window !== 'undefined' ? (window as any).craft?.shortcuts : null
+    if (nativeShortcuts?.unregister) {
+      await nativeShortcuts.unregister(accelerator)
+      return
+    }
     await this._call('unregisterShortcut', { accelerator })
   }
 
@@ -614,6 +665,11 @@ class AppManager {
    */
   async unregisterAllShortcuts(): Promise<void> {
     this._shortcuts.clear()
+    const nativeShortcuts = typeof window !== 'undefined' ? (window as any).craft?.shortcuts : null
+    if (nativeShortcuts?.unregisterAll) {
+      await nativeShortcuts.unregisterAll()
+      return
+    }
     await this._call('unregisterAllShortcuts')
   }
 
@@ -621,6 +677,10 @@ class AppManager {
    * Check if a shortcut is registered
    */
   async isShortcutRegistered(accelerator: string): Promise<boolean> {
+    const nativeShortcuts = typeof window !== 'undefined' ? (window as any).craft?.shortcuts : null
+    if (nativeShortcuts?.isRegistered) {
+      return nativeShortcuts.isRegistered(accelerator)
+    }
     return this._call('isShortcutRegistered', { accelerator })
   }
 
@@ -632,6 +692,11 @@ class AppManager {
    * Set the app appearance on native hosts.
    */
   async setAppearance(appearance: 'light' | 'dark' | 'system'): Promise<void> {
+    const nativeAppearance = typeof window !== 'undefined' ? (window as any).craft?.appearance : null
+    if (nativeAppearance?.set) {
+      await nativeAppearance.set(appearance)
+      return
+    }
     await this._call('setAppearance', { appearance })
   }
 
@@ -639,6 +704,16 @@ class AppManager {
    * Get the current effective Light/Dark appearance.
    */
   async getAppearance(): Promise<'light' | 'dark'> {
+    const nativeTheme = typeof window !== 'undefined' ? (window as any).craft?.theme : null
+    if (nativeTheme?.get) {
+      const info = await nativeTheme.get()
+      return info?.dark || info?.appearance === 'dark' ? 'dark' : 'light'
+    }
+    const nativeAppearance = typeof window !== 'undefined' ? (window as any).craft?.appearance : null
+    if (nativeAppearance?.get) {
+      const mode = await nativeAppearance.get()
+      return mode === 'dark' ? 'dark' : 'light'
+    }
     return this._call('getAppearance')
   }
 
@@ -646,10 +721,20 @@ class AppManager {
   // Power Management
   // ==========================================================================
 
+  private _powerSaveBlockerSeq = 0
+  private _activePowerBlockers = new Set<number>()
+
   /**
    * Start power save blocker
    */
   async startPowerSaveBlocker(type: 'prevent-app-suspension' | 'prevent-display-sleep'): Promise<number> {
+    const nativePower = typeof window !== 'undefined' ? (window as any).craft?.power : null
+    if (nativePower?.preventSleep) {
+      const id = ++this._powerSaveBlockerSeq
+      this._activePowerBlockers.add(id)
+      await nativePower.preventSleep(type)
+      return id
+    }
     return this._call('startPowerSaveBlocker', { type })
   }
 
@@ -657,6 +742,13 @@ class AppManager {
    * Stop power save blocker
    */
   async stopPowerSaveBlocker(id: number): Promise<void> {
+    const nativePower = typeof window !== 'undefined' ? (window as any).craft?.power : null
+    if (nativePower?.allowSleep && this._activePowerBlockers.has(id)) {
+      this._activePowerBlockers.delete(id)
+      if (this._activePowerBlockers.size === 0)
+        await nativePower.allowSleep()
+      return
+    }
     await this._call('stopPowerSaveBlocker', { id })
   }
 
@@ -664,6 +756,9 @@ class AppManager {
    * Check if power save blocker is active
    */
   async isPowerSaveBlockerActive(id: number): Promise<boolean> {
+    if (this._activePowerBlockers.size > 0 || (typeof window !== 'undefined' && (window as any).craft?.power?.preventSleep)) {
+      return this._activePowerBlockers.has(id)
+    }
     return this._call('isPowerSaveBlockerActive', { id })
   }
 

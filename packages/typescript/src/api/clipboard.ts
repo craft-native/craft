@@ -33,6 +33,31 @@ export interface ClipboardData {
   image?: string
 }
 
+/**
+ * Clipboard history snapshot returned by {@link historySnapshot}.
+ */
+export interface ClipboardHistorySnapshot {
+  /** Pasteboard change counter; pass back as `since` to detect new copies */
+  changeCount: number
+  /** Plain text content when changed and not from a protected source, else null */
+  text: string | null
+  /** True when the clipboard content came from a password manager or concealed type */
+  blocked: boolean
+  /** Declared source bundle identifier (`org.nspasteboard.source`), if present */
+  sourceBundleId: string
+}
+
+function getWebClipboard(): Clipboard | null {
+  if (typeof navigator !== 'undefined' && navigator.clipboard) {
+    return navigator.clipboard
+  }
+  return null
+}
+
+function hasCraftBridge(): boolean {
+  return typeof window !== 'undefined' && Boolean((window as any).craft)
+}
+
 // ============================================================================
 // Clipboard Functions
 // ============================================================================
@@ -45,6 +70,14 @@ export async function writeText(text: string): Promise<void> {
   if (isWebKitHost()) {
     postWebKit({ type: 'clipboard', action: 'writeText', data: { text } })
     return
+  }
+
+  if (!hasCraftBridge()) {
+    const web = getWebClipboard()
+    if (web?.writeText) {
+      await web.writeText(text)
+      return
+    }
   }
 
   const bridge = getBridge()
@@ -63,6 +96,13 @@ export async function readText(): Promise<string> {
       { timeoutMs: CLIPBOARD_READ_TIMEOUT_MS },
     )
     return payload && typeof payload.text === 'string' ? payload.text : ''
+  }
+
+  if (!hasCraftBridge()) {
+    const web = getWebClipboard()
+    if (web?.readText) {
+      return web.readText()
+    }
   }
 
   const bridge = getBridge()
@@ -208,6 +248,42 @@ export async function read(): Promise<ClipboardData> {
   }
 }
 
+/**
+ * Inspect the current clipboard generation and optionally read new text since
+ * `since` (macOS pasteboard changeCount), automatically redacting concealed
+ * items from password managers.
+ */
+export async function historySnapshot(since?: number): Promise<ClipboardHistorySnapshot> {
+  const native = typeof window !== 'undefined' ? (window as any).craft?.clipboard : null
+  const cursor = typeof since === 'number' && Number.isSafeInteger(since) ? since : -1
+  if (native?.historySnapshot) {
+    const res = await native.historySnapshot(cursor)
+    return {
+      changeCount: typeof res?.changeCount === 'number' ? res.changeCount : 0,
+      text: typeof res?.text === 'string' ? res.text : null,
+      blocked: Boolean(res?.blocked),
+      sourceBundleId: typeof res?.sourceBundleId === 'string' ? res.sourceBundleId : '',
+    }
+  }
+
+  if (isWebKitHost()) {
+    const res = await webkitRequest<Partial<ClipboardHistorySnapshot> | undefined>(
+      'historySnapshot',
+      { type: 'clipboard', action: 'historySnapshot', data: { since: cursor } },
+      { timeoutMs: CLIPBOARD_READ_TIMEOUT_MS },
+    )
+    return {
+      changeCount: typeof res?.changeCount === 'number' ? res.changeCount : 0,
+      text: typeof res?.text === 'string' ? res.text : null,
+      blocked: Boolean(res?.blocked),
+      sourceBundleId: typeof res?.sourceBundleId === 'string' ? res.sourceBundleId : '',
+    }
+  }
+
+  const bridge = getBridge()
+  return bridge.request('clipboard.historySnapshot', { since: cursor })
+}
+
 // ============================================================================
 // Convenience exports
 // ============================================================================
@@ -223,6 +299,7 @@ export const clipboard: {
   hasImage: typeof hasImage
   write: typeof write
   read: typeof read
+  historySnapshot: typeof historySnapshot
 } = {
   writeText,
   readText,
@@ -234,6 +311,7 @@ export const clipboard: {
   hasImage,
   write,
   read,
+  historySnapshot,
 }
 
 export default clipboard

@@ -28,16 +28,81 @@ import { getBridge } from '../bridge/core.js'
 import type { CraftFileSystemAPI } from '../types.js'
 
 /**
- * Get the host-injected legacy file-system bridge, or null. The legacy
- * `window.craft.fs` interface is honored when present so existing native
- * hosts keep working — but new code paths route through the unified
- * {@link NativeBridge} (see {@link callBridge}).
+ * Directory entry with type metadata returned by {@link readDirEntries}.
  */
-function getCraftFs(): CraftFileSystemAPI | null {
+export interface DirEntry {
+  /** Entry filename (relative to the queried directory) */
+  name: string
+  /** True when the entry is a subdirectory */
+  isDirectory: boolean
+}
+
+type NativeFsHandle = CraftFileSystemAPI & {
+  appendFile?: (path: string, data: string) => Promise<void>
+  deleteFile?: (path: string) => Promise<void>
+  rmdir?: (path: string, opts?: { recursive?: boolean }) => Promise<void>
+  stat?: (path: string) => Promise<{
+    size?: number
+    isFile?: boolean
+    isDirectory?: boolean
+    modifiedAt?: number
+    createdAt?: number
+  }>
+  copy?: (from: string, to: string) => Promise<void>
+  move?: (from: string, to: string) => Promise<void>
+  homeDir?: () => Promise<string>
+  tempDir?: () => Promise<string>
+  appDataDir?: () => Promise<string>
+}
+
+/**
+ * Get the host-injected file-system bridge, or null.
+ */
+function getCraftFs(): NativeFsHandle | null {
   if (typeof window !== 'undefined' && (window as any).craft?.fs) {
-    return (window as any).craft.fs
+    return (window as any).craft.fs as NativeFsHandle
   }
   return null
+}
+
+/**
+ * Desktop `craft-bridge.js` resolves `fs.readFile` as `{ data: string }` while
+ * legacy hosts and mocks return a bare `string`. Normalize both cleanly.
+ */
+function unwrapReadFileResult(result: unknown): string {
+  if (typeof result === 'string') return result
+  if (result && typeof result === 'object') {
+    const rec = result as Record<string, unknown>
+    if (typeof rec.data === 'string') return rec.data
+    if (typeof rec.content === 'string') return rec.content
+  }
+  return ''
+}
+
+/**
+ * Normalize `fs.readDir` payloads from either `{ entries: DirEntry[] }`
+ * (desktop `craft-bridge.js`) or `string[]` (legacy/Node).
+ */
+function unwrapDirEntries(result: unknown): DirEntry[] {
+  const raw = Array.isArray(result)
+    ? result
+    : (result && typeof result === 'object' && Array.isArray((result as { entries?: unknown }).entries))
+        ? (result as { entries: unknown[] }).entries
+        : []
+
+  const entries: DirEntry[] = []
+  for (const item of raw) {
+    if (typeof item === 'string') {
+      if (item !== '.' && item !== '..')
+        entries.push({ name: item, isDirectory: false })
+    }
+    else if (item && typeof item === 'object' && typeof (item as { name?: unknown }).name === 'string') {
+      const name = (item as { name: string }).name
+      if (name !== '.' && name !== '..')
+        entries.push({ name, isDirectory: Boolean((item as { isDirectory?: unknown }).isDirectory) })
+    }
+  }
+  return entries
 }
 
 /**
@@ -149,9 +214,9 @@ export const fs: CraftFileSystemAPI = {
   async readFile(path: string): Promise<string> {
     validatePath(path)
     const native = getCraftFs()
-    if (native) return native.readFile(path)
+    if (native?.readFile) return unwrapReadFileResult(await native.readFile(path))
     if (typeof window !== 'undefined' && (window as any).craft) {
-      return callBridge<string>('fs.readFile', { path })
+      return unwrapReadFileResult(await callBridge<unknown>('fs.readFile', { path }))
     }
     const { readFile } = await import('node:fs/promises')
     return readFile(path, 'utf-8')
@@ -160,7 +225,7 @@ export const fs: CraftFileSystemAPI = {
   async writeFile(path: string, content: string): Promise<void> {
     validatePath(path)
     const native = getCraftFs()
-    if (native) return native.writeFile(path, content)
+    if (native?.writeFile) return native.writeFile(path, content)
     if (typeof window !== 'undefined' && (window as any).craft) {
       await callBridge('fs.writeFile', { path, content })
       return
@@ -170,27 +235,14 @@ export const fs: CraftFileSystemAPI = {
   },
 
   async readDir(path: string): Promise<string[]> {
-    validatePath(path)
-    // Defensive filter on `.` / `..` regardless of which transport
-    // returns the listing. node:fs.readdir already excludes them, but
-    // the legacy host bridge (`window.craft.fs.readDir`) is at the host
-    // implementation's discretion — and many callers iterate the result
-    // and stat each entry, where a stray `..` would silently let them
-    // walk above the directory they thought they were enumerating.
-    const filter = (xs: string[]) => xs.filter((n) => n !== '.' && n !== '..')
-    const native = getCraftFs()
-    if (native) return filter(await native.readDir(path))
-    if (typeof window !== 'undefined' && (window as any).craft) {
-      return filter(await callBridge<string[]>('fs.readDir', { path }))
-    }
-    const { readdir } = await import('node:fs/promises')
-    return filter(await readdir(path))
+    const entries = await readDirEntries(path)
+    return entries.map(entry => entry.name)
   },
 
   async mkdir(path: string): Promise<void> {
     validatePath(path)
     const native = getCraftFs()
-    if (native) return native.mkdir(path)
+    if (native?.mkdir) return native.mkdir(path)
     if (typeof window !== 'undefined' && (window as any).craft) {
       await callBridge('fs.mkdir', { path })
       return
@@ -202,7 +254,30 @@ export const fs: CraftFileSystemAPI = {
   async remove(path: string): Promise<void> {
     validatePath(path)
     const native = getCraftFs()
-    if (native) return native.remove(path)
+    if (native) {
+      if (typeof native.remove === 'function')
+        return native.remove(path)
+      if (typeof native.stat === 'function') {
+        try {
+          const info = await native.stat(path)
+          if (info?.isDirectory && typeof native.rmdir === 'function') {
+            await native.rmdir(path, { recursive: true })
+            return
+          }
+        }
+        catch {
+          // Fall through to deleteFile when stat is unavailable or unsupported.
+        }
+      }
+      if (typeof native.deleteFile === 'function') {
+        await native.deleteFile(path)
+        return
+      }
+      if (typeof native.rmdir === 'function') {
+        await native.rmdir(path, { recursive: true })
+        return
+      }
+    }
     if (typeof window !== 'undefined' && (window as any).craft) {
       await callBridge('fs.remove', { path })
       return
@@ -214,9 +289,9 @@ export const fs: CraftFileSystemAPI = {
   async exists(path: string): Promise<boolean> {
     validatePath(path)
     const native = getCraftFs()
-    if (native) return native.exists(path)
+    if (native?.exists) return Boolean(await native.exists(path))
     if (typeof window !== 'undefined' && (window as any).craft) {
-      return callBridge<boolean>('fs.exists', { path })
+      return Boolean(await callBridge<boolean>('fs.exists', { path }))
     }
     const { access } = await import('node:fs/promises')
     try {
@@ -227,6 +302,113 @@ export const fs: CraftFileSystemAPI = {
       return false
     }
   },
+}
+
+/**
+ * List directory entries along with whether each entry is a directory.
+ * Always filters `.` and `..` segments defensively.
+ */
+export async function readDirEntries(path: string): Promise<DirEntry[]> {
+  validatePath(path)
+  const native = getCraftFs()
+  if (native?.readDir) return unwrapDirEntries(await native.readDir(path))
+  if (typeof window !== 'undefined' && (window as any).craft) {
+    return unwrapDirEntries(await callBridge<unknown>('fs.readDir', { path }))
+  }
+  const { readdir } = await import('node:fs/promises')
+  const dirents = await readdir(path, { withFileTypes: true })
+  return dirents
+    .filter(d => d.name !== '.' && d.name !== '..')
+    .map(d => ({ name: d.name, isDirectory: d.isDirectory() }))
+}
+
+/**
+ * Append UTF-8 text to an existing file (or create it if missing).
+ */
+export async function appendFile(path: string, content: string): Promise<void> {
+  validatePath(path)
+  const native = getCraftFs()
+  if (native?.appendFile) return native.appendFile(path, content)
+  if (typeof window !== 'undefined' && (window as any).craft) {
+    await callBridge('fs.appendFile', { path, data: content })
+    return
+  }
+  const { appendFile: nodeAppendFile } = await import('node:fs/promises')
+  return nodeAppendFile(path, content, 'utf-8')
+}
+
+/**
+ * Remove a directory (recursively by default).
+ */
+export async function rmdir(path: string, options: { recursive?: boolean } = {}): Promise<void> {
+  validatePath(path)
+  const recursive = options.recursive ?? true
+  const native = getCraftFs()
+  if (native?.rmdir) return native.rmdir(path, { recursive })
+  if (typeof window !== 'undefined' && (window as any).craft) {
+    await callBridge('fs.rmdir', { path, recursive })
+    return
+  }
+  const { rm } = await import('node:fs/promises')
+  return rm(path, { recursive, force: true })
+}
+
+/**
+ * Read and parse a JSON file.
+ */
+export async function readJson<T = unknown>(path: string): Promise<T> {
+  const raw = await fs.readFile(path)
+  return JSON.parse(raw) as T
+}
+
+/**
+ * Serialize a value as JSON and write it to disk.
+ */
+export async function writeJson(path: string, value: unknown, options: { spaces?: number } = {}): Promise<void> {
+  const spaces = options.spaces ?? 2
+  await fs.writeFile(path, `${JSON.stringify(value, null, spaces)}\n`)
+}
+
+/**
+ * Return the current user's home directory path.
+ */
+export async function homeDir(): Promise<string> {
+  const native = getCraftFs()
+  if (native?.homeDir) return native.homeDir()
+  if (typeof window !== 'undefined' && (window as any).craft) {
+    const res = await callBridge<{ path?: string } | string>('fs.getHomeDir')
+    return typeof res === 'string' ? res : (res?.path ?? '')
+  }
+  const { homedir } = await import('node:os')
+  return homedir()
+}
+
+/**
+ * Return the operating system temporary directory path.
+ */
+export async function tempDir(): Promise<string> {
+  const native = getCraftFs()
+  if (native?.tempDir) return native.tempDir()
+  if (typeof window !== 'undefined' && (window as any).craft) {
+    const res = await callBridge<{ path?: string } | string>('fs.getTempDir')
+    return typeof res === 'string' ? res : (res?.path ?? '')
+  }
+  const { tmpdir } = await import('node:os')
+  return tmpdir()
+}
+
+/**
+ * Return the application data directory path for persistent local files.
+ */
+export async function appDataDir(): Promise<string> {
+  const native = getCraftFs()
+  if (native?.appDataDir) return native.appDataDir()
+  if (typeof window !== 'undefined' && (window as any).craft) {
+    const res = await callBridge<{ path?: string } | string>('fs.getAppDataDir')
+    return typeof res === 'string' ? res : (res?.path ?? '')
+  }
+  const { homedir } = await import('node:os')
+  return homedir()
 }
 
 /**
@@ -287,20 +469,35 @@ export interface FileStats {
  */
 export async function stat(path: string): Promise<FileStats> {
   validatePath(path)
+  const native = getCraftFs()
+  if (native?.stat) {
+    const response = await native.stat(path)
+    const modifiedMs = typeof response?.modifiedAt === 'number' ? response.modifiedAt : 0
+    const createdMs = typeof response?.createdAt === 'number' ? response.createdAt : modifiedMs
+    return {
+      size: typeof response?.size === 'number' ? response.size : 0,
+      isFile: Boolean(response?.isFile),
+      isDirectory: Boolean(response?.isDirectory),
+      modifiedAt: new Date(modifiedMs),
+      createdAt: new Date(createdMs),
+    }
+  }
   if (typeof window !== 'undefined' && (window as any).craft) {
     const response = await callBridge<{
-      size: number
-      isFile: boolean
-      isDirectory: boolean
-      modifiedAt: number
-      createdAt: number
+      size?: number
+      isFile?: boolean
+      isDirectory?: boolean
+      modifiedAt?: number
+      createdAt?: number
     }>('fs.stat', { path })
+    const modifiedMs = typeof response?.modifiedAt === 'number' ? response.modifiedAt : 0
+    const createdMs = typeof response?.createdAt === 'number' ? response.createdAt : modifiedMs
     return {
-      size: response.size,
-      isFile: response.isFile,
-      isDirectory: response.isDirectory,
-      modifiedAt: new Date(response.modifiedAt),
-      createdAt: new Date(response.createdAt),
+      size: typeof response?.size === 'number' ? response.size : 0,
+      isFile: Boolean(response?.isFile),
+      isDirectory: Boolean(response?.isDirectory),
+      modifiedAt: new Date(modifiedMs),
+      createdAt: new Date(createdMs),
     }
   }
   const { stat: nodeStat } = await import('node:fs/promises')
@@ -320,6 +517,11 @@ export async function stat(path: string): Promise<FileStats> {
 export async function copy(src: string, dest: string): Promise<void> {
   validatePath(src)
   validatePath(dest)
+  const native = getCraftFs()
+  if (native?.copy) {
+    await native.copy(src, dest)
+    return
+  }
   if (typeof window !== 'undefined' && (window as any).craft) {
     await callBridge('fs.copy', { src, dest })
     return
@@ -341,6 +543,11 @@ export async function copy(src: string, dest: string): Promise<void> {
 export async function move(src: string, dest: string): Promise<void> {
   validatePath(src)
   validatePath(dest)
+  const native = getCraftFs()
+  if (native?.move) {
+    await native.move(src, dest)
+    return
+  }
   if (typeof window !== 'undefined' && (window as any).craft) {
     await callBridge('fs.move', { src, dest })
     return

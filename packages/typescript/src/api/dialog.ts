@@ -258,6 +258,164 @@ export async function showPrompt(title: string, defaultValue?: string): Promise<
   return bridge.request('dialog.showPrompt', { title, defaultValue })
 }
 
+/**
+ * Options for requesting persistent security-scoped folder access (macOS sandbox).
+ */
+export interface FolderAccessOptions {
+  /** Dialog title */
+  title?: string
+  /** Explanatory prompt shown in the panel */
+  message?: string
+  /** Initial directory to open */
+  defaultPath?: string
+}
+
+/**
+ * Result from {@link requestFolderAccess}.
+ */
+export interface FolderAccessResult {
+  /** Whether the user cancelled the folder picker */
+  canceled: boolean
+  /** Newly granted folder path (present when not canceled) */
+  path?: string
+  /** All currently granted folder paths */
+  paths: string[]
+  /** Updated managed-backend session URL, if a managed backend restarted */
+  backendUrl?: string
+}
+
+/**
+ * Result from {@link revokeFolderAccess}.
+ */
+export interface RevokeFolderAccessResult {
+  /** Whether the path was previously granted and removed */
+  revoked: boolean
+  /** Remaining granted folder paths */
+  paths: string[]
+  /** Updated managed-backend session URL, if a managed backend restarted */
+  backendUrl?: string
+}
+
+/**
+ * Result from {@link showColorPicker}.
+ */
+export interface ColorPickerResult {
+  /** Whether the user cancelled the picker */
+  canceled: boolean
+  /** Selected color as `#rrggbb` when not canceled */
+  color?: string
+}
+
+/**
+ * Request lasting security-scoped access to a folder chosen by the user.
+ * Keeps a bookmark across launches on macOS sandboxed apps.
+ */
+export async function requestFolderAccess(options: FolderAccessOptions = {}): Promise<FolderAccessResult> {
+  const native = typeof window !== 'undefined' ? (window as any).craft?.dialog : null
+  if (native?.requestFolderAccess) {
+    const payload = await native.requestFolderAccess(options)
+    return {
+      canceled: Boolean(payload?.canceled),
+      path: typeof payload?.path === 'string' ? payload.path : undefined,
+      paths: Array.isArray(payload?.paths) ? payload.paths : [],
+      ...(typeof payload?.backendUrl === 'string' ? { backendUrl: payload.backendUrl } : {}),
+    }
+  }
+
+  if (isWebKitHost()) {
+    const payload = await webkitRequest<Partial<FolderAccessResult> | undefined>(
+      'requestFolderAccess',
+      { type: 'dialog', action: 'requestFolderAccess', data: options },
+      { timeoutMs: FILE_DIALOG_TIMEOUT_MS },
+    )
+    return {
+      canceled: Boolean(payload?.canceled),
+      path: typeof payload?.path === 'string' ? payload.path : undefined,
+      paths: Array.isArray(payload?.paths) ? payload.paths : [],
+      ...(typeof payload?.backendUrl === 'string' ? { backendUrl: payload.backendUrl } : {}),
+    }
+  }
+
+  const bridge = getBridge()
+  return bridge.request('dialog.requestFolderAccess', options)
+}
+
+/**
+ * List folders this app currently holds persistent security-scoped access to.
+ */
+export async function grantedFolders(): Promise<string[]> {
+  const native = typeof window !== 'undefined' ? (window as any).craft?.dialog : null
+  if (native?.grantedFolders) {
+    const payload = await native.grantedFolders()
+    if (Array.isArray(payload)) return payload
+    return Array.isArray(payload?.paths) ? payload.paths : []
+  }
+
+  if (isWebKitHost()) {
+    const payload = await webkitRequest<{ paths?: string[] } | undefined>(
+      'grantedFolders',
+      { type: 'dialog', action: 'grantedFolders' },
+    )
+    return Array.isArray(payload?.paths) ? payload.paths : []
+  }
+
+  const bridge = getBridge()
+  const res = await bridge.request<undefined, { paths?: string[] } | string[]>('dialog.grantedFolders')
+  return Array.isArray(res) ? res : (Array.isArray(res?.paths) ? res.paths : [])
+}
+
+/**
+ * Revoke persistent access to a previously granted folder.
+ */
+export async function revokeFolderAccess(path: string): Promise<RevokeFolderAccessResult> {
+  const native = typeof window !== 'undefined' ? (window as any).craft?.dialog : null
+  if (native?.revokeFolderAccess) {
+    const payload = await native.revokeFolderAccess(path)
+    return {
+      revoked: Boolean(payload?.revoked),
+      paths: Array.isArray(payload?.paths) ? payload.paths : [],
+      ...(typeof payload?.backendUrl === 'string' ? { backendUrl: payload.backendUrl } : {}),
+    }
+  }
+
+  if (isWebKitHost()) {
+    const payload = await webkitRequest<Partial<RevokeFolderAccessResult> | undefined>(
+      'revokeFolderAccess',
+      { type: 'dialog', action: 'revokeFolderAccess', data: { path } },
+    )
+    return {
+      revoked: Boolean(payload?.revoked),
+      paths: Array.isArray(payload?.paths) ? payload.paths : [],
+      ...(typeof payload?.backendUrl === 'string' ? { backendUrl: payload.backendUrl } : {}),
+    }
+  }
+
+  const bridge = getBridge()
+  return bridge.request('dialog.revokeFolderAccess', { path })
+}
+
+/**
+ * Show the native system color picker (NSColorPanel on macOS).
+ * @param initialColor Optional initial hex color such as `#ff6600`
+ */
+export async function showColorPicker(initialColor?: string): Promise<ColorPickerResult> {
+  const data = initialColor ? { color: initialColor } : {}
+  if (isWebKitHost()) {
+    const payload = await webkitRequest<{ canceled?: boolean; color?: string } | undefined>(
+      'showColorPicker',
+      { type: 'dialog', action: 'showColorPicker', data },
+      { timeoutMs: MODAL_DIALOG_TIMEOUT_MS },
+    )
+    return {
+      canceled: payload?.canceled !== false && !payload?.color,
+      color: typeof payload?.color === 'string' ? payload.color : undefined,
+    }
+  }
+
+  const bridge = getBridge()
+  return bridge.request('dialog.showColorPicker', data)
+}
+
 // ============================================================================
 // Convenience exports
 // ============================================================================
@@ -269,6 +427,10 @@ export const dialog: {
   showAlert: typeof showAlert
   showConfirm: typeof showConfirm
   showPrompt: typeof showPrompt
+  requestFolderAccess: typeof requestFolderAccess
+  grantedFolders: typeof grantedFolders
+  revokeFolderAccess: typeof revokeFolderAccess
+  showColorPicker: typeof showColorPicker
 } = {
   openFile,
   openFolder,
@@ -276,6 +438,10 @@ export const dialog: {
   showAlert,
   showConfirm,
   showPrompt,
+  requestFolderAccess,
+  grantedFolders,
+  revokeFolderAccess,
+  showColorPicker,
 }
 
 export default dialog
