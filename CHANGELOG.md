@@ -1,5 +1,53 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.558...v0.0.559)
+
+## 🚀 Features
+
+- **android**: expose local notifications to the WebView ([7c8da02](https://github.com/craft-native/craft/commit/7c8da02)) _(by Chris)_
+- **ios**: support silent local notification delivery ([0896c13](https://github.com/craft-native/craft/commit/0896c13)) _(by Chris)_
+- **bindings**: add useNativeStore, useSpeechRecognition, and nativeStore across React, Vue, and Svelte ([4d9454a](https://github.com/craft-native/craft/commit/4d9454a)) _(by Chris Breuer)_
+- **sdk**: export native hardware, continuity, menubar, and store APIs across entrypoints ([33d43fc](https://github.com/craft-native/craft/commit/33d43fc)) _(by Chris Breuer)_
+- **sdk**: add createNativeStore with debounced persistence, migrations, and cross-window sync ([5a9bd30](https://github.com/craft-native/craft/commit/5a9bd30)) _(by Chris Breuer)_
+- **sdk**: add vision, speechRecognition, coreml, midi, serial, handoff, and menubar APIs ([29120f5](https://github.com/craft-native/craft/commit/29120f5)) _(by Chris Breuer)_
+- **bindings**: add useVirtualList, useNavigation, and useOfflineQueue hooks ([4e1420d](https://github.com/craft-native/craft/commit/4e1420d)) _(by Chris Breuer)_
+- **sdk**: export virtualList, offlineQueue, navigation, and runtime perf APIs ([f1a94c7](https://github.com/craft-native/craft/commit/f1a94c7)) _(by Chris Breuer)_
+- **sdk**: add cross-platform navigation stack and hardware back-button API ([63e2505](https://github.com/craft-native/craft/commit/63e2505)) _(by Chris Breuer)_
+- **sdk**: add 120fps virtual list/grid engine and offline-first sync queue ([2ecb0c5](https://github.com/craft-native/craft/commit/2ecb0c5)) _(by Chris Breuer)_
+- **bindings**: add adaptive viewport, keyboard, network, biometrics, and audio hooks ([dec9392](https://github.com/craft-native/craft/commit/dec9392)) _(by Chris Breuer)_
+- **sdk**: export viewport, timers, audio, perf, and platform APIs from entrypoints ([9154303](https://github.com/craft-native/craft/commit/9154303)) _(by Chris Breuer)_
+- **sdk**: add focus, bluetooth, bonjour, updater, iap, log, tags, and fileAssociations APIs ([b195bea](https://github.com/craft-native/craft/commit/b195bea)) _(by Chris Breuer)_
+- **sdk**: add adaptive viewport, background timers, frame scheduler, and audio APIs ([19651b5](https://github.com/craft-native/craft/commit/19651b5)) _(by Chris Breuer)_
+- **sdk**: unify biometrics, network, location, and permissions across mobile and desktop ([ed2baf8](https://github.com/craft-native/craft/commit/ed2baf8)) _(by Chris Breuer)_
+- **sdk**: add HTTP AbortSignal/retries/interceptors and SQLite batch/migrations ([5294637](https://github.com/craft-native/craft/commit/5294637)) _(by Chris Breuer)_
+
+## 🐛 Bug Fixes
+
+- **android**: preserve silent notifications and validate local taps ([391b6ef](https://github.com/craft-native/craft/commit/391b6ef)) _(by Chris)_
+- **ios**: replay notification taps across route remounts ([ec3bed9](https://github.com/craft-native/craft/commit/ec3bed9)) _(by Chris)_
+- **android**: queue activity events during native screen startup ([0633a2f](https://github.com/craft-native/craft/commit/0633a2f)) _(by Chris)_ ([#615](https://github.com/craft-native/craft/issues/615))
+- **ios**: match editable fields by exact accessibility labels ([1aacb89](https://github.com/craft-native/craft/commit/1aacb89)) _(by Chris)_
+- **android**: keep WebView status insets with the navigation overlay ([d59ce93](https://github.com/craft-native/craft/commit/d59ce93)) _(by Chris)_
+- **ios**: tap and confirm Photos selections through the system screen ([ccbb36b](https://github.com/craft-native/craft/commit/ccbb36b)) _(by Chris)_
+- **android**: preserve WebView system navigation contrast ([a3f810f](https://github.com/craft-native/craft/commit/a3f810f)) _(by Chris)_
+- **android**: open trusted WebView uploads in the system picker ([398d0f2](https://github.com/craft-native/craft/commit/398d0f2)) _(by Chris)_
+- **native**: polish iOS and Android touch feedback, scroll focus, image caching, and accessibility ([fa8868f](https://github.com/craft-native/craft/commit/fa8868f)) _(by Chris Breuer)_
+- **bridge**: contain automatic crash report failures ([2e85fef](https://github.com/craft-native/craft/commit/2e85fef)) _(by Chris)_
+- **android**: contrast WebView status icons with app appearance ([73c7777](https://github.com/craft-native/craft/commit/73c7777)) _(by Chris)_
+- **sdk**: fix sidebar style leak, drop node import, and add window/app methods ([0855530](https://github.com/craft-native/craft/commit/0855530)) _(by Chris Breuer)_
+- **perf**: stop idle rAF spin, lazy-poll memory monitor, and use ring buffer for FPS ([82ba876](https://github.com/craft-native/craft/commit/82ba876)) _(by Chris Breuer)_
+- **perf**: eliminate native component listener leaks and add bridge AbortSignal ([d0a83b1](https://github.com/craft-native/craft/commit/d0a83b1)) _(by Chris Breuer)_
+
+## 🧪 Tests
+
+- **native**: align renderer contract assertions and AbortSignal timeout budget ([337ae9e](https://github.com/craft-native/craft/commit/337ae9e)) _(by Chris Breuer)_
+- repair bridge deadline and workflow region checks ([7b7b0c2](https://github.com/craft-native/craft/commit/7b7b0c2)) _(by Chris)_
+
+## Contributors
+
+- _Chris_
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.557...v0.0.558)
 
 ## 🚀 Features
