@@ -1,8 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   audio,
   biometrics,
   clipboard,
+  createNavigationStack,
+  createOfflineQueue,
+  createVirtualList,
   deepLink,
   dialog,
   dragDrop,
@@ -21,10 +24,16 @@ import {
   type KitchenTicket,
   type NativePaymentCapabilities,
   type NativePaymentRequest,
+  type NavigationEntry,
+  type NavigationStackOptions,
+  type OfflineQueueOptions,
+  type OfflineQueueStatus,
   type ShortcutEvent,
   type ShortcutOptions,
   type ThemeAppearance,
   type ViewportMetrics,
+  type VirtualListOptions,
+  type VirtualRange,
 } from 'craft-native/client';
 
 /**
@@ -387,5 +396,118 @@ export function useFocusMode() {
     setEnabled: focusMode.setEnabled,
     runShortcut: focusMode.runShortcut,
     listShortcuts: focusMode.listShortcuts,
+  };
+}
+
+/**
+ * 120fps virtual list / adaptive grid hook for React.
+ */
+export function useVirtualList(options: VirtualListOptions & { scrollTop: number; viewportHeight: number }): VirtualRange & {
+  measureItem: (index: number, height: number) => boolean;
+  scrollToIndex: (index: number, align?: 'start' | 'center' | 'end' | 'auto') => number;
+} {
+  const listRef = useRef<ReturnType<typeof createVirtualList> | null>(null);
+  const [measureVersion, setMeasureVersion] = useState(0);
+
+  if (!listRef.current) {
+    listRef.current = createVirtualList(options);
+  }
+
+  useEffect(() => {
+    listRef.current?.setTotalCount(options.totalCount);
+  }, [options.totalCount]);
+
+  useEffect(() => {
+    if (options.columns !== undefined) {
+      listRef.current?.setColumns(options.columns);
+    }
+  }, [options.columns]);
+
+  const measureItem = useCallback((index: number, height: number) => {
+    const changed = listRef.current?.measureItem(index, height) ?? false;
+    if (changed) setMeasureVersion(v => v + 1);
+    return changed;
+  }, []);
+
+  const scrollToIndex = useCallback(
+    (index: number, align: 'start' | 'center' | 'end' | 'auto' = 'auto') =>
+      listRef.current?.scrollToIndex(index, options.viewportHeight, options.scrollTop, align) ?? 0,
+    [options.viewportHeight, options.scrollTop],
+  );
+
+  const range = useMemo(
+    () => listRef.current!.getVisibleRange(options.scrollTop, options.viewportHeight),
+    [options.scrollTop, options.viewportHeight, options.totalCount, options.columns, measureVersion],
+  );
+
+  return { ...range, measureItem, scrollToIndex };
+}
+
+/**
+ * Cross-platform navigation stack hook with Android hardware back-button support.
+ */
+export function useNavigation(options?: NavigationStackOptions) {
+  const navRef = useRef<ReturnType<typeof createNavigationStack> | null>(null);
+  if (!navRef.current) {
+    navRef.current = createNavigationStack(options);
+  }
+  const nav = navRef.current;
+
+  const [current, setCurrent] = useState<NavigationEntry>(() => nav.current());
+  const [stack, setStack] = useState<NavigationEntry[]>(() => nav.stack());
+
+  useEffect(() => {
+    const off = nav.onChange((event) => {
+      setCurrent(event.current);
+      setStack(event.stack);
+    });
+    return () => {
+      off();
+      nav.destroy();
+    };
+  }, [nav]);
+
+  return {
+    current,
+    stack,
+    canGoBack: stack.length > 1,
+    push: nav.push,
+    pop: nav.pop,
+    popToRoot: nav.popToRoot,
+    replace: nav.replace,
+    reset: nav.reset,
+    matchRoute: nav.matchRoute,
+    onBeforePop: nav.onBeforePop,
+  };
+}
+
+/**
+ * Offline-first persistent sync queue hook with automatic reconnect flushing.
+ */
+export function useOfflineQueue<TPayload = unknown>(options: OfflineQueueOptions<TPayload>) {
+  const queueRef = useRef<ReturnType<typeof createOfflineQueue<TPayload>> | null>(null);
+  if (!queueRef.current) {
+    queueRef.current = createOfflineQueue(options);
+  }
+  const queue = queueRef.current;
+  const [status, setStatus] = useState<OfflineQueueStatus>(() => queue.getStatus());
+
+  useEffect(() => {
+    void queue.hydrate();
+    const off = queue.onStatusChange(setStatus);
+    return () => {
+      off();
+      queue.destroy();
+    };
+  }, [queue]);
+
+  return {
+    status,
+    enqueue: queue.enqueue,
+    flush: queue.flush,
+    getPending: queue.getPending,
+    pause: queue.pause,
+    resume: queue.resume,
+    clear: queue.clear,
   };
 }

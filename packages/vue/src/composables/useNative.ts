@@ -3,6 +3,9 @@ import {
   audio,
   biometrics,
   clipboard,
+  createNavigationStack,
+  createOfflineQueue,
+  createVirtualList,
   deepLink,
   dialog,
   dragDrop,
@@ -21,10 +24,15 @@ import {
   type KitchenTicket,
   type NativePaymentCapabilities,
   type NativePaymentRequest,
+  type NavigationEntry,
+  type NavigationStackOptions,
+  type OfflineQueueOptions,
+  type OfflineQueueStatus,
   type ShortcutEvent,
   type ShortcutOptions,
   type ThemeAppearance,
   type ViewportMetrics,
+  type VirtualListOptions,
 } from 'craft-native/client';
 
 /**
@@ -376,5 +384,118 @@ export function useFocusMode() {
     setEnabled: (enabled: boolean, opts?: { shortcutName?: string; [key: string]: unknown }) => focusMode.setEnabled(enabled, opts),
     runShortcut: (name: string) => focusMode.runShortcut(name),
     listShortcuts: () => focusMode.listShortcuts(),
+  };
+}
+
+/**
+ * 120fps virtual list / adaptive grid composable for Vue 3.
+ */
+export function useVirtualList(options: VirtualListOptions) {
+  const list = createVirtualList(options);
+  const scrollTop = ref(0);
+  const viewportHeight = ref(600);
+  const version = ref(0);
+
+  const range = computed(() => {
+    void version.value;
+    return list.getVisibleRange(scrollTop.value, viewportHeight.value);
+  });
+
+  const measureItem = (index: number, height: number): boolean => {
+    const changed = list.measureItem(index, height);
+    if (changed) version.value++;
+    return changed;
+  };
+
+  const setTotalCount = (count: number): void => {
+    list.setTotalCount(count);
+    version.value++;
+  };
+
+  const setColumns = (cols: number): void => {
+    list.setColumns(cols);
+    version.value++;
+  };
+
+  const scrollToIndex = (index: number, align: 'start' | 'center' | 'end' | 'auto' = 'auto'): number =>
+    list.scrollToIndex(index, viewportHeight.value, scrollTop.value, align);
+
+  return {
+    scrollTop,
+    viewportHeight,
+    range,
+    measureItem,
+    setTotalCount,
+    setColumns,
+    scrollToIndex,
+  };
+}
+
+/**
+ * Cross-platform navigation stack composable with Android hardware back-button support.
+ */
+export function useNavigation(options?: NavigationStackOptions) {
+  const nav = createNavigationStack(options);
+  const current = ref<NavigationEntry>(nav.current());
+  const stack = ref<NavigationEntry[]>(nav.stack());
+  const canGoBack = computed(() => stack.value.length > 1);
+  let off: (() => void) | null = null;
+
+  onMounted(() => {
+    off = nav.onChange((event) => {
+      current.value = event.current;
+      stack.value = event.stack;
+    });
+  });
+
+  onUnmounted(() => {
+    off?.();
+    off = null;
+    nav.destroy();
+  });
+
+  return {
+    current,
+    stack,
+    canGoBack,
+    push: nav.push,
+    pop: nav.pop,
+    popToRoot: nav.popToRoot,
+    replace: nav.replace,
+    reset: nav.reset,
+    matchRoute: nav.matchRoute,
+    onBeforePop: nav.onBeforePop,
+  };
+}
+
+/**
+ * Offline-first persistent sync queue composable with automatic reconnect flushing.
+ */
+export function useOfflineQueue<TPayload = unknown>(options: OfflineQueueOptions<TPayload>) {
+  const queue = createOfflineQueue(options);
+  const status = ref<OfflineQueueStatus>(queue.getStatus());
+  let off: (() => void) | null = null;
+
+  onMounted(() => {
+    void queue.hydrate();
+    off = queue.onStatusChange((next) => {
+      status.value = next;
+    });
+  });
+
+  onUnmounted(() => {
+    off?.();
+    off = null;
+    queue.destroy();
+  });
+
+  return {
+    status,
+    enqueue: queue.enqueue,
+    flush: queue.flush,
+    getPending: queue.getPending,
+    pause: queue.pause,
+    resume: queue.resume,
+    clear: queue.clear,
   };
 }
