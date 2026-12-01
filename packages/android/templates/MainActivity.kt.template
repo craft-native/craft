@@ -1,23 +1,28 @@
 package {{PACKAGE_NAME}}
 
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.Context
 import android.os.Bundle
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.Uri
 import android.os.Build
+import android.os.Process
 import android.util.Log
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceError
 import android.webkit.WebResourceResponse
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.view.WindowCompat
@@ -43,6 +48,16 @@ object CraftLoadFailure {
 class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private lateinit var craftBridge: CraftBridge
+    private data class WebUpload(val page: String, val multiple: Boolean, val callback: ValueCallback<Array<Uri>>)
+    private var webUpload: WebUpload? = null
+    private val webUploadPicker = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val pending = webUpload ?: return@registerForActivityResult
+        webUpload = null
+        val selected = if (result.resultCode == Activity.RESULT_OK && webView.url == pending.page) {
+            runCatching { selectedUploadDocuments(result.data, pending.multiple) }.getOrNull()
+        } else null
+        pending.callback.onReceiveValue(selected)
+    }
     private val devServerUrl: String? by lazy { loadDevServerUrl() }
     private val trustedOrigins: Set<String> by lazy { loadTrustedOrigins() }
     private val hasBundledFallback: Boolean by lazy { configJson()?.optBoolean("hasBundledFallback", false) == true }
@@ -211,10 +226,60 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        webView.webChromeClient = WebChromeClient()
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onShowFileChooser(
+                view: WebView,
+                callback: ValueCallback<Array<Uri>>,
+                params: FileChooserParams,
+            ): Boolean {
+                val page = view.url ?: return false
+                val multiple = params.mode == FileChooserParams.MODE_OPEN_MULTIPLE
+                if (!isTrustedUrl(page) || webUpload != null) return false
+                if (!multiple && params.mode != FileChooserParams.MODE_OPEN) return false
+
+                val mimeTypes = params.acceptTypes.filter { it.contains('/') }
+                val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = mimeTypes.singleOrNull() ?: "*/*"
+                    if (mimeTypes.size > 1) putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes.toTypedArray())
+                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple)
+                }
+                webUpload = WebUpload(page, multiple, callback)
+                runCatching { webUploadPicker.launch(picker) }
+                    .onFailure { cancelWebUpload() }
+                return true
+            }
+        }
 
         // Add JavaScript interface
         webView.addJavascriptInterface(craftBridge, "CraftAndroid")
+    }
+
+    private fun selectedUploadDocuments(data: Intent?, multiple: Boolean): Array<Uri>? {
+        val clip = data?.clipData
+        val documents = if (clip == null) listOfNotNull(data?.data)
+            else List(clip.itemCount) { clip.getItemAt(it).uri }
+        if (documents.isEmpty() || (!multiple && documents.size != 1)) return null
+        val granted = documents.filterNotNull().filter(::isGrantedUploadDocument)
+        return if (granted.size == documents.size) granted.toTypedArray() else null
+    }
+
+    private fun isGrantedUploadDocument(uri: Uri): Boolean {
+        // The picker result can come from another app. Require a document
+        // provider and a read grant for this URI, even if Craft itself has
+        // broader permission to read from the provider.
+        if (uri.scheme != "content") return false
+        val authority = uri.authority ?: return false
+        val provider = packageManager.resolveContentProvider(authority.substringAfter('@'), 0) ?: return false
+        return provider.packageName != packageName &&
+            checkUriPermission(uri, Process.myPid(), Process.myUid(), Intent.FLAG_GRANT_READ_URI_PERMISSION) ==
+                PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun cancelWebUpload() {
+        val pending = webUpload
+        webUpload = null
+        pending?.callback?.onReceiveValue(null)
     }
 
     private fun setupNetworkMonitoring() {
@@ -357,6 +422,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        cancelWebUpload()
         if (networkMonitoringRegistered) {
             connectivityManager.unregisterNetworkCallback(networkCallback)
             networkMonitoringRegistered = false

@@ -1510,6 +1510,36 @@ describe('Craft Android builder', () => {
     expect(proguard).not.toContain('org.wildloop.app.LocationRecordingService')
   })
 
+  it('uses the Android document picker and returns only granted WebView upload URIs', async () => {
+    const output = createTempDir('craft-android-web-upload-')
+    await init({ name: 'Upload fixture', packageName: 'org.craft.upload', output })
+
+    const activity = readFileSync(join(output, 'app/src/main/java/org/craft/upload/MainActivity.kt'), 'utf8')
+    const chooser = activity.slice(activity.indexOf('override fun onShowFileChooser('), activity.indexOf('private fun isGrantedUploadDocument('))
+    expect(chooser).toContain('!isTrustedUrl(page) || webUpload != null')
+    expect(chooser).toContain('Intent(Intent.ACTION_OPEN_DOCUMENT)')
+    expect(chooser).toContain('addCategory(Intent.CATEGORY_OPENABLE)')
+    expect(chooser).toContain('putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple)')
+    expect(chooser).toContain('putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes.toTypedArray())')
+    expect(chooser).toContain('.onFailure { cancelWebUpload() }')
+
+    const result = activity.slice(activity.indexOf('private val webUploadPicker ='), activity.indexOf('private val devServerUrl'))
+    expect(result).toContain('webView.url == pending.page')
+    expect(result).toContain('result.resultCode == Activity.RESULT_OK')
+    expect(result).toContain('selectedUploadDocuments(result.data, pending.multiple)')
+    const selection = activity.slice(activity.indexOf('private fun selectedUploadDocuments('), activity.indexOf('private fun isGrantedUploadDocument('))
+    expect(selection).toContain('clip.getItemAt(it).uri')
+    expect(selection).toContain('!multiple && documents.size != 1')
+    expect(selection).toContain('granted.size == documents.size')
+    expect(result.indexOf('webUpload = null')).toBeLessThan(result.indexOf('pending.callback.onReceiveValue(selected)'))
+
+    const grant = activity.slice(activity.indexOf('private fun isGrantedUploadDocument('), activity.indexOf('private fun cancelWebUpload('))
+    expect(grant).toContain('if (uri.scheme != "content") return false')
+    expect(grant).toContain('provider.packageName != packageName')
+    expect(grant).toContain('checkUriPermission(uri, Process.myPid(), Process.myUid(), Intent.FLAG_GRANT_READ_URI_PERMISSION)')
+    expect(activity).toContain('override fun onDestroy() {\n        cancelWebUpload()')
+  })
+
   it('marks bundled assets as the remote-app recovery path', async () => {
     const root = createTempDir('craft-android-fallback-')
     const web = join(root, 'web')
@@ -1528,7 +1558,7 @@ describe('Craft Android builder', () => {
     // must remain visible instead of looking like a successful offline launch.
     const failureHandler = activity.slice(
       activity.indexOf('override fun onReceivedError('),
-      activity.indexOf('webView.webChromeClient = WebChromeClient()'),
+      activity.indexOf('webView.webChromeClient = object : WebChromeClient()'),
     )
     expect(failureHandler).toContain('CraftLoadFailure.isUnreachable(error.errorCode)')
     expect(failureHandler).not.toContain('hasBundledFallback && !loadedBundledFallback')
