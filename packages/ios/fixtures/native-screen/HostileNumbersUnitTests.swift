@@ -31,7 +31,7 @@ final class HostileNumbersUnitTests: XCTestCase {
         "minuteInterval", "mode", "mostRecentEventCount", "multiline", "muted", "name", "nonModal", "numColumns",
         "numberOfLines", "onEndReachedThreshold", "opacity", "opaque", "pageIndex", "pagingEnabled",
         "passwordRules", "paused", "pictureInPicture", "pitchEnabled", "placeholder", "placeholderTextColor",
-        "pointerEvents", "polylines", "presentationStyle", "preserveAspectRatio", "pressFeedback", "pressfeedback",
+        "pointerEvents", "polylines", "presentationStyle", "preserveAspectRatio", "pressFeedback", "pressfeedback", "pulse",
         "refreshControl", "refreshIndicator", "refreshindicator", "refreshing", "region", "repeatCount", "resizeMode", "returnKeyType", "rotateEnabled",
         "scale", "scrollEnabled", "scrollTarget", "secureTextEntry", "selectable", "selectedDetent",
         "selectedValue", "selectionColor", "sheetDetents", "showsCompass", "showsHorizontalScrollIndicator",

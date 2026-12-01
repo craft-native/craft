@@ -1309,7 +1309,7 @@ final class CraftChrome: ObservableObject {
         #if DEBUG
         NSLog("[craft] splash hidden")
         #endif
-        withAnimation(motion(.easeOut(duration: 0.28))) { splashVisible = false }
+        withAnimation(Self.motion(.easeOut(duration: 0.28))) { splashVisible = false }
     }
 
     /// The paint half of "until the page is ready or has painted": tells the

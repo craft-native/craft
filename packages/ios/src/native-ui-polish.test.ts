@@ -52,6 +52,6 @@ test('pulse prop drives a Reduce Motion aware native skeleton animation', () => 
 
 test('splash dismissal honours Reduce Motion and smoothly lifts away', () => {
   const appTemplate = readFileSync(join(import.meta.dir, '../templates/CraftApp.swift'), 'utf8')
-  expect(appTemplate).toContain('withAnimation(motion(.easeOut(duration: 0.28))) { splashVisible = false }')
+  expect(appTemplate).toContain('withAnimation(Self.motion(.easeOut(duration: 0.28))) { splashVisible = false }')
   expect(appTemplate).toContain('.transition(UIAccessibility.isReduceMotionEnabled ? .opacity : .opacity.combined(with: .scale(scale: 1.03)))')
 })
