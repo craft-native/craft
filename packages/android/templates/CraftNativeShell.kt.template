@@ -110,6 +110,11 @@ internal object CraftNativeHub {
         synchronized(waiting) { waiting.remove(id) }
     }
 
+    /** Delivers to one isolate on the main thread, through its prelude queue if it is still starting. */
+    fun deliver(id: String, type: String, payload: JSONObject) {
+        receivers[id]?.invoke(type, payload)
+    }
+
     /** Sends to every registered isolate but `except`, on the main thread. */
     fun broadcast(type: String, payload: JSONObject, except: String? = null) {
         val deliver = {

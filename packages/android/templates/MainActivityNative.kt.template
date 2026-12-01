@@ -10083,7 +10083,7 @@ class MainActivity : AppCompatActivity() {
 
     /** App-wide news (the app's state, a link): every screen and the app script hear it. */
     private fun publish(type: String, payload: JSONObject) {
-        allScreens().filter { it.active }.forEach { send(it, type, payload) }
+        allScreens().filter { it.active }.forEach { CraftNativeHub.deliver(it.capabilityScope, type, payload) }
     }
 
     override fun onStart() {

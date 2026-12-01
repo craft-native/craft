@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { runKotlinFixture } from './testing'
+import { liftKotlinMember, runKotlinFixture } from './testing'
 
 /**
  * What is broadcast to an isolate before its prelude has run is kept and
@@ -91,6 +91,19 @@ class Handler(@Suppress("UNUSED_PARAMETER") looper: Looper) {
 
 ${hubObject()}
 
+class ActivityScreen(val capabilityScope: String, var canHear: Boolean, val active: Boolean = true) {
+    val states = mutableListOf<String>()
+}
+
+class Activity(private val screens: List<ActivityScreen>) {
+    private fun allScreens() = screens
+    fun send(screen: ActivityScreen, type: String, payload: JSONObject) {
+        if (screen.canHear && type == "APP_STATE") screen.states.add(payload.getString("state"))
+    }
+${liftKotlinMember(activity, 'publish')}
+    fun state(value: String) = publish("APP_STATE", JSONObject().put("state", value))
+}
+
 fun must(condition: Boolean, message: () -> String) { if (!condition) throw AssertionError(message()) }
 fun update(key: String, value: String): JSONObject = JSONObject().put("store", "snapshots").put("key", key).put("value", value)
 
@@ -149,6 +162,27 @@ fun main() {
     CraftNativeHub.ready("old")
     CraftNativeHub.ready("nobody")
     must(taken().isEmpty()) { "opening an isolate that was not waiting delivered " + heard }
+
+    // A warm link opens Track while the activity is paused. Resume can run
+    // before Track's prelude starts, so its initial state is still inactive.
+    val courier = ActivityScreen("courier", true)
+    val track = ActivityScreen("track", false)
+    val closing = ActivityScreen("closing", true, active = false)
+    val activity = Activity(listOf(courier, track, closing))
+    for (screen in listOf(courier, track, closing)) {
+        CraftNativeHub.registerWaiting(screen.capabilityScope) { type, payload -> activity.send(screen, type, payload) }
+    }
+    CraftNativeHub.ready(courier.capabilityScope)
+    CraftNativeHub.ready(closing.capabilityScope)
+    activity.state("active")
+    must(courier.states == listOf("active")) { "the existing screen did not resume immediately" }
+    must(track.states.isEmpty()) { "tracking does not have a listener yet" }
+    track.canHear = true
+    CraftNativeHub.ready(track.capabilityScope)
+    must(track.states == listOf("active")) { "tracking missed the resume during startup: " + track.states }
+    activity.state("inactive")
+    must(track.states == listOf("active", "inactive")) { "tracking should receive later changes once" }
+    must(closing.states.isEmpty() && taken().isEmpty()) { "activity events leaked to other isolates" }
     println("hub fixture passed")
 }
 `, ['org.json:json:20240303'])
