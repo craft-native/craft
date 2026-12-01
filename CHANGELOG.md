@@ -1,5 +1,29 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.559...v0.0.560)
+
+## 🚀 Features
+
+- **native**: add pulse skeleton animations and smooth Reduce Motion splash dismissal ([ddad44c](https://github.com/craft-native/craft/commit/ddad44c)) _(by Chris Breuer)_
+
+## 🐛 Bug Fixes
+
+- **native**: fix iOS/Android layout, sheet detents, FlatList keyboard/scroll, swipe-reveal, shadows, Picker/Video, and restore Pressable/Switch E2E contracts ([29525a4](https://github.com/craft-native/craft/commit/29525a4)) _(by Chris Breuer)_
+- **ios**: keep the tab bar's width beside the accessory button ([5d417ec](https://github.com/craft-native/craft/commit/5d417ec)) _(by glennmichael123)_
+- **ios**: build again after the pulse and splash changes ([d4b797e](https://github.com/craft-native/craft/commit/d4b797e)) _(by glennmichael123)_
+
+## 🧪 Tests
+
+- **android**: draw the pulse prop with hostile numbers ([c0e1bd4](https://github.com/craft-native/craft/commit/c0e1bd4)) _(by glennmichael123)_
+- **ios**: follow the Pressable and switch rules from fa8868f09 ([26e0860](https://github.com/craft-native/craft/commit/26e0860)) _(by glennmichael123)_
+- **android**: follow the Pressable press rules from fa8868f09 ([d77e0cf](https://github.com/craft-native/craft/commit/d77e0cf)) _(by glennmichael123)_
+- **android**: let the keyboard settle before Back in the nested-modals test ([0992f9a](https://github.com/craft-native/craft/commit/0992f9a)) _(by glennmichael123)_
+
+## Contributors
+
+- _Chris Breuer_
+- _glennmichael123_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.558...v0.0.559)
 
 ## 🚀 Features
