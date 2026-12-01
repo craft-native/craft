@@ -3,6 +3,7 @@ import {
   audio,
   biometrics,
   clipboard,
+  createNativeStore,
   createNavigationStack,
   createOfflineQueue,
   createVirtualList,
@@ -16,6 +17,7 @@ import {
   printer,
   runtime,
   shortcuts,
+  speechRecognition,
   theme,
   viewport,
   type CapabilitiesManifest,
@@ -24,12 +26,15 @@ import {
   type KitchenTicket,
   type NativePaymentCapabilities,
   type NativePaymentRequest,
+  type NativeStore,
+  type NativeStoreOptions,
   type NavigationEntry,
   type NavigationStackOptions,
   type OfflineQueueOptions,
   type OfflineQueueStatus,
   type ShortcutEvent,
   type ShortcutOptions,
+  type SpeechRecognitionOptions,
   type ThemeAppearance,
   type ViewportMetrics,
   type VirtualListOptions,
@@ -510,4 +515,106 @@ export function useOfflineQueue<TPayload = unknown>(options: OfflineQueueOptions
     resume: queue.resume,
     clear: queue.clear,
   };
+}
+
+function isNativeStoreInstance<T>(value: NativeStoreOptions<T> | NativeStore<T>): value is NativeStore<T> {
+  return typeof (value as NativeStore<T>).get === 'function' && typeof (value as NativeStore<T>).subscribe === 'function';
+}
+
+/**
+ * Reactive persisted native state store hook with cross-window sync.
+ * Pass either a shared `NativeStore<T>` instance or `NativeStoreOptions<T>`.
+ */
+export function useNativeStore<T>(optionsOrStore: NativeStoreOptions<T> | NativeStore<T>) {
+  const ownedRef = useRef(false);
+  const storeRef = useRef<NativeStore<T> | null>(null);
+  if (!storeRef.current) {
+    if (isNativeStoreInstance(optionsOrStore)) {
+      storeRef.current = optionsOrStore;
+      ownedRef.current = false;
+    }
+    else {
+      storeRef.current = createNativeStore(optionsOrStore);
+      ownedRef.current = true;
+    }
+  }
+  const store = storeRef.current;
+  const [state, setState] = useState<T>(() => store.get());
+
+  useEffect(() => {
+    setState(store.get());
+    const off = store.subscribe(next => setState(next));
+    return () => {
+      off();
+      if (ownedRef.current) {
+        store.destroy();
+      }
+    };
+  }, [store]);
+
+  return {
+    state,
+    set: store.set,
+    update: store.update,
+    patch: store.patch,
+    reset: store.reset,
+    flush: store.flush,
+    store,
+  };
+}
+
+/**
+ * On-device speech-to-text hook with live partial and final transcripts.
+ */
+export function useSpeechRecognition() {
+  const [available, setAvailable] = useState(false);
+  const [listening, setListening] = useState(false);
+  const [transcript, setTranscript] = useState('');
+  const [isFinal, setIsFinal] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    speechRecognition.isAvailable().then((ok) => {
+      if (active) setAvailable(ok);
+    }).catch(() => {});
+
+    const offPartial = speechRecognition.onPartial((event) => {
+      if (!active) return;
+      const text = event.transcript ?? event.text ?? '';
+      setTranscript(text);
+      setIsFinal(false);
+    });
+    const offFinal = speechRecognition.onFinal((event) => {
+      if (!active) return;
+      const text = event.transcript ?? event.text ?? '';
+      setTranscript(text);
+      setIsFinal(true);
+      setListening(false);
+    });
+
+    return () => {
+      active = false;
+      offPartial();
+      offFinal();
+    };
+  }, []);
+
+  const start = useCallback(async (options?: SpeechRecognitionOptions) => {
+    setIsFinal(false);
+    setListening(true);
+    try {
+      return await speechRecognition.start(options);
+    }
+    catch (err) {
+      setListening(false);
+      throw err;
+    }
+  }, []);
+
+  const stop = useCallback(async () => {
+    setListening(false);
+    await speechRecognition.stop();
+  }, []);
+
+  return { available, listening, transcript, isFinal, start, stop };
 }

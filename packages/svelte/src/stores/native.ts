@@ -1,9 +1,11 @@
 import { derived, readable } from 'svelte/store';
-import type { Readable } from 'svelte/store';
+import type { Readable, Writable } from 'svelte/store';
 import {
   audio,
   biometrics,
   clipboard,
+  coreml,
+  createNativeStore,
   createNavigationStack,
   createOfflineQueue,
   createVirtualList,
@@ -11,16 +13,22 @@ import {
   dialog,
   dragDrop,
   focusMode,
+  handoff,
+  menubar,
   network,
   payments,
   prefs,
   printer,
   runtime,
   shortcuts,
+  speechRecognition,
   theme as nativeTheme,
   viewport as nativeViewport,
+  vision,
   type CapabilitiesManifest,
   type KeyboardMetrics,
+  type NativeStore,
+  type NativeStoreOptions,
   type ThemeAppearance,
   type ViewportMetrics,
 } from 'craft-native/client';
@@ -135,20 +143,63 @@ export const networkStatus: Readable<{ type: string; isConnected: boolean }> = r
   },
 );
 
+export interface SvelteNativeStore<T> extends Writable<T> {
+  readonly key: string
+  get: () => T
+  patch: (partial: Partial<T>) => void
+  reset: () => void
+  flush: () => void
+  destroy: () => void
+}
+
+function isNativeStoreInstance<T>(value: NativeStoreOptions<T> | NativeStore<T>): value is NativeStore<T> {
+  return typeof (value as NativeStore<T>).get === 'function' && typeof (value as NativeStore<T>).subscribe === 'function';
+}
+
+/**
+ * Create a Svelte `Writable`-compatible persisted store with cross-window sync.
+ */
+export function nativeStore<T>(optionsOrStore: NativeStoreOptions<T> | NativeStore<T>): SvelteNativeStore<T> {
+  const store = isNativeStoreInstance(optionsOrStore)
+    ? optionsOrStore
+    : createNativeStore(optionsOrStore);
+
+  return {
+    key: store.key,
+    get: store.get,
+    set: store.set,
+    update: store.update,
+    patch: store.patch,
+    reset: store.reset,
+    flush: store.flush,
+    destroy: store.destroy,
+    subscribe(run: (value: T) => void): () => void {
+      run(store.get());
+      return store.subscribe(next => run(next));
+    },
+  };
+}
+
 export {
   audio as nativeAudio,
   biometrics as nativeBiometrics,
   clipboard as nativeClipboard,
+  coreml as nativeCoreML,
+  createNativeStore,
   createNavigationStack,
   createOfflineQueue,
   createVirtualList,
   dialog as nativeDialog,
   dragDrop as nativeDragDrop,
   focusMode as nativeFocusMode,
+  handoff as nativeHandoff,
+  menubar as nativeMenubar,
   payments as nativePayments,
   prefs as nativePrefs,
   printer as nativePrinter,
   shortcuts as nativeShortcuts,
+  speechRecognition as nativeSpeechRecognition,
+  vision as nativeVision,
 };
 
 /**

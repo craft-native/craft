@@ -1,8 +1,9 @@
-import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref, shallowRef, type ShallowRef } from 'vue';
 import {
   audio,
   biometrics,
   clipboard,
+  createNativeStore,
   createNavigationStack,
   createOfflineQueue,
   createVirtualList,
@@ -16,6 +17,7 @@ import {
   printer,
   runtime,
   shortcuts,
+  speechRecognition,
   theme,
   viewport,
   type CapabilitiesManifest,
@@ -24,12 +26,15 @@ import {
   type KitchenTicket,
   type NativePaymentCapabilities,
   type NativePaymentRequest,
+  type NativeStore,
+  type NativeStoreOptions,
   type NavigationEntry,
   type NavigationStackOptions,
   type OfflineQueueOptions,
   type OfflineQueueStatus,
   type ShortcutEvent,
   type ShortcutOptions,
+  type SpeechRecognitionOptions,
   type ThemeAppearance,
   type ViewportMetrics,
   type VirtualListOptions,
@@ -498,4 +503,108 @@ export function useOfflineQueue<TPayload = unknown>(options: OfflineQueueOptions
     resume: queue.resume,
     clear: queue.clear,
   };
+}
+
+function isNativeStoreInstance<T>(value: NativeStoreOptions<T> | NativeStore<T>): value is NativeStore<T> {
+  return typeof (value as NativeStore<T>).get === 'function' && typeof (value as NativeStore<T>).subscribe === 'function';
+}
+
+export interface UseNativeStoreReturn<T> {
+  state: ShallowRef<T>
+  set: (next: T) => void
+  update: (updater: (current: T) => T) => void
+  patch: (partial: Partial<T>) => void
+  reset: () => void
+  flush: () => void
+  store: NativeStore<T>
+}
+
+/**
+ * Reactive persisted native state store composable with cross-window sync.
+ * Pass either a shared `NativeStore<T>` instance or `NativeStoreOptions<T>`.
+ */
+export function useNativeStore<T>(optionsOrStore: NativeStoreOptions<T> | NativeStore<T>): UseNativeStoreReturn<T> {
+  const owned = !isNativeStoreInstance(optionsOrStore);
+  const store = owned ? createNativeStore(optionsOrStore as NativeStoreOptions<T>) : (optionsOrStore as NativeStore<T>);
+  const state = shallowRef<T>(store.get());
+  let off: (() => void) | null = null;
+
+  onMounted(() => {
+    state.value = store.get();
+    off = store.subscribe((next) => {
+      state.value = next;
+    });
+  });
+
+  onUnmounted(() => {
+    off?.();
+    off = null;
+    if (owned) {
+      store.destroy();
+    }
+  });
+
+  return {
+    state,
+    set: store.set,
+    update: store.update,
+    patch: store.patch,
+    reset: store.reset,
+    flush: store.flush,
+    store,
+  };
+}
+
+/**
+ * On-device speech-to-text composable with live partial and final transcripts.
+ */
+export function useSpeechRecognition() {
+  const available = ref(false);
+  const listening = ref(false);
+  const transcript = ref('');
+  const isFinal = ref(false);
+  let offPartial: (() => void) | null = null;
+  let offFinal: (() => void) | null = null;
+
+  onMounted(() => {
+    speechRecognition.isAvailable().then((ok) => {
+      available.value = ok;
+    }).catch(() => {});
+
+    offPartial = speechRecognition.onPartial((event) => {
+      transcript.value = event.transcript ?? event.text ?? '';
+      isFinal.value = false;
+    });
+    offFinal = speechRecognition.onFinal((event) => {
+      transcript.value = event.transcript ?? event.text ?? '';
+      isFinal.value = true;
+      listening.value = false;
+    });
+  });
+
+  onUnmounted(() => {
+    offPartial?.();
+    offFinal?.();
+    offPartial = null;
+    offFinal = null;
+  });
+
+  const start = async (options?: SpeechRecognitionOptions): Promise<unknown> => {
+    isFinal.value = false;
+    listening.value = true;
+    try {
+      return await speechRecognition.start(options);
+    }
+    catch (err) {
+      listening.value = false;
+      throw err;
+    }
+  };
+
+  const stop = async (): Promise<void> => {
+    listening.value = false;
+    await speechRecognition.stop();
+  };
+
+  return { available, listening, transcript, isFinal, start, stop };
 }
