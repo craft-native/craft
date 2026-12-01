@@ -49,7 +49,7 @@ test('every sliced region in this repository is still bounded', async () => {
   const sources = ['packages/*/templates/**/*', 'packages/*/src/**/*.ts', 'packages/*/scripts/**/*.ts', 'packages/zig/src/**/*.zig', 'packages/*/fixtures/**/*', 'scripts/**/*.ts', 'docs/**/*.md', '.github/**/*.yml', 'packages/typescript/types/*.d.ts']
   let corpus = ''
   for (const pattern of sources) {
-    for (const file of new Bun.Glob(pattern).scanSync({ cwd: root })) {
+    for (const file of new Bun.Glob(pattern).scanSync({ cwd: root, dot: pattern.startsWith('.github/') })) {
       if (file.includes('node_modules') || file.includes('/dist/') || file.endsWith('.test.ts')) continue
       try { corpus += await Bun.file(resolve(root, file)).text() }
       catch { /* not text; it cannot hold a marker either way */ }

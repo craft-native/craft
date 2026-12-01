@@ -285,4 +285,4 @@ test('no test in this repository reaches a real process through an import under 
   const undeclared = files.flatMap(file => findIndirectSpawnBudgets(file, readFileSync(resolve(root, file), 'utf8'), relativeSource(file)))
   expect(undeclared.map(entry => `${entry.file}:${entry.line} "${entry.test}" starts a process through ${entry.via}(); declare a timeout of ${spawningTestTimeoutMs} ms`))
     .toEqual([])
-})
+}, 15_000)

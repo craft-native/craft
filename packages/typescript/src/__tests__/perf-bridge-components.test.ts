@@ -126,7 +126,7 @@ describe('webkitRequest AbortSignal', () => {
 
     const controller = new AbortController()
     const pending = webkitRequest('dialog.openFile', { type: 'dialog', action: 'openFile' }, {
-      timeoutMs: 30000,
+      timeoutMs: 1000,
       signal: controller.signal,
     })
 
