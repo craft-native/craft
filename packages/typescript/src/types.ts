@@ -1544,6 +1544,336 @@ export interface CraftBridgeAPI {
    * gaps it describes.
    */
   supports?: (path: string) => boolean
+
+  /**
+   * Generic dotted RPC helper (`namespace.action`) exposed by `craft-bridge.js`.
+   */
+  invoke?: <T = unknown>(method: string, params?: unknown) => Promise<T>
+
+  /** Native file pickers, alerts, and macOS security-scoped folder access. */
+  dialog?: CraftDialogBridgeAPI
+
+  /** System clipboard (text, HTML, and macOS pasteboard history snapshot). */
+  clipboard?: CraftClipboardBridgeAPI
+
+  /** Native desktop notifications and badge control. */
+  notifications?: CraftNotificationsBridgeAPI
+
+  /** Open URLs/paths, reveal files in Finder/Explorer, spawn processes, env vars. */
+  shell?: CraftShellBridgeAPI
+
+  /** System light/dark appearance and live change events. */
+  theme?: CraftThemeBridgeAPI
+
+  /** Start a native drag-out gesture from the webview to Finder or other apps. */
+  dragOut?: CraftDragOutBridgeAPI
+
+  /** Custom URL scheme and universal-link deep links. */
+  deepLink?: CraftDeepLinkBridgeAPI
+
+  /** Battery, thermal state, uptime, and sleep prevention assertions. */
+  power?: CraftPowerBridgeAPI
+
+  /** Network reachability, Wi-Fi/interface info, and VPN status. */
+  network?: CraftNetworkBridgeAPI
+
+  /** App auto-updater controls (Sparkle / WinSparkle / feed). */
+  updater?: CraftUpdaterBridgeAPI
+
+  /** Host machine locale, timezone, accent color, and accessibility flags. */
+  system?: CraftSystemBridgeAPI
+
+  /** Native top-level application menu bar and macOS Dock menu. */
+  menu?: CraftMenuBridgeAPI
+
+  /** Connected displays and multi-monitor change events. */
+  screen?: CraftScreenBridgeAPI
+
+  /** Programmatic screenshots of the screen, windows, or webview. */
+  screenCapture?: CraftScreenCaptureBridgeAPI
+
+  /** Secure secret storage (macOS Keychain / Windows Credential Manager / Secret Service). */
+  keychain?: CraftKeychainBridgeAPI
+
+  /** Runtime privacy permission checks (camera, microphone, screen recording). */
+  permissions?: CraftPermissionsBridgeAPI
+
+  /** Native page print dialog and export-to-PDF. */
+  printing?: CraftPrintingBridgeAPI
+
+  /** Native PDF inspection (page count and text extraction). */
+  pdf?: CraftPdfBridgeAPI
+
+  /** Minimal localhost HTTP server for OAuth PKCE callbacks. */
+  localServer?: CraftLocalServerBridgeAPI
+
+  /** Desktop Touch ID / biometric authentication via LAContext. */
+  biometric?: CraftBiometricBridgeAPI
+
+  /** Native audio playback and recording. */
+  audio?: CraftAudioBridgeAPI
+
+  /** Unified OS system log forwarding. */
+  log?: CraftLogBridgeAPI
+
+  /** Finder color tags via xattr (macOS). */
+  tags?: CraftTagsBridgeAPI
+
+  /** Default file-type handler inspection and assignment. */
+  fileAssociations?: CraftFileAssociationsBridgeAPI
+
+  /** Spotlight search indexing (macOS). */
+  spotlight?: CraftSpotlightBridgeAPI
+
+  /** Native crash and JS error reporting. */
+  crashReporter?: CraftCrashReporterBridgeAPI
+
+  /** Native payment sheet bridge (Apple Pay / Google Pay / PaymentSheet). */
+  payments?: CraftPaymentsBridgeAPI
+
+  /** Native thermal ESC/POS and AirPrint/Android Print receipt bridge. */
+  printer?: CraftPrinterBridgeAPI
+
+  /** Subscribe to native OS file drops onto the Craft window. */
+  onFileDrop?: (callback: (detail: { paths: string[] }) => void) => () => void
+}
+
+export interface CraftDialogBridgeAPI {
+  showOpenDialog(opts?: Record<string, unknown>): Promise<{ canceled?: boolean; filePaths?: string[] }>
+  showSaveDialog(opts?: Record<string, unknown>): Promise<{ canceled?: boolean; filePath?: string }>
+  showMessageBox(opts?: Record<string, unknown>): Promise<Record<string, unknown>>
+  showAlert(message: string, opts?: Record<string, unknown>): Promise<Record<string, unknown>>
+  showConfirm(message: string, opts?: Record<string, unknown>): Promise<{ ok?: boolean }>
+  requestFolderAccess?(opts?: Record<string, unknown>): Promise<{ canceled?: boolean; path?: string; paths?: string[]; backendUrl?: string }>
+  grantedFolders?(): Promise<{ paths?: string[] } | string[]>
+  revokeFolderAccess?(path: string): Promise<{ revoked?: boolean; paths?: string[]; backendUrl?: string }>
+}
+
+export interface CraftClipboardBridgeAPI {
+  writeText(text: string): Promise<void>
+  readText(): Promise<string>
+  historySnapshot?(since?: number): Promise<{ changeCount: number; text: string | null; blocked: boolean; sourceBundleId: string }>
+  writeHTML(html: string): Promise<void>
+  readHTML(): Promise<string>
+  clear(): Promise<void>
+  hasText(): Promise<boolean>
+  hasHTML(): Promise<boolean>
+  hasImage(): Promise<boolean>
+}
+
+export interface CraftNotificationsBridgeAPI {
+  supportsSilent?: boolean
+  show(opts: { title: string; body?: string; subtitle?: string; silent?: boolean; delay?: number; [key: string]: unknown }): Promise<void>
+  schedule(opts: Record<string, unknown>): Promise<void>
+  cancel(id: string): Promise<void>
+  cancelAll(): Promise<void>
+  setBadge(count: number): Promise<void>
+  clearBadge(): Promise<void>
+  requestPermission(opts?: Record<string, unknown>): Promise<boolean>
+  getPermissionStatus(): Promise<string>
+  hasDelivered?(id: string): Promise<boolean>
+  onClick(callback: (detail: { notificationId?: string }) => void): () => void
+  onAction(callback: (detail: { notificationId?: string; actionId?: string }) => void): () => void
+}
+
+export interface CraftShellBridgeAPI {
+  openExternal(url: string): Promise<void>
+  openPath(path: string): Promise<void>
+  showInFinder(path: string): Promise<void>
+  spawn(id: string, command: string, args?: string[], opts?: Record<string, unknown>): Promise<void>
+  kill(id: string): Promise<void>
+  getEnv(name: string): Promise<string | undefined>
+  setEnv(name: string, value: string): Promise<void>
+}
+
+export interface CraftThemeBridgeAPI {
+  get(): { appearance: 'light' | 'dark'; dark?: boolean } | Promise<{ appearance: 'light' | 'dark'; dark?: boolean }>
+  onChange(callback: (info: { appearance: 'light' | 'dark'; dark?: boolean }) => void): () => void
+}
+
+export interface CraftDragOutBridgeAPI {
+  start(paths: string | string[], opts?: { x?: number; y?: number; event?: { clientX: number; clientY: number } }): Promise<void>
+}
+
+export interface CraftDeepLinkBridgeAPI {
+  onUrl(callback: (detail: { url: string }) => void): () => void
+  getInitialUrl(): string | null
+}
+
+export interface CraftPowerBridgeAPI {
+  isCharging(): Promise<boolean>
+  isPluggedIn(): Promise<boolean>
+  isLowPowerMode(): Promise<boolean>
+  batteryLevel(): Promise<number | null>
+  batteryState(): Promise<string>
+  timeRemaining(): Promise<number | null>
+  thermalState(): Promise<string>
+  uptimeSeconds(): Promise<number>
+  preventSleep(reason?: string): Promise<void>
+  allowSleep(): Promise<void>
+  onSleep(callback: (detail: Record<string, unknown>) => void): () => void
+  onWake(callback: (detail: Record<string, unknown>) => void): () => void
+}
+
+export interface CraftNetworkBridgeAPI {
+  connectionType(): Promise<string>
+  wifiSSID(): Promise<string | undefined>
+  wifiSignalStrength(): Promise<number | undefined>
+  ipAddress(): Promise<string>
+  macAddress(): Promise<string>
+  interfaces(): Promise<unknown[]>
+  isVPNConnected(): Promise<boolean>
+  proxySettings(): Promise<Record<string, unknown>>
+  openPreferences(): Promise<void>
+  onChange(callback: (detail: Record<string, unknown>) => void): () => void
+}
+
+export interface CraftUpdaterBridgeAPI {
+  checkForUpdates(): Promise<void>
+  checkInBackground(): Promise<void>
+  setAutomaticChecks(on: boolean): Promise<void>
+  setCheckInterval(seconds: number): Promise<void>
+  setFeedURL(url: string): Promise<void>
+  getLastUpdateCheckDate(): Promise<string | undefined>
+  getUpdateInfo(): Promise<Record<string, unknown>>
+  onAvailable(callback: (detail: Record<string, unknown>) => void): () => void
+  onDownloaded(callback: (detail: Record<string, unknown>) => void): () => void
+}
+
+export interface CraftSystemBridgeAPI {
+  accentColor(): Promise<string>
+  highlightColor(): Promise<string>
+  language(): Promise<string>
+  locale(): Promise<string>
+  timezone(): Promise<string>
+  is24HourTime(): Promise<boolean>
+  reduceMotion(): Promise<boolean>
+  reduceTransparency(): Promise<boolean>
+  increaseContrast(): Promise<boolean>
+  systemVersion(): Promise<string>
+  hostname(): Promise<string>
+  username(): Promise<string>
+  openPreferences(): Promise<void>
+}
+
+export interface CraftMenuBridgeAPI {
+  set(options: Record<string, unknown>): Promise<void>
+  setDock(options: Record<string, unknown>): Promise<void>
+  addItem(menuId: string, item: Record<string, unknown>): Promise<void>
+  removeItem(itemId: string): Promise<void>
+  enableItem(itemId: string): Promise<void>
+  disableItem(itemId: string): Promise<void>
+  checkItem(itemId: string): Promise<void>
+  uncheckItem(itemId: string): Promise<void>
+  setItemLabel(itemId: string, label: string): Promise<void>
+  clearDock(): Promise<void>
+  onAction(callback: (detail: { itemId?: string; action?: string }) => void): () => void
+}
+
+export interface CraftScreenBridgeAPI {
+  getDisplays(): Promise<unknown[]>
+  getPrimary(): Promise<unknown>
+  onChange(callback: (detail: Record<string, unknown>) => void): () => void
+}
+
+export interface CraftScreenCaptureBridgeAPI {
+  captureScreen(): Promise<string | undefined>
+  captureWindow(id: number): Promise<string | undefined>
+  listWindows(): Promise<unknown[]>
+  captureWebView?(rect?: { x: number; y: number; width: number; height: number }): Promise<unknown>
+  pickEmbeddedElement?(point: { x: number; y: number }): Promise<unknown>
+}
+
+export interface CraftKeychainBridgeAPI {
+  set(service: string, account: string, password: string): Promise<unknown>
+  get(service: string, account: string): Promise<string | undefined>
+  delete(service: string, account: string): Promise<unknown>
+  has(service: string, account: string): Promise<boolean>
+}
+
+export interface CraftPermissionsBridgeAPI {
+  check(name: string): Promise<string>
+  request(name: string): Promise<string>
+  openSettings(name?: string): Promise<void>
+}
+
+export interface CraftPrintingBridgeAPI {
+  print(): Promise<unknown>
+  printToPDF(path: string): Promise<unknown>
+}
+
+export interface CraftPdfBridgeAPI {
+  countPages(path: string): Promise<number>
+  extractText(path: string): Promise<string>
+}
+
+export interface CraftLocalServerBridgeAPI {
+  start(port?: number, host?: string): Promise<{ port: number; host?: string; url?: string }>
+  stop(): Promise<void>
+  respond(opts?: { status?: number; contentType?: string; body?: string; headers?: Record<string, string> }): Promise<void>
+  onRequest(callback: (detail: Record<string, unknown>) => void): () => void
+}
+
+export interface CraftBiometricBridgeAPI {
+  isAvailable(): Promise<boolean>
+  getBiometryType(): Promise<string>
+  evaluate(reason?: string, opts?: Record<string, unknown>): Promise<{ success: boolean; error?: string }>
+}
+
+export interface CraftAudioBridgeAPI {
+  play(path: string, opts?: Record<string, unknown>): Promise<boolean>
+  playSystemSound(name: string): Promise<boolean>
+  stop(): Promise<void>
+  isPlaying(): Promise<boolean>
+  startRecording(path: string, opts?: Record<string, unknown>): Promise<boolean>
+  stopRecording(): Promise<void>
+  isRecording(): Promise<boolean>
+}
+
+export interface CraftLogBridgeAPI {
+  debug(message: string): Promise<void>
+  info(message: string): Promise<void>
+  warn(message: string): Promise<void>
+  error(message: string): Promise<void>
+}
+
+export interface CraftTagsBridgeAPI {
+  get(path: string): Promise<string[]>
+  set(path: string, tags: string | string[]): Promise<boolean>
+  clear(path: string): Promise<boolean>
+}
+
+export interface CraftFileAssociationsBridgeAPI {
+  getDefault(uti: string): Promise<string | undefined>
+  setDefault(uti: string, bundleId: string): Promise<boolean>
+}
+
+export interface CraftSpotlightBridgeAPI {
+  index(items: unknown[]): Promise<unknown>
+  indexItems(items: unknown[]): Promise<unknown>
+  remove(ids: string[]): Promise<unknown>
+  deleteItems(ids: string[]): Promise<unknown>
+  deleteItemsInDomain(domainIdentifier: string): Promise<unknown>
+  removeAll(): Promise<unknown>
+  deleteAllItems(): Promise<unknown>
+  getIndexingStatus(): Promise<{ isIndexing: boolean; itemCount: number }>
+}
+
+export interface CraftCrashReporterBridgeAPI {
+  report(payload: Record<string, unknown>): Promise<unknown>
+  attachGlobalHandlers(): () => void
+  getLastCrash?(): Promise<unknown>
+  clearCrashes?(): Promise<void>
+}
+
+export interface CraftPaymentsBridgeAPI {
+  canMakePayments(): Promise<{ available: boolean; applePay: boolean; googlePay: boolean; paymentSheet: boolean }>
+  presentPaymentSheet(request: Record<string, unknown>): Promise<{ status: string; provider?: string; token?: string; paymentIntentId?: string; error?: string }>
+}
+
+export interface CraftPrinterBridgeAPI {
+  printEscPos?(bytes: Uint8Array, target: { host: string; port?: number }): Promise<{ ok: boolean; error?: string }>
+  printHtml?(html: string, jobName?: string): Promise<{ ok: boolean; error?: string }>
 }
 
 /**

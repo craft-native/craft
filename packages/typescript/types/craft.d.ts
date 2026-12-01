@@ -1219,6 +1219,44 @@ export interface CraftBridge {
    * Android, and the browser host.
    */
   session?: CraftSession;
+
+  /**
+   * Native 1-tap payment sheet bridge (Apple Pay / Google Pay / Stripe PaymentSheet).
+   */
+  payments?: {
+    canMakePayments(): Promise<{
+      available: boolean;
+      applePay: boolean;
+      googlePay: boolean;
+      paymentSheet: boolean;
+    }>;
+    presentPaymentSheet(request: {
+      merchantDisplayName: string;
+      countryCode: string;
+      currencyCode: string;
+      totalCents: number;
+      clientSecret?: string;
+      appleMerchantId?: string;
+      lineItems?: Array<{ label: string; amountCents: number; pending?: boolean }>;
+      provider?: 'apple_pay' | 'google_pay' | 'payment_sheet';
+      collectEmail?: boolean;
+      collectPhone?: boolean;
+    }): Promise<{
+      status: 'authorized' | 'completed' | 'cancelled' | 'unavailable' | 'failed';
+      provider?: 'apple_pay' | 'google_pay' | 'payment_sheet';
+      token?: string;
+      paymentIntentId?: string;
+      error?: string;
+    }>;
+  };
+
+  /**
+   * Native receipt and kitchen-ticket printer bridge (ESC/POS TCP + AirPrint / Android Print).
+   */
+  printer?: {
+    printEscPos?(bytes: Uint8Array, target: { host: string; port?: number }): Promise<{ ok: boolean; error?: string }>;
+    printHtml?(html: string, jobName?: string): Promise<{ ok: boolean; error?: string }>;
+  };
 }
 
 export interface CraftSession {
