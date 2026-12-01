@@ -3237,6 +3237,10 @@ writeFileSync(join(dir, 'ios-permissions.json'), JSON.stringify({ version: 1, ma
     expect(body).toContain('if let info = data["data"] as? [String: Any] { content.userInfo = info }')
     // Set on the content the request is made from, before it is filed.
     expect(body.indexOf('content.userInfo = info')).toBeLessThan(body.indexOf('UNNotificationRequest(identifier: id, content: content'))
+    expect(swift).toContain('content.sound = value["silent"] as? Bool == true ? nil : .default')
+    expect(body).toContain('CraftNotificationCategory.apply(data, to: content)')
+    expect(body).not.toContain('content.sound = .default')
+    expect(swift).toContain('center.removeDeliveredNotifications(withIdentifiers: [id])')
   })
 
   it('saves power on a long recording without leaving gaps a pause is made of', async () => {

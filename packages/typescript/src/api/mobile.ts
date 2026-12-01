@@ -1787,6 +1787,8 @@ export interface NotificationOptions {
   badge?: number
   /** Sound name */
   sound?: string
+  /** Deliver this notification without sound on supported bridges. */
+  silent?: boolean
   /** Custom data payload */
   data?: Record<string, unknown>
   /** Schedule for future (timestamp) */

@@ -340,6 +340,7 @@ export interface CraftBridge {
 
   /** Versioned local-notification API used by WebView-free STX screens. */
   notifications: {
+    supportsSilent?: boolean;
     show(notification: NotificationData): Promise<string>;
     schedule(notification: NotificationData): Promise<string>;
     cancel(id: string): Promise<boolean>;
@@ -2206,6 +2207,8 @@ export interface NotificationData {
   badge?: number;
   timestamp?: number;
   delay?: number;
+  /** Deliver this notification without sound on supported bridges. */
+  silent?: boolean;
   /** Handed back to the page when the notification is tapped or arrives. */
   data?: Record<string, any>;
 }

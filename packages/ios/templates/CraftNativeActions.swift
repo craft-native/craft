@@ -1691,9 +1691,11 @@ enum CraftNativeActions {
                 return
             }
             center.removePendingNotificationRequests(withIdentifiers: [id])
+            center.removeDeliveredNotifications(withIdentifiers: [id])
             complete(requestToken, .success(true), completion)
         case "cancelAll":
             center.removeAllPendingNotificationRequests()
+            center.removeAllDeliveredNotifications()
             complete(requestToken, .success(true), completion)
         case "pending":
             center.getPendingNotificationRequests { requests in
@@ -1733,7 +1735,6 @@ enum CraftNativeActions {
                 }
                 content.title = title
                 content.body = value["body"] as? String ?? ""
-                content.sound = .default
                 if let data = value["data"] as? [String: Any] { content.userInfo = data }
                 if let badge = craftNativeNumber(value["badge"]),
                    badge.doubleValue.isFinite,

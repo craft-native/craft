@@ -2043,6 +2043,7 @@ struct CraftNotificationCategory: Codable {
                 throw NSError(domain: "CraftNotification", code: 1, userInfo: [NSLocalizedDescriptionKey: "\(key) must be a string"])
             }
         }
+        content.sound = value["silent"] as? Bool == true ? nil : .default
         content.categoryIdentifier = value["categoryId"] as? String ?? ""
         content.threadIdentifier = value["threadIdentifier"] as? String ?? ""
         if let raw = value["interruptionLevel"] {
@@ -6539,6 +6540,7 @@ struct CraftWebView: UIViewRepresentable {
                     }
                 };
                 craft.notifications = Object.assign({}, legacyNotifications, {
+                    supportsSilent: craft.capabilities.localNotifications,
                     show: function(options) {
                         return legacyNotifications.schedule(Object.assign({}, options || {}, {scheduleAt: Date.now()}));
                     },
@@ -8362,7 +8364,6 @@ struct CraftWebView: UIViewRepresentable {
                 // (#256) hand back. It was dropped, so a tap on a scheduled
                 // notification reached the page as {} (#258).
                 if let info = data["data"] as? [String: Any] { content.userInfo = info }
-                content.sound = .default
 
                 let id = data["id"] as? String ?? UUID().uuidString
                 var trigger: UNNotificationTrigger?
@@ -8387,12 +8388,16 @@ struct CraftWebView: UIViewRepresentable {
         }
 
         private func cancelLocalNotification(_ id: String, callbackId: String?) {
-            UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [id])
+            let center = UNUserNotificationCenter.current()
+            center.removePendingNotificationRequests(withIdentifiers: [id])
+            center.removeDeliveredNotifications(withIdentifiers: [id])
             resolveCallback(callbackId, result: true)
         }
 
         private func cancelAllLocalNotifications(callbackId: String?) {
-            UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
+            let center = UNUserNotificationCenter.current()
+            center.removeAllPendingNotificationRequests()
+            center.removeAllDeliveredNotifications()
             resolveCallback(callbackId, result: true)
         }
 
