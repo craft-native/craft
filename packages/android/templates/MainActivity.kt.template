@@ -14,6 +14,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Process
 import android.util.Log
+import android.view.View
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceError
 import android.webkit.WebResourceResponse
@@ -25,7 +26,10 @@ import android.webkit.WebViewClient
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
+import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.WebViewAssetLoader
 import org.json.JSONObject
 import java.io.FileNotFoundException
@@ -48,6 +52,7 @@ object CraftLoadFailure {
 class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private lateinit var craftBridge: CraftBridge
+    private val navigationBarProtection = CraftNavigationBarProtection()
     private data class WebUpload(val page: String, val multiple: Boolean, val callback: ValueCallback<Array<Uri>>)
     private var webUpload: WebUpload? = null
     private val webUploadPicker = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -101,9 +106,15 @@ class MainActivity : AppCompatActivity() {
 
         // Enable edge-to-edge
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        applyStatusBarAppearance()
+        applySystemBarAppearance()
 
         setContentView(R.layout.activity_main)
+        val root = findViewById<View>(R.id.craft_web_root)
+        root.foreground = navigationBarProtection
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
+            applySystemBarAppearance(insets.getInsets(WindowInsetsCompat.Type.tappableElement()))
+            insets
+        }
 
         webView = findViewById(R.id.webview)
         craftBridge = CraftBridge(this, webView, CraftHealthConnect(this, webView))
@@ -155,13 +166,28 @@ class MainActivity : AppCompatActivity() {
     }
 
     @Suppress("DEPRECATION")
-    private fun applyStatusBarAppearance() {
+    private fun applySystemBarAppearance(buttons: Insets = Insets.NONE) {
         val background = getColor(R.color.background)
-        // Android 15 draws the themed window behind its transparent status bar.
-        if (Build.VERSION.SDK_INT < 35) window.statusBarColor = background
+        val edgeToEdge = Build.VERSION.SDK_INT >= 35
+        val protectButtons = edgeToEdge && (buttons.left > 0 || buttons.right > 0 || buttons.bottom > 0)
+        // The launcher can retain system-themed navigation glyphs even when
+        // the app has an explicit appearance. Paint only the clickable strip.
+        val navigationBackground = if (protectButtons) craftNavigationButtonColor(this) else background
+        navigationBarProtection.update(navigationBackground,
+            if (protectButtons) buttons.left else 0,
+            if (protectButtons) buttons.right else 0,
+            if (protectButtons) buttons.bottom else 0)
+        if (edgeToEdge) {
+            window.navigationBarColor = Color.TRANSPARENT
+            window.isNavigationBarContrastEnforced = false
+        } else {
+            window.statusBarColor = background
+            window.navigationBarColor = navigationBackground
+        }
         // 0.179 is where pure black and white have equal contrast with the background.
-        WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars =
-            Color.luminance(background) >= 0.179f
+        val bars = WindowCompat.getInsetsController(window, window.decorView)
+        bars.isAppearanceLightStatusBars = Color.luminance(background) >= 0.179f
+        bars.isAppearanceLightNavigationBars = Color.luminance(navigationBackground) >= 0.179f
     }
 
     @SuppressLint("SetJavaScriptEnabled")

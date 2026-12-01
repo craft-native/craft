@@ -1324,6 +1324,10 @@ export async function init(options: InitOptions): Promise<void> {
 
   writeFileSync(join(output, 'app/src/main/java', packagePath, 'MainActivity.kt'), mainActivity)
   writeFileSync(
+    join(output, 'app/src/main/java', packagePath, 'CraftSystemBars.kt'),
+    readFileSync(join(TEMPLATES_DIR, 'CraftSystemBars.kt.template'), 'utf8').replace(/\{\{PACKAGE_NAME\}\}/g, finalPackageName),
+  )
+  writeFileSync(
     join(output, 'app/src/main/java', packagePath, 'CraftAppLinks.kt'),
     readFileSync(join(TEMPLATES_DIR, 'CraftAppLinks.kt.template'), 'utf8').replace(/\{\{PACKAGE_NAME\}\}/g, finalPackageName),
   )
@@ -1701,18 +1705,23 @@ ${launch.base}</resources>
     android:layout_height="match_parent" />
 `
     : `<?xml version="1.0" encoding="utf-8"?>
-<androidx.coordinatorlayout.widget.CoordinatorLayout
-    xmlns:android="http://schemas.android.com/apk/res/android"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/craft_web_root"
     android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:fitsSystemWindows="true">
+    android:layout_height="match_parent">
 
-    <WebView
-        android:id="@+id/webview"
+    <androidx.coordinatorlayout.widget.CoordinatorLayout
         android:layout_width="match_parent"
-        android:layout_height="match_parent" />
+        android:layout_height="match_parent"
+        android:fitsSystemWindows="true">
 
-</androidx.coordinatorlayout.widget.CoordinatorLayout>
+        <WebView
+            android:id="@+id/webview"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+
+    </androidx.coordinatorlayout.widget.CoordinatorLayout>
+</FrameLayout>
 `
   writeFileSync(join(output, 'app/src/main/res/layout/activity_main.xml'), activityMainXml)
 

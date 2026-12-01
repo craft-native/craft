@@ -8,7 +8,6 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.content.res.Configuration
-import android.content.res.Resources
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -5641,34 +5640,6 @@ private class CraftNativeSideBorderDrawable(
     override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
 }
 
-/** Protects only the native three-button region; content keeps its authored background. */
-private class CraftNativeNavigationBarProtection : Drawable() {
-    private val paint = Paint()
-    private var left = 0
-    private var right = 0
-    private var bottom = 0
-
-    fun update(color: Int, left: Int, right: Int, bottom: Int) {
-        if (paint.color == color && this.left == left && this.right == right && this.bottom == bottom) return
-        paint.color = color
-        this.left = left
-        this.right = right
-        this.bottom = bottom
-        invalidateSelf()
-    }
-
-    override fun draw(canvas: Canvas) {
-        if (left > 0) canvas.drawRect(bounds.left.toFloat(), bounds.top.toFloat(), (bounds.left + left).toFloat(), bounds.bottom.toFloat(), paint)
-        if (right > 0) canvas.drawRect((bounds.right - right).toFloat(), bounds.top.toFloat(), bounds.right.toFloat(), bounds.bottom.toFloat(), paint)
-        if (bottom > 0) canvas.drawRect(bounds.left.toFloat(), (bounds.bottom - bottom).toFloat(), bounds.right.toFloat(), bounds.bottom.toFloat(), paint)
-    }
-
-    override fun setAlpha(alpha: Int) { paint.alpha = alpha; invalidateSelf() }
-    override fun setColorFilter(filter: ColorFilter?) { paint.colorFilter = filter; invalidateSelf() }
-    @Suppress("DEPRECATION")
-    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
-}
-
 /** WebView-free host for a route bundle compiled by `stx native compile`. */
 class MainActivity : AppCompatActivity() {
     private class Screen(
@@ -5911,7 +5882,7 @@ class MainActivity : AppCompatActivity() {
     private var defaultTextColor = Color.WHITE
     private var windowSafeInsets = intArrayOf(0, 0, 0, 0)
     private var navigationButtonInsets = intArrayOf(0, 0, 0)
-    private val navigationBarProtection = CraftNativeNavigationBarProtection()
+    private val navigationBarProtection = CraftNavigationBarProtection()
     private var useMessagePorts = false
     private val imageExecutor = Executors.newFixedThreadPool(2)
     private val imageCache by lazy { CraftNativeImageCache(File(cacheDir, "craft-native-images")) }
@@ -6951,10 +6922,7 @@ class MainActivity : AppCompatActivity() {
             // Gesture navigation and authored screen/status backgrounds stay
             // edge-to-edge; no global theme or system setting is changed.
             val protectButtons = Build.VERSION.SDK_INT >= 35 && navigationButtonInsets.any { it > 0 }
-            val systemNight = Resources.getSystem().configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
-            val navigationBackground = if (protectButtons) {
-                getColor(if (systemNight) android.R.color.system_neutral1_900 else android.R.color.system_neutral1_50)
-            } else background
+            val navigationBackground = if (protectButtons) craftNavigationButtonColor(this) else background
             navigationBarProtection.update(navigationBackground,
                 if (protectButtons) navigationButtonInsets[0] else 0,
                 if (protectButtons) navigationButtonInsets[1] else 0,

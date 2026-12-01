@@ -1,0 +1,43 @@
+package {{PACKAGE_NAME}}
+
+import android.content.Context
+import android.content.res.Configuration
+import android.content.res.Resources
+import android.graphics.Canvas
+import android.graphics.ColorFilter
+import android.graphics.Paint
+import android.graphics.PixelFormat
+import android.graphics.drawable.Drawable
+
+internal fun craftNavigationButtonColor(context: Context): Int {
+    val systemNight = Resources.getSystem().configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+    return context.getColor(if (systemNight) android.R.color.system_neutral1_900 else android.R.color.system_neutral1_50)
+}
+
+/** Protects only the native three-button region; content keeps its authored background. */
+internal class CraftNavigationBarProtection : Drawable() {
+    private val paint = Paint()
+    private var left = 0
+    private var right = 0
+    private var bottom = 0
+
+    fun update(color: Int, left: Int, right: Int, bottom: Int) {
+        if (paint.color == color && this.left == left && this.right == right && this.bottom == bottom) return
+        paint.color = color
+        this.left = left
+        this.right = right
+        this.bottom = bottom
+        invalidateSelf()
+    }
+
+    override fun draw(canvas: Canvas) {
+        if (left > 0) canvas.drawRect(bounds.left.toFloat(), bounds.top.toFloat(), (bounds.left + left).toFloat(), bounds.bottom.toFloat(), paint)
+        if (right > 0) canvas.drawRect((bounds.right - right).toFloat(), bounds.top.toFloat(), bounds.right.toFloat(), bounds.bottom.toFloat(), paint)
+        if (bottom > 0) canvas.drawRect(bounds.left.toFloat(), (bounds.bottom - bottom).toFloat(), bounds.right.toFloat(), bounds.bottom.toFloat(), paint)
+    }
+
+    override fun setAlpha(alpha: Int) { paint.alpha = alpha; invalidateSelf() }
+    override fun setColorFilter(filter: ColorFilter?) { paint.colorFilter = filter; invalidateSelf() }
+    @Suppress("DEPRECATION")
+    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+}
