@@ -1105,7 +1105,9 @@ final class NativeLayoutUnitTests: XCTestCase {
             pressable("quiet", props: ["pressFeedback": false]),
             pressable("lowercased", props: ["pressfeedback": "none"]),
             box("plain", style: ["height": 56]),
-            pressable("dim", "Pressable"),
+            pressable("pressable", "Pressable"),
+            pressable("dim", "Pressable", props: ["activeOpacity": 0.5]),
+            pressable("opacity", "TouchableOpacity"),
             pressable("under", "TouchableHighlight", props: ["underlayColor": "#ff0000", "activeOpacity": 1]),
             pressable("off", "Pressable", props: ["disabled": true]),
         ]))
@@ -1148,14 +1150,27 @@ final class NativeLayoutUnitTests: XCTestCase {
         controller.pressFeedbackBegan(on: plain, at: middle)
         XCTAssertFalse(isHighlighted(plain))
 
-        // A Pressable dims, as it always has, but when it is touched.
-        let dim = try view("dim")
-        XCTAssertEqual(touchWatchers(on: dim), 1)
-        controller.pressFeedbackBegan(on: dim, at: middle)
-        XCTAssertEqual(dim.alpha, 0.5, accuracy: 0.001)
-        XCTAssertFalse(isHighlighted(dim), "one kind of feedback, not two")
-        controller.pressFeedbackEnded(on: dim, pressed: false)
-        XCTAssertEqual(dim.alpha, 1, accuracy: 0.001)
+        // As in React Native, a Pressable does not dim unless asked to:
+        // it shows the highlight, like any other view with a press handler.
+        let plainPressable = try view("pressable")
+        XCTAssertEqual(touchWatchers(on: plainPressable), 1)
+        controller.pressFeedbackBegan(on: plainPressable, at: middle)
+        XCTAssertTrue(isHighlighted(plainPressable))
+        XCTAssertEqual(plainPressable.alpha, 1, accuracy: 0.001, "one kind of feedback, not two")
+        controller.pressFeedbackEnded(on: plainPressable, pressed: false)
+        XCTAssertFalse(isHighlighted(plainPressable))
+
+        // Given an activeOpacity, and a TouchableOpacity by default, it dims
+        // when touched, and only dims.
+        for key in ["dim", "opacity"] {
+            let dim = try view(key)
+            XCTAssertEqual(touchWatchers(on: dim), 1, key)
+            controller.pressFeedbackBegan(on: dim, at: middle)
+            XCTAssertEqual(dim.alpha, 0.5, accuracy: 0.001, key)
+            XCTAssertFalse(isHighlighted(dim), "\(key): one kind of feedback, not two")
+            controller.pressFeedbackEnded(on: dim, pressed: false)
+            XCTAssertEqual(dim.alpha, 1, accuracy: 0.001, key)
+        }
 
         // An underlay is its own highlight.
         let under = try view("under")
@@ -1249,7 +1264,7 @@ final class NativeLayoutUnitTests: XCTestCase {
     func testATouchInsideAScrollViewWaitsToSeeWhetherItIsAScroll() async throws {
         let controller = screen(box("root", style: ["flex": 1], [[
             "id": "scroll", "type": "ScrollView", "props": ["testID": "scroll"], "style": ["flex": 1],
-            "children": [pressable("row"), pressable("dim", "Pressable"), box("rest", style: ["height": 1200])],
+            "children": [pressable("row"), pressable("dim", "TouchableOpacity"), box("rest", style: ["height": 1200])],
         ]]))
         let row = try XCTUnwrap(find("row", below: controller.view))
         let dim = try XCTUnwrap(find("dim", below: controller.view))

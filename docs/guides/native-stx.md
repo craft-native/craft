@@ -295,9 +295,11 @@ background during a press and `onShowUnderlay`/`onHideUnderlay` follow the
 same lifecycle on iOS and Android.
 
 Anything that can be pressed shows the touch while the finger is on it, not
-after it has lifted. A `Pressable` or `TouchableOpacity` dims to its
-`activeOpacity`, a `TouchableHighlight` shows its underlay, and any other view
-with `onPress` that has a fill or a border (a row, a card, a filled button) is
+after it has lifted. A `TouchableOpacity` dims to its `activeOpacity` (0.5
+unless set), as does a `Pressable` given an `activeOpacity`; a
+`TouchableHighlight` shows its underlay. A `Pressable` without one, as in
+React Native, does not dim: like any other view with `onPress`, one that has a
+fill or a border (a row, a card, a filled button) is
 covered with the grey a system row turns: the label colour at 12%, in the
 view's own `borderRadius`, drawn over it so the row's text is not dimmed. One
 with no fill or border of its own or inside it (an icon button, a text link, a

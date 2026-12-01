@@ -916,7 +916,9 @@ final class NativeSolidSwitchUnitTests: XCTestCase {
     }
 
     func testIneligibleControlsSettleWithoutAnimation() throws {
-        for condition in ["hidden", "disabled", "outsideWindow", "detached"] {
+        // Disabled is not among them: a switch disabled while its change is
+        // saved still shows the change (see the test below).
+        for condition in ["hidden", "outsideWindow", "detached"] {
             let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 160))
             let solid = CraftNativeSolidSwitch()
             solid.frame = CGRect(origin: .zero, size: solid.intrinsicContentSize)
@@ -935,7 +937,7 @@ final class NativeSolidSwitchUnitTests: XCTestCase {
         }
     }
 
-    func testDisablingOrDetachingDuringTravelSettlesCommittedState() throws {
+    func testDisablingDuringTravelFinishesItAndDetachingSettlesAtOnce() throws {
         for detach in [false, true] {
             let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 160))
             let solid = CraftNativeSolidSwitch()
@@ -947,7 +949,17 @@ final class NativeSolidSwitchUnitTests: XCTestCase {
             if detach { solid.removeFromSuperview() } else { solid.isEnabled = false }
             XCTAssertTrue(solid.isOn)
             XCTAssertEqual(solid.accessibilityValue, "1")
-            XCTAssertTrue(try thumbCovers(solid.thumbRect, of: solid), "teardown must finish the drawing without changing the value")
+            if detach {
+                XCTAssertTrue(try thumbCovers(solid.thumbRect, of: solid), "teardown must finish the drawing without changing the value")
+            } else {
+                // Disabled while the change is saved: the thumb keeps going
+                // and lands where the value is, rather than jumping there.
+                if !UIAccessibility.isReduceMotionEnabled {
+                    XCTAssertFalse(try thumbCovers(solid.thumbRect, of: solid), "disabling does not cut the travel short")
+                }
+                RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+                XCTAssertTrue(try thumbCovers(solid.thumbRect, of: solid), "a disabled switch finishes its travel at the committed value")
+            }
         }
     }
 
