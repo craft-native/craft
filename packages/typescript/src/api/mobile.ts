@@ -3049,6 +3049,12 @@ function normalizeDesktopNetworkType(raw: unknown): NetworkStatus['type'] {
   return 'unknown'
 }
 
+// Multiplex network status subscriptions so multiple callers share a single
+// native listener and unsubscribing one caller never tears down the rest.
+const networkChangeListeners = new Set<(status: NetworkStatus) => void>()
+let networkChangeTeardown: (() => void) | null = null
+let networkChangeSource: unknown = null
+
 export const network = {
   async getStatus(): Promise<NetworkStatus> {
     const craft = getCraftRoot()
@@ -3067,28 +3073,61 @@ export const network = {
   },
   onChange(callback: (status: NetworkStatus) => void): () => void {
     const craft = getCraftRoot()
-    if (craft?.onNetworkChange) {
-      craft.onNetworkChange(callback)
-      return () => craft.offNetworkChange?.()
+    const currentSource = craft?.onNetworkChange ?? craft?.network?.onChange ?? globalThis
+    if (networkChangeTeardown && networkChangeSource !== currentSource) {
+      networkChangeTeardown()
+      networkChangeTeardown = null
+      networkChangeSource = null
     }
-    if (craft?.network?.onChange) {
-      return craft.network.onChange((detail: { type?: string; isConnected?: boolean; connected?: boolean }) => {
-        const type = normalizeDesktopNetworkType(detail?.type)
-        const isConnected = typeof detail?.isConnected === 'boolean'
-          ? detail.isConnected
-          : typeof detail?.connected === 'boolean'
-            ? detail.connected
-            : type !== 'none'
-        callback({ type, isConnected })
-      })
+
+    networkChangeListeners.add(callback)
+
+    if (!networkChangeTeardown) {
+      const dispatch = (status: NetworkStatus): void => {
+        for (const listener of [...networkChangeListeners]) {
+          listener(status)
+        }
+      }
+
+      if (craft?.onNetworkChange) {
+        craft.onNetworkChange(dispatch)
+        networkChangeSource = craft.onNetworkChange
+        networkChangeTeardown = () => craft.offNetworkChange?.()
+      }
+      else if (craft?.network?.onChange) {
+        networkChangeSource = craft.network.onChange
+        networkChangeTeardown = craft.network.onChange((detail: { type?: string; isConnected?: boolean; connected?: boolean }) => {
+          const type = normalizeDesktopNetworkType(detail?.type)
+          const isConnected = typeof detail?.isConnected === 'boolean'
+            ? detail.isConnected
+            : typeof detail?.connected === 'boolean'
+              ? detail.connected
+              : type !== 'none'
+          dispatch({ type, isConnected })
+        })
+      }
+      else if (typeof globalThis !== 'undefined' && typeof globalThis.addEventListener === 'function') {
+        const listener = () => dispatch({ type: 'unknown', isConnected: navigator.onLine })
+        globalThis.addEventListener('online', listener)
+        globalThis.addEventListener('offline', listener)
+        networkChangeSource = globalThis
+        networkChangeTeardown = () => {
+          globalThis.removeEventListener('online', listener)
+          globalThis.removeEventListener('offline', listener)
+        }
+      }
     }
-    if (typeof globalThis === 'undefined') return () => {}
-    const listener = () => callback({ type: 'unknown', isConnected: navigator.onLine })
-    globalThis.addEventListener('online', listener)
-    globalThis.addEventListener('offline', listener)
+
+    let unsubscribed = false
     return () => {
-      globalThis.removeEventListener('online', listener)
-      globalThis.removeEventListener('offline', listener)
+      if (unsubscribed) return
+      unsubscribed = true
+      networkChangeListeners.delete(callback)
+      if (networkChangeListeners.size === 0 && networkChangeTeardown) {
+        networkChangeTeardown()
+        networkChangeTeardown = null
+        networkChangeSource = null
+      }
     }
   }
 }

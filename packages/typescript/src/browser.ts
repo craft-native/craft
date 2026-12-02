@@ -127,6 +127,24 @@ export async function createBrowserPlatform(options: BrowserPlatformOptions = {}
     return { path: created.path, name: created.name, type: created.type, size: created.size }
   }
   const getFile = (value: unknown): File | null => value instanceof File ? value : files.get(typeof value === 'string' ? value : String(object(value).path ?? '')) ?? null
+  const requireHttpUrl = (raw: string): string => {
+    const parsed = new URL(raw, location.href)
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      throw new TypeError(`Fetch URLs must use HTTP or HTTPS (got ${parsed.protocol})`)
+    }
+    return parsed.href
+  }
+  const sanitizeDownloadName = (raw: string | undefined, fallback: string): string => {
+    if (!raw) return fallback
+    const cleaned = raw
+      .replace(/[\u0000-\u001F\u007F]/g, '')
+      .replace(/[/\\]+/g, '/')
+      .split('/')
+      .pop()
+      ?.trim() ?? ''
+    if (!cleaned || cleaned === '.' || cleaned === '..') return fallback
+    return cleaned
+  }
   const navigate = (path: string, replace = false): void => {
     const url = new URL(path, location.href)
     if (!protocols.has(url.protocol)) throw new TypeError('Unsupported navigation URL')
@@ -188,7 +206,11 @@ export async function createBrowserPlatform(options: BrowserPlatformOptions = {}
     resolveFile(value) {
       if (!value || typeof value !== 'object') return value
       const saved = getFile(value)
-      return saved ? Object.assign(saved, Object.fromEntries(Object.entries(value).filter(([key]) => !['name', 'size', 'type'].includes(key)))) : value
+      if (!saved) return value
+      // Clone before attaching descriptor metadata so the cached `File` in `files` is never mutated in-place.
+      const clone = new File([saved], saved.name, { type: saved.type, lastModified: saved.lastModified })
+      const extras = Object.fromEntries(Object.entries(value).filter(([key]) => !['name', 'size', 'type'].includes(key)))
+      return Object.assign(clone, extras)
     },
     async resolveMedia(url) {
       if (!('caches' in window)) return url
@@ -236,9 +258,9 @@ export async function createBrowserPlatform(options: BrowserPlatformOptions = {}
           signal.addEventListener('abort', abort, { once: true }); input.addEventListener('cancel', () => done(null), { once: true }); input.onchange = () => { const chosen = input.files?.[0]; if (chosen && typeof first.maxBytes === 'number' && chosen.size > first.maxBytes) { signal.removeEventListener('abort', abort); input.remove(); reject(Object.assign(new Error('The selected video is too large'), { code: 'FILE_TOO_LARGE' })); return } done(chosen ? file([chosen], chosen.name, chosen.type) : null) }; document.body.append(input); input.click()
         })
         if (method === 'download') {
-          const settings = object(args[1]); const response = await fetch(String(args[0]), { headers: settings.headers as HeadersInit, signal, cache: 'no-store' })
+          const settings = object(args[1]); const url = requireHttpUrl(String(args[0])); const response = await fetch(url, { headers: settings.headers as HeadersInit, signal, cache: 'no-store' })
           if (!response.ok) return { ok: false, status: response.status, body: await response.text() }
-          const body = await response.blob(); signal.throwIfAborted(); const disposition = response.headers.get('content-disposition') ?? ''; const name = typeof settings.name === 'string' ? settings.name : /filename="?([^";]+)/i.exec(disposition)?.[1] ?? 'download'
+          const body = await response.blob(); signal.throwIfAborted(); const disposition = response.headers.get('content-disposition') ?? ''; const rawName = typeof settings.name === 'string' ? settings.name : /filename="?([^";]+)/i.exec(disposition)?.[1]; const name = sanitizeDownloadName(rawName, 'download')
           return Object.assign(file([body], name, body.type), { ok: true, status: response.status })
         }
         if (method === 'write') {
@@ -264,11 +286,12 @@ export async function createBrowserPlatform(options: BrowserPlatformOptions = {}
       if (module === 'Share' && method === 'share') {
         const shared = Array.isArray(first.files) ? first.files.map(getFile).filter((value): value is File => value !== null) : []
         if (typeof first.image === 'string') {
-          const response = await fetch(first.image, { signal })
+          const response = await fetch(requireHttpUrl(first.image), { signal })
           if (!response.ok) throw new Error(`Image download failed (${response.status})`)
           const image = await response.blob()
           signal.throwIfAborted()
-          const name = /filename="?([^";]+)/i.exec(response.headers.get('content-disposition') ?? '')?.[1] ?? `image.${image.type === 'image/png' ? 'png' : 'jpg'}`
+          const fallbackName = `image.${image.type === 'image/png' ? 'png' : 'jpg'}`
+          const name = sanitizeDownloadName(/filename="?([^";]+)/i.exec(response.headers.get('content-disposition') ?? '')?.[1], fallbackName)
           shared.push(new File([image], name, { type: image.type }))
         }
         const url = typeof first.url === 'string' ? first.url : undefined
@@ -360,7 +383,7 @@ export async function createBrowserPlatform(options: BrowserPlatformOptions = {}
         signal = AbortSignal.any([signal, mediaTransfers.signal])
         const cache = await caches.open(cacheName())
         if (method === 'keep') {
-          const url = String(args[0]); const settings = object(args[1]); const connection = (navigator as Navigator & { connection?: { type?: string, saveData?: boolean } }).connection
+          const url = requireHttpUrl(String(args[0])); const settings = object(args[1]); const connection = (navigator as Navigator & { connection?: { type?: string, saveData?: boolean } }).connection
           if (settings.cellular === false && (!['wifi', 'ethernet'].includes(connection?.type ?? '') || connection?.saveData)) return { ok: false, reason: connection?.type ? 'cellular' : 'network-unknown' }
           const old = await cache.match(url)
           if (old) return { ok: true, url, path: url, size: Number(old.headers.get('x-craft-size') ?? 0) }
@@ -371,7 +394,13 @@ export async function createBrowserPlatform(options: BrowserPlatformOptions = {}
           return { ok: true, url, path: url, size: body.size }
         }
         if (method === 'path') return (await cache.match(String(args[0]))) ? String(args[0]) : null
-        if (method === 'usage') { const entries = await cache.keys(); let bytes = 0; for (const entry of entries) bytes += Number((await cache.match(entry))?.headers.get('x-craft-size') ?? 0); return { bytes, count: entries.length } }
+        if (method === 'usage') {
+          const entries = await cache.keys()
+          const matched = await Promise.all(entries.map(entry => cache.match(entry)))
+          let bytes = 0
+          for (const response of matched) bytes += Number(response?.headers.get('x-craft-size') ?? 0)
+          return { bytes, count: entries.length }
+        }
         if (method === 'prune') { const keep = new Set(Array.isArray(args[0]) ? args[0].map(String) : []); let removed = 0; for (const entry of await cache.keys()) if (!keep.has(entry.url)) { await cache.delete(entry); const local = mediaURLs.get(entry.url); if (local) URL.revokeObjectURL(local); mediaURLs.delete(entry.url); removed++ } return removed }
       }
       return unsupported(module, method)
@@ -393,6 +422,7 @@ export async function createBrowserPlatform(options: BrowserPlatformOptions = {}
       void wakeLock?.release()
       listeners.clear()
       sessionListeners.clear()
+      persistence.dispose?.()
     },
   }
   return platform

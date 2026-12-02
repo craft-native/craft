@@ -100,12 +100,22 @@ export interface SizeClassMap<T> {
   default?: T
 }
 
-function readCssPx(varName: string): number {
+function getRootComputedStyle(): CSSStyleDeclaration | null {
   if (typeof window === 'undefined' || typeof document === 'undefined' || typeof window.getComputedStyle !== 'function') {
-    return 0
+    return null
   }
   try {
-    const raw = window.getComputedStyle(document.documentElement).getPropertyValue(varName).trim()
+    return window.getComputedStyle(document.documentElement)
+  }
+  catch {
+    return null
+  }
+}
+
+function readCssPx(varName: string, style: CSSStyleDeclaration | null): number {
+  if (!style) return 0
+  try {
+    const raw = style.getPropertyValue(varName).trim()
     const parsed = Number.parseFloat(raw)
     return Number.isFinite(parsed) && parsed > 0 ? parsed : 0
   }
@@ -173,7 +183,7 @@ function readWindowControls(): WindowControlsMetrics | null {
   }
 }
 
-function readKeyboardHeight(layoutHeight: number): number {
+function readKeyboardHeight(layoutHeight: number, style: CSSStyleDeclaration | null): number {
   if (typeof window === 'undefined') return 0
   const vv = (window as unknown as { visualViewport?: { height?: number; offsetTop?: number } }).visualViewport
   if (vv && typeof vv.height === 'number' && layoutHeight > 0) {
@@ -181,7 +191,7 @@ function readKeyboardHeight(layoutHeight: number): number {
     // Ignore sub-100px browser chrome bars; virtual keyboards are >= 100px tall.
     if (delta >= 100) return delta
   }
-  const cssHeight = readCssPx('--craft-keyboard-height')
+  const cssHeight = readCssPx('--craft-keyboard-height', style)
   return cssHeight > 0 ? cssHeight : 0
 }
 
@@ -194,7 +204,8 @@ export function getViewportMetrics(): ViewportMetrics {
   const height = typeof window !== 'undefined' && typeof window.innerHeight === 'number' ? window.innerHeight : 768
   const scale = typeof window !== 'undefined' && typeof window.devicePixelRatio === 'number' ? window.devicePixelRatio : 1
   const isTouch = detectTouch()
-  const keyboardHeight = readKeyboardHeight(height)
+  const style = getRootComputedStyle()
+  const keyboardHeight = readKeyboardHeight(height, style)
 
   return {
     width,
@@ -205,13 +216,13 @@ export function getViewportMetrics(): ViewportMetrics {
     orientation: width >= height ? 'landscape' : 'portrait',
     isTouch,
     safeArea: {
-      top: readCssPx('--craft-safe-area-top'),
-      right: readCssPx('--craft-safe-area-right'),
-      bottom: readCssPx('--craft-safe-area-bottom'),
-      left: readCssPx('--craft-safe-area-left'),
+      top: readCssPx('--craft-safe-area-top', style),
+      right: readCssPx('--craft-safe-area-right', style),
+      bottom: readCssPx('--craft-safe-area-bottom', style),
+      left: readCssPx('--craft-safe-area-left', style),
     },
-    tabBarHeight: readCssPx('--craft-tab-bar-height'),
-    floatingActionsHeight: readCssPx('--craft-floating-actions-height'),
+    tabBarHeight: readCssPx('--craft-tab-bar-height', style),
+    floatingActionsHeight: readCssPx('--craft-floating-actions-height', style),
     keyboardHeight,
     isKeyboardVisible: keyboardHeight > 0,
     windowControls: readWindowControls(),
@@ -277,8 +288,9 @@ export function onViewportChange(callback: (metrics: ViewportMetrics) => void): 
  * on phones and tablets. Deduplicates unchanged keyboard states.
  */
 export function onKeyboardChange(callback: (keyboard: KeyboardMetrics) => void): () => void {
-  let lastVisible = getViewportMetrics().isKeyboardVisible
-  let lastHeight = getViewportMetrics().keyboardHeight
+  const initial = getViewportMetrics()
+  let lastVisible = initial.isKeyboardVisible
+  let lastHeight = initial.keyboardHeight
 
   return onViewportChange((metrics) => {
     if (metrics.isKeyboardVisible !== lastVisible || metrics.keyboardHeight !== lastHeight) {

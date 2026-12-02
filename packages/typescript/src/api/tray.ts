@@ -169,10 +169,16 @@ export class SystemTray {
   // this the listener count grew unbounded on each tray construction
   // and multiple trays all received each others' click events.
   private _domListeners: Array<{ type: string; handler: EventListener }> = []
+  private _domListenersAttached = false
 
   constructor(id: string, options: TrayOptions = {}) {
     this._id = id
     this._options = options
+  }
+
+  private _ensureEventListeners(): void {
+    if (this._domListenersAttached) return
+    this._domListenersAttached = true
     this._setupEventListeners()
   }
 
@@ -204,7 +210,7 @@ export class SystemTray {
   }
 
   private _addDomListener(type: string, handler: EventListener): void {
-    if (typeof window === 'undefined') return
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return
     window.addEventListener(type, handler)
     this._domListeners.push({ type, handler })
   }
@@ -252,6 +258,7 @@ export class SystemTray {
       window.removeEventListener(type, handler)
     }
     this._domListeners = []
+    this._domListenersAttached = false
   }
 
   private _emit(event: string, data?: any): void {
@@ -265,6 +272,7 @@ export class SystemTray {
    * Register an event handler
    */
   on<T extends TrayEventType>(event: T, handler: TrayEventHandler<T>): () => void {
+    this._ensureEventListeners()
     if (!this._listeners.has(event)) {
       this._listeners.set(event, new Set())
     }
@@ -376,6 +384,7 @@ export class SystemTray {
    * Register a handler for a menu item action
    */
   onMenuAction(actionId: string, handler: () => void): () => void {
+    this._ensureEventListeners()
     this._menuHandlers.set(actionId, handler)
     return () => {
       this._menuHandlers.delete(actionId)
@@ -735,7 +744,7 @@ class TrayManager {
 /**
  * Global tray manager instance
  */
-export const trayManager: TrayManager = new TrayManager()
+export const trayManager: TrayManager = /*#__PURE__*/ new TrayManager()
 
 /**
  * Alias for convenience

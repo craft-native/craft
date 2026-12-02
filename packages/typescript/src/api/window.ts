@@ -260,11 +260,11 @@ export class Window {
   private _id: string
   private _listeners: Map<string, Set<Function>> = new Map()
   private _closed: boolean = false
-  private _domListeners: Array<{ type: string; handler: EventListener }> = []
+  private _domListeners: Map<WindowEventType, EventListener> = new Map()
 
   constructor(id: string) {
     this._id = id
-    this._setupEventListeners()
+    this._setupLifecycleListeners()
   }
 
   /**
@@ -281,44 +281,50 @@ export class Window {
     return this._closed
   }
 
+  private _attachDomListener(type: WindowEventType): void {
+    if (
+      typeof globalThis.window === 'undefined'
+      || typeof globalThis.window.addEventListener !== 'function'
+      || this._domListeners.has(type)
+    ) return
+    const handler = ((event: CustomEvent) => {
+      if (event.detail?.windowId === this._id || !event.detail?.windowId) {
+        // AppKit close retains the native window so it can be shown again.
+        // Keep the handle's state in step with native chrome actions too,
+        // not only calls made through this object.
+        if (type === 'close' || type === 'closed') this._closed = true
+        else if (type === 'show' || type === 'focus') this._closed = false
+
+        // The injected bridge emits native detail directly (`width`,
+        // `height`, `x`, `y`, ...). Accept the older `{ data }` wrapper
+        // too, but do not throw the direct payload away.
+        this._emit(type, event.detail?.data ?? event.detail)
+      }
+    }) as EventListener
+    globalThis.window.addEventListener(`craft:window:${type}`, handler)
+    this._domListeners.set(type, handler)
+  }
+
+  private _setupLifecycleListeners(): void {
+    const lifecycleEvents: WindowEventType[] = ['close', 'closed', 'show', 'focus']
+    for (const type of lifecycleEvents) {
+      this._attachDomListener(type)
+    }
+  }
+
   private _setupEventListeners(): void {
-    if (this._domListeners.length > 0) return
-
-    if (typeof globalThis.window !== 'undefined') {
-      const eventTypes: WindowEventType[] = [
-        'show', 'hide', 'focus', 'blur', 'minimize', 'maximize',
-        'unmaximize', 'restore', 'resize', 'move', 'close', 'closed',
-        'enter-fullscreen', 'leave-fullscreen', 'ready-to-show'
-      ]
-
-      eventTypes.forEach(type => {
-        const handler = ((event: CustomEvent) => {
-          if (event.detail?.windowId === this._id || !event.detail?.windowId) {
-            // AppKit close retains the native window so it can be shown again.
-            // Keep the handle's state in step with native chrome actions too,
-            // not only calls made through this object.
-            if (type === 'close' || type === 'closed') this._closed = true
-            else if (type === 'show' || type === 'focus') this._closed = false
-
-            // The injected bridge emits native detail directly (`width`,
-            // `height`, `x`, `y`, ...). Accept the older `{ data }` wrapper
-            // too, but do not throw the direct payload away.
-            this._emit(type, event.detail?.data ?? event.detail)
-          }
-        }) as EventListener
-        const eventName = `craft:window:${type}`
-        globalThis.window.addEventListener(eventName, handler)
-        this._domListeners.push({ type: eventName, handler })
-      })
+    this._setupLifecycleListeners()
+    for (const type of this._listeners.keys()) {
+      this._attachDomListener(type as WindowEventType)
     }
   }
 
   private _cleanupEventListeners(): void {
     if (typeof globalThis.window !== 'undefined') {
-      for (const { type, handler } of this._domListeners) {
-        globalThis.window.removeEventListener(type, handler)
+      for (const [type, handler] of this._domListeners) {
+        globalThis.window.removeEventListener(`craft:window:${type}`, handler)
       }
-      this._domListeners = []
+      this._domListeners.clear()
     }
   }
 
@@ -339,6 +345,7 @@ export class Window {
    * Register an event handler
    */
   on<T extends WindowEventType>(event: T, handler: WindowEventHandler<T>): () => void {
+    this._attachDomListener(event)
     if (!this._listeners.has(event)) {
       this._listeners.set(event, new Set())
     }
@@ -810,16 +817,9 @@ class WindowManager {
   private _currentWindow: Window | null = null
   private _idCounter: number = 0
 
-  constructor() {
-    // Initialize current window if in WebView context
-    if (typeof globalThis.window !== 'undefined') {
-      this._currentWindow = new Window('main')
-      this._windows.set('main', this._currentWindow)
-    }
-  }
-
   /**
-   * Get current window (the window this code is running in)
+   * Get current window (the window this code is running in), initialized lazily
+   * on first access so importing `api/window` attaches zero DOM listeners.
    */
   get current(): Window {
     if (!this._currentWindow) {
@@ -1009,7 +1009,7 @@ class WindowManager {
 /**
  * Global window manager instance
  */
-export const windowManager: WindowManager = new WindowManager()
+export const windowManager: WindowManager = /*#__PURE__*/ new WindowManager()
 
 /**
  * Alias for convenience - manage the current window and child windows.

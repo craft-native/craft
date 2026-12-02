@@ -33,6 +33,7 @@ export interface BrowserStorage {
   call: (module: string, method: string, args: unknown[], signal?: AbortSignal) => Promise<unknown>
   accountChanged: () => Promise<void>
   scope: () => string
+  dispose?: () => void
 }
 
 /** Stop a caller's wait while required identity cleanup continues independently. */
@@ -77,8 +78,8 @@ export async function createBrowserStorage(options: BrowserStorageOptions): Prom
   const checkpoints = options.lock === undefined && lock && typeof indexedDB !== 'undefined'
     ? createCheckpointStore(storage, namespace) : null
   const atomicStorage = !!lock && (!!checkpoints || typeof options.lock === 'function')
-  const checkpoint = <T>(operation: (store: Storage) => T, signal?: AbortSignal): Promise<T> => checkpoints
-    ? checkpoints(operation, signal) : Promise.resolve().then(() => { signal?.throwIfAborted(); return operation(storage) })
+  const checkpoint = <T>(operation: (store: Storage) => T, signal?: AbortSignal, readOnly = false): Promise<T> => checkpoints
+    ? checkpoints(operation, signal, readOnly) : Promise.resolve().then(() => { signal?.throwIfAborted(); return operation(storage) })
   const scopeChanged = (): Error => Object.assign(new Error('The storage account changed'), { code: 'STORAGE_SCOPE_CHANGED' })
   const pending = new Map<string, { json: string | null }>()
   let token = storage.getItem(tokenKey)
@@ -165,6 +166,7 @@ export async function createBrowserStorage(options: BrowserStorageOptions): Prom
     atomicStorage,
     scope: () => scope,
     accountChanged,
+    dispose: () => checkpoints?.close(),
     craft: {
       storage: { getSync: read, setSync },
       secureStorage: { getSync: name => name === sessionTokenKey || available() ? storage.getItem(secureKey(name)) : null },
@@ -200,6 +202,7 @@ export async function createBrowserStorage(options: BrowserStorageOptions): Prom
       await waitForAccount(accountChanged(), signal)
       if (module === 'Storage') {
         if (!wasAvailable) throw scopeChanged()
+        const readOnly = method === 'get' || method === 'keys'
         return exclusive(() => checkpoint(source => {
           requireScope(captured)
           const address = `${prefix}account:${captured.scope}:storage:${name}`
@@ -221,7 +224,7 @@ export async function createBrowserStorage(options: BrowserStorageOptions): Prom
             return true
           }
           throw Object.assign(new Error(`Unsupported browser storage operation ${method}`), { code: 'UNSUPPORTED' })
-        }, signal), signal)
+        }, signal, readOnly), signal)
       }
       if (module === 'SecureStorage') {
         if (!wasAvailable) throw scopeChanged()

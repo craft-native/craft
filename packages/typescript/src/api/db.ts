@@ -26,8 +26,8 @@
  * ```
  */
 
-import { EventEmitter } from 'events'
-import { getBridge } from '../bridge/core.js'
+import { BridgeError, BridgeErrorCodes, getBridge } from '../bridge/core.js'
+import { MiniEmitter } from '../bridge/mini-emitter.js'
 import type { CraftDatabaseAPI } from '../types.js'
 
 /**
@@ -40,24 +40,128 @@ async function callBridge<T = unknown>(method: string, params?: unknown): Promis
 }
 
 /**
- * Statements that mutate state. Read-only databases reject anything matching
- * this pattern at the start of a statement (after stripping leading
- * whitespace and `--` comments).
+ * SQL keywords that mutate schema, data, or database connection state.
  */
-const WRITE_STATEMENT_RE = /^\s*(?:--[^\n]*\n\s*)*(INSERT|UPDATE|DELETE|REPLACE|DROP|CREATE|ALTER|TRUNCATE|ATTACH|DETACH|VACUUM|REINDEX|PRAGMA)\b/i
+const WRITE_KEYWORD_RE = /\b(INSERT|UPDATE|DELETE|REPLACE|DROP|CREATE|ALTER|TRUNCATE|ATTACH|DETACH|VACUUM|REINDEX|PRAGMA)\b/i
+const LEADING_WRITE_RE = /^(?:EXPLAIN(?:\s+QUERY\s+PLAN)?\s+)?(INSERT|UPDATE|DELETE|REPLACE|DROP|CREATE|ALTER|TRUNCATE|ATTACH|DETACH|VACUUM|REINDEX|PRAGMA)\b/i
+const LEADING_CTE_RE = /^(?:EXPLAIN(?:\s+QUERY\s+PLAN)?\s+)?WITH\b/i
 
 /**
- * Global emitter for `db:execute` audit events. Subscribe to log every SQL
+ * Strip `--` line comments, block comments, and quoted string/identifier
+ * literals from SQL so keyword/stacked-statement checks cannot be bypassed
+ * by comments or tripped by `;` inside string literals.
+ */
+function stripSqlCommentsAndLiterals(sql: string): string {
+  let out = ''
+  let i = 0
+  const len = sql.length
+
+  while (i < len) {
+    const ch = sql[i]
+    const next = i + 1 < len ? sql[i + 1] : ''
+
+    // Line comment: -- ... \n
+    if (ch === '-' && next === '-') {
+      i += 2
+      while (i < len && sql[i] !== '\n') i++
+      out += ' '
+      continue
+    }
+
+    // Block comment: /* ... */
+    if (ch === '/' && next === '*') {
+      i += 2
+      while (i < len && !(sql[i] === '*' && i + 1 < len && sql[i + 1] === '/')) i++
+      if (i < len) i += 2
+      out += ' '
+      continue
+    }
+
+    // Single-quoted string literal, double-quoted identifier, or backtick identifier
+    if (ch === '\'' || ch === '"' || ch === '`') {
+      const quote = ch
+      i++
+      while (i < len) {
+        if (sql[i] === quote) {
+          if (i + 1 < len && sql[i + 1] === quote) {
+            i += 2
+            continue
+          }
+          i++
+          break
+        }
+        i++
+      }
+      out += ' '
+      continue
+    }
+
+    // Bracket-quoted identifier: [...]
+    if (ch === '[') {
+      i++
+      while (i < len && sql[i] !== ']') i++
+      if (i < len) i++
+      out += ' '
+      continue
+    }
+
+    out += ch
+    i++
+  }
+
+  return out
+}
+
+/**
+ * Returns true if `sql` mutates state or contains stacked statements (`;`).
+ * Used to enforce read-only mode on both `query()` and `execute()`.
+ */
+export function isMutatingSql(sql: string): boolean {
+  const stripped = stripSqlCommentsAndLiterals(sql).trim()
+  if (stripped.length === 0) return false
+
+  // Allow at most a single harmless trailing semicolon; reject stacked statements.
+  const withoutTrailingSemi = stripped.endsWith(';') ? stripped.slice(0, -1).trimEnd() : stripped
+  if (withoutTrailingSemi.includes(';')) return true
+
+  if (LEADING_WRITE_RE.test(withoutTrailingSemi)) return true
+  if (LEADING_CTE_RE.test(withoutTrailingSemi) && WRITE_KEYWORD_RE.test(withoutTrailingSemi)) return true
+  return false
+}
+
+const ALLOWED_COLUMN_TYPES = new Set<TableColumn['type']>(['TEXT', 'INTEGER', 'REAL', 'BLOB', 'NULL'])
+
+let _dbAuditInstance: MiniEmitter | null = null
+
+function getDbAuditInstance(): MiniEmitter {
+  if (!_dbAuditInstance) {
+    _dbAuditInstance = new MiniEmitter().setMaxListeners(0)
+  }
+  return _dbAuditInstance
+}
+
+/**
+ * Global lazy emitter for `db:execute` audit events. Subscribe to log every SQL
  * statement that goes through the SDK. The event payload is `{ name, sql,
  * paramsCount, readOnly }` — params themselves are not included by default
  * to avoid leaking secrets to logs.
- *
- * `setMaxListeners(0)` lifts the default 10-listener cap: analytics, the
- * dev overlay, and tests routinely subscribe in parallel and the cap
- * triggered spurious "MaxListenersExceeded" warnings without indicating
- * an actual leak.
  */
-export const dbAudit: EventEmitter = new EventEmitter().setMaxListeners(0)
+export const dbAudit: MiniEmitter = /*#__PURE__*/ (() => {
+  const proxy = new Proxy({} as MiniEmitter, {
+    get(_target, prop) {
+      if (prop === 'emit' && !_dbAuditInstance) {
+        return () => false
+      }
+      if (prop === 'listenerCount' && !_dbAuditInstance) {
+        return () => 0
+      }
+      const instance = getDbAuditInstance()
+      const value = Reflect.get(instance, prop, instance)
+      return typeof value === 'function' ? value.bind(instance) : value
+    },
+  })
+  return proxy
+})()
 
 /**
  * Maximum length for SQL identifiers (table/column names). SQLite has no
@@ -366,7 +470,7 @@ export class Database {
    */
   async open(): Promise<void> {
     if (typeof window !== 'undefined' && window.craft) {
-      await callBridge('db.open', { name: this.name })
+      await callBridge('db.open', { name: this.name, readOnly: this.readOnly })
       this.isOpen = true
       return
     }
@@ -412,13 +516,15 @@ export class Database {
     // Emit audit event before any check so subscribers see attempts even
     // when read-only mode rejects the statement. paramsCount is included
     // instead of params themselves to avoid logging secrets by default.
-    dbAudit.emit('db:execute', {
-      name: this.name,
-      sql,
-      paramsCount: params?.length ?? 0,
-      readOnly: this.readOnly,
-    })
-    if (this.readOnly && WRITE_STATEMENT_RE.test(sql)) {
+    if (dbAudit.listenerCount('db:execute') > 0) {
+      dbAudit.emit('db:execute', {
+        name: this.name,
+        sql,
+        paramsCount: params?.length ?? 0,
+        readOnly: this.readOnly,
+      })
+    }
+    if (this.readOnly && isMutatingSql(sql)) {
       throw new Error(
         `Database "${this.name}" is read-only; rejected mutating statement: ${sql.slice(0, 64)}`,
       )
@@ -459,6 +565,11 @@ export class Database {
   async query<T = unknown>(sql: string, params?: unknown[]): Promise<T[]> {
     if (!this.isOpen) {
       await this.open()
+    }
+    if (this.readOnly && isMutatingSql(sql)) {
+      throw new Error(
+        `Database "${this.name}" is read-only; rejected mutating statement: ${sql.slice(0, 64)}`,
+      )
     }
     if (typeof window !== 'undefined' && window.craft) {
       return callBridge<T[]>('db.query', {
@@ -591,6 +702,9 @@ else {
     validateIdentifier(tableName, 'table')
     const columnDefs = columns.map(col => {
       validateIdentifier(col.name, 'column')
+      if (!ALLOWED_COLUMN_TYPES.has(col.type)) {
+        throw new Error(`Invalid column type "${String(col.type)}" for column "${col.name}". Allowed: TEXT, INTEGER, REAL, BLOB, NULL`)
+      }
       let def = `${col.name} ${col.type}`
       if (col.primaryKey) def += ' PRIMARY KEY'
       if (col.autoIncrement) def += ' AUTOINCREMENT'
@@ -621,11 +735,55 @@ else {
 
   /**
    * Execute a batch of SQL statements inside a single atomic transaction.
-   * Much faster than individual auto-committed statements for bulk inserts or
-   * offline-sync hydration (10x–100x faster on SQLite).
+   * Uses the single-IPC `db.executeBatch` native handler when supported,
+   * falling back to a transactional loop on older hosts.
    */
   async executeBatch(statements: BatchStatement[]): Promise<ExecuteResult[]> {
     if (statements.length === 0) return []
+
+    if (typeof window !== 'undefined' && window.craft) {
+      if (!this.isOpen) {
+        await this.open()
+      }
+      const hasAuditListeners = dbAudit.listenerCount('db:execute') > 0
+      for (const stmt of statements) {
+        if (hasAuditListeners) {
+          dbAudit.emit('db:execute', {
+            name: this.name,
+            sql: stmt.sql,
+            paramsCount: stmt.params?.length ?? 0,
+            readOnly: this.readOnly,
+          })
+        }
+        if (this.readOnly && isMutatingSql(stmt.sql)) {
+          throw new Error(
+            `Database "${this.name}" is read-only; rejected mutating statement: ${stmt.sql.slice(0, 64)}`,
+          )
+        }
+      }
+      try {
+        const results = await callBridge<Array<{ rowsAffected: number; lastInsertId: number }>>(
+          'db.executeBatch',
+          {
+            name: this.name,
+            statements: statements.map(stmt => ({ sql: stmt.sql, params: stmt.params || [] })),
+          },
+        )
+        return results.map(r => ({
+          rowsAffected: r.rowsAffected,
+          lastInsertId: r.lastInsertId,
+        }))
+      }
+      catch (error) {
+        // Fall back to a transactional execute loop only when the host does not
+        // implement `db.executeBatch`. Real SQL/permission errors must rethrow.
+        const isUnsupported = error instanceof BridgeError
+          && error.code === BridgeErrorCodes.NATIVE_ERROR
+          && /unknown|unsupported|not found|not implemented|refused/i.test(error.message)
+        if (!isUnsupported) throw error
+      }
+    }
+
     return this.transaction(async () => {
       const results: ExecuteResult[] = []
       for (const stmt of statements) {
@@ -783,6 +941,7 @@ export class KeyValueStore {
    * @param tableName - Table name for storage (default: 'kv_store')
    */
   constructor(db: Database, tableName: string = 'kv_store') {
+    validateIdentifier(tableName, 'table')
     this.db = db
     this.tableName = tableName
   }

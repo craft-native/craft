@@ -26,6 +26,9 @@
 
 import { getBridge } from '../bridge/core.js'
 import type { CraftFileSystemAPI } from '../types.js'
+import { base64ToUint8, uint8ToBase64 } from '../utils/base64.js'
+
+export { base64ToUint8, uint8ToBase64 }
 
 /**
  * Directory entry with type metadata returned by {@link readDirEntries}.
@@ -165,34 +168,6 @@ export function validatePath(path: string, root?: string): void {
       throw new Error(`Path escapes root: "${path}" not within "${root}"`)
     }
   }
-}
-
-/**
- * Encode a Uint8Array as base64 in chunks. Avoids `String.fromCharCode(...big)`
- * blowing up on large buffers and produces a far more compact wire payload
- * than `Array.from(uint8)` (which JSON-encodes ~5 bytes per byte).
- */
-export function uint8ToBase64(bytes: Uint8Array): string {
-  const chunks: string[] = []
-  const chunkSize = 0x8000
-  for (let i = 0; i < bytes.byteLength; i += chunkSize) {
-    chunks.push(String.fromCharCode(...bytes.subarray(i, i + chunkSize)))
-  }
-  if (typeof btoa === 'function') return btoa(chunks.join(''))
-  return Buffer.from(bytes).toString('base64')
-}
-
-/**
- * Decode a base64 string into a Uint8Array. Mirrors {@link uint8ToBase64}.
- */
-export function base64ToUint8(base64: string): Uint8Array {
-  if (typeof atob === 'function') {
-    const binary = atob(base64)
-    const bytes = new Uint8Array(binary.length)
-    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
-    return bytes
-  }
-  return new Uint8Array(Buffer.from(base64, 'base64'))
 }
 
 /**

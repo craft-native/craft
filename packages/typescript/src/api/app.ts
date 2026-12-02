@@ -215,15 +215,18 @@ class AppManager {
   private _info: AppInfo | null = null
   private _preferences: SystemPreferences | null = null
   private _domListeners: Array<{ type: string; handler: EventListener }> = []
+  private _domListenersAttached = false
   private _mediaQuery: MediaQueryList | null = null
   private _mediaQueryHandler: ((_event: MediaQueryListEvent) => void) | null = null
 
-  constructor() {
+  private _ensureEventListeners(): void {
+    if (this._domListenersAttached) return
+    this._domListenersAttached = true
     this._setupEventListeners()
   }
 
   private _addDomListener(type: string, handler: EventListener): void {
-    if (typeof window === 'undefined') return
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return
     window.addEventListener(type, handler)
     this._domListeners.push({ type, handler })
   }
@@ -235,8 +238,10 @@ class AppManager {
    */
   destroy(): void {
     if (typeof window !== 'undefined') {
-      for (const { type, handler } of this._domListeners) {
-        window.removeEventListener(type, handler)
+      if (typeof window.removeEventListener === 'function') {
+        for (const { type, handler } of this._domListeners) {
+          window.removeEventListener(type, handler)
+        }
       }
       this._domListeners = []
       if (this._mediaQuery && this._mediaQueryHandler) {
@@ -245,6 +250,7 @@ class AppManager {
         this._mediaQueryHandler = null
       }
     }
+    this._domListenersAttached = false
     this._listeners.clear()
     this._shortcuts.clear()
     this._info = null
@@ -316,6 +322,7 @@ class AppManager {
    * Register an event handler
    */
   on<T extends AppEventType>(event: T, handler: AppEventHandler<T>): () => void {
+    this._ensureEventListeners()
     if (!this._listeners.has(event)) {
       this._listeners.set(event, new Set())
     }
@@ -543,6 +550,7 @@ class AppManager {
    * Get system preferences
    */
   async getSystemPreferences(): Promise<SystemPreferences> {
+    this._ensureEventListeners()
     if (!this._preferences) {
       this._preferences = await this._call<SystemPreferences>('getSystemPreferences')
     }
@@ -679,6 +687,7 @@ class AppManager {
    * Register a global shortcut
    */
   async registerShortcut(accelerator: string, handler: ShortcutHandler): Promise<boolean> {
+    this._ensureEventListeners()
     this._shortcuts.set(accelerator, handler)
     const nativeShortcuts = typeof window !== 'undefined' ? (window as any).craft?.shortcuts : null
     if (nativeShortcuts?.register) {
@@ -880,7 +889,7 @@ class AppManager {
 /**
  * Global app manager instance
  */
-export const appManager: AppManager = new AppManager()
+export const appManager: AppManager = /*#__PURE__*/ new AppManager()
 
 /**
  * Alias for convenience

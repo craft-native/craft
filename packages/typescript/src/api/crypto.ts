@@ -4,6 +4,7 @@
  */
 
 import type { CraftCryptoAPI } from '../types.js'
+import { arrayBufferToBase64, base64ToUint8 } from '../utils/base64.js'
 
 /**
  * Error type for cryptographic failures (malformed input, decode errors, etc.).
@@ -291,36 +292,20 @@ function bufferToHex(buffer: ArrayBuffer): string {
  * Convert ArrayBuffer to base64 string
  */
 function bufferToBase64(buffer: ArrayBuffer): string {
-  const bytes = new Uint8Array(buffer)
-  const chunks: string[] = []
-  const chunkSize = 8192
-  for (let i = 0; i < bytes.byteLength; i += chunkSize) {
-    chunks.push(String.fromCharCode(...bytes.subarray(i, i + chunkSize)))
-  }
-  if (typeof btoa !== 'undefined') return btoa(chunks.join(''))
-  return Buffer.from(bytes).toString('base64')
+  return arrayBufferToBase64(buffer)
 }
 
 /**
  * Convert base64 string to Uint8Array.
- * Throws CraftCryptoError on malformed input rather than DOMException.
+ * Throws CraftCryptoError on malformed input rather than DOMException/SyntaxError.
  */
 function base64ToBuffer(base64: string): Uint8Array {
-  if (typeof atob !== 'undefined') {
-    let binary: string
-    try {
-      binary = atob(base64)
-    }
-    catch (e) {
-      throw new CraftCryptoError('Invalid base64 input', { cause: e })
-    }
-    const bytes = new Uint8Array(binary.length)
-    for (let i = 0; i < binary.length; i++) {
-      bytes[i] = binary.charCodeAt(i)
-    }
-    return bytes
+  try {
+    return base64ToUint8(base64)
   }
-  return new Uint8Array(Buffer.from(base64, 'base64'))
+  catch (e) {
+    throw new CraftCryptoError('Invalid base64 input', { cause: e })
+  }
 }
 
 /**

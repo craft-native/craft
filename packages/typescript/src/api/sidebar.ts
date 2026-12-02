@@ -132,7 +132,9 @@ function getDefaults(platform: Platform): Partial<SidebarConfig> {
 // ============================================================================
 
 function generateCSS(config: SidebarConfig, platform: Platform): string {
-  const width = config.width || 220
+  const width = typeof config.width === 'number' && Number.isFinite(config.width) && config.width > 0
+    ? config.width
+    : 220
 
   // Base styles that work everywhere
   const baseStyles = `
@@ -540,8 +542,19 @@ export class Sidebar {
       if (this.styleEl) {
         this.styleEl.textContent = css
       }
-      this.element.outerHTML = html
-      this.element = document.querySelector('.craft-sidebar')
+      const parent = this.element.parentElement
+      if (parent && typeof document !== 'undefined') {
+        const template = document.createElement('template')
+        template.innerHTML = html.trim()
+        const nextElement = template.content.firstElementChild as HTMLElement | null
+        if (nextElement) {
+          this.element.replaceWith(nextElement)
+          this.element = nextElement
+        }
+      }
+      else {
+        this.element.outerHTML = html
+      }
       this.attachEventListeners()
     }
   }
@@ -617,7 +630,11 @@ export class Sidebar {
     this.element.querySelectorAll('[data-section-toggle]').forEach(header => {
       track(header, 'click', () => {
         const sectionId = header.getAttribute('data-section-toggle')
-        const items = this.element?.querySelector(`[data-section-items='${sectionId}']`)
+        if (sectionId === null) return
+        const escapedId = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+          ? CSS.escape(sectionId)
+          : sectionId.replace(/(['\\\]])/g, '\\$1')
+        const items = this.element?.querySelector(`[data-section-items='${escapedId}']`)
         if (items) {
           header.classList.toggle('collapsed')
           items.classList.toggle('collapsed')

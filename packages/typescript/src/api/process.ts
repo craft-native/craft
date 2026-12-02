@@ -390,26 +390,59 @@ export function argv(): string[] {
   return []
 }
 
+const ALLOWED_OPEN_URL_SCHEMES = new Set(['http:', 'https:', 'mailto:'])
+
+function validateOpenTarget(target: string): { kind: 'url' | 'path'; value: string } {
+  if (typeof target !== 'string' || target.length === 0) {
+    throw new Error('open() requires a non-empty URL or file path')
+  }
+  // Reject NUL bytes and ASCII control characters (prevents CRLF/header/argv smuggling).
+  if (/[\u0000-\u001F\u007F]/.test(target)) {
+    throw new Error('open() target contains disallowed control characters')
+  }
+
+  const looksLikeUrl = /^[a-z][a-z0-9+.-]*:/i.test(target) && !/^[a-z]:[\\/]/i.test(target)
+  if (looksLikeUrl) {
+    let parsed: URL
+    try {
+      parsed = new URL(target)
+    }
+    catch {
+      throw new Error(`open() received a malformed URL: ${JSON.stringify(target)}`)
+    }
+    if (!ALLOWED_OPEN_URL_SCHEMES.has(parsed.protocol.toLowerCase())) {
+      throw new Error(
+        `open() refused URL with disallowed scheme "${parsed.protocol}"; `
+        + `allowed schemes: ${[...ALLOWED_OPEN_URL_SCHEMES].join(', ')}`,
+      )
+    }
+    return { kind: 'url', value: parsed.href }
+  }
+
+  // Reject leading '-' to prevent flag injection into `open`/`xdg-open`.
+  if (target.startsWith('-')) {
+    throw new Error('open() local path must not start with "-"')
+  }
+  return { kind: 'path', value: target }
+}
+
 /**
  * Open URL or file in default application.
  *
- * Uses `child_process.execFile` (no shell) so a target like
- * `https://example.com; rm -rf ~` cannot be reinterpreted by a shell.
- *
- * On Windows we explicitly invoke `cmd.exe /c start "" <target>` rather
- * than calling `start` directly — `start` is a `cmd.exe` builtin, not an
- * executable, so the previous implementation would fail with ENOENT. The
- * empty `""` is the literal `start` window-title argument; `start` would
- * otherwise interpret a quoted path as the title and never open it.
+ * Validates URL schemes (`http:`, `https:`, `mailto:`) and local paths upfront,
+ * and avoids shell invocation on every platform (never invokes `cmd.exe /c`).
+ * On Windows, the validated target is passed through an environment variable
+ * to PowerShell `Start-Process` so shell metacharacters (`&`, `|`, `%`, quotes)
+ * cannot be reinterpreted as commands.
  */
 export async function open(target: string): Promise<void> {
+  const validated = validateOpenTarget(target)
+
   if (typeof window !== 'undefined' && window.craft) {
-    // A URL goes to the system's handler for its scheme; anything else is a
-    // path for the default application.
-    if (/^[a-z][a-z0-9+.-]*:/i.test(target) && !/^[a-z]:[\\/]/i.test(target))
-      await callBridge('shell.openUrl', { url: target })
+    if (validated.kind === 'url')
+      await callBridge('shell.openUrl', { url: validated.value })
     else
-      await shellFacade()?.openPath?.(target)
+      await shellFacade()?.openPath?.(validated.value)
     return
   }
 
@@ -421,14 +454,21 @@ export async function open(target: string): Promise<void> {
   switch (platform) {
     case 'darwin':
     case 'macos':
-      await exec('open', [target])
+      await exec('open', [validated.value])
       return
     case 'win32':
     case 'windows':
-      await exec('cmd.exe', ['/c', 'start', '""', target])
+      await exec('powershell.exe', [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        'Start-Process -FilePath $env:CRAFT_OPEN_TARGET',
+      ], {
+        env: { ...process.env, CRAFT_OPEN_TARGET: validated.value },
+      })
       return
     case 'linux':
-      await exec('xdg-open', [target])
+      await exec('xdg-open', [validated.value])
       return
     default:
       throw new Error(`Unsupported platform: ${platform}`)
