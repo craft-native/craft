@@ -1,5 +1,15 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.563...v0.0.564)
+
+## 🐛 Bug Fixes
+
+- **ios**: restore Pressable highlight-only default, let disabled CraftNativeSolidSwitch finish spring travel, and match queued runs in release-acceptance ([938a523](https://github.com/craft-native/craft/commit/938a523)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.562...v0.0.563)
 
 ## 🐛 Bug Fixes
