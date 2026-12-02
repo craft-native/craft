@@ -4,7 +4,7 @@
  * @module @craft-native/api/window
  */
 
-import { getBridge } from '../bridge/core.js'
+import { invokeBridge } from '../bridge/invoke.js'
 import { isDesktopWebViewHost } from '../bridge/webkit-pending.js'
 
 interface InjectedWindowBridge {
@@ -799,9 +799,8 @@ export class Window {
       return injected._call<T>(action, data, this._id)
     }
 
-    // Fallback to unified NativeBridge.
-    const bridge = getBridge()
-    return bridge.request(`window.${action}`, { windowId: this._id, ...data })
+    // Fallback to unified bridge invoker.
+    return invokeBridge<T>(`window.${action}`, { windowId: this._id, ...data })
   }
 }
 
@@ -885,8 +884,7 @@ class WindowManager {
     }
     else {
       if (options.untrustedContent) throw new Error('External webview sessions require the Craft desktop runtime')
-      const bridge = getBridge()
-      await bridge.request('window.create', { ...options, id })
+      await invokeBridge('window.create', { ...options, id })
     }
 
     if (existing) {
@@ -917,8 +915,7 @@ class WindowManager {
       return id ? this._windows.get(id) || null : null
     }
 
-    const bridge = getBridge()
-    const id = await bridge.request<void, string | null>('window.getFocused')
+    const id = await invokeBridge<string | null>('window.getFocused')
     return id ? this._windows.get(id) || null : null
   }
 

@@ -8,7 +8,7 @@
  * @module craft-native/api/runtime
  */
 
-import { getBridge } from '../bridge/core.js'
+import { getCraftGlobal, invokeBridge } from '../bridge/invoke.js'
 
 /**
  * Capability status for a single native action or namespace.
@@ -46,17 +46,6 @@ export interface CapabilitiesManifest {
  * Detected host environment.
  */
 export type CraftHostPlatform = 'macos' | 'windows' | 'linux' | 'ios' | 'android' | 'web'
-
-function getCraftGlobal(): Record<string, any> | null {
-  if (typeof window !== 'undefined' && (window as any).craft && typeof (window as any).craft === 'object') {
-    return (window as any).craft as Record<string, any>
-  }
-  const g = globalThis as Record<string, any>
-  if (g.craft && typeof g.craft === 'object') {
-    return g.craft as Record<string, any>
-  }
-  return null
-}
 
 /**
  * Return true when running inside a Craft native host (desktop or mobile).
@@ -205,11 +194,7 @@ export function waitForReady(timeoutMs: number = 3000): Promise<boolean> {
  * Invoke any dotted native bridge method (e.g. `'fs.stat'`, `'screen.getDisplays'`).
  */
 export async function invoke<T = unknown>(method: string, params?: unknown): Promise<T> {
-  const craft = getCraftGlobal()
-  if (typeof craft?.invoke === 'function') {
-    return craft.invoke(method, params) as Promise<T>
-  }
-  return getBridge().request<unknown, T>(method, params)
+  return invokeBridge<T>(method, params)
 }
 
 export interface RuntimeAPI {

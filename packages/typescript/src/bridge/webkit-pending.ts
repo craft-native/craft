@@ -15,9 +15,21 @@
 import { secureUUID } from './ids.js'
 
 const DEFAULT_TIMEOUT_MS = 30_000
+let webkitRequestSeq = 0
+
+/**
+ * Return the next positive integer request id matching `macos.zig`'s
+ * `{ t, a, d, i }` bridge wire envelope.
+ */
+export function nextWebKitId(): number {
+  webkitRequestSeq = (webkitRequestSeq + 1) % 2_147_483_647
+  if (webkitRequestSeq === 0) webkitRequestSeq = 1
+  return webkitRequestSeq
+}
 
 interface PendingEntry<T> {
   id: string
+  numericId?: number
   bucket: string
   resolve: (value: T) => void
   reject: (reason: unknown) => void
@@ -26,8 +38,8 @@ interface PendingEntry<T> {
 interface CraftBridgePendingHost {
   __craftBridgePending?: Record<string, Array<PendingEntry<any>>>
   __craftBridgePendingById?: Record<string, PendingEntry<any>>
-  __craftBridgeResolve?: (bucketOrId: string, payload: unknown, requestId?: string) => boolean
-  __craftBridgeReject?: (bucketOrId: string, error: unknown, requestId?: string) => boolean
+  __craftBridgeResolve?: (bucketOrId: string, payload: unknown, requestId?: string | number) => boolean
+  __craftBridgeReject?: (bucketOrId: string, error: unknown, requestId?: string | number) => boolean
 }
 
 function host(): CraftBridgePendingHost | null {
@@ -47,15 +59,19 @@ function findEntry(
   w: CraftBridgePendingHost,
   bucketOrId: string,
   payloadOrError: unknown,
-  explicitRequestId?: string,
+  explicitRequestId?: string | number,
 ): PendingEntry<any> | null {
   const byId = w.__craftBridgePendingById
   if (!byId) return null
 
   // 1. Explicit requestId argument: strict match only — never fall back to FIFO
   //    so a late/spoofed reply for a timed-out request cannot corrupt a newer one.
-  if (typeof explicitRequestId === 'string' && explicitRequestId.length > 0) {
-    const entry = byId[explicitRequestId]
+  if (
+    (typeof explicitRequestId === 'string' && explicitRequestId.length > 0)
+    || typeof explicitRequestId === 'number'
+  ) {
+    const key = String(explicitRequestId)
+    const entry = byId[key]
     if (!entry || entry.bucket !== bucketOrId) return null
     return entry
   }
@@ -90,7 +106,7 @@ function ensureGlobalHooks(): void {
   w.__craftBridgePending = w.__craftBridgePending || {}
   w.__craftBridgePendingById = w.__craftBridgePendingById || {}
   if (!w.__craftBridgeResolve) {
-    w.__craftBridgeResolve = (bucketOrId: string, payload: unknown, requestId?: string) => {
+    w.__craftBridgeResolve = (bucketOrId: string, payload: unknown, requestId?: string | number) => {
       const entry = findEntry(w, bucketOrId, payload, requestId)
       if (!entry) return false
       entry.resolve(payload)
@@ -98,7 +114,7 @@ function ensureGlobalHooks(): void {
     }
   }
   if (!w.__craftBridgeReject) {
-    w.__craftBridgeReject = (bucketOrId: string, error: unknown, requestId?: string) => {
+    w.__craftBridgeReject = (bucketOrId: string, error: unknown, requestId?: string | number) => {
       const entry = findEntry(w, bucketOrId, error, requestId)
       if (!entry) return false
       entry.reject(error instanceof Error ? error : new Error(String(error)))
@@ -157,6 +173,14 @@ export function webkitRequest<T>(
   const signal = options.signal
   const w = host()!
   const requestId = `wk-${secureUUID()}`
+  const isCompactEnvelope = Boolean(
+    message
+    && typeof message === 'object'
+    && !Array.isArray(message)
+    && 't' in (message as Record<string, unknown>)
+    && 'a' in (message as Record<string, unknown>),
+  )
+  const numericId = isCompactEnvelope ? nextWebKitId() : undefined
 
   return new Promise<T>((resolve, reject) => {
     let settled = false
@@ -169,11 +193,13 @@ export function webkitRequest<T>(
       clearTimeout(timer)
       if (signal) signal.removeEventListener('abort', onAbort)
       delete w.__craftBridgePendingById?.[requestId]
+      if (numericId !== undefined) delete w.__craftBridgePendingById?.[String(numericId)]
       const idx = list.indexOf(entry)
       if (idx >= 0) list.splice(idx, 1)
     }
     const entry: PendingEntry<T> = {
       id: requestId,
+      numericId,
       bucket,
       resolve: (v: T) => {
         if (settled) return
@@ -190,15 +216,24 @@ export function webkitRequest<T>(
     }
     list.push(entry)
     w.__craftBridgePendingById![requestId] = entry
+    if (numericId !== undefined) {
+      w.__craftBridgePendingById![String(numericId)] = entry
+    }
     if (signal) signal.addEventListener('abort', onAbort, { once: true })
     timer = setTimeout(() => {
       entry.reject(new Error(`[WKWebView] ${bucket} timed out after ${timeoutMs}ms`))
     }, timeoutMs)
 
-    const outbound = message && typeof message === 'object' && !Array.isArray(message)
-      && !('requestId' in (message as Record<string, unknown>))
-      ? { ...(message as Record<string, unknown>), requestId }
-      : message
+    let outbound = message
+    if (message && typeof message === 'object' && !Array.isArray(message)) {
+      const record = message as Record<string, unknown>
+      if (isCompactEnvelope) {
+        outbound = 'i' in record ? record : { ...record, i: numericId }
+      }
+      else if (!('requestId' in record)) {
+        outbound = { ...record, requestId }
+      }
+    }
 
     try {
       window.webkit!.messageHandlers!.craft!.postMessage(outbound)

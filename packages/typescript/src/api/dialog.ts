@@ -4,7 +4,7 @@
  * @module @craft-native/api/dialog
  */
 
-import { getBridge } from '../bridge/core.js'
+import { getCraftGlobal, invokeBridge } from '../bridge/invoke.js'
 import { isWebKitHost, webkitRequest } from '../bridge/webkit-pending.js'
 
 /**
@@ -123,6 +123,21 @@ export interface SaveDialogResult {
   filePath?: string
 }
 
+function getNativeDialog(): Record<string, any> | null {
+  const craft = getCraftGlobal()
+  return craft?.dialog && typeof craft.dialog === 'object' ? craft.dialog : null
+}
+
+function hasCraftInvoke(): boolean {
+  return typeof getCraftGlobal()?.invoke === 'function'
+}
+
+function normalizeOpenResult(payload: { canceled?: boolean; filePaths?: string[] } | undefined): OpenDialogResult {
+  const canceled = !!(payload && payload.canceled === true)
+  const filePaths = Array.isArray(payload?.filePaths) ? (payload!.filePaths as string[]) : []
+  return { canceled, filePaths }
+}
+
 // ============================================================================
 // Dialog Functions
 // ============================================================================
@@ -134,20 +149,30 @@ export interface SaveDialogResult {
  */
 export async function openFile(options: OpenDialogOptions = {}): Promise<OpenDialogResult> {
   const action = options.multiple ? 'openFiles' : 'openFile'
+  const native = getNativeDialog()
+  if (typeof native?.showOpenDialog === 'function') {
+    const properties: string[] = []
+    if (options.directory) properties.push('openDirectory')
+    if (options.multiple) properties.push('multiSelections')
+    const payload = await native.showOpenDialog(properties.length > 0 ? { ...options, properties } : options)
+    return normalizeOpenResult(payload)
+  }
+
+  if (hasCraftInvoke()) {
+    const payload = await invokeBridge<{ canceled?: boolean; filePaths?: string[] } | undefined>(`dialog.${action}`, options)
+    return normalizeOpenResult(payload)
+  }
 
   if (isWebKitHost()) {
     const payload = await webkitRequest<{ canceled?: boolean; filePaths?: string[] } | undefined>(
       action,
-      { type: 'dialog', action, data: options },
+      { t: 'dialog', a: action, d: JSON.stringify(options) },
       { timeoutMs: FILE_DIALOG_TIMEOUT_MS },
     )
-    const canceled = !!(payload && payload.canceled === true)
-    const filePaths = Array.isArray(payload?.filePaths) ? (payload!.filePaths as string[]) : []
-    return { canceled, filePaths }
+    return normalizeOpenResult(payload)
   }
 
-  const bridge = getBridge()
-  return bridge.request(`dialog.${action}`, options)
+  return invokeBridge(`dialog.${action}`, options)
 }
 
 /**
@@ -156,19 +181,27 @@ export async function openFile(options: OpenDialogOptions = {}): Promise<OpenDia
  * @returns Selected folder path
  */
 export async function openFolder(options: Omit<OpenDialogOptions, 'multiple' | 'directory'> = {}): Promise<OpenDialogResult> {
+  const native = getNativeDialog()
+  if (typeof native?.showOpenDialog === 'function') {
+    const payload = await native.showOpenDialog({ ...options, properties: ['openDirectory'] })
+    return normalizeOpenResult(payload)
+  }
+
+  if (hasCraftInvoke()) {
+    const payload = await invokeBridge<{ canceled?: boolean; filePaths?: string[] } | undefined>('dialog.openFolder', options)
+    return normalizeOpenResult(payload)
+  }
+
   if (isWebKitHost()) {
     const payload = await webkitRequest<{ canceled?: boolean; filePaths?: string[] } | undefined>(
       'openFolder',
-      { type: 'dialog', action: 'openFolder', data: options },
+      { t: 'dialog', a: 'openFolder', d: JSON.stringify(options) },
       { timeoutMs: FILE_DIALOG_TIMEOUT_MS },
     )
-    const canceled = !!(payload && payload.canceled === true)
-    const filePaths = Array.isArray(payload?.filePaths) ? (payload!.filePaths as string[]) : []
-    return { canceled, filePaths }
+    return normalizeOpenResult(payload)
   }
 
-  const bridge = getBridge()
-  return bridge.request('dialog.openFolder', options)
+  return invokeBridge('dialog.openFolder', options)
 }
 
 /**
@@ -177,10 +210,27 @@ export async function openFolder(options: Omit<OpenDialogOptions, 'multiple' | '
  * @returns Selected save path
  */
 export async function saveFile(options: SaveDialogOptions = {}): Promise<SaveDialogResult> {
+  const native = getNativeDialog()
+  if (typeof native?.showSaveDialog === 'function') {
+    const payload = await native.showSaveDialog(options)
+    return {
+      canceled: !!(payload && payload.canceled === true),
+      filePath: typeof payload?.filePath === 'string' ? payload.filePath : undefined,
+    }
+  }
+
+  if (hasCraftInvoke()) {
+    const payload = await invokeBridge<{ canceled?: boolean; filePath?: string } | undefined>('dialog.saveFile', options)
+    return {
+      canceled: !!(payload && payload.canceled === true),
+      filePath: typeof payload?.filePath === 'string' ? payload.filePath : undefined,
+    }
+  }
+
   if (isWebKitHost()) {
     const payload = await webkitRequest<{ canceled?: boolean; filePath?: string } | undefined>(
       'saveFile',
-      { type: 'dialog', action: 'saveFile', data: options },
+      { t: 'dialog', a: 'saveFile', d: JSON.stringify(options) },
       { timeoutMs: FILE_DIALOG_TIMEOUT_MS },
     )
     const canceled = !!(payload && payload.canceled === true)
@@ -188,8 +238,7 @@ export async function saveFile(options: SaveDialogOptions = {}): Promise<SaveDia
     return { canceled, filePath }
   }
 
-  const bridge = getBridge()
-  return bridge.request('dialog.saveFile', options)
+  return invokeBridge('dialog.saveFile', options)
 }
 
 /**
@@ -199,11 +248,25 @@ export async function saveFile(options: SaveDialogOptions = {}): Promise<SaveDia
  */
 export async function showAlert(options: AlertOptions | string): Promise<number> {
   const opts = typeof options === 'string' ? { title: options } : options
+  const native = getNativeDialog()
+  if (typeof native?.showAlert === 'function') {
+    const payload = await native.showAlert(opts.message ?? opts.title, opts)
+    if (typeof payload === 'number') return payload
+    if (payload && typeof payload.buttonIndex === 'number') return payload.buttonIndex
+    return 0
+  }
+
+  if (hasCraftInvoke()) {
+    const payload = await invokeBridge<number | { buttonIndex?: number } | undefined>('dialog.showAlert', opts)
+    if (typeof payload === 'number') return payload
+    if (payload && typeof payload.buttonIndex === 'number') return payload.buttonIndex
+    return 0
+  }
 
   if (isWebKitHost()) {
     const payload = await webkitRequest<{ buttonIndex?: number } | undefined>(
       'showAlert',
-      { type: 'dialog', action: 'showAlert', data: opts },
+      { t: 'dialog', a: 'showAlert', d: JSON.stringify(opts) },
       { timeoutMs: MODAL_DIALOG_TIMEOUT_MS },
     )
     if (payload && typeof payload.buttonIndex === 'number') {
@@ -212,8 +275,7 @@ export async function showAlert(options: AlertOptions | string): Promise<number>
     return 0
   }
 
-  const bridge = getBridge()
-  return bridge.request('dialog.showAlert', opts)
+  return invokeBridge('dialog.showAlert', opts)
 }
 
 /**
@@ -223,18 +285,27 @@ export async function showAlert(options: AlertOptions | string): Promise<number>
  */
 export async function showConfirm(options: ConfirmOptions | string): Promise<boolean> {
   const opts = typeof options === 'string' ? { title: options } : options
+  const native = getNativeDialog()
+  if (typeof native?.showConfirm === 'function') {
+    const payload = await native.showConfirm(opts.message ?? opts.title, opts)
+    return typeof payload === 'boolean' ? payload : !!(payload && payload.ok === true)
+  }
+
+  if (hasCraftInvoke()) {
+    const payload = await invokeBridge<boolean | { ok?: boolean } | undefined>('dialog.showConfirm', opts)
+    return typeof payload === 'boolean' ? payload : !!(payload && payload.ok === true)
+  }
 
   if (isWebKitHost()) {
     const payload = await webkitRequest<{ ok?: boolean } | undefined>(
       'showConfirm',
-      { type: 'dialog', action: 'showConfirm', data: opts },
+      { t: 'dialog', a: 'showConfirm', d: JSON.stringify(opts) },
       { timeoutMs: MODAL_DIALOG_TIMEOUT_MS },
     )
     return !!(payload && payload.ok === true)
   }
 
-  const bridge = getBridge()
-  return bridge.request('dialog.showConfirm', opts)
+  return invokeBridge('dialog.showConfirm', opts)
 }
 
 /**
@@ -244,18 +315,32 @@ export async function showConfirm(options: ConfirmOptions | string): Promise<boo
  * @returns User input or null if cancelled
  */
 export async function showPrompt(title: string, defaultValue?: string): Promise<string | null> {
+  const native = getNativeDialog()
+  if (typeof native?.showPrompt === 'function') {
+    const payload = await native.showPrompt(title, defaultValue)
+    if (typeof payload === 'string') return payload
+    if (payload && typeof payload.value === 'string') return payload.value
+    return null
+  }
+
+  if (hasCraftInvoke()) {
+    const payload = await invokeBridge<string | { value?: string } | null | undefined>('dialog.showPrompt', { title, defaultValue })
+    if (typeof payload === 'string') return payload
+    if (payload && typeof payload.value === 'string') return payload.value
+    return null
+  }
+
   if (isWebKitHost()) {
     const payload = await webkitRequest<{ value?: string } | undefined>(
       'showPrompt',
-      { type: 'dialog', action: 'showPrompt', data: { title, defaultValue } },
+      { t: 'dialog', a: 'showPrompt', d: JSON.stringify({ title, defaultValue }) },
       { timeoutMs: MODAL_DIALOG_TIMEOUT_MS },
     )
     if (payload && typeof payload.value === 'string') return payload.value
     return null
   }
 
-  const bridge = getBridge()
-  return bridge.request('dialog.showPrompt', { title, defaultValue })
+  return invokeBridge('dialog.showPrompt', { title, defaultValue })
 }
 
 /**
@@ -311,9 +396,19 @@ export interface ColorPickerResult {
  * Keeps a bookmark across launches on macOS sandboxed apps.
  */
 export async function requestFolderAccess(options: FolderAccessOptions = {}): Promise<FolderAccessResult> {
-  const native = typeof window !== 'undefined' ? (window as any).craft?.dialog : null
-  if (native?.requestFolderAccess) {
+  const native = getNativeDialog()
+  if (typeof native?.requestFolderAccess === 'function') {
     const payload = await native.requestFolderAccess(options)
+    return {
+      canceled: Boolean(payload?.canceled),
+      path: typeof payload?.path === 'string' ? payload.path : undefined,
+      paths: Array.isArray(payload?.paths) ? payload.paths : [],
+      ...(typeof payload?.backendUrl === 'string' ? { backendUrl: payload.backendUrl } : {}),
+    }
+  }
+
+  if (hasCraftInvoke()) {
+    const payload = await invokeBridge<Partial<FolderAccessResult> | undefined>('dialog.requestFolderAccess', options)
     return {
       canceled: Boolean(payload?.canceled),
       path: typeof payload?.path === 'string' ? payload.path : undefined,
@@ -325,7 +420,7 @@ export async function requestFolderAccess(options: FolderAccessOptions = {}): Pr
   if (isWebKitHost()) {
     const payload = await webkitRequest<Partial<FolderAccessResult> | undefined>(
       'requestFolderAccess',
-      { type: 'dialog', action: 'requestFolderAccess', data: options },
+      { t: 'dialog', a: 'requestFolderAccess', d: JSON.stringify(options) },
       { timeoutMs: FILE_DIALOG_TIMEOUT_MS },
     )
     return {
@@ -336,17 +431,22 @@ export async function requestFolderAccess(options: FolderAccessOptions = {}): Pr
     }
   }
 
-  const bridge = getBridge()
-  return bridge.request('dialog.requestFolderAccess', options)
+  return invokeBridge('dialog.requestFolderAccess', options)
 }
 
 /**
  * List folders this app currently holds persistent security-scoped access to.
  */
 export async function grantedFolders(): Promise<string[]> {
-  const native = typeof window !== 'undefined' ? (window as any).craft?.dialog : null
-  if (native?.grantedFolders) {
+  const native = getNativeDialog()
+  if (typeof native?.grantedFolders === 'function') {
     const payload = await native.grantedFolders()
+    if (Array.isArray(payload)) return payload
+    return Array.isArray(payload?.paths) ? payload.paths : []
+  }
+
+  if (hasCraftInvoke()) {
+    const payload = await invokeBridge<{ paths?: string[] } | string[] | undefined>('dialog.grantedFolders')
     if (Array.isArray(payload)) return payload
     return Array.isArray(payload?.paths) ? payload.paths : []
   }
@@ -354,13 +454,12 @@ export async function grantedFolders(): Promise<string[]> {
   if (isWebKitHost()) {
     const payload = await webkitRequest<{ paths?: string[] } | undefined>(
       'grantedFolders',
-      { type: 'dialog', action: 'grantedFolders' },
+      { t: 'dialog', a: 'grantedFolders' },
     )
     return Array.isArray(payload?.paths) ? payload.paths : []
   }
 
-  const bridge = getBridge()
-  const res = await bridge.request<undefined, { paths?: string[] } | string[]>('dialog.grantedFolders')
+  const res = await invokeBridge<{ paths?: string[] } | string[]>('dialog.grantedFolders')
   return Array.isArray(res) ? res : (Array.isArray(res?.paths) ? res.paths : [])
 }
 
@@ -368,9 +467,18 @@ export async function grantedFolders(): Promise<string[]> {
  * Revoke persistent access to a previously granted folder.
  */
 export async function revokeFolderAccess(path: string): Promise<RevokeFolderAccessResult> {
-  const native = typeof window !== 'undefined' ? (window as any).craft?.dialog : null
-  if (native?.revokeFolderAccess) {
+  const native = getNativeDialog()
+  if (typeof native?.revokeFolderAccess === 'function') {
     const payload = await native.revokeFolderAccess(path)
+    return {
+      revoked: Boolean(payload?.revoked),
+      paths: Array.isArray(payload?.paths) ? payload.paths : [],
+      ...(typeof payload?.backendUrl === 'string' ? { backendUrl: payload.backendUrl } : {}),
+    }
+  }
+
+  if (hasCraftInvoke()) {
+    const payload = await invokeBridge<Partial<RevokeFolderAccessResult> | undefined>('dialog.revokeFolderAccess', { path })
     return {
       revoked: Boolean(payload?.revoked),
       paths: Array.isArray(payload?.paths) ? payload.paths : [],
@@ -381,7 +489,7 @@ export async function revokeFolderAccess(path: string): Promise<RevokeFolderAcce
   if (isWebKitHost()) {
     const payload = await webkitRequest<Partial<RevokeFolderAccessResult> | undefined>(
       'revokeFolderAccess',
-      { type: 'dialog', action: 'revokeFolderAccess', data: { path } },
+      { t: 'dialog', a: 'revokeFolderAccess', d: JSON.stringify({ path }) },
     )
     return {
       revoked: Boolean(payload?.revoked),
@@ -390,8 +498,7 @@ export async function revokeFolderAccess(path: string): Promise<RevokeFolderAcce
     }
   }
 
-  const bridge = getBridge()
-  return bridge.request('dialog.revokeFolderAccess', { path })
+  return invokeBridge('dialog.revokeFolderAccess', { path })
 }
 
 /**
@@ -400,10 +507,27 @@ export async function revokeFolderAccess(path: string): Promise<RevokeFolderAcce
  */
 export async function showColorPicker(initialColor?: string): Promise<ColorPickerResult> {
   const data = initialColor ? { color: initialColor } : {}
+  const native = getNativeDialog()
+  if (typeof native?.showColorPicker === 'function') {
+    const payload = await native.showColorPicker(initialColor)
+    return {
+      canceled: payload?.canceled !== false && !payload?.color,
+      color: typeof payload?.color === 'string' ? payload.color : undefined,
+    }
+  }
+
+  if (hasCraftInvoke()) {
+    const payload = await invokeBridge<{ canceled?: boolean; color?: string } | undefined>('dialog.showColorPicker', data)
+    return {
+      canceled: payload?.canceled !== false && !payload?.color,
+      color: typeof payload?.color === 'string' ? payload.color : undefined,
+    }
+  }
+
   if (isWebKitHost()) {
     const payload = await webkitRequest<{ canceled?: boolean; color?: string } | undefined>(
       'showColorPicker',
-      { type: 'dialog', action: 'showColorPicker', data },
+      { t: 'dialog', a: 'showColorPicker', d: JSON.stringify(data) },
       { timeoutMs: MODAL_DIALOG_TIMEOUT_MS },
     )
     return {
@@ -412,8 +536,7 @@ export async function showColorPicker(initialColor?: string): Promise<ColorPicke
     }
   }
 
-  const bridge = getBridge()
-  return bridge.request('dialog.showColorPicker', data)
+  return invokeBridge('dialog.showColorPicker', data)
 }
 
 // ============================================================================

@@ -4,7 +4,7 @@
  * @module @craft-native/api/tray
  */
 
-import { getBridge } from '../bridge/core.js'
+import { invokeBridge } from '../bridge/invoke.js'
 
 // ============================================================================
 // Types
@@ -495,8 +495,7 @@ catch (error) {
       })
     }
 
-    const bridge = getBridge()
-    return bridge.request(`tray.${action}`, { data })
+    return invokeBridge<T>(`tray.${action}`, { data })
   }
 }
 

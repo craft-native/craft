@@ -4,8 +4,8 @@
  * @module @craft-native/api/clipboard
  */
 
-import { getBridge } from '../bridge/core.js'
-import { isWebKitHost, postWebKit, webkitRequest } from '../bridge/webkit-pending.js'
+import { getCraftGlobal, invokeBridge } from '../bridge/invoke.js'
+import { isWebKitHost, nextWebKitId, postWebKit, webkitRequest } from '../bridge/webkit-pending.js'
 
 /** Default timeout for callback-style clipboard reads. */
 const CLIPBOARD_READ_TIMEOUT_MS = 5000
@@ -54,8 +54,17 @@ function getWebClipboard(): Clipboard | null {
   return null
 }
 
+function getNativeClipboard(): Record<string, any> | null {
+  const craft = getCraftGlobal()
+  return craft?.clipboard && typeof craft.clipboard === 'object' ? craft.clipboard : null
+}
+
 function hasCraftBridge(): boolean {
-  return typeof window !== 'undefined' && Boolean((window as any).craft)
+  return getCraftGlobal() !== null
+}
+
+function hasCraftInvoke(): boolean {
+  return typeof getCraftGlobal()?.invoke === 'function'
 }
 
 // ============================================================================
@@ -67,8 +76,19 @@ function hasCraftBridge(): boolean {
  * @param text Text to copy
  */
 export async function writeText(text: string): Promise<void> {
+  const native = getNativeClipboard()
+  if (typeof native?.writeText === 'function') {
+    await native.writeText(text)
+    return
+  }
+
+  if (hasCraftInvoke()) {
+    await invokeBridge('clipboard.writeText', { text })
+    return
+  }
+
   if (isWebKitHost()) {
-    postWebKit({ type: 'clipboard', action: 'writeText', data: { text } })
+    postWebKit({ t: 'clipboard', a: 'writeText', d: JSON.stringify({ text }), i: nextWebKitId() })
     return
   }
 
@@ -80,8 +100,7 @@ export async function writeText(text: string): Promise<void> {
     }
   }
 
-  const bridge = getBridge()
-  return bridge.request('clipboard.writeText', { text })
+  return invokeBridge('clipboard.writeText', { text })
 }
 
 /**
@@ -89,12 +108,26 @@ export async function writeText(text: string): Promise<void> {
  * @returns Clipboard text content
  */
 export async function readText(): Promise<string> {
+  const native = getNativeClipboard()
+  if (typeof native?.readText === 'function') {
+    const res = await native.readText()
+    if (typeof res === 'string') return res
+    return res && typeof res.text === 'string' ? res.text : ''
+  }
+
+  if (hasCraftInvoke()) {
+    const res = await invokeBridge<string | { text?: string }>('clipboard.readText')
+    if (typeof res === 'string') return res
+    return res && typeof res.text === 'string' ? res.text : ''
+  }
+
   if (isWebKitHost()) {
-    const payload = await webkitRequest<{ text?: string } | undefined>(
+    const payload = await webkitRequest<{ text?: string } | string | undefined>(
       'readText',
-      { type: 'clipboard', action: 'readText' },
+      { t: 'clipboard', a: 'readText' },
       { timeoutMs: CLIPBOARD_READ_TIMEOUT_MS },
     )
+    if (typeof payload === 'string') return payload
     return payload && typeof payload.text === 'string' ? payload.text : ''
   }
 
@@ -105,8 +138,7 @@ export async function readText(): Promise<string> {
     }
   }
 
-  const bridge = getBridge()
-  return bridge.request('clipboard.readText')
+  return invokeBridge('clipboard.readText')
 }
 
 /**
@@ -114,13 +146,23 @@ export async function readText(): Promise<string> {
  * @param html HTML content to copy
  */
 export async function writeHTML(html: string): Promise<void> {
-  if (isWebKitHost()) {
-    postWebKit({ type: 'clipboard', action: 'writeHTML', data: { html } })
+  const native = getNativeClipboard()
+  if (typeof native?.writeHTML === 'function') {
+    await native.writeHTML(html)
     return
   }
 
-  const bridge = getBridge()
-  return bridge.request('clipboard.writeHTML', { html })
+  if (hasCraftInvoke()) {
+    await invokeBridge('clipboard.writeHTML', { html })
+    return
+  }
+
+  if (isWebKitHost()) {
+    postWebKit({ t: 'clipboard', a: 'writeHTML', d: JSON.stringify({ html }), i: nextWebKitId() })
+    return
+  }
+
+  return invokeBridge('clipboard.writeHTML', { html })
 }
 
 /**
@@ -128,30 +170,53 @@ export async function writeHTML(html: string): Promise<void> {
  * @returns Clipboard HTML content
  */
 export async function readHTML(): Promise<string> {
+  const native = getNativeClipboard()
+  if (typeof native?.readHTML === 'function') {
+    const res = await native.readHTML()
+    if (typeof res === 'string') return res
+    return res && typeof res.html === 'string' ? res.html : ''
+  }
+
+  if (hasCraftInvoke()) {
+    const res = await invokeBridge<string | { html?: string }>('clipboard.readHTML')
+    if (typeof res === 'string') return res
+    return res && typeof res.html === 'string' ? res.html : ''
+  }
+
   if (isWebKitHost()) {
-    const payload = await webkitRequest<{ html?: string } | undefined>(
+    const payload = await webkitRequest<{ html?: string } | string | undefined>(
       'readHTML',
-      { type: 'clipboard', action: 'readHTML' },
+      { t: 'clipboard', a: 'readHTML' },
       { timeoutMs: CLIPBOARD_READ_TIMEOUT_MS },
     )
+    if (typeof payload === 'string') return payload
     return payload && typeof payload.html === 'string' ? payload.html : ''
   }
 
-  const bridge = getBridge()
-  return bridge.request('clipboard.readHTML')
+  return invokeBridge('clipboard.readHTML')
 }
 
 /**
  * Clear clipboard contents
  */
 export async function clear(): Promise<void> {
-  if (isWebKitHost()) {
-    postWebKit({ type: 'clipboard', action: 'clear' })
+  const native = getNativeClipboard()
+  if (typeof native?.clear === 'function') {
+    await native.clear()
     return
   }
 
-  const bridge = getBridge()
-  return bridge.request('clipboard.clear')
+  if (hasCraftInvoke()) {
+    await invokeBridge('clipboard.clear')
+    return
+  }
+
+  if (isWebKitHost()) {
+    postWebKit({ t: 'clipboard', a: 'clear', i: nextWebKitId() })
+    return
+  }
+
+  return invokeBridge('clipboard.clear')
 }
 
 /**
@@ -159,17 +224,28 @@ export async function clear(): Promise<void> {
  * @returns true if clipboard contains text
  */
 export async function hasText(): Promise<boolean> {
+  const native = getNativeClipboard()
+  if (typeof native?.hasText === 'function') {
+    const res = await native.hasText()
+    return typeof res === 'boolean' ? res : !!(res && res.value === true)
+  }
+
+  if (hasCraftInvoke()) {
+    const res = await invokeBridge<boolean | { value?: boolean }>('clipboard.hasText')
+    return typeof res === 'boolean' ? res : !!(res && res.value === true)
+  }
+
   if (isWebKitHost()) {
-    const payload = await webkitRequest<{ value?: boolean } | undefined>(
+    const payload = await webkitRequest<{ value?: boolean } | boolean | undefined>(
       'hasText',
-      { type: 'clipboard', action: 'hasText' },
+      { t: 'clipboard', a: 'hasText' },
       { timeoutMs: CLIPBOARD_READ_TIMEOUT_MS },
     )
+    if (typeof payload === 'boolean') return payload
     return !!(payload && payload.value === true)
   }
 
-  const bridge = getBridge()
-  return bridge.request('clipboard.hasText')
+  return invokeBridge('clipboard.hasText')
 }
 
 /**
@@ -177,17 +253,28 @@ export async function hasText(): Promise<boolean> {
  * @returns true if clipboard contains HTML
  */
 export async function hasHTML(): Promise<boolean> {
+  const native = getNativeClipboard()
+  if (typeof native?.hasHTML === 'function') {
+    const res = await native.hasHTML()
+    return typeof res === 'boolean' ? res : !!(res && res.value === true)
+  }
+
+  if (hasCraftInvoke()) {
+    const res = await invokeBridge<boolean | { value?: boolean }>('clipboard.hasHTML')
+    return typeof res === 'boolean' ? res : !!(res && res.value === true)
+  }
+
   if (isWebKitHost()) {
-    const payload = await webkitRequest<{ value?: boolean } | undefined>(
+    const payload = await webkitRequest<{ value?: boolean } | boolean | undefined>(
       'hasHTML',
-      { type: 'clipboard', action: 'hasHTML' },
+      { t: 'clipboard', a: 'hasHTML' },
       { timeoutMs: CLIPBOARD_READ_TIMEOUT_MS },
     )
+    if (typeof payload === 'boolean') return payload
     return !!(payload && payload.value === true)
   }
 
-  const bridge = getBridge()
-  return bridge.request('clipboard.hasHTML')
+  return invokeBridge('clipboard.hasHTML')
 }
 
 /**
@@ -195,17 +282,28 @@ export async function hasHTML(): Promise<boolean> {
  * @returns true if clipboard contains image
  */
 export async function hasImage(): Promise<boolean> {
+  const native = getNativeClipboard()
+  if (typeof native?.hasImage === 'function') {
+    const res = await native.hasImage()
+    return typeof res === 'boolean' ? res : !!(res && res.value === true)
+  }
+
+  if (hasCraftInvoke()) {
+    const res = await invokeBridge<boolean | { value?: boolean }>('clipboard.hasImage')
+    return typeof res === 'boolean' ? res : !!(res && res.value === true)
+  }
+
   if (isWebKitHost()) {
-    const payload = await webkitRequest<{ value?: boolean } | undefined>(
+    const payload = await webkitRequest<{ value?: boolean } | boolean | undefined>(
       'hasImage',
-      { type: 'clipboard', action: 'hasImage' },
+      { t: 'clipboard', a: 'hasImage' },
       { timeoutMs: CLIPBOARD_READ_TIMEOUT_MS },
     )
+    if (typeof payload === 'boolean') return payload
     return !!(payload && payload.value === true)
   }
 
-  const bridge = getBridge()
-  return bridge.request('clipboard.hasImage')
+  return invokeBridge('clipboard.hasImage')
 }
 
 /**
@@ -213,7 +311,6 @@ export async function hasImage(): Promise<boolean> {
  * @param data Clipboard data with multiple formats
  */
 export async function write(data: ClipboardData): Promise<void> {
-  // Write each format that's present
   const promises: Promise<void>[] = []
 
   if (data.text) {
@@ -254,10 +351,20 @@ export async function read(): Promise<ClipboardData> {
  * items from password managers.
  */
 export async function historySnapshot(since?: number): Promise<ClipboardHistorySnapshot> {
-  const native = typeof window !== 'undefined' ? (window as any).craft?.clipboard : null
+  const native = getNativeClipboard()
   const cursor = typeof since === 'number' && Number.isSafeInteger(since) ? since : -1
-  if (native?.historySnapshot) {
+  if (typeof native?.historySnapshot === 'function') {
     const res = await native.historySnapshot(cursor)
+    return {
+      changeCount: typeof res?.changeCount === 'number' ? res.changeCount : 0,
+      text: typeof res?.text === 'string' ? res.text : null,
+      blocked: Boolean(res?.blocked),
+      sourceBundleId: typeof res?.sourceBundleId === 'string' ? res.sourceBundleId : '',
+    }
+  }
+
+  if (hasCraftInvoke()) {
+    const res = await invokeBridge<Partial<ClipboardHistorySnapshot> | undefined>('clipboard.historySnapshot', { since: cursor })
     return {
       changeCount: typeof res?.changeCount === 'number' ? res.changeCount : 0,
       text: typeof res?.text === 'string' ? res.text : null,
@@ -269,7 +376,7 @@ export async function historySnapshot(since?: number): Promise<ClipboardHistoryS
   if (isWebKitHost()) {
     const res = await webkitRequest<Partial<ClipboardHistorySnapshot> | undefined>(
       'historySnapshot',
-      { type: 'clipboard', action: 'historySnapshot', data: { since: cursor } },
+      { t: 'clipboard', a: 'historySnapshot', d: JSON.stringify({ since: cursor }) },
       { timeoutMs: CLIPBOARD_READ_TIMEOUT_MS },
     )
     return {
@@ -280,8 +387,7 @@ export async function historySnapshot(since?: number): Promise<ClipboardHistoryS
     }
   }
 
-  const bridge = getBridge()
-  return bridge.request('clipboard.historySnapshot', { since: cursor })
+  return invokeBridge('clipboard.historySnapshot', { since: cursor })
 }
 
 // ============================================================================

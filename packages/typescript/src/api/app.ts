@@ -4,7 +4,7 @@
  * @module @craft-native/api/app
  */
 
-import { getBridge } from '../bridge/core.js'
+import { getCraftGlobal, invokeBridge } from '../bridge/invoke.js'
 import { isWebKitHost, webkitRequest } from '../bridge/webkit-pending.js'
 
 // ============================================================================
@@ -620,14 +620,18 @@ class AppManager {
    * Get all displays
    */
   async getDisplays(): Promise<DisplayInfo[]> {
-    const nativeScreen = typeof window !== 'undefined' ? (window as any).craft?.screen : null
-    if (nativeScreen?.getDisplays) {
-      return nativeScreen.getDisplays()
+    const craft = getCraftGlobal()
+    if (typeof craft?.screen?.getDisplays === 'function') {
+      return craft.screen.getDisplays()
+    }
+    if (typeof craft?.invoke === 'function') {
+      const res = await invokeBridge<{ displays?: DisplayInfo[] } | DisplayInfo[]>('screen.getDisplays')
+      return Array.isArray(res) ? res : (res?.displays ?? [])
     }
     if (isWebKitHost()) {
       const res = await webkitRequest<{ displays?: DisplayInfo[] } | DisplayInfo[]>(
         'screen.getDisplays',
-        { type: 'screen', action: 'getDisplays' },
+        { t: 'screen', a: 'getDisplays' },
       )
       return Array.isArray(res) ? res : (res?.displays ?? [])
     }
@@ -638,14 +642,17 @@ class AppManager {
    * Get primary display
    */
   async getPrimaryDisplay(): Promise<DisplayInfo> {
-    const nativeScreen = typeof window !== 'undefined' ? (window as any).craft?.screen : null
-    if (nativeScreen?.getPrimary) {
-      return nativeScreen.getPrimary()
+    const craft = getCraftGlobal()
+    if (typeof craft?.screen?.getPrimary === 'function') {
+      return craft.screen.getPrimary()
+    }
+    if (typeof craft?.invoke === 'function') {
+      return invokeBridge<DisplayInfo>('screen.getPrimary')
     }
     if (isWebKitHost()) {
       return webkitRequest<DisplayInfo>(
         'screen.getPrimary',
-        { type: 'screen', action: 'getPrimary' },
+        { t: 'screen', a: 'getPrimary' },
       )
     }
     return this._call('getPrimaryDisplay')
@@ -856,9 +863,21 @@ class AppManager {
   // #588: these were sent as `app` actions, which native never served, so in
   // a WebKit host their promise never settled. Login items live on `autoLaunch`.
   private async _autoLaunch<T>(action: 'enable' | 'disable' | 'isEnabled'): Promise<T> {
-    if (isWebKitHost())
-      return webkitRequest<T>(`autoLaunch.${action}`, { type: 'autoLaunch', action })
-    return getBridge().request(`autoLaunch.${action}`) as Promise<T>
+    const craft = getCraftGlobal()
+    if (typeof craft?.autoLaunch?.[action] === 'function') {
+      const res = await craft.autoLaunch[action]()
+      if (typeof res === 'boolean') {
+        return (action === 'isEnabled' ? { value: res } : { ok: res }) as T
+      }
+      return res as T
+    }
+    if (typeof craft?.invoke === 'function') {
+      return invokeBridge<T>(`autoLaunch.${action}`)
+    }
+    if (isWebKitHost()) {
+      return webkitRequest<T>(`autoLaunch.${action}`, { t: 'autoLaunch', a: action })
+    }
+    return invokeBridge<T>(`autoLaunch.${action}`)
   }
 
   // ==========================================================================
@@ -866,19 +885,39 @@ class AppManager {
   // ==========================================================================
 
   private async _call<T = void>(action: string, data?: Record<string, any>): Promise<T> {
+    const craft = getCraftGlobal()
+    const nativeApp = craft?.app
+    if (nativeApp && typeof nativeApp[action] === 'function') {
+      if (action === 'setBadge') {
+        return await nativeApp.setBadge(data?.count ?? data?.badge ?? 0) as T
+      }
+      if (action === 'bounce') {
+        return await nativeApp.bounce(data?.type) as T
+      }
+      if (action === 'icon') {
+        return await nativeApp.icon(data?.path) as T
+      }
+      if (data === undefined) {
+        return await nativeApp[action]() as T
+      }
+      return await nativeApp[action](data) as T
+    }
+
+    if (typeof craft?.invoke === 'function') {
+      return invokeBridge<T>(`app.${action}`, data)
+    }
+
     if (isWebKitHost()) {
-      // Route via the unified WKWebView pending queue so getters
-      // (`getInfo`, `getDisplays`, `getBadge`, `getAppearance`, …) actually
-      // receive their native response instead of resolving with `undefined`.
+      // Route via the unified WKWebView pending queue using the compact
+      // `{ t, a, d, i }` envelope matching `macos.zig`.
       return webkitRequest<T>(`app.${action}`, {
-        type: 'app',
-        action,
-        data,
+        t: 'app',
+        a: action,
+        ...(data !== undefined ? { d: JSON.stringify(data) } : {}),
       })
     }
 
-    const bridge = getBridge()
-    return bridge.request(`app.${action}`, data)
+    return invokeBridge<T>(`app.${action}`, data)
   }
 }
 
