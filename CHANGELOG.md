@@ -1,5 +1,15 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.564...v0.0.565)
+
+## 🐛 Bug Fixes
+
+- harden native iOS/Android modals, FlatList grids/diffs, row swipe reveal, and BLE scan ([d4ab778](https://github.com/craft-native/craft/commit/d4ab778)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.563...v0.0.564)
 
 ## 🐛 Bug Fixes
