@@ -3,7 +3,7 @@
  * Sign and notarize applications for all platforms
  */
 
-import { execFile, spawn } from 'child_process'
+import { execFile } from 'child_process'
 import { existsSync, unlinkSync, writeFileSync } from 'fs'
 import { join, basename } from 'path'
 import { promisify } from 'util'
@@ -12,30 +12,13 @@ import { createTempDir, removeTempDir } from '../temp-dir.js'
 const execFileAsync = promisify(execFile)
 
 /**
- * Spawn a child process with stdin piping. Used to feed secrets (notary
- * passwords, certificate passphrases) into a tool without exposing them on
- * the command line where `ps -ef` would see them.
+ * Extract the value from a `--flag=value` CLI argument without truncating
+ * values that contain `=` characters (such as base64 passwords or DN strings).
  */
-function execFileWithStdin(
-  cmd: string,
-  args: string[],
-  stdin: string,
-): Promise<{ stdout: string; stderr: string }> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, { stdio: ['pipe', 'pipe', 'pipe'] })
-    const out: Buffer[] = []
-    const err: Buffer[] = []
-    child.stdout.on('data', (b: Buffer) => out.push(b))
-    child.stderr.on('data', (b: Buffer) => err.push(b))
-    child.on('error', reject)
-    child.on('close', (code) => {
-      const stdout = Buffer.concat(out).toString('utf8')
-      const stderr = Buffer.concat(err).toString('utf8')
-      if (code === 0) resolve({ stdout, stderr })
-      else reject(Object.assign(new Error(`${cmd} exited ${code}: ${stderr}`), { stdout, stderr, code }))
-    })
-    child.stdin.end(stdin)
-  })
+function extractFlagValue(args: string[], prefix: string): string | undefined {
+  const match = args.find(arg => arg.startsWith(prefix))
+  if (!match) return undefined
+  return match.slice(match.indexOf('=') + 1)
 }
 
 /** XML-escape a string for safe embedding in plist content. */
@@ -160,7 +143,7 @@ export class CodeSigner {
   private async signWindows(path: string): Promise<SigningResult> {
     const certificate = this.config.certificate
     const password = this.config.password
-    const timestampServer = this.config.timestampServer || 'http://timestamp.digicert.com'
+    const timestampServer = this.config.timestampServer || 'https://timestamp.digicert.com'
 
     if (!certificate) {
       return { success: false, path, errors: ['Certificate path is required for Windows signing'] }
@@ -198,7 +181,7 @@ export class CodeSigner {
         )
         args.push('/p', password)
       }
-      args.push('/t', timestampServer, '/fd', 'SHA256', path)
+      args.push('/tr', timestampServer, '/td', 'SHA256', '/fd', 'SHA256', path)
 
       console.log(`Signing: ${basename(path)}`)
       await execFileAsync('signtool', args)
@@ -224,7 +207,7 @@ export class CodeSigner {
           catch {/* ignore on platforms that don't support */}
           args.push('-readpass', passFile)
         }
-        args.push('-t', timestampServer, '-h', 'sha256', '-in', path, '-out', signedPath)
+        args.push('-ts', timestampServer, '-h', 'sha256', '-in', path, '-out', signedPath)
 
         try {
           await execFileAsync('osslsigncode', args)
@@ -329,17 +312,9 @@ export class Notarizer {
       args.push('--keychain-profile', this.config.keychainProfile)
     }
     else {
-      if (!this.config.password) {
-        throw new Error(
-          'Notarizer: either keychainProfile or password must be configured. '
-          + 'Recommended: run `xcrun notarytool store-credentials <name>` once and '
-          + 'pass `keychainProfile: "<name>"`.'
-        )
-      }
-      args.push(
-        '--apple-id', this.config.appleId,
-        '--team-id', this.config.teamId,
-        '--password', this.config.password,
+      throw new Error(
+        'Notarizer: refusing to pass Apple notarization credentials on argv (--password leaks to `ps`). '
+        + 'Store credentials with `xcrun notarytool store-credentials <name>` and configure `keychainProfile: "<name>"`.',
       )
     }
     args.push('--output-format', 'json')
@@ -568,12 +543,12 @@ export async function signingCommand(args: string[]): Promise<void> {
   switch (subcommand) {
     case 'sign': {
       const path = rest[0]
-      const platform = (rest.find((a) => a.startsWith('--platform='))?.split('=')[1] ||
-        process.platform === 'darwin'
-          ? 'macos'
-          : process.platform === 'win32'
-            ? 'windows'
-            : 'linux') as SigningConfig['platform']
+      const defaultPlatform: SigningConfig['platform'] = process.platform === 'darwin'
+        ? 'macos'
+        : process.platform === 'win32'
+          ? 'windows'
+          : 'linux'
+      const platform = (extractFlagValue(rest, '--platform=') || defaultPlatform) as SigningConfig['platform']
 
       if (!path) {
         console.error('Usage: craft sign <path> [--platform=macos|windows|linux]')
@@ -582,10 +557,10 @@ export async function signingCommand(args: string[]): Promise<void> {
 
       const signer = new CodeSigner({
         platform,
-        identity: rest.find((a) => a.startsWith('--identity='))?.split('=')[1],
-        certificate: rest.find((a) => a.startsWith('--certificate='))?.split('=')[1],
-        password: rest.find((a) => a.startsWith('--password='))?.split('=')[1],
-        entitlements: rest.find((a) => a.startsWith('--entitlements='))?.split('=')[1],
+        identity: extractFlagValue(rest, '--identity='),
+        certificate: extractFlagValue(rest, '--certificate='),
+        password: extractFlagValue(rest, '--password=') || process.env.CRAFT_CERT_PASSWORD,
+        entitlements: extractFlagValue(rest, '--entitlements='),
         hardened: !rest.includes('--no-hardened'),
       })
 
@@ -594,7 +569,7 @@ export async function signingCommand(args: string[]): Promise<void> {
       if (result.success) {
         console.log(`✓ Signed: ${path}`)
       }
-else {
+      else {
         console.error(`✗ Failed to sign: ${path}`)
         result.errors?.forEach((e) => console.error(`  ${e}`))
         process.exit(1)
@@ -606,19 +581,19 @@ else {
       const path = rest[0]
 
       if (!path) {
-        console.error('Usage: craft sign notarize <path>')
+        console.error('Usage: craft sign notarize <path> --keychain-profile=<name>')
         process.exit(1)
       }
 
-      const appleId = rest.find((a) => a.startsWith('--apple-id='))?.split('=')[1] || process.env.APPLE_ID
-      const teamId = rest.find((a) => a.startsWith('--team-id='))?.split('=')[1] || process.env.APPLE_TEAM_ID
-      const password =
-        rest.find((a) => a.startsWith('--password='))?.split('=')[1] || process.env.APPLE_APP_PASSWORD
-      const bundleId = rest.find((a) => a.startsWith('--bundle-id='))?.split('=')[1]
+      const keychainProfile = extractFlagValue(rest, '--keychain-profile=') || process.env.APPLE_KEYCHAIN_PROFILE
+      const appleId = extractFlagValue(rest, '--apple-id=') || process.env.APPLE_ID || ''
+      const teamId = extractFlagValue(rest, '--team-id=') || process.env.APPLE_TEAM_ID || ''
+      const password = extractFlagValue(rest, '--password=') || process.env.APPLE_APP_PASSWORD
+      const bundleId = extractFlagValue(rest, '--bundle-id=')
 
-      if (!appleId || !teamId || !password) {
-        console.error('Apple ID, Team ID, and password are required for notarization')
-        console.error('Set via --apple-id=, --team-id=, --password= or environment variables')
+      if (!keychainProfile) {
+        console.error('A notarytool keychain profile is required (--keychain-profile= or APPLE_KEYCHAIN_PROFILE).')
+        console.error('Create one with: xcrun notarytool store-credentials <profile>')
         process.exit(1)
       }
 
@@ -626,6 +601,7 @@ else {
         appleId,
         teamId,
         password,
+        keychainProfile,
         bundleId: bundleId || '',
       })
 

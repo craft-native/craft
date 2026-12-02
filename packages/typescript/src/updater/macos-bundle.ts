@@ -23,7 +23,7 @@
  *   bundle intact until the new one is in place.
  */
 
-import { execFile, execFileSync } from 'child_process'
+import { execFile } from 'child_process'
 import { accessSync, constants, existsSync, renameSync, readdirSync, rmSync, statSync } from 'fs'
 import { basename, dirname, join } from 'path'
 import { promisify } from 'util'
@@ -258,11 +258,11 @@ export interface StagedBundle {
  * services, and in a Craft app the runtime), so an unbounded search finds a
  * nested one and installs a fragment of the update over the whole app.
  */
-function findTopLevelApp(root: string): string | null {
+async function findTopLevelApp(root: string): Promise<string | null> {
   // `find -maxdepth 2` covers both shapes we produce: `Foo.app` at the root of
   // a DMG, and `payload/Foo.app` from an archive that carried a wrapper dir.
-  const out = execFileSync('find', [root, '-maxdepth', '2', '-name', '*.app', '-type', 'd', '-print0'])
-  const parts = out.toString('utf-8').split('\0').filter(s => s.length > 0)
+  const { stdout } = await execFileAsync('find', [root, '-maxdepth', '2', '-name', '*.app', '-type', 'd', '-print0'])
+  const parts = stdout.split('\0').filter(s => s.length > 0)
   // Shallowest wins, so a wrapper directory never outranks the real bundle.
   parts.sort((a, b) => a.split('/').length - b.split('/').length)
   return parts[0] ?? null
@@ -286,7 +286,7 @@ export async function extractBundleFromDmg(dmgPath: string, stagingDir?: string)
     await execFileAsync('hdiutil', ['attach', dmgPath, '-nobrowse', '-readonly', '-mountpoint', mountPoint])
     mounted = true
 
-    const source = findTopLevelApp(mountPoint)
+    const source = await findTopLevelApp(mountPoint)
     if (!source)
       throw new Error(`No .app found in disk image: ${dmgPath}`)
 
@@ -321,7 +321,7 @@ export async function extractBundleFromZip(zipPath: string, stagingDir?: string)
   try {
     await execFileAsync('ditto', ['-x', '-k', zipPath, unpacked])
 
-    const source = findTopLevelApp(unpacked)
+    const source = await findTopLevelApp(unpacked)
     if (source) return { appPath: source, stagingDir: staging }
     // Release ZIPs may wrap the notarized installer instead of an unpacked app.
     const images = readdirSync(unpacked, { withFileTypes: true }).filter(entry => entry.isFile() && entry.name.endsWith('.dmg'))

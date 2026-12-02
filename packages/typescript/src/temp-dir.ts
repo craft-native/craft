@@ -22,7 +22,7 @@
  *    owner is gone.
  */
 
-import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { constants as osConstants, tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -136,7 +136,10 @@ export function sweepOrphanedTempDirs(options: SweepOptions = {}): string[] {
     if (pid === process.pid || isAlive(pid)) continue
     const path = join(root, name)
     try {
-      if (now - statSync(path).mtimeMs < minAge) continue
+      const info = lstatSync(path)
+      if (info.isSymbolicLink() || !info.isDirectory()) continue
+      if (typeof process.getuid === 'function' && info.uid !== process.getuid()) continue
+      if (now - info.mtimeMs < minAge) continue
       if (existsSync(join(path, KEEP_MARKER))) continue
     }
     catch { continue }
@@ -151,6 +154,9 @@ export function sweepOrphanedTempDirs(options: SweepOptions = {}): string[] {
  * become `craft-ios-native-p<pid>-`.
  */
 export function tempDirPrefix(label: string): string {
+  if (label.includes('/') || label.includes('\\') || label.includes('..') || label.includes('\0')) {
+    throw new Error(`Invalid temp directory label: ${JSON.stringify(label)}`)
+  }
   const bare = label.replace(/^craft-/, '').replace(/-+$/, '')
   return bare ? `craft-${bare}-p${process.pid}-` : `craft-p${process.pid}-`
 }

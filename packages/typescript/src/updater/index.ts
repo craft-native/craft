@@ -4,20 +4,24 @@
  */
 
 import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'fs'
-import { join, basename, dirname } from 'path'
-import { tmpdir } from 'os'
-import { execFileSync, spawn } from 'child_process'
+import { readFile } from 'fs/promises'
+import { join, basename, dirname, delimiter, resolve } from 'path'
+import { execFile, spawn } from 'child_process'
 import { createHash } from 'crypto'
 import { EventEmitter } from 'events'
+import { promisify } from 'util'
 import type { BundleTrustPolicy, BundleTrustResult } from './macos-bundle.js'
 import {
   canReplaceBundle,
   clearQuarantine,
   extractBundle,
+  readBundleIdentity,
   swapBundle,
   verifyBundleTrust,
 } from './macos-bundle.js'
-import { removeTempDir } from '../temp-dir.js'
+import { createTempDir, removeTempDir } from '../temp-dir.js'
+
+const execFileAsync = promisify(execFile)
 
 /**
  * How often download progress is reported, in milliseconds.
@@ -71,13 +75,21 @@ export interface UpdaterConfig {
   checkInterval?: number // ms
   /**
    * PEM-encoded public key (SPKI / RFC 5280) used to verify update bundle
-   * signatures. When omitted, signed updates from the manifest are still
-   * verified by SHA-256 hash but the signature field is rejected as
-   * unverifiable (the updater refuses to install rather than fall back to
-   * "trust on first use"). For ed25519 keys, supply the standard
-   * `-----BEGIN PUBLIC KEY-----` PEM.
+   * signatures. Required by default unless `allowUnsignedUpdates: true` is
+   * explicitly passed (intended for local tests or platforms where native OS
+   * bundle trust verification handles signing exclusively).
    */
   publicKeyPem?: string
+  /**
+   * Explicit opt-out allowing updates without a manifest `publicKeyPem`.
+   * Defaults to `false` (fail-closed).
+   */
+  allowUnsignedUpdates?: boolean
+  /**
+   * Explicit opt-in allowing `file:` URLs for manifest downloads and test
+   * fixtures. Defaults to `false` (HTTPS only on download URLs).
+   */
+  allowFileUrls?: boolean
   /**
    * Signature scheme used to sign manifest entries. Defaults to `'ed25519'`.
    * Must match how the build pipeline produced `PlatformUpdate.signature`.
@@ -155,11 +167,92 @@ export type UpdaterEvent =
  * can legally contain newlines — splitting on `\n` (the previous
  * implementation) corrupted those paths. Returns `''` when no match.
  */
-function findFirstByName(root: string, namePattern: string, kind: 'd' | 'f'): string {
-  const out = execFileSync('find', [root, '-name', namePattern, '-type', kind, '-print0'])
+// eslint-disable-next-line pickier/no-unused-vars
+async function findFirstByName(root: string, namePattern: string, kind: 'd' | 'f'): Promise<string> {
+  const { stdout } = await execFileAsync('find', [root, '-name', namePattern, '-type', kind, '-print0'])
   const nullByte = String.fromCharCode(0)
-  const parts = out.toString('utf-8').split(nullByte).filter(s => s.length > 0)
+  const parts = stdout.split(nullByte).filter(s => s.length > 0)
   return parts[0] ?? ''
+}
+
+function validateDownloadUrl(rawUrl: string, allowFileUrls: boolean): URL {
+  let parsed: URL
+  try {
+    parsed = new URL(rawUrl)
+  }
+  catch {
+    throw new Error(`Updater: invalid download URL: ${JSON.stringify(rawUrl)}`)
+  }
+  if (parsed.protocol === 'https:') return parsed
+  if (allowFileUrls && parsed.protocol === 'file:') return parsed
+  throw new Error(
+    `Updater: download URL must use https:// (got: ${parsed.protocol} in ${rawUrl})`,
+  )
+}
+
+function safeFileNameFromUrl(parsed: URL, fallback: string = 'update.bin'): string {
+  let raw: string
+  try {
+    raw = basename(decodeURIComponent(parsed.pathname))
+  }
+  catch {
+    raw = basename(parsed.pathname)
+  }
+  if (!raw || raw === '.' || raw === '..' || raw.includes('/') || raw.includes('\\') || raw.includes('\0')) {
+    return fallback
+  }
+  return raw
+}
+
+/**
+ * Inspect a `.tar.gz` archive before extraction to block Tar-Slip path
+ * traversal, absolute paths, and symlinks/hardlinks escaping `targetDir`.
+ */
+async function assertSafeTarArchive(archivePath: string, targetDir: string): Promise<void> {
+  const { stdout: listOut } = await execFileAsync('tar', ['-tzf', archivePath])
+  const resolvedRoot = resolve(targetDir)
+  const rootPrefix = resolvedRoot.endsWith('/') ? resolvedRoot : `${resolvedRoot}/`
+
+  for (const rawEntry of listOut.split(/\r?\n/)) {
+    if (!rawEntry) continue
+    if (rawEntry.includes('\0')) {
+      throw new Error(`Updater: refused tar archive entry containing NUL byte`)
+    }
+    const normalized = rawEntry.replace(/\\/g, '/')
+    if (normalized.startsWith('/') || /^[a-zA-Z]:/.test(normalized)) {
+      throw new Error(`Updater: refused tar archive with absolute path entry: ${rawEntry}`)
+    }
+    const segments = normalized.split('/')
+    if (segments.includes('..')) {
+      throw new Error(`Updater: refused tar archive with path traversal entry: ${rawEntry}`)
+    }
+    const resolvedEntry = resolve(resolvedRoot, normalized)
+    if (resolvedEntry !== resolvedRoot && !resolvedEntry.startsWith(rootPrefix)) {
+      throw new Error(`Updater: refused tar archive entry escaping destination: ${rawEntry}`)
+    }
+  }
+
+  // Also check verbose listing for symlinks (`l`) or hardlinks (`h`) escaping targetDir.
+  const { stdout: verboseOut } = await execFileAsync('tar', ['-tvzf', archivePath])
+  for (const line of verboseOut.split(/\r?\n/)) {
+    if (!line) continue
+    const kind = line[0]
+    if (kind === 'l' || kind === 'h') {
+      const arrowIdx = line.indexOf(' -> ')
+      const linkIdx = arrowIdx >= 0 ? arrowIdx + 4 : line.indexOf(' link to ') + 9
+      if (arrowIdx >= 0 || line.includes(' link to ')) {
+        const target = line.slice(linkIdx).trim()
+        const normalizedTarget = target.replace(/\\/g, '/')
+        if (
+          normalizedTarget.startsWith('/')
+          || /^[a-zA-Z]:/.test(normalizedTarget)
+          || normalizedTarget.split('/').includes('..')
+        ) {
+          throw new Error(`Updater: refused tar archive with unsafe link target: ${target}`)
+        }
+      }
+    }
+  }
 }
 
 // Auto Updater
@@ -168,6 +261,7 @@ export class AutoUpdater extends EventEmitter {
   private updateInfo: UpdateInfo | null = null
   private downloadPath: string | null = null
   private verifiedDownloadPath: string | null = null
+  private managedDownloadDir: string | null = null
   private checkTimer: ReturnType<typeof setTimeout> | null = null
   private autoCheckGeneration = 0
   private autoCheckRunning = false
@@ -198,7 +292,10 @@ export class AutoUpdater extends EventEmitter {
   private downloadDir(): string {
     if (this.config.downloadDir)
       return this.config.downloadDir
-    return join(tmpdir(), 'craft-updates', basename(this.config.appPath) || 'app')
+    if (!this.managedDownloadDir) {
+      this.managedDownloadDir = createTempDir('craft-update-')
+    }
+    return this.managedDownloadDir
   }
 
   /**
@@ -228,6 +325,12 @@ export class AutoUpdater extends EventEmitter {
     }
     if (!/^(?:https:|file:)\/\//i.test(url)) {
       throw new Error(`Updater: updateUrl must use https:// (got: ${url})`)
+    }
+    if (!config.publicKeyPem && config.allowUnsignedUpdates !== true) {
+      throw new Error(
+        'Updater: publicKeyPem is required to verify update signatures. '
+        + 'Provide a PEM public key or explicitly opt out with `allowUnsignedUpdates: true`.',
+      )
     }
 
     this.config = {
@@ -409,15 +512,19 @@ catch (error) {
       ? platformUpdate.delta?.find(d => d.fromVersion === this.config.currentVersion)
       : undefined
 
-    const _updateSource = deltaUpdate || platformUpdate
-    const url = deltaUpdate?.url || platformUpdate.url
+    const allowFileUrls = this.config.allowFileUrls === true
+    const parsedPlatformUrl = validateDownloadUrl(platformUpdate.url, allowFileUrls)
+    const parsedDownloadUrl = deltaUpdate
+      ? validateDownloadUrl(deltaUpdate.url, allowFileUrls)
+      : parsedPlatformUrl
+    const url = parsedDownloadUrl.href
     const expectedSize = deltaUpdate?.size || platformUpdate.size
     const expectedHash = deltaUpdate?.sha256 || platformUpdate.sha256
 
     const downloadDir = this.downloadDir()
-    mkdirSync(downloadDir, { recursive: true })
+    mkdirSync(downloadDir, { recursive: true, mode: 0o700 })
 
-    const fileName = basename(url)
+    const fileName = safeFileNameFromUrl(parsedDownloadUrl)
     this.downloadPath = join(downloadDir, fileName)
 
     // Download with progress
@@ -509,7 +616,7 @@ catch (error) {
           throw new Error('Delta updates require appPath to point to the installed bundle file')
         }
         const patchPath = this.downloadPath
-        const reconstructedPath = join(downloadDir, `reconstructed-${basename(platformUpdate.url)}`)
+        const reconstructedPath = join(downloadDir, `reconstructed-${safeFileNameFromUrl(parsedPlatformUrl)}`)
         await DeltaGenerator.apply(this.config.appPath, patchPath, reconstructedPath)
         const reconstructedHash = await this.computeFileHash(reconstructedPath)
         if (reconstructedHash !== platformUpdate.sha256) {
@@ -632,11 +739,17 @@ catch (error) {
       }
 
       // …and the directory it was in, so a successful update leaves no trace.
-      // `rmdirSync` rather than a recursive remove, deliberately: it fails on a
-      // non-empty directory, so a caller who pointed `downloadDir` at somewhere
-      // of their own keeps whatever else they had in it.
-      try { rmdirSync(this.downloadDir()) }
-      catch { /* not empty, or not ours to remove */ }
+      if (this.managedDownloadDir) {
+        removeTempDir(this.managedDownloadDir)
+        this.managedDownloadDir = null
+      }
+      else if (this.config.downloadDir) {
+        // `rmdirSync` rather than a recursive remove, deliberately: it fails on a
+        // non-empty directory, so a caller who pointed `downloadDir` at somewhere
+        // of their own keeps whatever else they had in it.
+        try { rmdirSync(this.config.downloadDir) }
+        catch { /* not empty, or not ours to remove */ }
+      }
 
       progress.phase = 'done'
       progress.percent = 100
@@ -719,7 +832,16 @@ catch (error) {
    * a caller that forgets to check it.
    */
   private async assertBundleTrusted(bundlePath: string): Promise<BundleTrustResult> {
-    const policy = this.config.macos ?? {}
+    const policy: BundleTrustPolicy = { ...(this.config.macos ?? {}) }
+    if (!policy.teamId || !policy.bundleIdentifier) {
+      const currentIdentity = await readBundleIdentity(this.config.appPath)
+      if (!policy.teamId && currentIdentity.teamId) {
+        policy.teamId = currentIdentity.teamId
+      }
+      if (!policy.bundleIdentifier && currentIdentity.identifier) {
+        policy.bundleIdentifier = currentIdentity.identifier
+      }
+    }
     const trust = await verifyBundleTrust(bundlePath, policy)
 
     if (!trust.ok) {
@@ -740,7 +862,7 @@ catch (error) {
     // already ran in `installUpdate`) — both layers must hold for us to call
     // sudo.
     try {
-      execFileSync('pkgutil', ['--check-signature', downloadPath], { stdio: 'pipe' })
+      await execFileAsync('pkgutil', ['--check-signature', downloadPath])
     }
     catch (e) {
       throw new Error(
@@ -751,7 +873,7 @@ catch (error) {
     }
     // `installer` requires root, which we delegate to sudo — this will prompt
     // the user via their sudo configuration (TouchID on macOS).
-    execFileSync('sudo', ['installer', '-pkg', downloadPath, '-target', '/'])
+    await execFileAsync('sudo', ['installer', '-pkg', downloadPath, '-target', '/'])
   }
 
   private async installWindowsUpdate(): Promise<void> {
@@ -764,17 +886,17 @@ catch (error) {
         stdio: 'ignore',
       })
     }
-else if (downloadPath.endsWith('.msi')) {
+    else if (downloadPath.endsWith('.msi')) {
       // Run MSI installer
       spawn('msiexec', ['/i', downloadPath, '/quiet', '/norestart'], {
         detached: true,
         stdio: 'ignore',
       })
     }
-else if (downloadPath.endsWith('.zip')) {
-      // Extract and replace. Use -File to run a script block with safe args.
+    else if (downloadPath.endsWith('.zip')) {
+      // Extract and replace using environment variables so paths cannot be injected.
       const appDir = dirname(this.config.appPath)
-      execFileSync('powershell', [
+      await execFileAsync('powershell', [
         '-NoProfile',
         '-NonInteractive',
         '-Command',
@@ -790,19 +912,20 @@ else if (downloadPath.endsWith('.zip')) {
 
     if (downloadPath.endsWith('.AppImage')) {
       // Replace AppImage
-      execFileSync('chmod', ['+x', downloadPath])
-      const { renameSync } = await import('fs')
-      renameSync(downloadPath, this.config.appPath)
+      await execFileAsync('chmod', ['+x', downloadPath])
+      const { rename } = await import('node:fs/promises')
+      await rename(downloadPath, this.config.appPath)
     }
-else if (downloadPath.endsWith('.deb')) {
-      execFileSync('sudo', ['dpkg', '-i', downloadPath])
+    else if (downloadPath.endsWith('.deb')) {
+      await execFileAsync('sudo', ['dpkg', '-i', downloadPath])
     }
-else if (downloadPath.endsWith('.rpm')) {
-      execFileSync('sudo', ['rpm', '-U', downloadPath])
+    else if (downloadPath.endsWith('.rpm')) {
+      await execFileAsync('sudo', ['rpm', '-U', downloadPath])
     }
-else if (downloadPath.endsWith('.tar.gz')) {
+    else if (downloadPath.endsWith('.tar.gz')) {
       const appDir = dirname(this.config.appPath)
-      execFileSync('tar', ['-xzf', downloadPath, '-C', appDir])
+      await assertSafeTarArchive(downloadPath, appDir)
+      await execFileAsync('tar', ['-xzf', downloadPath, '-C', appDir])
     }
   }
 
@@ -908,16 +1031,20 @@ else if (downloadPath.endsWith('.tar.gz')) {
       return false
     }
 
-    const data = readFileSync(filePath)
-
     if (algo === 'ed25519') {
       // ed25519 uses the one-shot `verify` (no createVerify hashing step).
+      const data = await readFile(filePath)
       return verify(null, data, publicKey, sigBytes)
     }
 
-    // rsa-sha256
+    // rsa-sha256: stream the file so large bundles don't block the event loop or double RAM usage.
     const verifier = createVerify('SHA256')
-    verifier.update(data)
+    await new Promise<void>((resolveStream, rejectStream) => {
+      const stream = createReadStream(filePath)
+      stream.on('data', chunk => verifier.update(chunk))
+      stream.on('end', () => resolveStream())
+      stream.on('error', rejectStream)
+    })
     verifier.end()
     return verifier.verify(publicKey, sigBytes)
   }
@@ -953,15 +1080,11 @@ export class DeltaGenerator {
     if (DeltaGenerator.supported !== null)
       return DeltaGenerator.supported
 
-    DeltaGenerator.supported = ['bspatch', 'xdelta3'].some((tool) => {
-      try {
-        execFileSync('command', ['-v', tool], { stdio: 'ignore', shell: true })
-        return true
-      }
-      catch {
-        return false
-      }
-    })
+    const pathDirs = (process.env.PATH ?? '').split(delimiter).filter(Boolean)
+    const exts = process.platform === 'win32' ? ['.exe', '.cmd', '.bat', ''] : ['']
+    DeltaGenerator.supported = ['bspatch', 'xdelta3'].some(tool =>
+      pathDirs.some(dir => exts.some(ext => existsSync(join(dir, `${tool}${ext}`)))),
+    )
 
     return DeltaGenerator.supported
   }
@@ -976,7 +1099,7 @@ export class DeltaGenerator {
   ): Promise<{ size: number; sha256: string }> {
     // Use bsdiff for binary delta
     try {
-      execFileSync('bsdiff', [oldPath, newPath, outputPath])
+      await execFileAsync('bsdiff', [oldPath, newPath, outputPath])
 
       const stats = statSync(outputPath)
       const hash = await DeltaGenerator.computeHash(outputPath)
@@ -986,9 +1109,9 @@ export class DeltaGenerator {
         sha256: hash,
       }
     }
-catch {
+    catch {
       // Fall back to xdelta3
-      execFileSync('xdelta3', ['-e', '-s', oldPath, newPath, outputPath])
+      await execFileAsync('xdelta3', ['-e', '-s', oldPath, newPath, outputPath])
 
       const stats = statSync(outputPath)
       const hash = await DeltaGenerator.computeHash(outputPath)
@@ -1005,10 +1128,10 @@ catch {
    */
   static async apply(basePath: string, deltaPath: string, outputPath: string): Promise<void> {
     try {
-      execFileSync('bspatch', [basePath, outputPath, deltaPath])
+      await execFileAsync('bspatch', [basePath, outputPath, deltaPath])
     }
-catch {
-      execFileSync('xdelta3', ['-d', '-s', basePath, deltaPath, outputPath])
+    catch {
+      await execFileAsync('xdelta3', ['-d', '-s', basePath, deltaPath, outputPath])
     }
   }
 
@@ -1101,6 +1224,7 @@ export async function updaterCommand(args: string[]): Promise<void> {
         currentVersion: version,
         appPath: process.cwd(),
         autoDownload: false,
+        allowUnsignedUpdates: true,
       })
 
       const update = await updater.checkForUpdates()

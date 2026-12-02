@@ -6,7 +6,7 @@
  */
 
 import { writeInstallerLayout } from './installer-layout.js'
-import { installerBackgroundBase64, installerBackgroundFile } from './installer-background.js'
+import { getInstallerBackground, installerBackgroundFile } from './installer-background.js'
 import type { WindowOptions } from './types.js'
 import { spawn, spawnSync } from 'child_process'
 import { createHash } from 'crypto'
@@ -28,18 +28,42 @@ import {
 } from 'fs'
 import { homedir } from 'os'
 import { basename, dirname, join, resolve } from 'path'
-import { deflateRawSync } from 'zlib'
+import * as zlib from 'zlib'
 import { createTempDir, removeTempDir } from './temp-dir.js'
 
 /** Runtime packages required by the default Linux DEB, including notify-send. */
 export const DEFAULT_DEB_DEPENDENCIES = ['libgtk-3-0', 'libwebkit2gtk-4.1-37', 'libnotify-bin'] as const
+
+const PACKAGE_NAME_FORBIDDEN_RE = /[/\\\u0000\r\n"'$`]/
+
+/**
+ * Validate a package, bundle, or binary name against path traversal,
+ * directory separators, control characters, quotes, and shell expansion
+ * metacharacters before interpolating it into paths or installer scripts.
+ */
+export function validatePackageName(name: string, label: string = 'Package name'): void {
+  if (typeof name !== 'string' || name.trim().length === 0) {
+    throw new Error(`${label} must be a non-empty string`)
+  }
+  if (name === '.' || name === '..' || name.includes('..')) {
+    throw new Error(`${label} must not contain path traversal (".."): ${JSON.stringify(name)}`)
+  }
+  if (PACKAGE_NAME_FORBIDDEN_RE.test(name)) {
+    throw new Error(
+      `${label} contains disallowed characters (/, \\, NUL, CR, LF, quotes, $, or backtick): ${JSON.stringify(name)}`,
+    )
+  }
+}
 
 // Dependency-free ZIP writer. Craft used to pull `archiver` (→ archiver-utils →
 // lazystream → readable-stream) solely to zip a single Windows binary; that
 // transitive tree is heavy and broke downstream installs (lazystream requires
 // the removed `readable-stream/passthrough` subpath). Bun/Node ship raw DEFLATE
 // via node:zlib, so we assemble the ZIP container ourselves.
-const CRC32_TABLE: Uint32Array = (() => {
+let crc32Table: Uint32Array | null = null
+
+function getCrc32Table(): Uint32Array {
+  if (crc32Table) return crc32Table
   const table = new Uint32Array(256)
   for (let n = 0; n < 256; n++) {
     let c = n
@@ -47,13 +71,19 @@ const CRC32_TABLE: Uint32Array = (() => {
       c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1
     table[n] = c >>> 0
   }
+  crc32Table = table
   return table
-})()
+}
 
 function crc32(data: Uint8Array): number {
+  const nativeCrc32 = (zlib as unknown as { crc32?: (input: Uint8Array) => number }).crc32
+  if (typeof nativeCrc32 === 'function') {
+    return nativeCrc32(data) >>> 0
+  }
+  const table = getCrc32Table()
   let c = 0xFFFFFFFF
   for (let i = 0; i < data.length; i++)
-    c = CRC32_TABLE[(c ^ data[i]) & 0xFF] ^ (c >>> 8)
+    c = table[(c ^ data[i]) & 0xFF] ^ (c >>> 8)
   return (c ^ 0xFFFFFFFF) >>> 0
 }
 
@@ -77,13 +107,13 @@ function buildZip(entries: Array<{ name: string; data: Uint8Array }>): Buffer {
 
   for (const entry of entries) {
     const nameBytes = Buffer.from(entry.name, 'utf8')
-    const compressed = deflateRawSync(entry.data, { level: 9 })
+    const compressed = zlib.deflateRawSync(entry.data, { level: 9 })
     const crc = crc32(entry.data)
 
     const lfh = Buffer.alloc(30)
     lfh.writeUInt32LE(0x04034B50, 0) // local file header signature
     lfh.writeUInt16LE(20, 4) // version needed to extract
-    lfh.writeUInt16LE(0, 6) // general-purpose bit flag
+    lfh.writeUInt16LE(0x0800, 6) // general-purpose bit flag (bit 11: UTF-8 filename)
     lfh.writeUInt16LE(8, 8) // compression method: deflate
     lfh.writeUInt16LE(time, 10)
     lfh.writeUInt16LE(date, 12)
@@ -98,7 +128,7 @@ function buildZip(entries: Array<{ name: string; data: Uint8Array }>): Buffer {
     cdh.writeUInt32LE(0x02014B50, 0) // central directory header signature
     cdh.writeUInt16LE(20, 4) // version made by
     cdh.writeUInt16LE(20, 6) // version needed to extract
-    cdh.writeUInt16LE(0, 8) // general-purpose bit flag
+    cdh.writeUInt16LE(0x0800, 8) // general-purpose bit flag (bit 11: UTF-8 filename)
     cdh.writeUInt16LE(8, 10) // compression method
     cdh.writeUInt16LE(time, 12)
     cdh.writeUInt16LE(date, 14)
@@ -362,6 +392,7 @@ export async function packageApp(config: PackageConfig): Promise<PackageResult[]
   const results: PackageResult[] = []
 
   // Validate config
+  validatePackageName(config.name, 'Package name')
   if (!config.binaryPath || !existsSync(config.binaryPath)) {
     throw new Error(`Binary not found: ${config.binaryPath}`)
   }
@@ -602,12 +633,14 @@ async function notarizeIfRequested(
   if (!opts.notarize)
     return []
 
-  if (!opts.notaryKeychainProfile && !opts.notaryApiKey && (!opts.appleId || !opts.applePassword || !opts.teamId)) {
+  if (!opts.notaryKeychainProfile && !opts.notaryApiKey) {
     return [{
       success: false,
       platform: 'macos',
       format: `${format} (notarize)`,
-      error: 'Notarization requires a keychain profile, API key, or Apple ID/password/team ID',
+      error: opts.applePassword
+        ? 'Notarization refuses plaintext applePassword on argv; configure macos.notaryKeychainProfile or macos.notaryApiKey instead'
+        : 'Notarization requires a keychain profile or App Store Connect API key',
     }]
   }
 
@@ -865,6 +898,11 @@ function desktopExecArgument(value: string): string {
 }
 
 export function linuxDesktopEntry(name: string, binaryName: string, urlSchemes: readonly string[] = [], launchUrl?: string): string {
+  validatePackageName(name, 'Desktop entry name')
+  validatePackageName(binaryName, 'Desktop entry binary name')
+  if (/\s/.test(binaryName)) {
+    throw new Error(`Desktop entry binary name must not contain whitespace: ${JSON.stringify(binaryName)}`)
+  }
   const schemes = uniqueUrlSchemes(urlSchemes)
   const page = launchUrl ? ` --url ${desktopExecArgument(launchPageUrl(launchUrl))}` : ''
   return `[Desktop Entry]
@@ -1029,10 +1067,13 @@ export function notarytoolArguments(opts: {
   const base = ['notarytool', 'submit', opts.artifactPath, '--wait']
   if (opts.keychainProfile) return [...base, '--keychain-profile', opts.keychainProfile]
   if (opts.apiKey) return [...base, '--key', opts.apiKey.path, '--key-id', opts.apiKey.keyId, '--issuer', opts.apiKey.issuer]
-  if (!opts.appleId || !opts.applePassword || !opts.teamId)
-    throw new Error('Notarization credentials are incomplete')
-  return ['notarytool', 'submit', opts.artifactPath,
-    '--apple-id', opts.appleId, '--password', opts.applePassword, '--team-id', opts.teamId, '--wait']
+  if (opts.applePassword) {
+    throw new Error(
+      'Refusing to pass macOS notarization password via --password on argv. '
+      + 'Store credentials with `xcrun notarytool store-credentials <profile>` and pass `keychainProfile`, or use `apiKey`.',
+    )
+  }
+  throw new Error('Notarization credentials are incomplete: provide keychainProfile or apiKey')
 }
 
 /** Copy a complete build before signing; never rebuild it from one executable. */
@@ -1073,6 +1114,8 @@ function createMacOSAppBundle(opts: MacOSBundleMetadata & {
 }): { success: boolean; error?: string } {
   try {
     const { name, binaryPath, iconPath, provisioningProfile, additionalExecutables, outputPath } = opts
+    validatePackageName(name, 'macOS app bundle name')
+    if (opts.executableName) validatePackageName(opts.executableName, 'macOS executable name')
     const contents = join(outputPath, 'Contents')
     const macOS = join(contents, 'MacOS')
 
@@ -1282,7 +1325,7 @@ export async function createDiskImage(opts: {
     await run('ditto', [opts.appBundlePath, join(payload, bundleName)])
     symlinkSync('/Applications', join(payload, 'Applications'))
     mkdirSync(join(payload, '.background'))
-    writeFileSync(join(payload, '.background', installerBackgroundFile), installerBackgroundBase64, 'base64')
+    writeFileSync(join(payload, '.background', installerBackgroundFile), getInstallerBackground())
     const args = dmgCreateArguments({ ...opts, appBundlePath: payload, outputPath: writable }, pathContentBytes(payload))
     args[args.indexOf('ULMO')] = 'UDRW'
     phase = 'create'
@@ -1619,11 +1662,35 @@ async function createMSI(opts: MSIOptions): Promise<{ success: boolean; outputPa
     await runCommand('candle.exe', candleArguments(opts.architecture, wixobjPath, wxsPath), tempDir)
     await runCommand('light.exe', ['-nologo', '-sval', '-out', opts.outputPath, wixobjPath], tempDir)
     if (opts.certificatePath) {
-      const signArgs = ['sign', '/fd', 'sha256', '/tr', 'https://timestamp.digicert.com', '/td', 'sha256', '/f', opts.certificatePath]
-      if (opts.certificatePassword) signArgs.push('/p', opts.certificatePassword)
-      signArgs.push(opts.outputPath)
-      await runCommand('signtool.exe', signArgs)
-      await runCommand('signtool.exe', ['verify', '/pa', '/all', opts.outputPath])
+      if (opts.certificatePassword) {
+        // Never pass a PFX password on argv (`/p <password>` leaks to process listings).
+        // Use osslsigncode with a 0600 temp file when a password-protected PFX is provided.
+        const passDir = createTempDir('craft-msi-sign-')
+        const signedPath = `${opts.outputPath}.signed`
+        try {
+          const passFile = join(passDir, 'pass')
+          writeFileSync(passFile, opts.certificatePassword, { encoding: 'utf8', mode: 0o600 })
+          try { chmodSync(passFile, 0o600) } catch { /* Windows best-effort */ }
+          await runCommand('osslsigncode', [
+            'sign', '-pkcs12', opts.certificatePath,
+            '-readpass', passFile,
+            '-ts', 'https://timestamp.digicert.com',
+            '-h', 'sha256',
+            '-in', opts.outputPath,
+            '-out', signedPath,
+          ])
+          copyFileSync(signedPath, opts.outputPath)
+          rmSync(signedPath, { force: true })
+        }
+        finally {
+          removeTempDir(passDir)
+        }
+      }
+      else {
+        const signArgs = ['sign', '/fd', 'sha256', '/tr', 'https://timestamp.digicert.com', '/td', 'sha256', '/f', opts.certificatePath, opts.outputPath]
+        await runCommand('signtool.exe', signArgs)
+        await runCommand('signtool.exe', ['verify', '/pa', '/all', opts.outputPath])
+      }
     }
     return { success: true, outputPath: opts.outputPath }
   }
@@ -1915,6 +1982,7 @@ async function createAppImage(opts: {
     let staging: string | undefined
 
     try {
+      validatePackageName(opts.name, 'AppImage name')
       // Create AppDir structure
       const appDir = createTempDir('craft-appimage-')
       staging = appDir
