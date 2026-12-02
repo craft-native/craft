@@ -2,6 +2,23 @@ const std = @import("std");
 
 // One distribution choice applies to every executable and host-test module.
 var private_apis_enabled: bool = true;
+// Vendored SQLite amalgamation is opt-in for desktop binaries (iOS & DB tests
+// always compile it explicitly), saving ~1-1.5 MB and avoiding 8.9 MB C builds
+// on desktop CLI targets that never call SQLite.
+var sqlite_enabled: bool = false;
+
+const sqlite_c_flags: []const []const u8 = &.{
+    "-ffunction-sections",
+    "-fdata-sections",
+    "-fvisibility=hidden",
+    "-DSQLITE_THREADSAFE=1",
+    "-DSQLITE_ENABLE_FTS5",
+    "-DSQLITE_ENABLE_JSON1",
+    "-DSQLITE_DQS=0",
+    "-DSQLITE_DEFAULT_MEMSTATUS=0",
+    "-DSQLITE_OMIT_DEPRECATED",
+    "-DSQLITE_OMIT_LOAD_EXTENSION",
+};
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
@@ -68,6 +85,10 @@ pub fn build(b: *std.Build) void {
     build_options.addOption([]const u8, "version", version_option);
     private_apis_enabled = b.option(bool, "private-apis", "Include private platform APIs (disable for App Store distribution)") orelse true;
     build_options.addOption(bool, "private_apis", private_apis_enabled);
+    sqlite_enabled = b.option(bool, "sqlite", "Compile vendored SQLite amalgamation into desktop targets (default false)") orelse false;
+    const debug_logs = b.option(bool, "debug-logs", "Retain std.log.debug calls in release builds (default false for ReleaseSmall)") orelse !small_build;
+    build_options.addOption(bool, "debug_logs", debug_logs);
+    const lto_option = b.option(bool, "lto", "Enable LTO for release builds (default true for non-macOS ReleaseSmall)") orelse (small_build and target.result.os.tag != .macos);
 
     // Craft's own JavaScript runtime, distinct from the page's: the page runs
     // on WebKit's JSC inside the WebContent process, which craft does not own.
@@ -131,12 +152,9 @@ pub fn build(b: *std.Build) void {
     });
     // Add vendored SQLite include path for any C compilation units.
     craft_module.addIncludePath(b.path("vendor/sqlite"));
-    if (target.result.os.tag == .macos or target.result.os.tag == .ios) {
-        // The public surface declares these dependencies. Consumers of the
-        // Craft module inherit them instead of repairing their linker flags.
-        craft_module.linkFramework("Metal", .{});
-        craft_module.linkFramework("QuartzCore", .{});
-    }
+    // Metal/QuartzCore live on `public_craft_module` and native graphics tests
+    // only, so the standalone desktop WebView CLI (`craft_exe`) does not link
+    // unused graphics frameworks at dyld launch time.
 
     // The exported module has the consumer's selected target and owns its
     // native dependencies. Internal fixtures below reuse a target-inheriting
@@ -210,6 +228,13 @@ pub fn build(b: *std.Build) void {
             },
         }),
     });
+    if (!debug_build) {
+        craft_exe.link_gc_sections = true;
+        if (lto_option) {
+            craft_exe.use_lld = true;
+            craft_exe.lto = .full;
+        }
+    }
 
     linkPlatformLibraries(b, craft_exe.root_module, target_os, macos_sdk);
     // Version 6 common controls, for the task dialog behind craft.dialog.
@@ -393,11 +418,6 @@ pub fn build(b: *std.Build) void {
 
     const ipc_module = b.createModule(.{
         .root_source_file = b.path("src/ipc.zig"),
-    });
-
-    // Note: performance_module not currently used by any tests
-    _ = b.createModule(.{
-        .root_source_file = b.path("src/performance.zig"),
     });
 
     const benchmark_module = b.createModule(.{
@@ -1317,6 +1337,16 @@ pub fn build(b: *std.Build) void {
         }),
     });
     const run_bridge_origin_tests = b.addRunArtifact(bridge_origin_tests);
+
+    const desktop_capabilities_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/desktop_capabilities.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        }),
+    });
+    const run_desktop_capabilities_tests = b.addRunArtifact(desktop_capabilities_tests);
 
     // Where a link that asks for a new window is allowed to go. Pure policy,
     // so the whole drop list is provable without a browser.
@@ -2339,6 +2369,8 @@ pub fn build(b: *std.Build) void {
                 }),
             });
             metal_surface_fixture.root_module.linkFramework("Cocoa", .{});
+            metal_surface_fixture.root_module.linkFramework("Metal", .{});
+            metal_surface_fixture.root_module.linkFramework("QuartzCore", .{});
             applySdkPaths(b, metal_surface_fixture.root_module, macos_sdk);
             const run_metal_surface = b.addRunArtifact(metal_surface_fixture);
             metal_surface_step.dependOn(&run_metal_surface.step);
@@ -2408,6 +2440,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_external_link_tests.step);
     test_step.dependOn(&run_shell_url_tests.step);
     test_step.dependOn(&run_bridge_origin_tests.step);
+    test_step.dependOn(&run_desktop_capabilities_tests.step);
     test_step.dependOn(&run_webview_recovery_tests.step);
     test_step.dependOn(&run_request_context_tests.step);
     test_step.dependOn(&run_notification_actions_tests.step);
@@ -2640,11 +2673,23 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("src/minimal.zig"),
             .target = linux_target,
             .optimize = optimize,
+            .strip = if (!debug_build) true else null,
+            .unwind_tables = if (!debug_build) .none else null,
+            .omit_frame_pointer = if (small_build) true else null,
+            .error_tracing = if (!debug_build) false else null,
             .imports = &.{
                 .{ .name = "craft", .module = craft_module },
+                .{ .name = "build_options", .module = build_options.createModule() },
             },
         }),
     });
+    if (!debug_build) {
+        linux_exe.link_gc_sections = true;
+        if (lto_option) {
+            linux_exe.use_lld = true;
+            linux_exe.lto = .full;
+        }
+    }
     linkPlatformLibraries(b, linux_exe.root_module, .linux, null);
 
     const linux_install = b.addInstallArtifact(linux_exe, .{});
@@ -2664,11 +2709,23 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("src/minimal.zig"),
             .target = windows_target,
             .optimize = optimize,
+            .strip = if (!debug_build) true else null,
+            .omit_frame_pointer = if (small_build) true else null,
+            .error_tracing = if (!debug_build) false else null,
             .imports = &.{
                 .{ .name = "craft", .module = craft_module },
+                .{ .name = "build_options", .module = build_options.createModule() },
             },
         }),
     });
+    if (!debug_build) {
+        windows_exe.link_gc_sections = true;
+        if (lto_option) {
+            windows_exe.use_lld = true;
+            windows_exe.lto = .full;
+        }
+    }
+    windows_exe.win32_manifest = b.path("src/windows/craft.manifest");
     linkPlatformLibraries(b, windows_exe.root_module, .windows, null);
 
     const windows_install = b.addInstallArtifact(windows_exe, .{});
@@ -2687,11 +2744,23 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("src/minimal.zig"),
             .target = macos_target,
             .optimize = optimize,
+            .strip = if (!debug_build) true else null,
+            .unwind_tables = if (!debug_build) .none else null,
+            .omit_frame_pointer = if (small_build) true else null,
+            .error_tracing = if (!debug_build) false else null,
             .imports = &.{
                 .{ .name = "craft", .module = craft_module },
+                .{ .name = "build_options", .module = build_options.createModule() },
             },
         }),
     });
+    if (!debug_build) {
+        macos_exe.link_gc_sections = true;
+        if (lto_option) {
+            macos_exe.use_lld = true;
+            macos_exe.lto = .full;
+        }
+    }
     linkPlatformLibraries(b, macos_exe.root_module, .macos, macos_sdk);
 
     const macos_install = b.addInstallArtifact(macos_exe, .{});
@@ -2729,6 +2798,9 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("src/ios_main.zig"),
             .target = ios_device_target,
             .optimize = optimize,
+            .unwind_tables = if (!debug_build) .none else null,
+            .omit_frame_pointer = if (small_build) true else null,
+            .error_tracing = if (!debug_build) false else null,
             .imports = &.{
                 .{ .name = "craft", .module = craft_module },
             },
@@ -2746,7 +2818,7 @@ pub fn build(b: *std.Build) void {
     if (iosSdkPath(b, "iphoneos")) |sdk_path| {
         ios_device_lib.root_module.addCSourceFile(.{
             .file = b.path("vendor/sqlite/sqlite3.c"),
-            .flags = &.{ "-DSQLITE_THREADSAFE=1", "-DSQLITE_ENABLE_FTS5", "-DSQLITE_ENABLE_JSON1" },
+            .flags = sqlite_c_flags,
         });
         ios_device_lib.root_module.addIncludePath(b.path("vendor/sqlite"));
         applySdkPaths(b, ios_device_lib.root_module, sdk_path);
@@ -2774,6 +2846,9 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("src/ios_main.zig"),
             .target = ios_sim_arm64_target,
             .optimize = optimize,
+            .unwind_tables = if (!debug_build) .none else null,
+            .omit_frame_pointer = if (small_build) true else null,
+            .error_tracing = if (!debug_build) false else null,
             .imports = &.{
                 .{ .name = "craft", .module = craft_module },
             },
@@ -2791,7 +2866,7 @@ pub fn build(b: *std.Build) void {
     if (iosSdkPath(b, "iphonesimulator")) |sdk_path| {
         ios_sim_arm64_lib.root_module.addCSourceFile(.{
             .file = b.path("vendor/sqlite/sqlite3.c"),
-            .flags = &.{ "-DSQLITE_THREADSAFE=1", "-DSQLITE_ENABLE_FTS5", "-DSQLITE_ENABLE_JSON1" },
+            .flags = sqlite_c_flags,
         });
         ios_sim_arm64_lib.root_module.addIncludePath(b.path("vendor/sqlite"));
         applySdkPaths(b, ios_sim_arm64_lib.root_module, sdk_path);
@@ -2818,6 +2893,9 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("src/ios_main.zig"),
             .target = ios_sim_x64_target,
             .optimize = optimize,
+            .unwind_tables = if (!debug_build) .none else null,
+            .omit_frame_pointer = if (small_build) true else null,
+            .error_tracing = if (!debug_build) false else null,
             .imports = &.{
                 .{ .name = "craft", .module = craft_module },
             },
@@ -2835,7 +2913,7 @@ pub fn build(b: *std.Build) void {
     if (iosSdkPath(b, "iphonesimulator")) |sdk_path| {
         ios_sim_x64_lib.root_module.addCSourceFile(.{
             .file = b.path("vendor/sqlite/sqlite3.c"),
-            .flags = &.{ "-DSQLITE_THREADSAFE=1", "-DSQLITE_ENABLE_FTS5", "-DSQLITE_ENABLE_JSON1" },
+            .flags = sqlite_c_flags,
         });
         ios_sim_x64_lib.root_module.addIncludePath(b.path("vendor/sqlite"));
         applySdkPaths(b, ios_sim_x64_lib.root_module, sdk_path);
@@ -3046,8 +3124,12 @@ pub fn build(b: *std.Build) void {
                 .root_source_file = b.path("src/android_dispatch.zig"),
                 .target = android_arm64_target,
                 .optimize = optimize,
+                .unwind_tables = if (!debug_build) .none else null,
+                .omit_frame_pointer = if (small_build) true else null,
+                .error_tracing = if (!debug_build) false else null,
             }),
         });
+        if (!debug_build) android_arm64_jni.link_gc_sections = true;
         linkAndroidLibc(b, android_arm64_jni, ndk, "aarch64-linux-android");
 
         const android_arm64_jni_install = installAndroidJni(b, android_arm64_jni, ndk, "arm64-v8a", debug_build);
@@ -3092,8 +3174,12 @@ pub fn build(b: *std.Build) void {
                 .root_source_file = b.path("src/android_dispatch.zig"),
                 .target = android_x86_target,
                 .optimize = optimize,
+                .unwind_tables = if (!debug_build) .none else null,
+                .omit_frame_pointer = if (small_build) true else null,
+                .error_tracing = if (!debug_build) false else null,
             }),
         });
+        if (!debug_build) android_x86_jni.link_gc_sections = true;
         linkAndroidLibc(b, android_x86_jni, ndk, "x86_64-linux-android");
 
         // `x86_64`, matching the jniLibs directory the loader looks in — not
@@ -3373,9 +3459,9 @@ fn linkMenuBarVisibility(b: *std.Build, module: *std.Build.Module) void {
     // Objective-C owns blocks and exception boundaries. The private framework
     // itself is resolved at runtime and is never a linked dependency.
     const flags: []const []const u8 = if (private_apis_enabled)
-        &.{ "-fobjc-arc", "-fblocks" }
+        &.{ "-fobjc-arc", "-fblocks", "-ffunction-sections", "-fdata-sections", "-fvisibility=hidden" }
     else
-        &.{ "-fobjc-arc", "-fblocks", "-DCRAFT_PUBLIC_APIS_ONLY=1" };
+        &.{ "-fobjc-arc", "-fblocks", "-ffunction-sections", "-fdata-sections", "-fvisibility=hidden", "-DCRAFT_PUBLIC_APIS_ONLY=1" };
     module.addCSourceFile(.{
         .file = b.path("src/menubar_visibility.m"),
         .flags = flags,
@@ -3453,12 +3539,15 @@ fn linkPlatformLibrariesMode(b: *std.Build, module: *std.Build.Module, target_os
         },
         else => {},
     }
-    // Compile vendored SQLite amalgamation — works on all platforms without
-    // requiring a system sqlite3 installation.
-    module.addCSourceFile(.{
-        .file = b.path("vendor/sqlite/sqlite3.c"),
-        .flags = &.{ "-DSQLITE_THREADSAFE=1", "-DSQLITE_ENABLE_FTS5", "-DSQLITE_ENABLE_JSON1" },
-    });
+    // Compile vendored SQLite amalgamation only when opted in (`-Dsqlite=true`);
+    // iOS archives and database tests add it explicitly so desktop binaries
+    // that never call SQLite skip 8.9 MB of C compilation and dead code.
+    if (sqlite_enabled) {
+        module.addCSourceFile(.{
+            .file = b.path("vendor/sqlite/sqlite3.c"),
+            .flags = sqlite_c_flags,
+        });
+    }
     module.addIncludePath(b.path("vendor/sqlite"));
     module.link_libc = true;
 }

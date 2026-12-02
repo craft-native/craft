@@ -1423,7 +1423,7 @@ pub fn codeSign(allocator: std.mem.Allocator, file_path: []const u8, config: Cod
     switch (config.platform) {
         .macos => {
             if (builtin.os.tag != .macos) return error.UnsupportedPlatform;
-            try args.appendSlice(allocator, &.{ "codesign", "--force", "--sign", config.identity });
+            try args.appendSlice(allocator, &.{ "codesign", "--force", "--options", "runtime", "--sign", config.identity });
             if (config.entitlements_path) |path| try args.appendSlice(allocator, &.{ "--entitlements", path });
             if (config.timestamp_url) |url| {
                 const timestamp = try std.fmt.allocPrint(allocator, "--timestamp={s}", .{url});
@@ -1450,20 +1450,32 @@ pub fn codeSign(allocator: std.mem.Allocator, file_path: []const u8, config: Cod
 
 /// macOS notarization configuration
 pub const NotarizationConfig = struct {
-    apple_id: []const u8,
-    team_id: []const u8,
-    password: []const u8,
-    bundle_id: []const u8,
+    apple_id: []const u8 = "",
+    team_id: []const u8 = "",
+    /// Prefer `keychain_profile` (stored via `xcrun notarytool store-credentials`)
+    /// so no Apple app-specific password ever appears in process argv.
+    keychain_profile: ?[]const u8 = null,
+    password: ?[]const u8 = null,
+    bundle_id: []const u8 = "",
 };
 
 /// Notarize macOS application
 pub fn notarize(allocator: std.mem.Allocator, app_path: []const u8, config: NotarizationConfig) !void {
     if (@import("builtin").os.tag != .macos) return error.UnsupportedPlatform;
-    try runPackagingTool(allocator, &.{
-        "xcrun",      "notarytool",    "submit",    app_path,
-        "--apple-id", config.apple_id, "--team-id", config.team_id,
-        "--password", config.password, "--wait",
-    });
+    if (config.keychain_profile) |profile| {
+        try runPackagingTool(allocator, &.{
+            "xcrun",              "notarytool", "submit", app_path,
+            "--keychain-profile", profile,      "--wait",
+        });
+    } else if (config.password) |pw| {
+        try runPackagingTool(allocator, &.{
+            "xcrun",      "notarytool",    "submit",    app_path,
+            "--apple-id", config.apple_id, "--team-id", config.team_id,
+            "--password", pw,              "--wait",
+        });
+    } else {
+        return error.MissingNotarizationCredentials;
+    }
     try runPackagingTool(allocator, &.{ "xcrun", "stapler", "staple", app_path });
 }
 

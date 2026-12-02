@@ -412,22 +412,30 @@ jobs:
         run: |
           set -euo pipefail
           ENTITLEMENTS="scripts/entitlements-distribution.plist"
-          if [ ! -f "$ENTITLEMENTS" ]; then
-            echo "::error file=$ENTITLEMENTS::missing — required for hardened-runtime signing"
-            exit 1
-          fi
-          echo "Using entitlements: $ENTITLEMENTS"
+          WEBVIEW_ENTITLEMENTS="scripts/entitlements-webview.plist"
+          for plist in "$ENTITLEMENTS" "$WEBVIEW_ENTITLEMENTS"; do
+            if [ ! -f "$plist" ]; then
+              echo "::error file=$plist::missing — required for hardened-runtime signing"
+              exit 1
+            fi
+          done
+          echo "Using entitlements: $ENTITLEMENTS (full) and $WEBVIEW_ENTITLEMENTS (webview)"
           for binary in \
             packages/zig/zig-out/bin/craft \
-            packages/zig/zig-out/bin/craft-webview \
-            packages/zig/zig-out/bin/craft-webview-app-store \
-            packages/zig/zig-out/cross/darwin-x64/craft-webview \
-            packages/zig/zig-out/cross/darwin-x64/craft-webview-app-store \
             packages/zig/zig-out/bin/craft-app-store \
             packages/zig/zig-out/cross/darwin-x64/craft-app-store \
             packages/zig/zig-out/cross/darwin-x64/craft; do
             codesign --force --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" \
               --entitlements "$ENTITLEMENTS" "$binary"
+            codesign --verify --deep --strict "$binary"
+          done
+          for binary in \
+            packages/zig/zig-out/bin/craft-webview \
+            packages/zig/zig-out/bin/craft-webview-app-store \
+            packages/zig/zig-out/cross/darwin-x64/craft-webview \
+            packages/zig/zig-out/cross/darwin-x64/craft-webview-app-store; do
+            codesign --force --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" \
+              --entitlements "$WEBVIEW_ENTITLEMENTS" "$binary"
             codesign --verify --deep --strict "$binary"
           done
           echo "macOS ARM64 and x64 binaries signed successfully"
@@ -441,10 +449,12 @@ jobs:
           packages/zig/zig-out/bin/craft-webview --benchmark | grep -Fx ready
           packages/zig/zig-out/bin/craft-webview-app-store --benchmark | grep -Fx ready
           bun scripts/verify-macos-release.ts packages/zig/zig-out/bin/craft "$VERSION"
+          bun scripts/verify-macos-release.ts packages/zig/zig-out/bin/craft-app-store "$VERSION"
           bun scripts/verify-macos-release.ts packages/zig/zig-out/bin/craft-webview "$VERSION"
           bun scripts/verify-macos-release.ts packages/zig/zig-out/bin/craft-webview-app-store "$VERSION"
           bun scripts/verify-macos-release.ts packages/zig/zig-out/cross/darwin-x64/craft-webview "$VERSION" --no-execute
           bun scripts/verify-macos-release.ts packages/zig/zig-out/cross/darwin-x64/craft-webview-app-store "$VERSION" --no-execute
+          bun scripts/verify-macos-release.ts packages/zig/zig-out/cross/darwin-x64/craft-app-store "$VERSION" --no-execute
           bun scripts/verify-macos-release.ts packages/zig/zig-out/cross/darwin-x64/craft "$VERSION" --no-execute
 
       - name: Notarize macOS binaries
@@ -456,6 +466,8 @@ jobs:
             "packages/zig/zig-out/cross/darwin-x64/craft-webview:x64-webview" \
             "packages/zig/zig-out/bin/craft-webview-app-store:arm64-webview-app-store" \
             "packages/zig/zig-out/cross/darwin-x64/craft-webview-app-store:x64-webview-app-store" \
+            "packages/zig/zig-out/bin/craft-app-store:arm64-app-store" \
+            "packages/zig/zig-out/cross/darwin-x64/craft-app-store:x64-app-store" \
             "packages/zig/zig-out/bin/craft:arm64" \
             "packages/zig/zig-out/cross/darwin-x64/craft:x64"; do
             IFS=: read -r binary architecture <<< "$tuple"

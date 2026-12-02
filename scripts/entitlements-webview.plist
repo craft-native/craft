@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Distribution entitlements for standalone `craft-webview*` binaries built with
+  `-Djs-runtime=false`. WebKit runs JavaScriptCore out-of-process in Apple's
+  WebContent XPC service, so the host process requires zero JIT entitlements
+  under hardened runtime (preserving strict W^X memory protection).
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict/>
+</plist>
