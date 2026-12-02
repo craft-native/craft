@@ -147,15 +147,58 @@ final class CraftMacTab: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     // MARK: navigation
 
-    private static let pageSchemes: Set<String> = ["http", "https", "about", "data", "blob", "file"]
+    #if DEBUG
+    static let defaultInspectable = true
+    #else
+    static let defaultInspectable = false
+    #endif
+
+    static let pageSchemes: Set<String> = ["http", "https", "about", "data", "blob"]
+    private static let blockedExternalSchemes: Set<String> = ["file", "data", "javascript", "blob", "about"]
+    private static let defaultExternalSchemes: Set<String> = ["https", "http", "mailto", "tel"]
+
+    static var configuredAppSchemes: Set<String> {
+        guard let urlTypes = Bundle.main.object(forInfoDictionaryKey: "CFBundleURLTypes") as? [[String: Any]] else { return [] }
+        var schemes = Set<String>()
+        for entry in urlTypes {
+            for raw in (entry["CFBundleURLSchemes"] as? [String] ?? []) {
+                let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if !normalized.isEmpty { schemes.insert(normalized) }
+            }
+        }
+        return schemes
+    }
+
+    static func isAllowedExternalScheme(_ scheme: String, appSchemes: Set<String> = configuredAppSchemes) -> Bool {
+        let normalized = scheme.lowercased()
+        guard !normalized.isEmpty, !blockedExternalSchemes.contains(normalized) else { return false }
+        return defaultExternalSchemes.contains(normalized) || appSchemes.contains(normalized)
+    }
+
+    static func canOpenExternally(url: URL, isMainFrame: Bool, isUserGesture: Bool, appSchemes: Set<String> = configuredAppSchemes) -> Bool {
+        guard isMainFrame, isUserGesture, let scheme = url.scheme else { return false }
+        return isAllowedExternalScheme(scheme, appSchemes: appSchemes)
+    }
+
+    static func isAllowedNavigationURL(_ url: URL, appSchemes: Set<String> = configuredAppSchemes) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), !scheme.isEmpty else { return false }
+        if scheme == "javascript" || scheme == "file" { return false }
+        return pageSchemes.contains(scheme) || appSchemes.contains(scheme)
+    }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         guard let url = action.request.url else { decisionHandler(.cancel); return }
         let scheme = url.scheme?.lowercased() ?? ""
-        if scheme == "javascript" { decisionHandler(.allow); return }
-        // mailto:, facetime:, zoommtg: and the like belong to other apps.
+        if scheme == "javascript" || scheme == "file" { decisionHandler(.cancel); return }
+        // Only allowlisted external schemes (mailto:, tel:, and configured app schemes) may launch
+        // external apps, and only from a main-frame user gesture.
         if !Self.pageSchemes.contains(scheme) {
-            if NSWorkspace.shared.urlForApplication(toOpen: url) != nil { NSWorkspace.shared.open(url) }
+            let isMainFrame = action.sourceFrame.isMainFrame && (action.targetFrame?.isMainFrame ?? true)
+            let isUserGesture = action.navigationType == .linkActivated
+            if Self.canOpenExternally(url: url, isMainFrame: isMainFrame, isUserGesture: isUserGesture),
+               NSWorkspace.shared.urlForApplication(toOpen: url) != nil {
+                NSWorkspace.shared.open(url)
+            }
             decisionHandler(.cancel); return
         }
         if action.shouldPerformDownload { decisionHandler(.download); return }
@@ -688,9 +731,10 @@ final class CraftMacWebTabs {
             // page that another window, say, hands over with its state intact.
             if let id = options["id"] as? String, let existing = tabs[id] { answer(existing.state); return }
             let tab = make(id: options["id"] as? String, profile: options["profile"] as? String ?? "default", ephemeral: options["private"] as? Bool == true, owner: owner)
-            tab.view.isInspectable = options["inspectable"] as? Bool ?? true
+            tab.view.isInspectable = options["inspectable"] as? Bool ?? CraftMacTab.defaultInspectable
             if let address = options["url"] as? String, !address.isEmpty {
                 guard let url = URL(string: address), url.scheme != nil else { fail("INVALID_ARGUMENT", "Not an absolute URL: \(address)"); return }
+                guard CraftMacTab.isAllowedNavigationURL(url) else { fail("INVALID_ARGUMENT", "Unsupported URL scheme: \(url.scheme ?? "")"); return }
                 tab.view.load(URLRequest(url: url))
             }
             answer(tab.state); return
@@ -735,6 +779,7 @@ final class CraftMacWebTabs {
         switch method {
         case "navigate":
             guard let address = args.dropFirst().first as? String, let url = URL(string: address), url.scheme != nil else { fail("INVALID_ARGUMENT", "navigate needs an absolute URL"); return }
+            guard CraftMacTab.isAllowedNavigationURL(url) else { fail("INVALID_ARGUMENT", "Unsupported URL scheme: \(url.scheme ?? "")"); return }
             view.load(URLRequest(url: url)); answer(true)
         case "back": answer(view.goBack() != nil)
         case "forward": answer(view.goForward() != nil)
@@ -747,7 +792,7 @@ final class CraftMacWebTabs {
         case "state": answer(tab.state)
         case "focus": view.window?.makeFirstResponder(view); answer(view.window != nil)
         case "setZoom": view.pageZoom = number(args.dropFirst().first).map { max(0.25, min(5, $0)) } ?? 1; answer(view.pageZoom)
-        case "setInspectable": view.isInspectable = args.dropFirst().first as? Bool ?? true; answer(true)
+        case "setInspectable": view.isInspectable = args.dropFirst().first as? Bool ?? CraftMacTab.defaultInspectable; answer(true)
         case "evaluate":
             let script = args.dropFirst().first as? String ?? ""
             // The page's own world by default (to read what its scripts set up); `isolated` hides the call from them.

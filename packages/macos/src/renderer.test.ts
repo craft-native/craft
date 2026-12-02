@@ -17,7 +17,7 @@ test.skipIf(process.platform !== 'darwin')('renders component layouts through Ap
     const zig = process.env.CRAFT_ZIG || 'zig'
     await run([zig, 'build-lib', 'packages/zig/src/native_layout.zig', '-O', 'ReleaseSafe', '-static', '-lc', `-femit-bin=${library}`])
     const executable = join(temp, 'checks')
-    await run(['swiftc', '-swift-version', '5', '-framework', 'Cocoa', '-framework', 'AVKit', 'packages/macos/templates/CraftMacRenderer.swift', 'packages/macos/fixtures/LayoutChecks.swift', '-Xlinker', '-force_load', '-Xlinker', library, '-Xlinker', '-export_dynamic', '-o', executable])
+    await run(['swiftc', '-swift-version', '5', '-framework', 'Cocoa', 'packages/macos/templates/CraftMacRenderer.swift', 'packages/macos/fixtures/LayoutChecks.swift', '-Xlinker', '-force_load', '-Xlinker', library, '-Xlinker', '-export_dynamic', '-o', executable])
     expect(await run([executable])).toContain('PASS native component sizing')
   }
   finally { rmSync(temp, { recursive: true, force: true }) }
@@ -37,7 +37,7 @@ test.skipIf(process.platform !== 'darwin')('shows tabs in a WebView through real
     const zig = process.env.CRAFT_ZIG || 'zig'
     await run([zig, 'build-lib', 'packages/zig/src/native_layout.zig', '-O', 'ReleaseSafe', '-static', '-lc', `-femit-bin=${library}`])
     const executable = join(temp, 'web-checks')
-    await run(['swiftc', '-swift-version', '5', '-D', 'CRAFT_WEBKIT', '-framework', 'Cocoa', '-framework', 'AVKit', '-framework', 'WebKit', 'packages/macos/templates/CraftMacRenderer.swift', 'packages/macos/templates/CraftMacWebView.swift', 'packages/macos/fixtures/WebChecks.swift', '-Xlinker', '-force_load', '-Xlinker', library, '-Xlinker', '-export_dynamic', '-o', executable])
+    await run(['swiftc', '-swift-version', '5', '-D', 'CRAFT_WEBKIT', '-framework', 'Cocoa', '-framework', 'WebKit', 'packages/macos/templates/CraftMacRenderer.swift', 'packages/macos/templates/CraftMacWebView.swift', 'packages/macos/fixtures/WebChecks.swift', '-Xlinker', '-force_load', '-Xlinker', library, '-Xlinker', '-export_dynamic', '-o', executable])
     expect(await run([executable])).toContain('PASS native web tabs')
   }
   finally { rmSync(temp, { recursive: true, force: true }) }

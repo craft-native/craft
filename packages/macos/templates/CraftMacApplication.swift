@@ -1,8 +1,12 @@
 import AppKit
+#if CRAFT_MEDIA
 import AVKit
+#endif
 import ZigJS
 import CoreImage
+#if CRAFT_NOTIFICATIONS
 import UserNotifications
+#endif
 import UniformTypeIdentifiers
 
 /// A window that tells its screen when Escape reaches it unhandled: the screen hears it as the desktop
@@ -154,7 +158,11 @@ final class CraftMacMenuTarget: NSObject {
     @objc func choose(_ item: NSMenuItem) { chosen = item.representedObject as? String }
 }
 
-final class CraftMacApplication: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
+#if CRAFT_NOTIFICATIONS
+extension CraftMacApplication: UNUserNotificationCenterDelegate {}
+#endif
+
+final class CraftMacApplication: NSObject, NSApplicationDelegate {
     static let shared = CraftMacApplication()
     var appName = "Craft"
     var bundle = ""
@@ -524,10 +532,14 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate, UNUserNotifica
         let panel = NSPanel(contentRect: CGRect(x: 0, y: 0, width: 760, height: 600), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         panel.title = options["title"] as? String ?? "Preview"; panel.isReleasedWhenClosed = false; panels.append(panel)
         if options["type"] as? String == "video" || options["type"] as? String == "audio" {
+            #if CRAFT_MEDIA
             let player = AVPlayerView(); player.controlsStyle = .floating; panel.contentView = player
             let headers = network.session.configuration.httpCookieStorage?.cookies(for: request.url!).map { HTTPCookie.requestHeaderFields(with: $0) } ?? [:]
             player.player = AVPlayer(playerItem: AVPlayerItem(asset: AVURLAsset(url: request.url!, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])))
             player.player?.play()
+            #else
+            return
+            #endif
         } else {
             let image = NSImageView(); image.imageScaling = .scaleProportionallyUpOrDown; panel.contentView = image
             network.resume(network.session.dataTask(with: request) { data, _, _ in DispatchQueue.main.async { image.image = data.flatMap(NSImage.init(data:)) } })
@@ -544,11 +556,15 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate, UNUserNotifica
         })
     }
     func notification(_ method: String, options: [String: Any], reply: @escaping (Any) -> Void) {
+        #if CRAFT_NOTIFICATIONS
         guard method == "schedule" else { reply(false); return }
         let center = UNUserNotificationCenter.current()
         let content = UNMutableNotificationContent(); content.title = options["title"] as? String ?? appName; content.body = options["body"] as? String ?? ""
         let identifier = options["id"] as? String ?? UUID().uuidString
         center.add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil)) { error in DispatchQueue.main.async { reply(error == nil) } }
+        #else
+        reply(false)
+        #endif
     }
 
     /// Explicit local test mode. Exercises AppKit controls on the main event

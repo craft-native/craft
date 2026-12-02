@@ -285,6 +285,24 @@ final class FixtureFiles {
         CraftMacWebTabs.shared.perform("back", ["missing"], owner: runtime, answer: { _ in }, fail: { failure, _ in code = failure })
         require(code == "NOT_FOUND", "An unknown tab did not fail with NOT_FOUND")
 
+        // WebView security: isInspectable defaults false outside DEBUG, external launches require allowlisted scheme + main-frame + user gesture, and file:/javascript: are blocked.
+        require(CraftMacTab.defaultInspectable == false, "defaultInspectable must be false outside DEBUG")
+        require(first.view.isInspectable == false, "Newly created tabs must not default to inspectable outside DEBUG")
+        require(CraftMacTab.canOpenExternally(url: URL(string: "https://example.com")!, isMainFrame: true, isUserGesture: true), "Main-frame user gesture https link must be allowed")
+        require(CraftMacTab.canOpenExternally(url: URL(string: "mailto:hi@example.com")!, isMainFrame: true, isUserGesture: true), "Main-frame user gesture mailto link must be allowed")
+        require(CraftMacTab.canOpenExternally(url: URL(string: "tel:+15551234567")!, isMainFrame: true, isUserGesture: true), "Main-frame user gesture tel link must be allowed")
+        require(CraftMacTab.canOpenExternally(url: URL(string: "myapp://open")!, isMainFrame: true, isUserGesture: true, appSchemes: ["myapp"]), "Configured app scheme must be allowed")
+        require(!CraftMacTab.canOpenExternally(url: URL(string: "https://example.com")!, isMainFrame: false, isUserGesture: true), "Subframe external launch must be blocked")
+        require(!CraftMacTab.canOpenExternally(url: URL(string: "https://example.com")!, isMainFrame: true, isUserGesture: false), "Non-gesture external launch must be blocked")
+        for blocked in ["file:///etc/passwd", "data:text/html,hi", "javascript:alert(1)", "facetime:user@example.com"] {
+            require(!CraftMacTab.canOpenExternally(url: URL(string: blocked)!, isMainFrame: true, isUserGesture: true), "Blocked external URL was allowed: \(blocked)")
+        }
+        for blockedNav in ["file:///etc/passwd", "javascript:alert(1)"] {
+            var navCode = ""
+            CraftMacWebTabs.shared.perform("navigate", ["b", blockedNav], owner: runtime, answer: { _ in }, fail: { failure, _ in navCode = failure })
+            require(navCode == "INVALID_ARGUMENT", "Blocked navigation URL was not rejected: \(blockedNav)")
+        }
+
         _ = call("close", ["b"], runtime)
         require(CraftMacWebTabs.shared.tabs["b"] == nil && second.view.superview == nil, "close left the tab behind")
         CraftMacWebTabs.shared.closeAll(owner: runtime)

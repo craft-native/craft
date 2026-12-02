@@ -1,5 +1,7 @@
 import AppKit
+#if CRAFT_MEDIA
 import AVKit
+#endif
 import Darwin
 
 enum CraftMacColor {
@@ -388,7 +390,9 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             let button = NSButton(checkboxWithTitle: "", target: self, action: #selector(changed)); control = button
         case "Icon", "Image":
             let image = NSImageView(); image.imageScaling = .scaleProportionallyUpOrDown; control = image
+        #if CRAFT_MEDIA
         case "Video": control = AVPlayerView()
+        #endif
         case "ActivityIndicator": let indicator = NSProgressIndicator(); indicator.style = .spinning; indicator.startAnimation(nil); control = indicator
         case "ScrollView", "FlatList", "SectionList":
             let scroll = NSScrollView(); scroll.hasVerticalScroller = true; scroll.drawsBackground = false; scroll.borderType = .noBorder
@@ -529,6 +533,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             if kind == "Icon" { image.image = CraftMacSymbols.image(props["symbol"] as? String ?? props["name"] as? String ?? "questionmark", description: label); image.contentTintColor = CraftMacColor.parse(style["color"]) }
             else { configureImage(image) }
         }
+        #if CRAFT_MEDIA
         if let video = control as? AVPlayerView, let source = (props["source"] as? String ?? props["src"] as? String), source != imageSource {
             imageSource = source
             if let url = renderer?.runtime.network.request(["url": source])?.url {
@@ -536,6 +541,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
                 if props["autoplay"] as? Bool == true { video.player?.play() }
             }
         }
+        #endif
         if let sidebar = control as? CraftMacSidebar { sidebar.configure(props) }
         let dropTarget = events["onDrop"] != nil || events["onDragOver"] != nil
         if dropTarget != acceptsDrops {

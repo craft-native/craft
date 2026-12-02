@@ -34,6 +34,25 @@ export interface MacOSNativeBuildOptions {
    * answers `unavailable`.
    */
   updater?: boolean
+  /**
+   * Link AVKit for `<Video>` controls and audio/video attachment preview panels.
+   * Off by default so apps without media playback do not link AVKit.
+   */
+  media?: boolean
+  /**
+   * Link UserNotifications for `craft.notifications`.
+   * Off by default so apps without native notifications do not link UserNotifications.
+   */
+  notifications?: boolean
+}
+
+export function macosFeatureSwiftFlags(options: Pick<MacOSNativeBuildOptions, 'webkit' | 'updater' | 'media' | 'notifications'>, templates: string): string[] {
+  const flags: string[] = []
+  if (options.media) flags.push('-D', 'CRAFT_MEDIA', '-framework', 'AVKit')
+  if (options.notifications) flags.push('-D', 'CRAFT_NOTIFICATIONS', '-framework', 'UserNotifications')
+  if (options.webkit) flags.push('-D', 'CRAFT_WEBKIT', '-framework', 'WebKit', join(templates, 'CraftMacWebView.swift'))
+  if (options.updater) flags.push('-D', 'CRAFT_UPDATER', join(templates, 'CraftMacUpdater.swift'))
+  return flags
 }
 
 /** Compile Craft's AppKit host and the shared Zig layout core. No WebKit unless `webkit` is set. */
@@ -65,9 +84,8 @@ export async function buildMacOSNative(options: MacOSNativeBuildOptions): Promis
   const assembly = join(engine.source, `src/objc_abi_${process.arch === 'arm64' ? 'aarch64' : 'x86_64'}.S`)
   await run(['xcrun', 'clang', '-fobjc-arc', '-fblocks', '-Wno-incomplete-implementation', '-I', join(engine.source, 'include'), '-include', join(engine.source, 'include/ZigJS.h'), '-c', join(engine.source, 'src/objc_bridge.m'), '-o', bridge])
   await run([zig, 'build-obj', join(engine.source, 'src/objc_abi_dispatch.zig'), assembly, '-O', 'ReleaseFast', `-femit-bin=${dispatch}`])
-  const web = options.webkit ? ['-D', 'CRAFT_WEBKIT', '-framework', 'WebKit', join(templates, 'CraftMacWebView.swift')] : []
-  const updater = options.updater ? ['-D', 'CRAFT_UPDATER', join(templates, 'CraftMacUpdater.swift')] : []
-  await run(['swiftc', '-O', '-swift-version', '5', '-I', join(engine.source, 'include'), '-framework', 'Cocoa', '-framework', 'AVKit', '-framework', 'UserNotifications', ...web, ...updater,
+  const featureFlags = macosFeatureSwiftFlags(options, templates)
+  await run(['swiftc', '-O', '-swift-version', '5', '-I', join(engine.source, 'include'), '-framework', 'Cocoa', ...featureFlags,
     join(templates, 'CraftMacRuntime.swift'), join(templates, 'CraftMacRenderer.swift'), join(templates, 'CraftMacApplication.swift'), mutation,
     bridge, dispatch, engine.library,
     '-Xlinker', '-force_load', '-Xlinker', layoutLibrary, '-Xlinker', '-export_dynamic', '-o', executable])
