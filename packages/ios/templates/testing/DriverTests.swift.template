@@ -220,8 +220,8 @@ final class DriverTests: XCTestCase {
         return nil
     }
 
-    /// Safari's web view extends behind its browser bars. Those regions accept
-    /// touches for the bars, not for page controls reported inside the web view.
+    /// Content can extend behind browser or native bars. Those regions accept
+    /// touches for the bars, not for the controls reported underneath them.
     func browserContentFrame(_ frame: CGRect, topBar: CGRect?, bottomBar: CGRect?) -> CGRect {
         var top = frame.minY
         var bottom = frame.maxY
@@ -238,10 +238,16 @@ final class DriverTests: XCTestCase {
         let webView = app.webViews.firstMatch
         let topBar = app.otherElements["TopBrowserBar"]
         let bottomBar = app.toolbars["BottomBrowserToolbar"]
-        guard webView.exists, topBar.exists || bottomBar.exists else { return app.frame }
-        return browserContentFrame(webView.frame.intersection(app.frame),
-            topBar: topBar.exists ? topBar.frame : nil,
-            bottomBar: bottomBar.exists ? bottomBar.frame : nil)
+        if webView.exists, topBar.exists || bottomBar.exists {
+            return browserContentFrame(webView.frame.intersection(app.frame),
+                topBar: topBar.exists ? topBar.frame : nil,
+                bottomBar: bottomBar.exists ? bottomBar.frame : nil)
+        }
+        let navigationBar = app.navigationBars.firstMatch
+        let tabBar = app.tabBars.firstMatch
+        return browserContentFrame(app.frame,
+            topBar: navigationBar.exists ? navigationBar.frame : nil,
+            bottomBar: tabBar.exists ? tabBar.frame : nil)
     }
 
     /// A short target fits entirely; an oversized target fills the viewport.
@@ -258,9 +264,10 @@ final class DriverTests: XCTestCase {
                 || covers(target.minY, target.maxY, viewport.minY, viewport.maxY))
     }
 
-    func scrollTargetVisible(_ target: XCUIElement?) -> Bool {
-        guard let target, target.exists, target.isHittable,
-              visibleScrollFrame(target.frame, in: scrollViewport()) else { return false }
+    func scrollTargetVisible(_ target: XCUIElement?, in viewport: CGRect) -> Bool {
+        guard let target, target.exists, target.isHittable else { return false }
+        let frame = target.frame
+        guard visibleScrollFrame(frame, in: viewport) else { return false }
         // Hittable alone accepts controls clipped by the scroll view's edge.
         // Only an ancestor scroll view clips this target, not its siblings.
         // One that does not overlap the target is not its ancestor, whatever
@@ -268,10 +275,9 @@ final class DriverTests: XCTestCase {
         // a form's Send button inside the keyboard's suggestion strip, and
         // Send, in full view above the keys, could never be scrolled to.
         let identity = NSPredicate(format: "identifier == %@ AND label == %@", target.identifier, target.label)
-        let frame = target.frame
         for scroll in app.scrollViews.allElementsBoundByIndex where scroll.frame.intersects(frame) {
             if scroll.descendants(matching: .any).matching(identity).firstMatch.exists,
-               !visibleScrollFrame(frame, in: scroll.frame.intersection(app.frame)) { return false }
+               !visibleScrollFrame(frame, in: scroll.frame.intersection(viewport)) { return false }
         }
         return true
     }
@@ -287,8 +293,7 @@ final class DriverTests: XCTestCase {
     /// a keyboard is up - an iOS 27 simulator reports its keyboard's frame
     /// below the screen while drawing it over the lower half - and it stops
     /// short of a keyboard whose frame is known.
-    func scrollPage(towardTop: Bool) {
-        let frame = scrollViewport()
+    func scrollPage(towardTop: Bool, in frame: CGRect) {
         var lower = frame.minY + frame.height * 0.55
         let keyboard = app.keyboards.firstMatch
         if keyboard.exists, !keyboard.frame.isEmpty, keyboard.frame.minY < frame.maxY {
@@ -914,15 +919,18 @@ final class DriverTests: XCTestCase {
             if let button = poll(10, { tabButton(arg) }) { button.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap(); note("tab \(arg): ok") }
             else { XCTFail("Element not found"); note("FAIL tab \(arg): NOT FOUND") }
         case "scrollto":
-            var found = element(containing: arg)
-            var drags = 0
-            while !scrollTargetVisible(found) && drags < 12 {
-                let towardTop = found.map { !$0.frame.isEmpty && $0.frame.midY < scrollViewport().midY } ?? false
-                scrollPage(towardTop: towardTop)
-                drags += 1
-                found = element(containing: arg)
+            for attempt in 0...12 {
+                let viewport = scrollViewport()
+                let found = element(containing: arg)
+                if scrollTargetVisible(found, in: viewport) {
+                    check(true, "scrollto \(arg)")
+                    return
+                }
+                guard attempt < 12 else { break }
+                let towardTop = found.map { !$0.frame.isEmpty && $0.frame.midY < viewport.midY } ?? false
+                scrollPage(towardTop: towardTop, in: viewport)
             }
-            check(scrollTargetVisible(found), "scrollto \(arg)")
+            check(false, "scrollto \(arg)")
         case "swipe":
             switch arg {
             case "up": app.swipeUp()

@@ -35,6 +35,18 @@ precondition(upper > topBar.maxY && lower < bottomBar.minY)
 precondition(browserContentFrame(web, topBar: nil, bottomBar: nil) == web)
 // A side toolbar does not obscure this vertical gesture's center line.
 precondition(browserContentFrame(web, topBar: CGRect(x: 0, y: 40, width: 30, height: 70), bottomBar: nil) == web)
+// #630: the native Account screen extended below its UITabBar.
+let app = CGRect(x: 0, y: 0, width: 402, height: 874)
+let nativeBar = CGRect(x: 0, y: 791, width: 402, height: 83)
+let nativeContent = browserContentFrame(app, topBar: nil, bottomBar: nativeBar)
+precondition(nativeContent.maxY == 791)
+precondition(!visibleScrollFrame(CGRect(x: 24, y: 831.3, width: 354, height: 44), in: nativeContent))
+// Even a hittable center above the bar must not accept a clipped lower edge.
+precondition(!visibleScrollFrame(CGRect(x: 24, y: 761, width: 354, height: 44), in: nativeContent))
+precondition(visibleScrollFrame(CGRect(x: 24, y: 700, width: 354, height: 44), in: nativeContent))
+precondition(browserContentFrame(app, topBar: CGRect(x: 0, y: 59, width: 402, height: 44), bottomBar: nativeBar).minY == 103)
+precondition(browserContentFrame(app, topBar: nil, bottomBar: .zero) == app)
+precondition(browserContentFrame(app, topBar: nil, bottomBar: CGRect(x: 0, y: 900, width: 402, height: 83)) == app)
 print("browser scroll viewport passed")
 `)
     const child = Bun.spawn(['swift', source], { stdout: 'pipe', stderr: 'pipe' })
