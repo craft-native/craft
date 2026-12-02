@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'bun:test'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { init, isLocalDevServerURL, renderAppTransportSecurity, restoreShell } from './index'
@@ -171,10 +171,75 @@ describe('iOS minimalism', () => {
     await init({ runtimeDir: null, name: 'NativeOnly', bundleId: 'dev.craft.nativeonly', output: nativeDir, config: { renderer: 'native' } })
     expect(existsSync(join(nativeDir, 'Sources', 'CraftNativeScreen.swift'))).toBe(true)
     const nativeScreen = readFileSync(join(nativeDir, 'Sources', 'CraftNativeScreen.swift'), 'utf8')
+    expect(nativeScreen).not.toContain('import AVFoundation')
     expect(nativeScreen).not.toContain('import AVKit')
     expect(nativeScreen).not.toContain('import MapKit')
     expect(nativeScreen).not.toContain('import Metal')
     restoreShell(nativeDir)
     expect(existsSync(join(nativeDir, 'Sources', 'CraftNativeScreen.swift'))).toBe(true)
   })
+
+  it('hardens Keychain scoping, shared items gating, SQLite limits/authorizer, Coordinator teardown, and release build flags', async () => {
+    const output = makeTempDir('craft-ios-pass2-sec-')
+    await init({ runtimeDir: null, name: 'HardenedApp', bundleId: 'dev.craft.hardened', output, config: { enableLocalDatabase: true, enableSecureStorage: true } })
+    const swift = readFileSync(join(output, 'Sources', 'HardenedAppApp.swift'), 'utf8')
+    const projectYml = readFileSync(join(output, 'project.yml'), 'utf8')
+
+    // Main-frame enforcement & shared-item gating
+    expect(swift).toContain('guard message.frameInfo.isMainFrame else {')
+    expect(swift).toContain('case "setSharedItem":\n                if config.enableSecureStorage {')
+    expect(swift).toContain('case "getSharedItem":\n                if config.enableSecureStorage {')
+    expect(swift).toContain('case "removeSharedItem":\n                if config.enableSecureStorage {')
+
+    // Split Keychain services + scoped secureClear
+    expect(swift).toContain('kSecAttrService as String: Self.secureStorageService')
+    expect(swift).toContain('kSecAttrService as String: Self.sharedKeychainService')
+
+    // SQLite hardening
+    expect(swift).toContain('sqlite3_busy_timeout(handle, 5000)')
+    expect(swift).toContain('sqlite3_limit(handle, SQLITE_LIMIT_ATTACHED, 0)')
+    expect(swift).toContain('sqlite3_limit(handle, SQLITE_LIMIT_LENGTH, 16 * 1024 * 1024)')
+    expect(swift).toContain('sqlite3_limit(handle, SQLITE_LIMIT_EXPR_DEPTH, 128)')
+    expect(swift).toContain('sqlite3_set_authorizer(handle,')
+    expect(swift).toContain('SQLITE_ATTACH || actionCode == SQLITE_DETACH')
+    expect(swift).toContain('private static let maxQueryRows = 10_000')
+    expect(swift).toContain('private static let maxQueryBytes = 16 * 1024 * 1024')
+
+    // Coordinator teardown & dismantle cleanup
+    expect(swift).toContain('coordinator.teardown()')
+    expect(swift).toContain('controller.removeScriptMessageHandler(forName: "craft")')
+
+    // Release build settings
+    expect(projectYml).toContain('SWIFT_OPTIMIZATION_LEVEL: "-Osize"')
+    expect(projectYml).toContain('LLVM_LTO: YES_THIN')
+    expect(projectYml).toContain('DEAD_CODE_STRIPPING: YES')
+    expect(projectYml).toContain('STRIP_INSTALLED_PRODUCT: YES')
+    expect(projectYml).toContain('DEPLOYMENT_POSTPROCESSING: YES')
+  })
+
+  it.skipIf(process.platform !== 'darwin')('typechecks pruned minimal web, minimal native, and live-activities-only iOS builds with swiftc', async () => {
+    const sdkProbe = Bun.spawnSync(['xcrun', '--sdk', 'iphonesimulator', '--show-sdk-path'], { stdout: 'pipe', stderr: 'pipe' })
+    if (sdkProbe.exitCode !== 0) return
+    const sdk = sdkProbe.stdout.toString().trim()
+
+    for (const [label, config] of [
+      ['min-web', {}],
+      ['min-native', { renderer: 'native' as const }],
+      ['live-activities-no-health', { enableLiveActivities: true }],
+    ] as const) {
+      const dir = makeTempDir(`craft-ios-typecheck-${label}-`)
+      await init({ runtimeDir: null, name: 'CheckApp', bundleId: 'com.craft.check', output: dir, config })
+      const sources = readdirSync(join(dir, 'Sources'))
+        .filter(file => file.endsWith('.swift'))
+        .map(file => join(dir, 'Sources', file))
+      if ('enableLiveActivities' in config && config.enableLiveActivities) {
+        sources.push(join(dir, 'Shared', 'CraftActivityAttributes.swift'))
+      }
+      const check = Bun.spawnSync(
+        ['xcrun', '--sdk', 'iphonesimulator', 'swiftc', '-typecheck', '-suppress-warnings', '-sdk', sdk, '-target', 'arm64-apple-ios17.0-simulator', '-parse-as-library', ...sources],
+        { stdout: 'pipe', stderr: 'pipe', timeout: 120_000 },
+      )
+      expect(check.exitCode, `${label} failed swiftc -typecheck:\n${check.stderr.toString()}`).toBe(0)
+    }
+  }, 180_000)
 })

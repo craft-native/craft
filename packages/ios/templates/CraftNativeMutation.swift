@@ -54,6 +54,50 @@ final class CraftNativeMutationDocument {
         var parent: String?
     }
 
+    /// Copy-on-write overlay over committed nodes so unchanged nodes are not copied.
+    private final class StagedNodes {
+        private let base: [String: Node]
+        private var overrides: [String: Node] = [:]
+        private var removed: Set<String> = []
+        private(set) var count: Int
+
+        init(_ base: [String: Node]) {
+            self.base = base
+            self.count = base.count
+        }
+
+        var isEmpty: Bool { count == 0 }
+
+        subscript(id: String) -> Node? {
+            get {
+                if removed.contains(id) { return nil }
+                return overrides[id] ?? base[id]
+            }
+            set {
+                if let newValue {
+                    let existed = self[id] != nil
+                    removed.remove(id)
+                    overrides[id] = newValue
+                    if !existed { count += 1 }
+                } else {
+                    removeValue(forKey: id)
+                }
+            }
+        }
+
+        func removeValue(forKey id: String) {
+            guard self[id] != nil else { return }
+            overrides.removeValue(forKey: id)
+            if base[id] != nil { removed.insert(id) }
+            count -= 1
+        }
+
+        func commit(into target: inout [String: Node]) {
+            for id in removed { target.removeValue(forKey: id) }
+            for (id, node) in overrides { target[id] = node }
+        }
+    }
+
     private var nodes: [String: Node] = [:]
     private var rootId: String?
     private(set) var revision = 0
@@ -98,10 +142,12 @@ final class CraftNativeMutationDocument {
             throw CraftNativeMutationFailure("INVALID_BATCH", "operations must be a non-empty array")
         }
 
-        var candidateNodes = nodes
+        let staged = StagedNodes(nodes)
         var candidateRoot = rootId
         var updatedNodeIds: [String] = []
+        var updatedSet: Set<String> = []
         var affectedNodeIds: [String] = []
+        var affectedSet: Set<String> = []
         var requiresFullRender = false
         // Only an operation that adds, moves or removes nodes can leave one unreachable.
         var reshaped = false
@@ -118,36 +164,36 @@ final class CraftNativeMutationDocument {
                 switch name {
                 case "createNode":
                     if operation["root"] as? Bool == true { requiresFullRender = true }
-                    try createNode(operation, nodes: &candidateNodes, rootId: &candidateRoot)
+                    try createNode(operation, nodes: staged, rootId: &candidateRoot)
                 case "updateNode":
-                    try updateNode(operation, nodes: &candidateNodes)
+                    try updateNode(operation, nodes: staged)
                     if let id = operation["id"] as? String {
-                        appendUnique(id, to: &updatedNodeIds)
-                        appendUnique(id, to: &affectedNodeIds)
+                        appendUnique(id, to: &updatedNodeIds, seen: &updatedSet)
+                        appendUnique(id, to: &affectedNodeIds, seen: &affectedSet)
                     }
                 case "insertChild":
-                    try insertChild(operation, nodes: &candidateNodes)
-                    if let id = operation["parentId"] as? String { appendUnique(id, to: &affectedNodeIds) }
+                    try insertChild(operation, nodes: staged)
+                    if let id = operation["parentId"] as? String { appendUnique(id, to: &affectedNodeIds, seen: &affectedSet) }
                 case "moveChild":
-                    try moveChild(operation, nodes: &candidateNodes)
-                    if let id = operation["parentId"] as? String { appendUnique(id, to: &affectedNodeIds) }
+                    try moveChild(operation, nodes: staged)
+                    if let id = operation["parentId"] as? String { appendUnique(id, to: &affectedNodeIds, seen: &affectedSet) }
                 case "reparentChild":
-                    let previousParent = try reparentChild(operation, nodes: &candidateNodes)
-                    if let id = operation["parentId"] as? String { appendUnique(id, to: &affectedNodeIds) }
-                    appendUnique(previousParent, to: &affectedNodeIds)
+                    let previousParent = try reparentChild(operation, nodes: staged)
+                    if let id = operation["parentId"] as? String { appendUnique(id, to: &affectedNodeIds, seen: &affectedSet) }
+                    appendUnique(previousParent, to: &affectedNodeIds, seen: &affectedSet)
                     // A child crossing parents needs the committed tree to be
                     // reconciled so the host can move its existing native view.
                     requiresFullRender = true
                 case "replaceChildren":
-                    let parentId = try replaceChildren(operation, nodes: &candidateNodes)
-                    appendUnique(parentId, to: &affectedNodeIds)
+                    let parentId = try replaceChildren(operation, nodes: staged)
+                    appendUnique(parentId, to: &affectedNodeIds, seen: &affectedSet)
                 case "removeNode":
-                    if let id = operation["id"] as? String, let parent = candidateNodes[id]?.parent {
-                        appendUnique(parent, to: &affectedNodeIds)
+                    if let id = operation["id"] as? String, let parent = staged[id]?.parent {
+                        appendUnique(parent, to: &affectedNodeIds, seen: &affectedSet)
                     } else {
                         requiresFullRender = true
                     }
-                    try removeNode(operation, nodes: &candidateNodes, rootId: &candidateRoot)
+                    try removeNode(operation, nodes: staged, rootId: &candidateRoot)
                 default:
                     throw CraftNativeMutationFailure("UNKNOWN_OPERATION", "unsupported operation \(name)")
                 }
@@ -155,25 +201,30 @@ final class CraftNativeMutationDocument {
                 throw CraftNativeMutationFailure(failure.code, failure.message, operationIndex: index)
             }
         }
-        if candidateRoot == nil, !candidateNodes.isEmpty {
-            throw CraftNativeMutationFailure("MISSING_ROOT", "a non-empty document must have one root node")
-        }
-        if let candidateRoot {
-            guard let root = candidateNodes[candidateRoot], root.parent == nil else {
-                throw CraftNativeMutationFailure("INVALID_TREE", "root node must not have a parent")
+        if reshaped {
+            if candidateRoot == nil, !staged.isEmpty {
+                throw CraftNativeMutationFailure("MISSING_ROOT", "a non-empty document must have one root node")
             }
-            guard !reshaped || descendants(of: candidateRoot, nodes: candidateNodes).count + 1 == candidateNodes.count else {
-                throw CraftNativeMutationFailure("INVALID_TREE", "all nodes must be reachable from the root")
+            if let candidateRoot {
+                guard let root = staged[candidateRoot], root.parent == nil else {
+                    throw CraftNativeMutationFailure("INVALID_TREE", "root node must not have a parent")
+                }
+                guard descendants(of: candidateRoot, nodes: staged).count + 1 == staged.count else {
+                    throw CraftNativeMutationFailure("INVALID_TREE", "all nodes must be reachable from the root")
+                }
             }
         }
 
-        nodes = candidateNodes
+        staged.commit(into: &nodes)
         rootId = candidateRoot
         revision = nextRevision
         return CraftNativeMutationResult(
             batchId: batchId,
             revision: nextRevision,
-            document: { [candidateRoot, candidateNodes, weak self] in candidateRoot.flatMap { self?.materialize($0, nodes: candidateNodes) } },
+            document: { [candidateRoot, weak self] in
+                guard let self, let candidateRoot else { return nil }
+                return self.materialize(candidateRoot, nodes: self.nodes)
+            },
             updatedNodeIds: updatedNodeIds,
             affectedNodeIds: affectedNodeIds,
             requiresFullRender: requiresFullRender
@@ -191,7 +242,7 @@ final class CraftNativeMutationDocument {
 
     private func createNode(
         _ operation: [String: Any],
-        nodes: inout [String: Node],
+        nodes: StagedNodes,
         rootId: inout String?
     ) throws {
         guard let id = operation["id"] as? String, !id.isEmpty else {
@@ -223,7 +274,7 @@ final class CraftNativeMutationDocument {
         if makeRoot { rootId = id }
     }
 
-    private func updateNode(_ operation: [String: Any], nodes: inout [String: Node]) throws {
+    private func updateNode(_ operation: [String: Any], nodes: StagedNodes) throws {
         let id = try requiredId(operation, name: "updateNode")
         guard var node = nodes[id] else {
             throw CraftNativeMutationFailure("UNKNOWN_NODE", "node \(id) does not exist")
@@ -245,7 +296,7 @@ final class CraftNativeMutationDocument {
         nodes[id] = node
     }
 
-    private func insertChild(_ operation: [String: Any], nodes: inout [String: Node]) throws {
+    private func insertChild(_ operation: [String: Any], nodes: StagedNodes) throws {
         let parentId = try requiredId(operation, field: "parentId", name: "insertChild")
         let childId = try requiredId(operation, field: "childId", name: "insertChild")
         guard var parent = nodes[parentId] else {
@@ -260,7 +311,7 @@ final class CraftNativeMutationDocument {
         guard child.parent == nil else {
             throw CraftNativeMutationFailure("NODE_ATTACHED", "node \(childId) already has a parent")
         }
-        guard parentId != childId, !descendants(of: childId, nodes: nodes).contains(parentId) else {
+        guard parentId != childId, !isAncestor(childId, of: parentId, nodes: nodes) else {
             throw CraftNativeMutationFailure("CYCLE", "inserting node \(childId) would create a cycle")
         }
         let index = try insertionIndex(operation, count: parent.children.count)
@@ -270,7 +321,7 @@ final class CraftNativeMutationDocument {
         nodes[childId] = child
     }
 
-    private func moveChild(_ operation: [String: Any], nodes: inout [String: Node]) throws {
+    private func moveChild(_ operation: [String: Any], nodes: StagedNodes) throws {
         let parentId = try requiredId(operation, field: "parentId", name: "moveChild")
         let childId = try requiredId(operation, field: "childId", name: "moveChild")
         guard var parent = nodes[parentId] else {
@@ -285,7 +336,7 @@ final class CraftNativeMutationDocument {
         nodes[parentId] = parent
     }
 
-    private func reparentChild(_ operation: [String: Any], nodes: inout [String: Node]) throws -> String {
+    private func reparentChild(_ operation: [String: Any], nodes: StagedNodes) throws -> String {
         let parentId = try requiredId(operation, field: "parentId", name: "reparentChild")
         let childId = try requiredId(operation, field: "childId", name: "reparentChild")
         guard var parent = nodes[parentId] else {
@@ -298,7 +349,7 @@ final class CraftNativeMutationDocument {
         guard acceptsChildren(parent.type) else {
             throw CraftNativeMutationFailure("INVALID_PARENT", "node \(parentId) cannot contain child nodes")
         }
-        guard parentId != childId, !descendants(of: childId, nodes: nodes).contains(parentId) else {
+        guard parentId != childId, !isAncestor(childId, of: parentId, nodes: nodes) else {
             throw CraftNativeMutationFailure("CYCLE", "reparenting node \(childId) would create a cycle")
         }
         guard parentId != previousParentId else {
@@ -320,7 +371,7 @@ final class CraftNativeMutationDocument {
     /// produces a new row set. Existing nodes may stay attached to the same
     /// parent; removed children become detached and can be reused or removed
     /// by later operations in the same batch.
-    private func replaceChildren(_ operation: [String: Any], nodes: inout [String: Node]) throws -> String {
+    private func replaceChildren(_ operation: [String: Any], nodes: StagedNodes) throws -> String {
         let parentId = try requiredId(operation, field: "parentId", name: "replaceChildren")
         guard var parent = nodes[parentId] else {
             throw CraftNativeMutationFailure("UNKNOWN_PARENT", "node \(parentId) does not exist")
@@ -332,17 +383,19 @@ final class CraftNativeMutationDocument {
             throw CraftNativeMutationFailure("INVALID_CHILDREN", "replaceChildren.children must be an array")
         }
         var childIds: [String] = []
+        childIds.reserveCapacity(values.count)
+        var kept = Set<String>(minimumCapacity: values.count)
         for value in values {
             guard let childId = value as? String, !childId.isEmpty else {
                 throw CraftNativeMutationFailure("INVALID_CHILDREN", "replaceChildren.children must contain non-empty ids")
             }
-            guard !childIds.contains(childId) else {
+            guard kept.insert(childId).inserted else {
                 throw CraftNativeMutationFailure("DUPLICATE_CHILD", "child \(childId) appears more than once")
             }
             guard let child = nodes[childId] else {
                 throw CraftNativeMutationFailure("UNKNOWN_NODE", "node \(childId) does not exist")
             }
-            guard childId != parentId, !descendants(of: childId, nodes: nodes).contains(parentId) else {
+            guard childId != parentId, !isAncestor(childId, of: parentId, nodes: nodes) else {
                 throw CraftNativeMutationFailure("CYCLE", "attaching node \(childId) would create a cycle")
             }
             guard child.parent == nil || child.parent == parentId else {
@@ -350,7 +403,7 @@ final class CraftNativeMutationDocument {
             }
             childIds.append(childId)
         }
-        let removedChildIds = parent.children.filter { !childIds.contains($0) }
+        let removedChildIds = parent.children.filter { !kept.contains($0) }
         for oldChildId in removedChildIds {
             for descendant in descendants(of: oldChildId, nodes: nodes).union([oldChildId]) {
                 nodes.removeValue(forKey: descendant)
@@ -358,13 +411,18 @@ final class CraftNativeMutationDocument {
         }
         parent.children = childIds
         nodes[parentId] = parent
-        for childId in childIds { nodes[childId]?.parent = parentId }
+        for childId in childIds {
+            if var child = nodes[childId], child.parent != parentId {
+                child.parent = parentId
+                nodes[childId] = child
+            }
+        }
         return parentId
     }
 
     private func removeNode(
         _ operation: [String: Any],
-        nodes: inout [String: Node],
+        nodes: StagedNodes,
         rootId: inout String?
     ) throws {
         let id = try requiredId(operation, name: "removeNode")
@@ -428,7 +486,21 @@ final class CraftNativeMutationDocument {
         Self.containerTypeKeys.contains(type.lowercased())
     }
 
-    private func descendants(of id: String, nodes: [String: Node]) -> Set<String> {
+    /// O(depth) zero-allocation cycle check walking parent pointers upward.
+    private func isAncestor(_ ancestorId: String, of nodeId: String, nodes: StagedNodes) -> Bool {
+        var current: String? = nodeId
+        var hops = 0
+        let limit = nodes.count + 1
+        while let id = current {
+            if id == ancestorId { return true }
+            hops += 1
+            if hops > limit { return true }
+            current = nodes[id]?.parent
+        }
+        return false
+    }
+
+    private func descendants(of id: String, nodes: StagedNodes) -> Set<String> {
         guard let node = nodes[id] else { return [] }
         return node.children.reduce(into: Set<String>()) { result, child in
             result.insert(child)
@@ -517,7 +589,7 @@ final class CraftNativeMutationDocument {
         return number.doubleValue == Double(candidate) ? candidate : nil
     }
 
-    private func appendUnique(_ id: String, to values: inout [String]) {
-        if !values.contains(id) { values.append(id) }
+    private func appendUnique(_ id: String, to values: inout [String], seen: inout Set<String>) {
+        if seen.insert(id).inserted { values.append(id) }
     }
 }

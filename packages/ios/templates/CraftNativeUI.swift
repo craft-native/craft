@@ -4,6 +4,21 @@ import SafariServices
 import UIKit
 import WebKit
 
+/// Foundation's `NSNumber(0/1) is Bool` is true even for JSON numbers.
+/// Check the Core Foundation identity so real booleans stay invalid numeric
+/// props while zero lengths, flex factors and opacity 1 remain numbers.
+func craftNativeNumber(_ value: Any?) -> NSNumber? {
+    guard let number = value as? NSNumber,
+          CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+    return number
+}
+
+/// How long a change animates while one runs on any screen, so what the
+/// app changes beside it (the status bar's style) moves in step.
+enum CraftNativeAnimationClock {
+    static var duration: TimeInterval?
+}
+
 /// Where the shell's own UI is shown from: alerts, sheets, menus, the in-app
 /// browser.
 ///

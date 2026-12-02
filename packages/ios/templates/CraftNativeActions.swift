@@ -136,8 +136,10 @@ enum CraftNativeActions {
     }()
     private static var initialDeepLinkClaimed = false
     private static var appInitialDeepLinkClaimed = false
+    #if CRAFT_FEATURE_DATABASE
     private static var database: OpaquePointer?
     private static let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+    #endif
 
     static func capabilities(config: CraftConfig) -> [String] {
         // `speech`, `audio` (background sound) and `eventStream` (a fetch read
@@ -255,29 +257,49 @@ enum CraftNativeActions {
         // Crash reporting (CraftCrashReporter.swift): on when the config names
         // a bughq key. Each answers at once; delivery is the outbox's job.
         case "crashReporterCapture":
+            #if CRAFT_FEATURE_CRASH_REPORTING
             guard CraftCrashReporter.shared.enabled else { return failure("CAPABILITY_DISABLED", "Crash reporting is not configured") }
             guard let event = body["event"] as? [String: Any] else {
                 return failure("INVALID_ARGUMENT", "crashReporterCapture was called without the values it needs")
             }
             CraftCrashReporter.shared.capture(event)
             return .success(true)
+            #else
+            return failure("CAPABILITY_DISABLED", "Crash reporting is not configured")
+            #endif
         case "crashReporterSetUser":
+            #if CRAFT_FEATURE_CRASH_REPORTING
             guard CraftCrashReporter.shared.enabled else { return failure("CAPABILITY_DISABLED", "Crash reporting is not configured") }
             CraftCrashReporter.shared.setUser(body["id"] as? String)
             return .success(true)
+            #else
+            return failure("CAPABILITY_DISABLED", "Crash reporting is not configured")
+            #endif
         case "crashReporterAddBreadcrumb":
+            #if CRAFT_FEATURE_CRASH_REPORTING
             guard CraftCrashReporter.shared.enabled else { return failure("CAPABILITY_DISABLED", "Crash reporting is not configured") }
             guard let crumb = body["breadcrumb"] as? [String: Any] else {
                 return failure("INVALID_ARGUMENT", "crashReporterAddBreadcrumb was called without the values it needs")
             }
             CraftCrashReporter.shared.addBreadcrumb(crumb)
             return .success(true)
+            #else
+            return failure("CAPABILITY_DISABLED", "Crash reporting is not configured")
+            #endif
         case "crashReporterFlush":
+            #if CRAFT_FEATURE_CRASH_REPORTING
             guard CraftCrashReporter.shared.enabled else { return failure("CAPABILITY_DISABLED", "Crash reporting is not configured") }
             CraftCrashReporter.shared.requestFlush()
             return .success(true)
+            #else
+            return failure("CAPABILITY_DISABLED", "Crash reporting is not configured")
+            #endif
         case "crashReporterContext":
+            #if CRAFT_FEATURE_CRASH_REPORTING
             return .success(CraftCrashReporter.shared.context())
+            #else
+            return .success(["enabled": false])
+            #endif
         default:
             return nil
         }
@@ -582,20 +604,28 @@ enum CraftNativeActions {
             }
             return
         case ("LiveActivities", _):
+            #if CRAFT_FEATURE_LIVE_ACTIVITIES
             CraftLiveActivities.perform(method: method, args: args, enabled: config.enableLiveActivities, appName: config.appName, healthEnabled: config.enableHealthKit, pushEnabled: config.enablePushNotifications) { result in
                 complete(requestToken, result, completion)
             }
+            #else
+            complete(requestToken, failure("CAPABILITY_DISABLED", "Live Activities are disabled"), completion)
+            #endif
             return
         case ("HealthBackground", _):
             guard config.enableHealthKit && config.enableHealthKitBackground else {
                 complete(requestToken, failure("CAPABILITY_DISABLED", "HealthKit background delivery is disabled"), completion)
                 return
             }
+            #if CRAFT_PERMISSION_HEALTH
             DispatchQueue.main.async {
                 CraftHealthBackground.shared.perform(method: method, args: args) { result in
                     complete(requestToken, result, completion)
                 }
             }
+            #else
+            complete(requestToken, failure("CAPABILITY_DISABLED", "HealthKit is disabled"), completion)
+            #endif
             return
         case ("Health", _):
             // Apple Health, the same as a page's `craft.health` (CraftHealth.swift).
@@ -603,27 +633,40 @@ enum CraftNativeActions {
                 complete(requestToken, failure("CAPABILITY_DISABLED", "HealthKit is disabled"), completion)
                 return
             }
+            #if CRAFT_PERMISSION_HEALTH
             CraftHealth.shared.perform(method: method, args: args) { result in
                 complete(requestToken, result.mapError { CraftNativeActionError(code: $0.code, message: $0.message) }, completion)
             }
+            #else
+            complete(requestToken, failure("CAPABILITY_DISABLED", "HealthKit is disabled"), completion)
+            #endif
             return
         case ("Wallet", "isAvailable"):
+            #if CRAFT_FEATURE_WALLET
             sync = config.enableWallet ? .success(PKPassLibrary.isPassLibraryAvailable()) : failure("CAPABILITY_DISABLED", "Wallet is disabled")
+            #else
+            sync = failure("CAPABILITY_DISABLED", "Wallet is disabled")
+            #endif
         case ("Wallet", "has"):
             guard config.enableWallet else {
                 complete(requestToken, failure("CAPABILITY_DISABLED", "Wallet is disabled"), completion)
                 return
             }
+            #if CRAFT_FEATURE_WALLET
             guard let serialNumber = args.first as? String, !serialNumber.isEmpty else {
                 complete(requestToken, failure("INVALID_ARGUMENT", "Wallet.has needs a serial number"), completion)
                 return
             }
             sync = .success(PKPassLibrary().passes().contains { $0.serialNumber == serialNumber })
+            #else
+            sync = failure("CAPABILITY_DISABLED", "Wallet is disabled")
+            #endif
         case ("Wallet", "add"):
             guard config.enableWallet else {
                 complete(requestToken, failure("CAPABILITY_DISABLED", "Wallet is disabled"), completion)
                 return
             }
+            #if CRAFT_FEATURE_WALLET
             let options = args.first as? [String: Any] ?? [:]
             if let encoded = options["data"] as? String {
                 guard let data = Data(base64Encoded: encoded), let pass = try? PKPass(data: data) else {
@@ -644,6 +687,9 @@ enum CraftNativeActions {
                 }
                 DispatchQueue.main.async { self.presentWalletPass(pass, requestToken: requestToken, completion: completion) }
             }.resume()
+            #else
+            complete(requestToken, failure("CAPABILITY_DISABLED", "Wallet is disabled"), completion)
+            #endif
             return
         case ("KeepAwake", "set"):
             guard config.enableKeepAwake else {
@@ -722,9 +768,13 @@ enum CraftNativeActions {
                 complete(requestToken, failure("CAPABILITY_DISABLED", "Bluetooth is disabled"), completion)
                 return
             }
+            #if CRAFT_PERMISSION_BLUETOOTH
             CraftBluetooth.shared.perform(method: method, args: args) { result in
                 complete(requestToken, result.mapError { CraftNativeActionError(code: $0.code, message: $0.message) }, completion)
             }
+            #else
+            complete(requestToken, failure("CAPABILITY_DISABLED", "Bluetooth is disabled"), completion)
+            #endif
             return
         case ("HeartRate", _):
             // A Bluetooth heart-rate strap, the same service as a page's
@@ -735,9 +785,13 @@ enum CraftNativeActions {
                 complete(requestToken, failure("CAPABILITY_DISABLED", "Heart rate is disabled"), completion)
                 return
             }
+            #if CRAFT_FEATURE_HEART_RATE
             CraftHeartRate.shared.perform(method: method, args: args) { result in
                 complete(requestToken, result.mapError { CraftNativeActionError(code: $0.code, message: $0.message) }, completion)
             }
+            #else
+            complete(requestToken, failure("CAPABILITY_DISABLED", "Heart rate is disabled"), completion)
+            #endif
             return
         case ("ScheduledWorkouts", _):
             // Workouts on the paired Apple Watch, the same service as a
@@ -781,7 +835,11 @@ enum CraftNativeActions {
                 complete(requestToken, failure("CAPABILITY_DISABLED", "Audio recording is disabled"), completion)
                 return
             }
+            #if CRAFT_FEATURE_NATIVE_SCREENS
             CraftVoiceRecording.shared.perform(method: method, args: args) { result in complete(requestToken, result, completion) }
+            #else
+            complete(requestToken, failure("CAPABILITY_DISABLED", "Audio recording is disabled"), completion)
+            #endif
             return
         case ("Speech", "speak"):
             // Settles when the words have been said (true) or were cut off
@@ -881,6 +939,7 @@ enum CraftNativeActions {
         complete(requestToken, sync ?? failure("UNKNOWN_ACTION", "Unsupported native API"), completion)
     }
 
+    #if CRAFT_FEATURE_WALLET
     private static var walletPresenters: [String: CraftWalletPresenter] = [:]
 
     private static func presentWalletPass(
@@ -901,6 +960,7 @@ enum CraftNativeActions {
             walletPresenters[requestToken] = presenter
         }
     }
+    #endif
 
     /// Read without consuming the token: final delivery owns its removal.
     static func isCancelled(_ requestToken: String) -> Bool {
@@ -1049,15 +1109,19 @@ enum CraftNativeActions {
                     return
                 }
                 let code = (error as? URLError)?.code == .timedOut ? "TIMEOUT" : "NETWORK_ERROR"
+                #if CRAFT_FEATURE_CRASH_REPORTING
                 if (error as? URLError)?.code != .cancelled {
                     CraftCrashReporter.shared.requestFailed(method: method, url: url, status: nil, error: code)
                 }
+                #endif
                 complete(requestToken, failure(code, error.localizedDescription), completion)
                 return
             }
+            #if CRAFT_FEATURE_CRASH_REPORTING
             if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
                 CraftCrashReporter.shared.requestFailed(method: method, url: url, status: http.statusCode, error: nil)
             }
+            #endif
             guard let http = response as? HTTPURLResponse else {
                 complete(requestToken, failure("NETWORK_ERROR", "fetch received a response that is not HTTP"), completion)
                 return
@@ -1545,12 +1609,14 @@ enum CraftNativeActions {
     /// and gives every later write its own fate back. Queued behind whatever
     /// that screen had already asked for.
     static func endScope(_ scope: String) {
+        #if CRAFT_FEATURE_DATABASE
         databaseQueue.async {
             guard transactionScope == scope else { return }
             transactionScope = nil
             guard let database, sqlite3_get_autocommit(database) == 0 else { return }
             _ = execute(sql: "ROLLBACK", params: [])
         }
+        #endif
     }
 
     /// Which screen's transaction is open, read off the database around each
@@ -1562,6 +1628,7 @@ enum CraftNativeActions {
     private static var transactionScope: String?
 
     private static func database(requestToken: String, method: String, args: [Any]) -> Result<Any, CraftNativeActionError> {
+        #if CRAFT_FEATURE_DATABASE
         let before = database.map { sqlite3_get_autocommit($0) == 0 } ?? false
         let answer = databaseCall(method: method, args: args)
         let after = database.map { sqlite3_get_autocommit($0) == 0 } ?? false
@@ -1571,8 +1638,12 @@ enum CraftNativeActions {
             transactionScope = nil
         }
         return answer
+        #else
+        return failure("CAPABILITY_DISABLED", "Local database is disabled")
+        #endif
     }
 
+    #if CRAFT_FEATURE_DATABASE
     private static func databaseCall(method: String, args: [Any]) -> Result<Any, CraftNativeActionError> {
         guard openDatabase() else { return failure("DATABASE_ERROR", "Could not open the local database") }
         switch method {
@@ -1676,6 +1747,7 @@ enum CraftNativeActions {
         let message = database.map { String(cString: sqlite3_errmsg($0)) } ?? "Database unavailable"
         return failure("DATABASE_ERROR", message)
     }
+    #endif
 
     static func notifications(
         requestToken: String,
@@ -1889,6 +1961,7 @@ enum CraftNativeActions {
     }
 }
 
+#if CRAFT_FEATURE_WALLET
 private final class CraftWalletPresenter: NSObject, PKAddPassesViewControllerDelegate {
     private let completion: (Result<Any, CraftNativeActionError>) -> Void
 
@@ -1900,11 +1973,13 @@ private final class CraftWalletPresenter: NSObject, PKAddPassesViewControllerDel
         controller.dismiss(animated: true) { [completion] in completion(.success(true)) }
     }
 }
+#endif
 
 /// The native WebAuthn half for screens without a browser context. The
 /// server still owns challenges and verifies the returned client data; this
 /// class only translates WebAuthn options into Apple's passkey sheet and
 /// returns the authenticator response as base64url strings.
+#if CRAFT_FEATURE_AUTH
 final class CraftNativePasskeys: NSObject, ASAuthorizationControllerDelegate, ASAuthorizationControllerPresentationContextProviding {
     static let shared = CraftNativePasskeys()
 
@@ -2058,6 +2133,35 @@ final class CraftNativePasskeys: NSObject, ASAuthorizationControllerDelegate, AS
         data.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
     }
 }
+#else
+final class CraftNativePasskeys: NSObject {
+    static let shared = CraftNativePasskeys()
+
+    static func domains(in config: CraftConfig) -> Set<String> {
+        Set(config.associatedDomains.compactMap { entry in
+            let value = entry.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard value.lowercased().hasPrefix("webcredentials:") else { return nil }
+            let domain = String(value.dropFirst("webcredentials:".count)).split(separator: "?", maxSplits: 1).first.map(String.init) ?? ""
+            let normalized = domain.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return normalized.isEmpty ? nil : normalized
+        })
+    }
+
+    static func isAvailable(config: CraftConfig) -> Bool { false }
+
+    func perform(
+        requestToken: String,
+        method: String,
+        options: [String: Any],
+        config: CraftConfig,
+        completion: @escaping (Result<Any, CraftNativeActionError>) -> Void
+    ) {
+        completion(.failure(CraftNativeActionError(code: "CAPABILITY_DISABLED", message: "Passkeys were not enabled when this app was built")))
+    }
+
+    func cancel(requestToken: String) {}
+}
+#endif
 
 // MARK: - Synchronous reads for a screen's first frame
 

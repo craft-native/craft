@@ -2,8 +2,8 @@ import Foundation
 import zlib
 import CoreFoundation
 import ImageIO
-import AVFoundation
 #if CRAFT_FEATURE_MEDIA
+import AVFoundation
 import AVKit
 #endif
 import CryptoKit
@@ -146,15 +146,6 @@ private final class CraftNativeStorageLifetime {
         }
         return work()
     }
-}
-
-/// Foundation's `NSNumber(0/1) is Bool` is true even for JSON numbers.
-/// Check the Core Foundation identity so real booleans stay invalid numeric
-/// props while zero lengths, flex factors and opacity 1 remain numbers.
-func craftNativeNumber(_ value: Any?) -> NSNumber? {
-    guard let number = value as? NSNumber,
-          CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
-    return number
 }
 
 /// A number from a prop as an `Int`, the way `toInt()` gives it on the
@@ -1256,6 +1247,7 @@ private final class CraftNativeActivityIndicatorView: UIActivityIndicatorView {
 /// another app opens (the app needs the `audio` background mode, which
 /// `enableBackgroundAudio` writes), and comes back into its place when the
 /// app does.
+#if CRAFT_FEATURE_METAL
 /// The screen's surfaces by their `surface` name, for the script thread:
 /// `craft.renderSurface.present` finds its surface here without waiting for
 /// the main thread, and learns whether it is ready to show a frame (#578).
@@ -1570,7 +1562,26 @@ final class CraftNativeRenderSurfaceView: UIView {
         observers = []
     }
 }
+#else
+final class CraftNativeRenderSurfaces {
+    func view(_ name: String) -> CraftNativeRenderSurfaceView? { nil }
+    func register(_ name: String, _ view: CraftNativeRenderSurfaceView) -> Bool { false }
+    func unregister(_ name: String, _ view: CraftNativeRenderSurfaceView) {}
+}
 
+final class CraftNativeRenderSurfaceView: UIView {
+    struct Frame { let words: Data; let width: Int; let height: Int }
+    static let available = false
+    static let maximumSide = 8192
+    var handlers: [String: String] = [:]
+    var emit: ((String, [String: Any]) -> Void)?
+    func configure(name: String, opaque: Bool, linear: Bool, registry: CraftNativeRenderSurfaces) {}
+    func submit(_ frame: Frame) -> Bool { false }
+    func destroy() {}
+}
+#endif
+
+#if CRAFT_FEATURE_MEDIA
 private final class CraftNativeVideoView: UIView, AVPlayerViewControllerDelegate {
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         craftPointerHitTest(point, with: event) { super.hitTest(point, with: event) }
@@ -1838,7 +1849,9 @@ private final class CraftNativeVideoView: UIView, AVPlayerViewControllerDelegate
 
     deinit { stop() }
 }
+#endif
 
+#if CRAFT_FEATURE_MAPS
 /// A map pin that answers being activated as it answers a tap.
 final class CraftMarkerAnnotationView: MKAnnotationView {
     var onActivate: (() -> Void)?
@@ -2716,6 +2729,7 @@ private final class CraftNativeMapView: MKMapView, MKMapViewDelegate {
         #endif
     }
 }
+#endif
 
 /// A WebView-free host for the first stx native vertical slice. The bundled
 /// JavaScript sends whole, compiled view trees to UIKit and receives control
@@ -8434,9 +8448,11 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
             screenVisibilityChanged(true)
             // A navigation breadcrumb for the crash reporter: the trail a
             // crash report carries is the screens that led to it.
+            #if CRAFT_FEATURE_CRASH_REPORTING
             if !isAppScript, let routeName, !routeName.isEmpty {
                 CraftCrashReporter.shared.screenAppeared(routeName)
             }
+            #endif
         }
         // onLayout reports views that are on screen: a pushed screen lays
         // out before it has a window, and nothing moved again once it had
@@ -8640,7 +8656,9 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
 
     private func refreshTraitDefaults(in node: RenderedNode?) {
         guard let node else { return }
+        #if CRAFT_FEATURE_MAPS
         (node.view as? CraftNativeMapView)?.refreshThemeDefaults()
+        #endif
         (node.view as? CraftNativeFlatList)?.refreshThemeDefaults()
         node.children.forEach { refreshTraitDefaults(in: $0) }
     }
@@ -8840,6 +8858,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
                 // To the app's crash reporter too (bughq, when configured):
                 // an uncaught error in a shipped screen is otherwise only in
                 // a log nobody reads on someone else's phone.
+                #if CRAFT_FEATURE_CRASH_REPORTING
                 CraftCrashReporter.shared.captureJavaScript(
                     name: name,
                     message: message,
@@ -8847,6 +8866,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
                     route: screen,
                     isAppScript: self?.isAppScript ?? false
                 )
+                #endif
                 self?.hybridFailed(message)
             }
         }
@@ -12007,6 +12027,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
             surface.configure(name: props["surface"] as? String ?? "", opaque: props["opaque"] as? Bool ?? true,
                               linear: props["filter"] as? String == "linear", registry: renderSurfaces)
         case "Video":
+            #if CRAFT_FEATURE_MEDIA
             let video = result as! CraftNativeVideoView
             let autoplay = (props["autoplay"] as? Bool) == true || (props["autoPlay"] as? Bool) == true
             video.handlers = events
@@ -12024,7 +12045,11 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
                 resizeMode: style["resizeMode"] as? String ?? props["resizeMode"] as? String,
                 pictureInPicture: (props["pictureInPicture"] as? Bool) == true
             )
+            #else
+            break
+            #endif
         case "Map":
+            #if CRAFT_FEATURE_MAPS
             let map = result as! CraftNativeMapView
             let mapMarkerHandler = nonEmptyHandler(events["onMarkerPress"])
             map.onMapPress = { [weak self] coordinate in
@@ -12047,6 +12072,9 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
                     "nativeEvent": ["id": markerID],
                 ])
             }
+            #else
+            break
+            #endif
         case "ScrollView", "SectionList":
             let scroll = result as! CraftNativeScrollView
             let flexDirection = style["flexDirection"] as? String
@@ -12274,11 +12302,19 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         case "KeyboardAvoidingView":
             return CraftNativeKeyboardAvoidingView()
         case "Video":
+            #if CRAFT_FEATURE_MEDIA
             return CraftNativeVideoView(host: self)
+            #else
+            return UIView()
+            #endif
         case "RenderSurface":
             return CraftNativeRenderSurfaceView(frame: .zero)
         case "Map":
+            #if CRAFT_FEATURE_MAPS
             return CraftNativeMapView()
+            #else
+            return UIView()
+            #endif
         case "Icon":
             let icon = CraftNativeIconView()
             icon.contentMode = .scaleAspectFit
@@ -12729,8 +12765,12 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         imageErrorHandlers.removeValue(forKey: id)
         checkboxIndeterminate.removeValue(forKey: id)
         switchUserValues.removeValue(forKey: id)
+        #if CRAFT_FEATURE_MEDIA
         if let video = node.view as? CraftNativeVideoView { video.stop() }
+        #endif
+        #if CRAFT_FEATURE_MAPS
         if let map = node.view as? CraftNativeMapView { map.destroy() }
+        #endif
         for child in node.children { forgetHandlers(child, preservingInputDrafts: preservingInputDrafts) }
     }
 
@@ -12844,8 +12884,14 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
     /// Maps too: a map without a long-press handler must still pan, zoom,
     /// and take taps on its pins.
     private func ownsTouches(_ view: UIView) -> Bool {
-        view is UIControl || view is UIScrollView || view is CraftNativeModalView || view is CraftNativeVideoView
-            || view is MKMapView || ((view as? CraftNativeSvgView)?.inspection.readings.isEmpty == false)
+        if view is UIControl || view is UIScrollView || view is CraftNativeModalView { return true }
+        #if CRAFT_FEATURE_MEDIA
+        if view is CraftNativeVideoView { return true }
+        #endif
+        #if CRAFT_FEATURE_MAPS
+        if view is MKMapView { return true }
+        #endif
+        return (view as? CraftNativeSvgView)?.inspection.readings.isEmpty == false
     }
 
     private func updatePressHandler(_ handler: String?, for view: UIView) {
@@ -14825,12 +14871,6 @@ struct CraftNativeAnimationSpec {
         default: return UISpringTimingParameters(dampingRatio: 1 - bounce)
         }
     }
-}
-
-/// How long a change animates while one runs on any screen, so what the
-/// app changes beside it (the status bar's style) moves in step.
-enum CraftNativeAnimationClock {
-    static var duration: TimeInterval?
 }
 
 /// A view as it was when the change was asked for.

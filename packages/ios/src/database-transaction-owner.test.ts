@@ -163,7 +163,7 @@ _ = CraftNativeActions.ask("A", "rollback")
 
 print(String(decoding: try! JSONSerialization.data(withJSONObject: report, options: [.sortedKeys]), as: UTF8.self))
 `)
-    const build = Bun.spawnSync(['swiftc', probe, '-o', binary, '-lsqlite3'], { stdout: 'pipe', stderr: 'pipe', timeout: 180_000 })
+    const build = Bun.spawnSync(['swiftc', '-D', 'CRAFT_FEATURE_DATABASE', probe, '-o', binary, '-lsqlite3'], { stdout: 'pipe', stderr: 'pipe', timeout: 180_000 })
     expect(build.exitCode, build.stderr.toString()).toBe(0)
     const run = Bun.spawnSync([binary, dir], { stdout: 'pipe', stderr: 'pipe', timeout: 60_000 })
     expect(run.exitCode, run.stderr.toString()).toBe(0)
