@@ -17,7 +17,16 @@ final class DriverTextScene: UIResponder, UIWindowSceneDelegate {
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
         guard let scene = scene as? UIWindowScene else { return }
         let window = UIWindow(windowScene: scene)
-        if ProcessInfo.processInfo.arguments.contains("offscreen-button") {
+        if ProcessInfo.processInfo.arguments.contains("tabbed-scroll") {
+            let tabs = UITabBarController()
+            let account = DriverTabbedScrollController()
+            account.tabBarItem = UITabBarItem(title: "Account", image: UIImage(systemName: "person"), tag: 0)
+            account.tabBarItem.accessibilityIdentifier = "craft-tab-account"
+            let home = UIViewController()
+            home.tabBarItem = UITabBarItem(title: "Home", image: UIImage(systemName: "house"), tag: 1)
+            tabs.viewControllers = [account, home]
+            window.rootViewController = tabs
+        } else if ProcessInfo.processInfo.arguments.contains("offscreen-button") {
             window.rootViewController = DriverOffscreenController()
         } else if ProcessInfo.processInfo.arguments.contains("microphone-permission") {
             window.rootViewController = DriverMicrophonePermissionController()
@@ -32,6 +41,36 @@ final class DriverTextScene: UIResponder, UIWindowSceneDelegate {
         }
         window.makeKeyAndVisible()
         self.window = window
+    }
+}
+
+/// Keep a hittable control partially behind native chrome, as in #630.
+final class DriverTabbedScrollController: UIViewController {
+    private let scroll = UIScrollView()
+    private let language = UIButton(type: .system)
+    private var positioned = false
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .systemBackground
+        scroll.contentInsetAdjustmentBehavior = .never
+        view.addSubview(scroll)
+        language.setTitle("Deutsch", for: .normal)
+        language.accessibilityIdentifier = "native-language-de"
+        language.addAction(UIAction { [weak self] _ in
+            self?.language.setTitle("Selected Deutsch", for: .normal)
+        }, for: .touchUpInside)
+        scroll.addSubview(language)
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        scroll.frame = view.bounds
+        scroll.contentSize = CGSize(width: view.bounds.width, height: view.bounds.height * 2)
+        guard !positioned, let bar = tabBarController?.tabBar, !bar.frame.isEmpty else { return }
+        let top = bar.convert(bar.bounds, to: scroll).minY
+        language.frame = CGRect(x: 24, y: top - 30, width: view.bounds.width - 48, height: 44)
+        positioned = true
     }
 }
 

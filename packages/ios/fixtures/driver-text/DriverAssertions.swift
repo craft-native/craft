@@ -1,6 +1,26 @@
 import XCTest
 
 extension DriverTests {
+    func testScrollRevealsTheWholeControlAboveNativeTabChrome() {
+        bundledJourney = true
+        app.launchArguments = ["tabbed-scroll"]
+        defer { app.terminate(); app.launchArguments = [] }
+        app.launch()
+        let target = identified("native-language-de")
+        XCTAssertTrue(target.waitForExistence(timeout: 10))
+        let bar = app.tabBars.firstMatch
+        XCTAssertTrue(bar.exists)
+        let before = target.frame
+        XCTAssertGreaterThan(before.maxY, bar.frame.minY)
+        XCTAssertLessThan(before.midY, bar.frame.minY)
+        XCTAssertLessThanOrEqual(scrollViewport().maxY, bar.frame.minY)
+        run("scrollto native-language-de")
+        XCTAssertLessThan(target.frame.minY, before.minY, "scrollto must deliver a drag for the covered control")
+        XCTAssertLessThanOrEqual(target.frame.maxY, bar.frame.minY)
+        run("tapid native-language-de")
+        run("labelid native-language-de Selected Deutsch")
+    }
+
     func testOffscreenTapFailsBeforeDeliveringAGesture() {
         bundledJourney = true
         app.launchArguments = ["offscreen-button"]
