@@ -261,7 +261,7 @@ test.skipIf(process.platform !== 'darwin')('installs a signed update over the ru
   const built = join(scratch, 'host')
   const bundleSource = join(scratch, 'native-screen.js')
   writeFileSync(bundleSource, screen)
-  const host = await buildMacOSNative({ outdir: built, nativeBundle: bundleSource, updater: true })
+  const host = await buildMacOSNative({ outdir: built, nativeBundle: bundleSource, updater: true, testDriver: true })
 
   const main = keypair()
   let manifest: Manifest | null = null
@@ -521,7 +521,7 @@ test.skipIf(process.platform !== 'darwin')('a host built without the updater hol
   const built = join(scratch, 'store-host')
   const bundleSource = join(scratch, 'store-screen.js')
   writeFileSync(bundleSource, screen)
-  const host = await buildMacOSNative({ outdir: built, nativeBundle: bundleSource })
+  const host = await buildMacOSNative({ outdir: built, nativeBundle: bundleSource, testDriver: true })
   const binary = readFileSync(host.executable).toString('latin1')
   for (const mark of ['/usr/bin/ditto', 'ed25519-public:', 'CraftMacUpdater']) expect(binary.includes(mark)).toBe(false)
 

@@ -20,7 +20,8 @@ final class CraftMacRuntime {
     }
 }
 
-/// Files for downloads, served on the loopback interface: `/ok/<name>` arrives whole,
+/// Files and pages for checks, served on the loopback interface: `/page/<title>`
+/// returns an HTML document, `/ok/<name>` arrives whole as a download, and
 /// `/partial/<name>` stops half way until the check drops the connection.
 final class FixtureFiles {
     let listener = try! NWListener(using: .tcp, on: .any)
@@ -32,6 +33,14 @@ final class FixtureFiles {
             connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, _, _ in
                 let head = String(decoding: data ?? Data(), as: UTF8.self)
                 let path = head.split(separator: " ").dropFirst().first.map(String.init) ?? "/"
+                if path.hasPrefix("/page/") {
+                    let rawTitle = String(path.dropFirst("/page/".count))
+                    let title = rawTitle.removingPercentEncoding ?? rawTitle
+                    let body = Data("<title>\(title)</title><body>\(title)</body>".utf8)
+                    let header = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+                    connection.send(content: Data(header.utf8) + body, completion: .contentProcessed { _ in connection.cancel() })
+                    return
+                }
                 let name = (path as NSString).lastPathComponent
                 let body = Data("craft download \(name)".utf8)
                 let partial = path.hasPrefix("/partial/")
@@ -44,9 +53,11 @@ final class FixtureFiles {
         listener.start(queue: .main)
     }
     func url(_ path: String) -> String { "http://127.0.0.1:\(port)\(path)" }
+    func page(_ title: String) -> String { url("/page/" + (title.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? title)) }
 }
 
 @main struct WebChecks {
+    static let loopback = FixtureFiles()
     static func require(_ condition: @autoclosure () -> Bool, _ message: String) {
         if !condition() { fatalError(message) }
     }
@@ -59,7 +70,7 @@ final class FixtureFiles {
         ["id": id, "type": type, "style": style, "props": props, "children": children]
     }
     static func page(_ title: String, _ body: String = "") -> String {
-        "data:text/html;charset=utf-8," + "<title>\(title)</title><body>\(body)</body>".addingPercentEncoding(withAllowedCharacters: .alphanumerics)!
+        loopback.page(title)
     }
     static func call(_ method: String, _ args: [Any], _ runtime: CraftMacRuntime) -> Any? {
         var result: Any?, done = false, failure = ""
@@ -116,7 +127,7 @@ final class FixtureFiles {
         require((try? String(contentsOfFile: report, encoding: .utf8)) == "craft download report.zip", "A finished download lost its contents")
         let marked = quarantine(report)
         require(marked?[kLSQuarantineAgentNameKey as String] as? String == ProcessInfo.processInfo.processName, "A download was not quarantined with the app as its agent: \(String(describing: marked))")
-        require(whereFrom(report) == [files.url("/ok/report.zip")], "A download did not say where it came from: \(String(describing: whereFrom(report)))")
+        require(whereFrom(report) == [files.url("/ok/report.zip"), page("Downloads")], "A download did not say where it came from: \(String(describing: whereFrom(report)))")
         require(marked?[kLSQuarantineTypeKey as String] as? String == kLSQuarantineTypeWebDownload as String, "A download was not quarantined as a web download")
 
         // A download that fails half way leaves neither its partial file nor its name.
@@ -168,6 +179,7 @@ final class FixtureFiles {
 
     static func main() {
         _ = NSApplication.shared
+        require(wait { loopback.port != 0 }, "The loopback page server did not start")
         let runtime = CraftMacRuntime()
         let renderer = CraftMacRenderer(runtime: runtime)
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 640, height: 480), styleMask: [.titled], backing: .buffered, defer: false)
@@ -184,7 +196,7 @@ final class FixtureFiles {
         require(created["tab"] as? String == "a", "create did not answer the tab's state")
         let first = CraftMacWebTabs.shared.tabs["a"]!
         // Creating a tab that exists answers it as it is, without loading anything again.
-        require(wait { first.view.url?.absoluteString.hasPrefix("data:") == true && !first.view.isLoading }, "The first page did not load")
+        require(wait { first.view.url?.absoluteString.hasPrefix("http://127.0.0.1:") == true && !first.view.isLoading }, "The first page did not load")
         _ = call("evaluate", ["a", "window.__kept = 'yes'"], runtime)
         let again = call("create", [["id": "a", "url": page("Other")]], runtime) as! [String: Any]
         require(again["tab"] as? String == "a" && CraftMacWebTabs.shared.tabs["a"] === first, "create replaced a tab that exists")
@@ -297,16 +309,35 @@ final class FixtureFiles {
         for blocked in ["file:///etc/passwd", "data:text/html,hi", "javascript:alert(1)", "facetime:user@example.com"] {
             require(!CraftMacTab.canOpenExternally(url: URL(string: blocked)!, isMainFrame: true, isUserGesture: true), "Blocked external URL was allowed: \(blocked)")
         }
-        for blockedNav in ["file:///etc/passwd", "javascript:alert(1)"] {
+        for blockedNav in ["file:///etc/passwd", "javascript:alert(1)", "data:text/html,hi", "blob:https://example.com/1"] {
             var navCode = ""
             CraftMacWebTabs.shared.perform("navigate", ["b", blockedNav], owner: runtime, answer: { _ in }, fail: { failure, _ in navCode = failure })
             require(navCode == "INVALID_ARGUMENT", "Blocked navigation URL was not rejected: \(blockedNav)")
         }
+        // setInspectable stays locked false outside DEBUG.
+        require(call("setInspectable", ["a", true], runtime) as? Bool == false, "setInspectable must return false outside DEBUG")
+        require(first.view.isInspectable == false, "isInspectable must remain false outside DEBUG")
+        // Download filename sanitization.
+        require(CraftMacDownloads.sanitizeFilename("..hidden\u{0000}\u{0007}file.txt") == "hiddenfile.txt", "sanitizeFilename did not strip leading dots and control chars")
+        require(CraftMacDownloads.sanitizeFilename("...") == "download", "sanitizeFilename did not fall back to download")
+        require(CraftMacDownloads.sanitizeFilename(String(repeating: "a", count: 300) + ".zip").utf8.count <= 255, "sanitizeFilename exceeded 255 bytes")
+        // Per-bridge origin and mainFrame enforcement.
+        _ = call("setUserScripts", [[["id": "scoped", "hosts": ["trusted.example"], "bridge": "scoped-bridge", "js": ""]]], runtime)
+        require(CraftMacUserScripts.shared.isAllowedBridgeMessage(name: "scoped-bridge", host: "trusted.example", isMainFrame: true), "Bridge should allow matching main-frame host")
+        require(CraftMacUserScripts.shared.isAllowedBridgeMessage(name: "scoped-bridge", host: "sub.trusted.example", isMainFrame: true), "Bridge should allow matching subdomain")
+        require(!CraftMacUserScripts.shared.isAllowedBridgeMessage(name: "scoped-bridge", host: "evil.example", isMainFrame: true), "Bridge must reject mismatched host")
+        require(!CraftMacUserScripts.shared.isAllowedBridgeMessage(name: "scoped-bridge", host: "trusted.example", isMainFrame: false), "Bridge must reject subframe when allFrames is false")
+        _ = call("setUserScripts", [[]], runtime)
+
+        // closeAll drains pending bridge reply handlers via close(id).
+        var drainedError: String?
+        _ = CraftMacWebTabs.shared.awaitBridge(tab: first) { _, err in drainedError = err }
 
         _ = call("close", ["b"], runtime)
         require(CraftMacWebTabs.shared.tabs["b"] == nil && second.view.superview == nil, "close left the tab behind")
         CraftMacWebTabs.shared.closeAll(owner: runtime)
         require(CraftMacWebTabs.shared.tabs.isEmpty, "A closed window left tabs behind")
+        require(drainedError == "The tab closed", "closeAll did not drain pending bridge completion handlers")
         print("PASS native web tabs")
     }
 }

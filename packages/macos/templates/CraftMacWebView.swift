@@ -153,7 +153,9 @@ final class CraftMacTab: NSObject, WKNavigationDelegate, WKUIDelegate {
     static let defaultInspectable = false
     #endif
 
-    static let pageSchemes: Set<String> = ["http", "https", "about", "data", "blob"]
+    static let pageSchemes: Set<String> = ["http", "https", "about"]
+    private static let subframeSchemes: Set<String> = ["http", "https", "about", "data", "blob"]
+    private static let maxOpenTabs = 64
     private static let blockedExternalSchemes: Set<String> = ["file", "data", "javascript", "blob", "about"]
     private static let defaultExternalSchemes: Set<String> = ["https", "http", "mailto", "tel"]
 
@@ -192,8 +194,10 @@ final class CraftMacTab: NSObject, WKNavigationDelegate, WKUIDelegate {
         if scheme == "javascript" || scheme == "file" { decisionHandler(.cancel); return }
         // Only allowlisted external schemes (mailto:, tel:, and configured app schemes) may launch
         // external apps, and only from a main-frame user gesture.
-        if !Self.pageSchemes.contains(scheme) {
-            let isMainFrame = action.sourceFrame.isMainFrame && (action.targetFrame?.isMainFrame ?? true)
+        let targetIsMainFrame = action.targetFrame?.isMainFrame ?? true
+        let allowedSchemes = targetIsMainFrame ? Self.pageSchemes : Self.subframeSchemes
+        if !allowedSchemes.contains(scheme) {
+            let isMainFrame = action.sourceFrame.isMainFrame && targetIsMainFrame
             let isUserGesture = action.navigationType == .linkActivated
             if Self.canOpenExternally(url: url, isMainFrame: isMainFrame, isUserGesture: isUserGesture),
                NSWorkspace.shared.urlForApplication(toOpen: url) != nil {
@@ -265,6 +269,11 @@ final class CraftMacTab: NSObject, WKNavigationDelegate, WKUIDelegate {
     /// `window.open` and `target=_blank`. WebKit needs the new view right now, so the tab is
     /// created here and announced; the screen adopts it by id like any other tab.
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        guard CraftMacWebTabs.shared.tabs.count < Self.maxOpenTabs else { return nil }
+        if let url = action.request.url {
+            let scheme = url.scheme?.lowercased() ?? ""
+            guard Self.pageSchemes.contains(scheme) else { return nil }
+        }
         let child = CraftMacWebTabs.shared.make(profile: profile, ephemeral: ephemeral, configuration: configuration, owner: owner, ownContent: false)
         let popup = windowFeatures.width != nil || windowFeatures.height != nil
         var detail: [String: Any] = ["child": child.id, "url": action.request.url?.absoluteString ?? "", "popup": popup, "reason": "script"]
@@ -379,18 +388,38 @@ final class CraftMacContentRules {
 /// JS at document end unless `at: 'start'`.
 final class CraftMacUserScripts: NSObject, WKScriptMessageHandlerWithReply {
     static let shared = CraftMacUserScripts()
+    private struct BridgePolicy {
+        let name: String
+        let world: WKContentWorld
+        let hosts: [String]
+        let everySite: Bool
+        let allFrames: Bool
+    }
     private var scripts: [WKUserScript] = []
     /// Message handlers the scripts post to (`bridge`), each in its script's content world.
     private var bridges: [(name: String, world: WKContentWorld)] = []
+    private var bridgePolicies: [String: [BridgePolicy]] = [:]
+
+    static func hostMatches(_ host: String, allowed: [String]) -> Bool {
+        let normalized = host.lowercased()
+        guard !normalized.isEmpty else { return false }
+        return allowed.contains { normalized == $0 || normalized.hasSuffix("." + $0) }
+    }
 
     func set(_ entries: [[String: Any]]) {
         var named: [(name: String, world: WKContentWorld)] = []
+        var policies: [String: [BridgePolicy]] = [:]
         for entry in entries {
             guard let name = entry["bridge"] as? String, !name.isEmpty else { continue }
             let world: WKContentWorld = entry["world"] as? String == "page" ? .page : .defaultClient
+            let hosts = (entry["hosts"] as? [String] ?? []).map { $0.lowercased() }.filter { !$0.isEmpty }
+            let everySite = hosts.isEmpty || hosts.contains("*")
+            let allFrames = entry["allFrames"] as? Bool == true
             if !named.contains(where: { $0.name == name && $0.world == world }) { named.append((name, world)) }
+            policies[name, default: []].append(BridgePolicy(name: name, world: world, hosts: hosts, everySite: everySite, allFrames: allFrames))
         }
         bridges = named
+        bridgePolicies = policies
         scripts = entries.flatMap { entry -> [WKUserScript] in
             let hosts = (entry["hosts"] as? [String] ?? []).map { $0.lowercased() }.filter { !$0.isEmpty }
             let everySite = hosts.isEmpty || hosts.contains("*")
@@ -400,9 +429,12 @@ final class CraftMacUserScripts: NSObject, WKScriptMessageHandlerWithReply {
             let scriptTime: WKUserScriptInjectionTime = entry["at"] as? String == "start" ? .atDocumentStart : .atDocumentEnd
             let allFrames = entry["allFrames"] as? Bool == true
             var made: [WKUserScript] = []
-            if let css = entry["css"] as? String, !css.isEmpty, let cssJSON = try? JSONSerialization.data(withJSONObject: [css]), let cssLiteral = String(data: cssJSON, encoding: .utf8) {
-                let id = (entry["id"] as? String ?? "boost").replacingOccurrences(of: "\"", with: "")
-                let source = "(() => { \(guardLine) const s = document.createElement('style'); s.dataset.craftBoost = \"\(id)\"; s.textContent = \(cssLiteral)[0]; (document.head || document.documentElement).appendChild(s) })()"
+            if let css = entry["css"] as? String, !css.isEmpty,
+               let payloadJSON = try? JSONSerialization.data(withJSONObject: [entry["id"] as? String ?? "boost", css]),
+               let payloadLiteral = String(data: payloadJSON, encoding: .utf8)?
+                   .replacingOccurrences(of: "\u{2028}", with: "\\u2028")
+                   .replacingOccurrences(of: "\u{2029}", with: "\\u2029") {
+                let source = "(() => { \(guardLine) const p = \(payloadLiteral); const s = document.createElement('style'); s.dataset.craftBoost = p[0]; s.textContent = p[1]; (document.head || document.documentElement).appendChild(s) })()"
                 made.append(WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: !allFrames, in: world))
             }
             if let js = entry["js"] as? String, !js.isEmpty {
@@ -421,11 +453,22 @@ final class CraftMacUserScripts: NSObject, WKScriptMessageHandlerWithReply {
         for bridge in bridges { controller.addScriptMessageHandler(self, contentWorld: bridge.world, name: bridge.name) }
     }
 
+    func isAllowedBridgeMessage(name: String, host: String, isMainFrame: Bool) -> Bool {
+        guard let policies = bridgePolicies[name], !policies.isEmpty else { return false }
+        return policies.contains { policy in
+            guard policy.allFrames || isMainFrame else { return false }
+            return policy.everySite || Self.hostMatches(host, allowed: policy.hosts)
+        }
+    }
+
     /// A bridged script posted to its handler (`webkit.messageHandlers[name].postMessage(body)`).
     /// The tab's screen answers with `answerBridge`; the script's promise resolves to that answer,
     /// or rejects with its error. A tab no screen hears, or one that does not answer within 30
     /// seconds, is answered with an error, so the page never waits forever.
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping (Any?, String?) -> Void) {
+        guard isAllowedBridgeMessage(name: message.name, host: message.frameInfo.securityOrigin.host, isMainFrame: message.frameInfo.isMainFrame) else {
+            replyHandler(nil, "Bridge origin or frame is not allowed"); return
+        }
         guard let tab = CraftMacWebTabs.shared.tabs.values.first(where: { $0.view === message.webView }), tab.owner != nil else {
             replyHandler(nil, "No screen is listening to this tab"); return
         }
@@ -491,8 +534,37 @@ final class CraftMacDownloads: NSObject, WKDownloadDelegate {
         return destination
     }
 
+    static func sanitizeFilename(_ raw: String) -> String {
+        let base = (raw as NSString).lastPathComponent
+        var cleaned = String(base.unicodeScalars.filter { scalar in
+            let v = scalar.value
+            if v == 0 || v < 0x20 || v == 0x7F { return false }
+            if scalar == "/" || scalar == "\\" || scalar == ":" { return false }
+            return true
+        }).trimmingCharacters(in: .whitespacesAndNewlines)
+        while cleaned.hasPrefix(".") { cleaned.removeFirst() }
+        cleaned = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.isEmpty { return "download" }
+        if cleaned.utf8.count > 255 {
+            let ext = (cleaned as NSString).pathExtension
+            let suffix = ext.isEmpty || ext.utf8.count > 32 ? "" : "." + ext
+            let maxStemBytes = max(1, 255 - suffix.utf8.count)
+            let stem = suffix.isEmpty ? cleaned : (cleaned as NSString).deletingPathExtension
+            var truncated = ""
+            var byteCount = 0
+            for ch in stem {
+                let chBytes = String(ch).utf8.count
+                if byteCount + chBytes > maxStemBytes { break }
+                truncated.append(ch)
+                byteCount += chBytes
+            }
+            cleaned = (truncated.isEmpty ? "download" : truncated) + suffix
+        }
+        return cleaned
+    }
+
     func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String, completionHandler: @escaping (URL?) -> Void) {
-        let name = (suggestedFilename as NSString).lastPathComponent.isEmpty ? "download" : (suggestedFilename as NSString).lastPathComponent
+        let name = Self.sanitizeFilename(suggestedFilename)
         let destination = available(name)
         entries[ObjectIdentifier(download)]?.path = destination.path
         entries[ObjectIdentifier(download)]?.partial = destination.path + Self.partialSuffix
@@ -562,7 +634,7 @@ final class CraftMacDownloads: NSObject, WKDownloadDelegate {
         var target = file
         try? target.setResourceValues(values)
         // A data: or blob: URL is the file itself, not where it came from.
-        let froms = [source, origin].compactMap { $0 }.filter { $0.scheme == "http" || $0.scheme == "https" }.map(\.absoluteString)
+        let froms = [source, origin].compactMap { $0 }.filter { let s = $0.scheme?.lowercased(); return s == "http" || s == "https" }.map(\.absoluteString)
         guard !froms.isEmpty, let list = try? PropertyListSerialization.data(fromPropertyList: froms, format: .binary, options: 0) else { return }
         _ = list.withUnsafeBytes { setxattr(file.path, "com.apple.metadata:kMDItemWhereFroms", $0.baseAddress, list.count, 0, 0) }
     }
@@ -721,7 +793,8 @@ final class CraftMacWebTabs {
 
     /// A closed window takes its tabs with it.
     func closeAll(owner: CraftMacRuntime) {
-        for (id, tab) in tabs where tab.owner == nil || tab.owner === owner { tabs.removeValue(forKey: id); tab.close() }
+        let ids = tabs.compactMap { id, tab in (tab.owner == nil || tab.owner === owner) ? id : nil }
+        for id in ids { close(id) }
     }
 
     func perform(_ method: String, _ args: [Any], owner: CraftMacRuntime, answer: @escaping (Any) -> Void, fail: @escaping (String, String) -> Void) {
@@ -731,7 +804,11 @@ final class CraftMacWebTabs {
             // page that another window, say, hands over with its state intact.
             if let id = options["id"] as? String, let existing = tabs[id] { answer(existing.state); return }
             let tab = make(id: options["id"] as? String, profile: options["profile"] as? String ?? "default", ephemeral: options["private"] as? Bool == true, owner: owner)
+            #if DEBUG
             tab.view.isInspectable = options["inspectable"] as? Bool ?? CraftMacTab.defaultInspectable
+            #else
+            tab.view.isInspectable = false
+            #endif
             if let address = options["url"] as? String, !address.isEmpty {
                 guard let url = URL(string: address), url.scheme != nil else { fail("INVALID_ARGUMENT", "Not an absolute URL: \(address)"); return }
                 guard CraftMacTab.isAllowedNavigationURL(url) else { fail("INVALID_ARGUMENT", "Unsupported URL scheme: \(url.scheme ?? "")"); return }
@@ -792,7 +869,14 @@ final class CraftMacWebTabs {
         case "state": answer(tab.state)
         case "focus": view.window?.makeFirstResponder(view); answer(view.window != nil)
         case "setZoom": view.pageZoom = number(args.dropFirst().first).map { max(0.25, min(5, $0)) } ?? 1; answer(view.pageZoom)
-        case "setInspectable": view.isInspectable = args.dropFirst().first as? Bool ?? CraftMacTab.defaultInspectable; answer(true)
+        case "setInspectable":
+            #if DEBUG
+            view.isInspectable = args.dropFirst().first as? Bool ?? CraftMacTab.defaultInspectable
+            answer(true)
+            #else
+            view.isInspectable = false
+            answer(false)
+            #endif
         case "evaluate":
             let script = args.dropFirst().first as? String ?? ""
             // The page's own world by default (to read what its scripts set up); `isolated` hides the call from them.

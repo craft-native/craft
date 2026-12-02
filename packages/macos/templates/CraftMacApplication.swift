@@ -97,7 +97,10 @@ final class CraftMacScene: NSObject, NSWindowDelegate {
     }
 
     static func autosaveName(name: String, application: CraftMacApplication) -> String? {
-        name == "main" && application.testDirectory == nil ? "\(application.appName)NativeMain" : nil
+        #if DEBUG || CRAFT_TEST_DRIVER
+        if application.testDirectory != nil { return nil }
+        #endif
+        return name == "main" ? "\(application.appName)NativeMain" : nil
     }
 
     /// The content size (below the title bar) the window will open at, known before it exists: the size
@@ -181,13 +184,17 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
     var network: CraftMacNetwork!
     var scenes: [String: CraftMacScene] = [:]
     var panels: [NSWindow] = []
+    private var panelCloseObservers: [ObjectIdentifier: NSObjectProtocol] = [:]
     var chosenFiles = Set<String>()
+    private static let qrContext = CIContext(options: nil)
+    #if DEBUG || CRAFT_TEST_DRIVER
     var testDirectory: URL?
     var testTimer: Timer?
     var processedActions = Set<String>()
     /// The last context menu a screen asked for, and the entry the next one answers, under the test driver.
     var testMenu: [[String: Any]] = []
     var testMenuChoice: String?
+    #endif
     var appearanceObservation: NSKeyValueObservation?
     /// The main window's screen, started before AppKit launched, waiting for its window.
     var preparedMain: CraftMacRuntime?
@@ -211,7 +218,12 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
     /// Makes the updater before any screen starts, so a screen's first `craft.updater.status()` is already true.
     func prepareUpdater() {
         #if CRAFT_UPDATER
-        let updater = CraftMacUpdater(config: updates, currentVersion: Self.version, allowAdHoc: testDirectory != nil)
+        #if DEBUG || CRAFT_TEST_DRIVER
+        let allowAdHoc = testDirectory != nil
+        #else
+        let allowAdHoc = false
+        #endif
+        let updater = CraftMacUpdater(config: updates, currentVersion: Self.version, allowAdHoc: allowAdHoc)
         updater.onChange = { [weak self] status in
             guard let self else { return }
             // Every window, and the main screen while it still waits for its window.
@@ -266,7 +278,9 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
         open(name: "main", route: initialRoute, options: mainOptions)
         if preparedColorScheme != (CraftMacColor.isDark ? "dark" : "light") { appearanceChanged() }
+        #if DEBUG || CRAFT_TEST_DRIVER
         startTestDriver()
+        #endif
         launched = true
         #if CRAFT_UPDATER
         updater?.start()
@@ -311,7 +325,12 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
         guard let probe = URL(string: "https://example.com"), let handler = NSWorkspace.shared.urlForApplication(toOpen: probe) else { return false }
         return handler.standardizedFileURL == Bundle.main.bundleURL.standardizedFileURL
     }
-    func applicationWillTerminate(_ notification: Notification) { scenes.values.forEach { $0.runtime.dispose() }; testTimer?.invalidate() }
+    func applicationWillTerminate(_ notification: Notification) {
+        scenes.values.forEach { $0.runtime.dispose() }
+        #if DEBUG || CRAFT_TEST_DRIVER
+        testTimer?.invalidate()
+        #endif
+    }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     /// Screens holding the quit hear `craftDesktopQuit` and answer `quitReady` once their work is saved.
     /// The main queue keeps running while AppKit waits, so their timers and requests still complete,
@@ -470,9 +489,11 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
                 bar.insertItem(item, at: min(index, bar.items.count))
             }; reply(true)
         case "contextMenu":
+            #if DEBUG || CRAFT_TEST_DRIVER
             // Under the test driver no menu pops up (it would wait for a click): the items are recorded
             // and the entry a `menu` action chose comes back.
             if testDirectory != nil { testMenu = args.first as? [[String: Any]] ?? []; reply(testMenuChoice ?? NSNull()); testMenuChoice = nil; return }
+            #endif
             let target = CraftMacMenuTarget(), menu = NSMenu(); menu.autoenablesItems = false
             for item in args.first as? [[String: Any]] ?? [] { menu.addItem(menuItem(item, target: target, action: #selector(CraftMacMenuTarget.choose(_:)))) }
             menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil); reply(target.chosen ?? NSNull())
@@ -490,7 +511,7 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
         case "qrCode":
             let text = args.first as? String ?? ""
             let filter = CIFilter(name: "CIQRCodeGenerator")!; filter.setValue(Data(text.utf8), forKey: "inputMessage"); filter.setValue("M", forKey: "inputCorrectionLevel")
-            guard let image = filter.outputImage?.transformed(by: CGAffineTransform(scaleX: 8, y: 8)), let cg = CIContext().createCGImage(image, from: image.extent), let data = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:]) else { reply(NSNull()); return }
+            guard let image = filter.outputImage?.transformed(by: CGAffineTransform(scaleX: 8, y: 8)), let cg = Self.qrContext.createCGImage(image, from: image.extent), let data = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:]) else { reply(NSNull()); return }
             reply("data:image/png;base64," + data.base64EncodedString())
         case "post":
             // A message for the app's other windows (a tab handed from a small window to the main one).
@@ -515,13 +536,18 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
     }
     private func upload(_ files: [[String: String]], endpoint: String, reply: @escaping (Any) -> Void) {
         var results: [Any] = []
+        let maxUploadBytes: Int64 = 256 * 1024 * 1024
         func next(_ index: Int) {
             guard index < files.count else { reply(results); return }
             let file = files[index]
-            guard let path = file["path"], chosenFiles.contains(path), let data = try? Data(contentsOf: URL(fileURLWithPath: path)), data.count <= 256 * 1024 * 1024,
-                  var request = network.request(["url": endpoint, "method": "POST", "headers": ["x-filename": file["name"] ?? "Attachment", "content-type": file["type"] ?? "application/octet-stream"]]) else { reply(["error": "Could not read a picked attachment"]); return }
-            request.httpBody = data
-            network.resume(network.session.dataTask(with: request) { data, response, error in DispatchQueue.main.async {
+            guard let path = file["path"], chosenFiles.contains(path),
+                  let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+                  let size = (attrs[.size] as? NSNumber)?.int64Value, size >= 0, size <= maxUploadBytes,
+                  let request = network.request(["url": endpoint, "method": "POST", "headers": ["x-filename": file["name"] ?? "Attachment", "content-type": file["type"] ?? "application/octet-stream"]]) else {
+                reply(["error": "Could not read a picked attachment"]); return
+            }
+            let fileURL = URL(fileURLWithPath: path)
+            network.resume(network.session.uploadTask(with: request, fromFile: fileURL) { data, response, error in DispatchQueue.main.async {
                 guard error == nil, (response as? HTTPURLResponse)?.statusCode == 200, let data, let value = try? JSONSerialization.jsonObject(with: data) else { reply(["error": error?.localizedDescription ?? "Attachment upload failed"]); return }
                 results.append(value); next(index + 1)
             } })
@@ -529,20 +555,47 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
     }
     private func preview(_ options: [String: Any], scene: CraftMacScene?) {
         guard let request = network.request(["url": options["url"] ?? ""]) else { return }
+        let isMedia = options["type"] as? String == "video" || options["type"] as? String == "audio"
+        #if !CRAFT_MEDIA
+        if isMedia { return }
+        #endif
         let panel = NSPanel(contentRect: CGRect(x: 0, y: 0, width: 760, height: 600), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         panel.title = options["title"] as? String ?? "Preview"; panel.isReleasedWhenClosed = false; panels.append(panel)
-        if options["type"] as? String == "video" || options["type"] as? String == "audio" {
+        let panelId = ObjectIdentifier(panel)
+        let observer = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: panel, queue: .main) { [weak self, weak panel] _ in
+            guard let self, let panel else { return }
+            #if CRAFT_MEDIA
+            if let playerView = panel.contentView as? AVPlayerView {
+                playerView.player?.pause()
+                playerView.player = nil
+            }
+            #endif
+            self.panels.removeAll { $0 === panel }
+            if let token = self.panelCloseObservers.removeValue(forKey: panelId) {
+                NotificationCenter.default.removeObserver(token)
+            }
+        }
+        panelCloseObservers[panelId] = observer
+        if isMedia {
             #if CRAFT_MEDIA
             let player = AVPlayerView(); player.controlsStyle = .floating; panel.contentView = player
-            let headers = network.session.configuration.httpCookieStorage?.cookies(for: request.url!).map { HTTPCookie.requestHeaderFields(with: $0) } ?? [:]
+            let headers: [String: String]
+            if let url = request.url, network.isSameOrigin(url), let cookies = network.session.configuration.httpCookieStorage?.cookies(for: url) {
+                headers = HTTPCookie.requestHeaderFields(with: cookies)
+            } else {
+                headers = [:]
+            }
             player.player = AVPlayer(playerItem: AVPlayerItem(asset: AVURLAsset(url: request.url!, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])))
             player.player?.play()
-            #else
-            return
             #endif
         } else {
             let image = NSImageView(); image.imageScaling = .scaleProportionallyUpOrDown; panel.contentView = image
-            network.resume(network.session.dataTask(with: request) { data, _, _ in DispatchQueue.main.async { image.image = data.flatMap(NSImage.init(data:)) } })
+            network.resume(network.session.dataTask(with: request) { data, response, error in
+                guard error == nil, let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                      let data, data.count <= CraftMacImageCache.maxBytes,
+                      let decoded = CraftMacImageCache.decode(data)?.0 else { return }
+                DispatchQueue.main.async { image.image = decoded }
+            })
         }
         panel.center(); panel.makeKeyAndOrderFront(nil)
     }
@@ -567,6 +620,7 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
         #endif
     }
 
+    #if DEBUG || CRAFT_TEST_DRIVER
     /// Explicit local test mode. Exercises AppKit controls on the main event
     /// loop and snapshots actual view classes, never a DOM or an HTTP driver.
     private func startTestDriver() {
@@ -720,6 +774,7 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
         let webViews = windows.reduce(0) { count, window in count + ((window["viewClasses"] as? [String] ?? []).filter { $0.contains("WKWebView") || $0 == "WebView" }.count) }
         return ["renderer": "appkit", "scriptEngine": "zig-js", "appearance": CraftMacColor.isDark ? "dark" : "light", "windows": windows, "webViews": webViews, "menu": testMenu, "updater": updaterStatus()]
     }
+    #endif
 }
 
 @main struct CraftMacMain {
@@ -738,7 +793,7 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
         }
         let application = CraftMacApplication.shared
         if CommandLine.arguments.contains("--version") { print("craft native macOS renderer 0.0.172 (zig-js)"); return }
-        guard let api = URL(string: argument("--api-url", key: "apiUrl")), ["http", "https"].contains(api.scheme ?? ""), api.host != nil else { throw NSError(domain: "Craft", code: 1, userInfo: [NSLocalizedDescriptionKey: "--api-url must name the application's HTTP agent"] ) }
+        guard let api = URL(string: argument("--api-url", key: "apiUrl")), ["http", "https"].contains(api.scheme?.lowercased() ?? ""), api.host != nil else { throw NSError(domain: "Craft", code: 1, userInfo: [NSLocalizedDescriptionKey: "--api-url must name the application's HTTP agent"] ) }
         let bundledScreens = Bundle.main.path(forResource: "native-screen", ofType: "js") ?? ""
         let bundlePath = argument("--native-bundle", fallback: bundledScreens)
         guard !bundlePath.isEmpty else { throw NSError(domain: "Craft", code: 2, userInfo: [NSLocalizedDescriptionKey: "--native-bundle must name a compiled STX bundle"] ) }
@@ -755,8 +810,10 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
             if let value = Double(argument(flag, key: key)), value.isFinite, value > 0 { application.mainWindowOptions[key] = value }
         }
         application.network = CraftMacNetwork(base: api)
+        #if DEBUG || CRAFT_TEST_DRIVER
         let testDirectory = argument("--test-dir")
         if !testDirectory.isEmpty { application.testDirectory = URL(fileURLWithPath: testDirectory, isDirectory: true) }
+        #endif
         application.updates = packaged["updates"]
         application.prepareUpdater()
         if application.requiresSession { application.authorize() }

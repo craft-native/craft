@@ -44,14 +44,20 @@ export interface MacOSNativeBuildOptions {
    * Off by default so apps without native notifications do not link UserNotifications.
    */
   notifications?: boolean
+  /**
+   * Compile the local `--test-dir` automation driver (`CRAFT_TEST_DRIVER`).
+   * Off by default and must stay off for production builds.
+   */
+  testDriver?: boolean
 }
 
-export function macosFeatureSwiftFlags(options: Pick<MacOSNativeBuildOptions, 'webkit' | 'updater' | 'media' | 'notifications'>, templates: string): string[] {
+export function macosFeatureSwiftFlags(options: Pick<MacOSNativeBuildOptions, 'webkit' | 'updater' | 'media' | 'notifications' | 'testDriver'>, templates: string): string[] {
   const flags: string[] = []
   if (options.media) flags.push('-D', 'CRAFT_MEDIA', '-framework', 'AVKit')
   if (options.notifications) flags.push('-D', 'CRAFT_NOTIFICATIONS', '-framework', 'UserNotifications')
   if (options.webkit) flags.push('-D', 'CRAFT_WEBKIT', '-framework', 'WebKit', join(templates, 'CraftMacWebView.swift'))
   if (options.updater) flags.push('-D', 'CRAFT_UPDATER', join(templates, 'CraftMacUpdater.swift'))
+  if (options.testDriver) flags.push('-D', 'CRAFT_TEST_DRIVER')
   return flags
 }
 
@@ -74,7 +80,7 @@ export async function buildMacOSNative(options: MacOSNativeBuildOptions): Promis
   const toolchain = options.zig && options.zigJS ? undefined : await resolveMacOSToolchain({ cacheDir: options.toolchainDir, log: line => console.log(line) })
   const zig = options.zig || toolchain!.zig
   const layoutLibrary = join(outdir, 'libcraft-layout.a')
-  await run([zig, 'build-lib', layout, '-O', 'ReleaseSafe', '-static', '-lc', `-femit-bin=${layoutLibrary}`])
+  await run([zig, 'build-lib', layout, '-O', 'ReleaseSmall', '-fstrip', '-static', '-lc', `-femit-bin=${layoutLibrary}`])
   const executable = join(outdir, 'craft-native-macos')
   const engine = options.zigJS || toolchain!.zigJS
   if (!existsSync(engine.library)) throw new Error(`Build zig-js first: ${engine.library}`)
@@ -82,13 +88,15 @@ export async function buildMacOSNative(options: MacOSNativeBuildOptions): Promis
   const bridge = join(outdir, 'zig-js-objc.o')
   const dispatch = join(outdir, 'zig-js-dispatch.o')
   const assembly = join(engine.source, `src/objc_abi_${process.arch === 'arm64' ? 'aarch64' : 'x86_64'}.S`)
-  await run(['xcrun', 'clang', '-fobjc-arc', '-fblocks', '-Wno-incomplete-implementation', '-I', join(engine.source, 'include'), '-include', join(engine.source, 'include/ZigJS.h'), '-c', join(engine.source, 'src/objc_bridge.m'), '-o', bridge])
-  await run([zig, 'build-obj', join(engine.source, 'src/objc_abi_dispatch.zig'), assembly, '-O', 'ReleaseFast', `-femit-bin=${dispatch}`])
+  await run(['xcrun', 'clang', '-Oz', '-fobjc-arc', '-fblocks', '-Wno-incomplete-implementation', '-I', join(engine.source, 'include'), '-include', join(engine.source, 'include/ZigJS.h'), '-c', join(engine.source, 'src/objc_bridge.m'), '-o', bridge])
+  await run([zig, 'build-obj', join(engine.source, 'src/objc_abi_dispatch.zig'), assembly, '-O', 'ReleaseSmall', '-fstrip', `-femit-bin=${dispatch}`])
   const featureFlags = macosFeatureSwiftFlags(options, templates)
-  await run(['swiftc', '-O', '-swift-version', '5', '-I', join(engine.source, 'include'), '-framework', 'Cocoa', ...featureFlags,
+  await run(['swiftc', '-Osize', '-whole-module-optimization', '-swift-version', '5', '-I', join(engine.source, 'include'), '-framework', 'Cocoa', ...featureFlags,
     join(templates, 'CraftMacRuntime.swift'), join(templates, 'CraftMacRenderer.swift'), join(templates, 'CraftMacApplication.swift'), mutation,
-    bridge, dispatch, engine.library,
-    '-Xlinker', '-force_load', '-Xlinker', layoutLibrary, '-Xlinker', '-export_dynamic', '-o', executable])
+    bridge, dispatch, engine.library, layoutLibrary,
+    '-Xlinker', '-u', '-Xlinker', '_craft_native_flex_row_justified',
+    '-Xlinker', '-dead_strip', '-o', executable])
+  await run(['xcrun', 'strip', '-x', executable])
   await assertZigJsEngine(executable)
   const bundle = join(outdir, 'native-screen.js')
   if (resolve(options.nativeBundle) !== bundle) await cp(options.nativeBundle, bundle)

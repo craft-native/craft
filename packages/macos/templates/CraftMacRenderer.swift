@@ -3,6 +3,36 @@ import AppKit
 import AVKit
 #endif
 import Darwin
+import ImageIO
+
+enum CraftMacImageCache {
+    static let maxBytes = 16 * 1024 * 1024
+    static let decodeQueue = DispatchQueue(label: "craft.mac.image.decode", qos: .userInitiated, attributes: .concurrent)
+    static let shared: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.totalCostLimit = 64 * 1024 * 1024
+        cache.countLimit = 256
+        return cache
+    }()
+
+    static func decode(_ data: Data, maxPixelSize: Int = 2048) -> (NSImage, Int)? {
+        guard !data.isEmpty, data.count <= maxBytes else { return nil }
+        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
+        let thumbOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: max(64, maxPixelSize),
+        ]
+        let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary)
+            ?? CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+        guard let cgImage else { return nil }
+        let size = NSSize(width: cgImage.width, height: cgImage.height)
+        let image = NSImage(cgImage: cgImage, size: size)
+        let cost = max(1, cgImage.bytesPerRow * cgImage.height)
+        return (image, cost)
+    }
+}
 
 enum CraftMacColor {
     static var isDark: Bool { NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua }
@@ -622,16 +652,58 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
     private func configureImage(_ image: NSImageView) {
         let source = props["source"] as? String ?? props["src"] as? String ?? (props["source"] as? [String: Any])?["uri"] as? String ?? ""
         guard source != imageSource else { return }
-        imageSource = source; imageTask?.cancel(); image.image = nil
-        if source.hasPrefix("data:"), let encoded = source.split(separator: ",", maxSplits: 1).last, let data = Data(base64Encoded: String(encoded)) { image.image = NSImage(data: data); return }
-        guard !source.isEmpty, let request = renderer?.runtime.network.request(["url": source]), let session = renderer?.runtime.network.session else { return }
-        imageTask = session.dataTask(with: request) { [weak self, weak image] data, _, _ in
+        imageSource = source; imageTask?.cancel(); imageTask = nil; image.image = nil
+        guard !source.isEmpty else { return }
+        let cacheKey = source as NSString
+        if let cached = CraftMacImageCache.shared.object(forKey: cacheKey) {
+            image.image = cached
+            fire("onLoad")
+            return
+        }
+        if source.hasPrefix("data:") {
+            CraftMacImageCache.decodeQueue.async { [weak self, weak image] in
+                guard let encoded = source.split(separator: ",", maxSplits: 1).last,
+                      let data = Data(base64Encoded: String(encoded)),
+                      data.count <= CraftMacImageCache.maxBytes,
+                      let (decoded, cost) = CraftMacImageCache.decode(data) else {
+                    DispatchQueue.main.async {
+                        guard let self, self.imageSource == source else { return }
+                        self.fire("onError")
+                    }
+                    return
+                }
+                CraftMacImageCache.shared.setObject(decoded, forKey: cacheKey, cost: cost)
+                DispatchQueue.main.async {
+                    guard let self, self.imageSource == source else { return }
+                    image?.image = decoded
+                    self.fire("onLoad")
+                }
+            }
+            return
+        }
+        guard let request = renderer?.runtime.network.request(["url": source]), let session = renderer?.runtime.network.session else { return }
+        imageTask = session.dataTask(with: request) { [weak self, weak image] data, response, error in
+            guard error == nil,
+                  let http = response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode),
+                  let data,
+                  !data.isEmpty,
+                  data.count <= CraftMacImageCache.maxBytes,
+                  let (decoded, cost) = CraftMacImageCache.decode(data) else {
+                DispatchQueue.main.async {
+                    guard let self, self.imageSource == source else { return }
+                    self.fire("onError")
+                }
+                return
+            }
+            CraftMacImageCache.shared.setObject(decoded, forKey: cacheKey, cost: cost)
             DispatchQueue.main.async {
                 guard let self, self.imageSource == source else { return }
-                image?.image = data.flatMap(NSImage.init(data:))
-                self.fire(image?.image == nil ? "onError" : "onLoad")
+                image?.image = decoded
+                self.fire("onLoad")
             }
-        }; imageTask.map { renderer?.runtime.network.resume($0) }
+        }
+        imageTask.map { renderer?.runtime.network.resume($0) }
     }
 
     /// `style` with the pointer's layers on top: `hoverStyle` while hovered, `pressStyle` while pressed.

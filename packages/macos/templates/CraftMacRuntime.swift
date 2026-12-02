@@ -40,6 +40,7 @@ enum CraftTrace {
 /// unsigned or ad-hoc development build has none and uses the login keychain,
 /// so the same code runs both.
 enum CraftMacKeychain {
+    private static let lock = NSLock()
     static var service: String { (Bundle.main.bundleIdentifier ?? "dev.craft.native") + ".secure" }
     /// Whether this process carries the keychain-access-groups entitlement, which
     /// is what the data-protection keychain requires. Decided once, from the
@@ -57,8 +58,12 @@ enum CraftMacKeychain {
         if dataProtection { query[kSecUseDataProtectionKeychain as String] = true }
         return query
     }
-    private static func run(_ account: String?, _ body: ([String: Any]) -> OSStatus) -> OSStatus { body(base(account)) }
+    private static func run(_ account: String?, _ body: ([String: Any]) -> OSStatus) -> OSStatus {
+        body(base(account))
+    }
     static func get(_ account: String) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
         var result: AnyObject?
         let status = run(account) { query in
             var query = query; query[kSecReturnData as String] = true; query[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -75,6 +80,8 @@ enum CraftMacKeychain {
         return String(decoding: data, as: UTF8.self)
     }
     @discardableResult static func set(_ account: String, _ value: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
         _ = run(account) { SecItemDelete($0 as CFDictionary) }
         let status = run(account) { query in
             var query = query; query[kSecValueData as String] = Data(value.utf8); query[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
@@ -83,6 +90,8 @@ enum CraftMacKeychain {
         return status == errSecSuccess
     }
     @discardableResult static func remove(_ account: String?) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
         let status = run(account) { SecItemDelete($0 as CFDictionary) }
         return status == errSecSuccess || status == errSecItemNotFound
     }
@@ -531,33 +540,34 @@ final class CraftMacRuntime {
             return
         }
         guard method == "fetch" else { fail(id, "UNSUPPORTED_METHOD", method); return }
-        let task = network.session.dataTask(with: request) { [weak self] data, response, error in
-            guard let self else { return }
-            if let error { self.fail(id, "NETWORK_ERROR", error.localizedDescription); return }
-            guard let http = response as? HTTPURLResponse else { self.fail(id, "NETWORK_ERROR", "Invalid HTTP response"); return }
-            if (data?.count ?? 0) > 32 * 1024 * 1024 { self.fail(id, "RESPONSE_TOO_LARGE", "Response exceeds 32 MB"); return }
-            self.answer(id, CraftMacNetwork.response(http, original: request.url, body: String(decoding: data ?? Data(), as: UTF8.self)))
-        }
-        tasks[id] = task; network.resume(task)
+        tasks[id] = network.fetch(request, owner: self, requestId: id)
     }
 
     /// `Storage` and `SecureStorage`, on the decoding queue: UserDefaults and the Keychain answer on any thread.
     private func store(_ id: String, _ module: String, _ method: String, _ args: [Any]) {
         switch module {
         case "SecureStorage":
-            if method == "clear" { CraftMacKeychain.remove(nil); answer(id, true); return }
+            if method == "clear" {
+                let previous = CraftMacKeychain.get("auth.token")
+                CraftMacKeychain.remove(nil)
+                sessionChanged("auth.token", token: nil, previous: previous)
+                answer(id, true)
+                return
+            }
             guard let key = args.first as? String, !key.isEmpty else { fail(id, "INVALID_ARGUMENT", "Secure storage needs a non-empty key"); return }
             switch method {
             case "get": answer(id, CraftMacKeychain.get(key) ?? NSNull())
             case "set":
                 guard args.count == 2, let value = args[1] as? String else { fail(id, "INVALID_ARGUMENT", "SecureStorage.set needs a key and string value"); return }
-                let previous = CraftMacKeychain.get(key)
+                let previous = key == "auth.token" ? CraftMacKeychain.get(key) : nil
                 guard CraftMacKeychain.set(key, value) else { fail(id, "SECURE_STORAGE_ERROR", "Secure storage could not be written"); return }
-                sessionChanged(key, token: value, previous: previous); answer(id, true)
+                if key == "auth.token" { sessionChanged(key, token: value, previous: previous) }
+                answer(id, true)
             case "remove":
-                let previous = CraftMacKeychain.get(key)
+                let previous = key == "auth.token" ? CraftMacKeychain.get(key) : nil
                 guard CraftMacKeychain.remove(key) else { fail(id, "SECURE_STORAGE_ERROR", "Secure storage could not be removed"); return }
-                sessionChanged(key, token: nil, previous: previous); answer(id, true)
+                if key == "auth.token" { sessionChanged(key, token: nil, previous: previous) }
+                answer(id, true)
             default: fail(id, "UNKNOWN_ACTION", "Unsupported SecureStorage method")
             }
         case "Storage":
@@ -590,7 +600,7 @@ final class CraftMacRuntime {
             let accepted = alert.runModal() == .alertFirstButtonReturn
             answer(id, method == "confirm" ? accepted : NSNull())
         case "Linking":
-            guard let text = args.first as? String, let url = URL(string: text), let scheme = url.scheme, ["https", "http", "imessage", "sms", "mailto", "x-apple.systempreferences"].contains(scheme) else { fail(id, "INVALID_ARGUMENT", "Unsupported URL scheme"); return }
+            guard let text = args.first as? String, let url = URL(string: text), let scheme = url.scheme?.lowercased(), ["https", "http", "imessage", "sms", "mailto", "x-apple.systempreferences"].contains(scheme) else { fail(id, "INVALID_ARGUMENT", "Unsupported URL scheme"); return }
             answer(id, method == "canOpenURL" ? NSWorkspace.shared.urlForApplication(toOpen: url) != nil : NSWorkspace.shared.open(url))
         #if CRAFT_WEBKIT
         case "Web": CraftMacWebTabs.shared.perform(method, args, owner: self, answer: { [weak self] value in self?.answer(id, value) }, fail: { [weak self] code, message in self?.fail(id, code, message) })
@@ -615,9 +625,12 @@ final class CraftMacNetwork: NSObject, URLSessionDataDelegate {
         let queue = OperationQueue(); queue.name = "craft.network"; queue.maxConcurrentOperationCount = 1; queue.qualityOfService = .userInitiated
         return queue
     }()
+    static let maxFetchBytes = 32 * 1024 * 1024
     private(set) var session: URLSession!
     private struct Stream { let id: String; weak var owner: CraftMacRuntime?; let requestId: String; var opened: Bool = false; var carry = Data() }
+    private struct Fetch { weak var owner: CraftMacRuntime?; let requestId: String; let originalURL: URL?; var response: HTTPURLResponse?; var data = Data(); var exceeded = false }
     private var streams: [Int: Stream] = [:]
+    private var fetches: [Int: Fetch] = [:]
     /// Requests made before the agent issued the session cookie, sent once it has (`authorize`).
     private let gate = NSLock()
     private var authorized = true
@@ -630,6 +643,20 @@ final class CraftMacNetwork: NSObject, URLSessionDataDelegate {
         configuration.timeoutIntervalForResource = 7 * 24 * 60 * 60
         session = URLSession(configuration: configuration, delegate: self, delegateQueue: queue)
     }
+    static func effectivePort(for url: URL) -> Int? {
+        if let port = url.port { return port }
+        switch url.scheme?.lowercased() {
+        case "http": return 80
+        case "https": return 443
+        default: return nil
+        }
+    }
+    static func isSameOrigin(_ a: URL, _ b: URL) -> Bool {
+        guard let aScheme = a.scheme?.lowercased(), let bScheme = b.scheme?.lowercased(), aScheme == bScheme,
+              let aHost = a.host?.lowercased(), let bHost = b.host?.lowercased(), aHost == bHost else { return false }
+        return effectivePort(for: a) == effectivePort(for: b)
+    }
+    func isSameOrigin(_ url: URL) -> Bool { Self.isSameOrigin(url, base) }
     /// Apps that ship their own agent (Attic) hand out a session cookie at `/native/session`. It is asked
     /// for at once, while the window opens and the screen starts, and every request waits for it: the
     /// agent answers nothing else without it. The cookie is HttpOnly and stays in this session, shared
@@ -654,14 +681,16 @@ final class CraftMacNetwork: NSObject, URLSessionDataDelegate {
     }
     func request(_ options: [String: Any]) -> URLRequest? {
         guard let address = options["url"] as? String, let url = URL(string: address, relativeTo: base)?.absoluteURL,
-              ["http", "https"].contains(url.scheme ?? ""), url.host != nil else { return nil }
+              let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme), url.host != nil else { return nil }
         var request = URLRequest(url: url)
         request.httpMethod = (options["method"] as? String ?? "GET").uppercased()
         for (key, value) in options["headers"] as? [String: String] ?? [:] { request.setValue(value, forHTTPHeaderField: key) }
-        // fetch's `credentials: 'omit'`: the session's cookie store is neither sent with this request nor given
-        // what the response sets, and a Cookie header the screen wrote itself goes out as written. For a
-        // bearer-token client, whose windows otherwise share one store and send each other's cookies.
-        if options["credentials"] as? String == "omit" { request.httpShouldHandleCookies = false }
+        // fetch's `credentials: 'omit'`, and cross-origin requests by default, do not attach or store
+        // session cookies from the shared native cookie store.
+        let credentials = options["credentials"] as? String
+        if credentials == "omit" || (!isSameOrigin(url) && credentials != "include") {
+            request.httpShouldHandleCookies = false
+        }
         if let body = options["body"] as? String { request.httpBody = Data(body.utf8) }
         return request
     }
@@ -670,6 +699,14 @@ final class CraftMacNetwork: NSObject, URLSessionDataDelegate {
          "statusText": HTTPURLResponse.localizedString(forStatusCode: response.statusCode), "body": body,
          "redirected": response.url != original,
          "headers": Dictionary(response.allHeaderFields.map { (String(describing: $0.key).lowercased(), String(describing: $0.value)) }, uniquingKeysWith: { _, value in value })]
+    }
+    func fetch(_ request: URLRequest, owner: CraftMacRuntime, requestId: String) -> URLSessionDataTask {
+        let task = session.dataTask(with: request)
+        queue.addOperation {
+            self.fetches[task.taskIdentifier] = Fetch(owner: owner, requestId: requestId, originalURL: request.url)
+            self.resume(task)
+        }
+        return task
     }
     func stream(_ request: URLRequest, id: String, owner: CraftMacRuntime, requestId: String) {
         let task = session.dataTask(with: request)
@@ -682,7 +719,42 @@ final class CraftMacNetwork: NSObject, URLSessionDataDelegate {
         }
     }
     func cancelStreams(owner: CraftMacRuntime) { queue.addOperation { for stream in self.streams.values where stream.owner === owner { self.cancelStream(stream.id, owner: owner) } } }
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        guard let newURL = request.url, let scheme = newURL.scheme?.lowercased(), ["http", "https"].contains(scheme) else {
+            completionHandler(nil)
+            return
+        }
+        var redirected = request
+        let previousURL = response.url ?? task.currentRequest?.url ?? task.originalRequest?.url
+        if let previousURL, !Self.isSameOrigin(previousURL, newURL) {
+            redirected.setValue(nil, forHTTPHeaderField: "Authorization")
+            redirected.setValue(nil, forHTTPHeaderField: "Cookie")
+            if !isSameOrigin(newURL) {
+                redirected.httpShouldHandleCookies = false
+            }
+        }
+        completionHandler(redirected)
+    }
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        if var fetch = fetches[dataTask.taskIdentifier] {
+            guard let http = response as? HTTPURLResponse else {
+                fetches.removeValue(forKey: dataTask.taskIdentifier)
+                completionHandler(.cancel)
+                fetch.owner?.fail(fetch.requestId, "NETWORK_ERROR", "Invalid HTTP response")
+                return
+            }
+            if response.expectedContentLength > Int64(Self.maxFetchBytes) {
+                fetch.exceeded = true
+                fetches.removeValue(forKey: dataTask.taskIdentifier)
+                completionHandler(.cancel)
+                fetch.owner?.fail(fetch.requestId, "RESPONSE_TOO_LARGE", "Response exceeds 32 MB")
+                return
+            }
+            fetch.response = http
+            fetches[dataTask.taskIdentifier] = fetch
+            completionHandler(.allow)
+            return
+        }
         guard var stream = streams[dataTask.taskIdentifier] else { completionHandler(.allow); return }
         guard let http = response as? HTTPURLResponse else { completionHandler(.cancel); stream.owner?.fail(stream.requestId, "NETWORK_ERROR", "Invalid stream response"); return }
         stream.opened = true; streams[dataTask.taskIdentifier] = stream
@@ -690,6 +762,18 @@ final class CraftMacNetwork: NSObject, URLSessionDataDelegate {
         completionHandler(.allow)
     }
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        if var fetch = fetches[dataTask.taskIdentifier] {
+            if fetch.data.count + data.count > Self.maxFetchBytes {
+                fetch.exceeded = true
+                fetches.removeValue(forKey: dataTask.taskIdentifier)
+                dataTask.cancel()
+                fetch.owner?.fail(fetch.requestId, "RESPONSE_TOO_LARGE", "Response exceeds 32 MB")
+                return
+            }
+            fetch.data.append(data)
+            fetches[dataTask.taskIdentifier] = fetch
+            return
+        }
         guard var stream = streams[dataTask.taskIdentifier] else { return }
         let bytes = [UInt8](stream.carry + data)
         var cut = bytes.count, back = 1
@@ -705,6 +789,13 @@ final class CraftMacNetwork: NSObject, URLSessionDataDelegate {
         if !text.isEmpty { stream.owner?.send("NETWORK_STREAM", ["id": stream.id, "chunk": text]) }
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let fetch = fetches.removeValue(forKey: task.taskIdentifier) {
+            if fetch.exceeded { return }
+            if let error { fetch.owner?.fail(fetch.requestId, "NETWORK_ERROR", error.localizedDescription) }
+            else if let http = fetch.response { fetch.owner?.answer(fetch.requestId, Self.response(http, original: fetch.originalURL, body: String(decoding: fetch.data, as: UTF8.self))) }
+            else { fetch.owner?.fail(fetch.requestId, "NETWORK_ERROR", "Invalid HTTP response") }
+            return
+        }
         guard let stream = streams.removeValue(forKey: task.taskIdentifier) else { return }
         if !stream.opened { stream.owner?.fail(stream.requestId, "NETWORK_ERROR", error?.localizedDescription ?? "Stream failed") }
         else if let error { stream.owner?.send("NETWORK_STREAM", ["id": stream.id, "error": error.localizedDescription]) }
