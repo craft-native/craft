@@ -61,7 +61,10 @@ class SQLiteDatabase {
     private var depth = 0
     private var marked = false
     private var failed = false
+    class StubCursor { fun close() {} }
     fun inTransaction(): Boolean = depth > 0
+    fun enableWriteAheadLogging(): Boolean = true
+    fun rawQuery(@Suppress("UNUSED_PARAMETER") sql: String, @Suppress("UNUSED_PARAMETER") args: Any?): StubCursor = StubCursor()
     fun beginTransaction() { depth += 1; marked = false }
     fun setTransactionSuccessful() { check(depth > 0) { "no transaction" }; marked = true }
     fun endTransaction() {

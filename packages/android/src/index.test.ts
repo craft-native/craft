@@ -69,17 +69,24 @@ describe('Craft Android builder', () => {
       const manifest = readFileSync(join(output, 'app/src/main/AndroidManifest.xml'), 'utf8')
       const java = join(output, 'app/src/main/java/dev/craft/webalerts')
       const bridge = readFileSync(join(java, 'CraftBridge.kt'), 'utf8')
-      const receiver = readFileSync(join(java, 'CraftNativeNotificationReceiver.kt'), 'utf8')
       const activity = readFileSync(join(java, 'MainActivity.kt'), 'utf8')
       expect(manifest.includes('android.permission.POST_NOTIFICATIONS')).toBe(enabled)
       expect(manifest.includes('android:name=".CraftNativeNotificationReceiver" android:exported="false"')).toBe(enabled)
       expect(bridge).toContain('localNotifications: ' + enabled)
       expect(bridge).toContain('supportsSilent: ' + enabled)
       expect(bridge).toContain('craft.notifications.onTap = function(callback)')
-      expect(bridge).toContain('CraftNativeNotifications.receiveTap(activity, intent)')
       expect(activity.match(/craftBridge.receiveNotificationTap\(intent\)/g)).toHaveLength(2)
-      expect(receiver).not.toContain('CraftNativeBackground.runOnce')
-      expect(receiver).not.toContain('{{')
+      const receiverPath = join(java, 'CraftNativeNotificationReceiver.kt')
+      expect(existsSync(receiverPath)).toBe(enabled)
+      if (enabled) {
+        const receiver = readFileSync(receiverPath, 'utf8')
+        expect(bridge).toContain('CraftNativeNotifications.receiveTap(activity, intent)')
+        expect(receiver).not.toContain('CraftNativeBackground.runOnce')
+        expect(receiver).not.toContain('{{')
+      }
+      else {
+        expect(bridge).not.toContain('CraftNativeNotifications.')
+      }
     }
   })
 

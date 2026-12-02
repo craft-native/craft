@@ -58,10 +58,21 @@ android {
     }
 
     buildFeatures {
-        viewBinding = true
         // BuildConfig.DEBUG: debug-only code (the crash reporter's test
         // crash) is a constant false in release, so R8 removes it.
         buildConfig = true
+    }
+
+    packaging {
+        resources {
+            excludes += listOf(
+                "META-INF/{AL2.0,LGPL2.1}",
+                "META-INF/*.kotlin_module",
+                "DebugProbesKt.bin",
+                "kotlin/**",
+                "META-INF/versions/**",
+            )
+        }
     }
 
     // Android's default AAPT ignore pattern drops underscore-prefixed asset
@@ -77,11 +88,10 @@ dependencies {
     implementation("androidx.core:core-ktx:1.12.0")
     implementation("androidx.appcompat:appcompat:1.6.1")
     implementation("androidx.fragment:fragment-ktx:1.6.2")
-    implementation("androidx.recyclerview:recyclerview:1.3.2")
+{{RECYCLERVIEW_DEPENDENCY}}
 {{REFRESH_LAYOUT_DEPENDENCY}}
 {{WEBKIT_DEPENDENCY}}
-    // App Link exclusions hand off to a browser in both renderers.
-    implementation("androidx.browser:browser:1.8.0")
+{{BROWSER_DEPENDENCY}}
 {{JAVASCRIPT_ENGINE_DEPENDENCY}}
     implementation("com.google.android.material:material:1.11.0")
     implementation("androidx.coordinatorlayout:coordinatorlayout:1.2.0")

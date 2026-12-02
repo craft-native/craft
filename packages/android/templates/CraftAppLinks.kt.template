@@ -3,8 +3,10 @@ package {{PACKAGE_NAME}}
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+// CRAFT_CUSTOM_TABS_IMPORTS_START
 import androidx.browser.customtabs.CustomTabsClient
 import androidx.browser.customtabs.CustomTabsIntent
+// CRAFT_CUSTOM_TABS_IMPORTS_END
 import org.json.JSONObject
 
 /** Match the path wildcards supported by website association files. */
@@ -65,6 +67,7 @@ internal object CraftAppLinks {
 
     /** An explicit browser package avoids handing a verified site URL back to ourselves. */
     fun openBrowser(activity: Activity, uri: Uri) {
+        // CRAFT_CUSTOM_TABS_OPEN_START
         val customTabsPackage = CustomTabsClient.getPackageName(activity, null)
         if (customTabsPackage != null && customTabsPackage != activity.packageName) {
             val tab = CustomTabsIntent.Builder().setShowTitle(true).build()
@@ -72,6 +75,7 @@ internal object CraftAppLinks {
             tab.launchUrl(activity, uri)
             return
         }
+        // CRAFT_CUSTOM_TABS_OPEN_END
         val probe = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com")).addCategory(Intent.CATEGORY_BROWSABLE)
         val browser = activity.packageManager.queryIntentActivities(probe, 0)
             .firstOrNull { it.activityInfo.packageName != activity.packageName }

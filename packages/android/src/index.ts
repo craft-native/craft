@@ -245,6 +245,8 @@ export interface CraftAndroidConfig {
   privacyPolicyURL?: string
   enableKeepAwake?: boolean
   enableDeepLinks?: boolean
+  /** Enable AndroidX Custom Tabs (`androidx.browser:browser`) in WebView apps without App Link exclusions. */
+  enableBrowser?: boolean
   /** Reach the person's own devices on the local network over plain HTTP (a Mac companion). */
   enableLocalNetwork?: boolean
   urlSchemes?: string[]
@@ -1385,9 +1387,16 @@ export async function init(options: InitOptions): Promise<void> {
     join(output, 'app/src/main/java', packagePath, 'CraftSystemBars.kt'),
     readFileSync(join(TEMPLATES_DIR, 'CraftSystemBars.kt.template'), 'utf8').replace(/\{\{PACKAGE_NAME\}\}/g, finalPackageName),
   )
+  const browserEnabled = config.renderer === 'native' || Boolean(config.appLinks?.length || config.enableBrowser)
+  let appLinksSource = readFileSync(join(TEMPLATES_DIR, 'CraftAppLinks.kt.template'), 'utf8').replace(/\{\{PACKAGE_NAME\}\}/g, finalPackageName)
+  if (!browserEnabled) {
+    appLinksSource = appLinksSource
+      .replace(/\/\/ CRAFT_CUSTOM_TABS_IMPORTS_START[\s\S]*?\/\/ CRAFT_CUSTOM_TABS_IMPORTS_END\n?/g, '')
+      .replace(/        \/\/ CRAFT_CUSTOM_TABS_OPEN_START[\s\S]*?        \/\/ CRAFT_CUSTOM_TABS_OPEN_END\n?/g, '')
+  }
   writeFileSync(
     join(output, 'app/src/main/java', packagePath, 'CraftAppLinks.kt'),
-    readFileSync(join(TEMPLATES_DIR, 'CraftAppLinks.kt.template'), 'utf8').replace(/\{\{PACKAGE_NAME\}\}/g, finalPackageName),
+    appLinksSource,
   )
   // Crash reporting: emitted only when crashReporting.key is configured.
   const crashReporterFile = join(output, 'app/src/main/java', packagePath, 'CraftCrashReporter.kt')
@@ -1453,15 +1462,22 @@ export async function init(options: InitOptions): Promise<void> {
 
   const hasLocalNotifications = config.enableLocalNotifications ?? Boolean(config.enablePushNotifications)
   const nativeNotificationActions = config.renderer === 'native'
-  const notificationTemplate = readFileSync(join(TEMPLATES_DIR, 'CraftNativeNotificationReceiver.kt.template'), 'utf8')
-  writeFileSync(
-    join(output, 'app/src/main/java', packagePath, 'CraftNativeNotificationReceiver.kt'),
-    notificationTemplate.replace(/\{\{PACKAGE_NAME\}\}/g, finalPackageName)
-      .replace('{{CRAFT_NOTIFICATION_ACTIONS}}', String(nativeNotificationActions))
-      .replace('{{CRAFT_NOTIFICATION_ACTION_DISPATCH}}', nativeNotificationActions
-        ? 'CraftNativeBackground.runOnce(context, "craftNotificationAction", detail, queued)'
-        : 'queued?.invoke()'),
-  )
+  const emitNotificationReceiver = nativeNotificationActions || hasLocalNotifications || Boolean(config.enablePushNotifications)
+  const notificationReceiverFile = join(output, 'app/src/main/java', packagePath, 'CraftNativeNotificationReceiver.kt')
+  if (emitNotificationReceiver) {
+    const notificationTemplate = readFileSync(join(TEMPLATES_DIR, 'CraftNativeNotificationReceiver.kt.template'), 'utf8')
+    writeFileSync(
+      notificationReceiverFile,
+      notificationTemplate.replace(/\{\{PACKAGE_NAME\}\}/g, finalPackageName)
+        .replace('{{CRAFT_NOTIFICATION_ACTIONS}}', String(nativeNotificationActions))
+        .replace('{{CRAFT_NOTIFICATION_ACTION_DISPATCH}}', nativeNotificationActions
+          ? 'CraftNativeBackground.runOnce(context, "craftNotificationAction", detail, queued)'
+          : 'queued?.invoke()'),
+    )
+  }
+  else {
+    rmSync(notificationReceiverFile, { force: true })
+  }
 
   const permissionPolicy = readFileSync(join(TEMPLATES_DIR, 'CraftPermissionPolicy.kt.template'), 'utf8')
   writeFileSync(join(output, 'app/src/main/java', packagePath, 'CraftPermissionPolicy.kt'), permissionPolicy.replace(/\{\{PACKAGE_NAME\}\}/g, finalPackageName))
@@ -1537,12 +1553,21 @@ export async function init(options: InitOptions): Promise<void> {
 
     @JavascriptInterface
     fun authenticate(reason: String) {
+        if (!requireTrustedPage("authenticate")) {
+            evaluatePromiseJavascript("window._craftBiometricReject && window._craftBiometricReject(\${jsQuote("Untrusted origin")})")
+            return
+        }
         evaluatePromiseJavascript("window._craftBiometricReject && window._craftBiometricReject(\${jsQuote("Biometric authentication is disabled")})")
     }
 
     @JavascriptInterface
     fun biometricCredential(id: Int, method: String, key: String, value: String?, reason: String?) {
         if (closed) return
+        if (!requireTrustedPage("biometricCredential")) {
+            val result = JSONObject().put("code", "UNTRUSTED_ORIGIN").put("message", "Untrusted origin")
+            evaluatePromiseJavascript("window.__craftCredentialResult && window.__craftCredentialResult($id, $result)")
+            return
+        }
         val result = JSONObject().put("code", "CAPABILITY_DISABLED").put("message", "Biometric authentication is disabled")
         evaluatePromiseJavascript("window.__craftCredentialResult && window.__craftCredentialResult($id, $result)")
     }`)
@@ -1555,18 +1580,27 @@ export async function init(options: InitOptions): Promise<void> {
       .replace(/        \/\/ CRAFT_LOCATION_CLOSE_START[\s\S]*?        \/\/ CRAFT_LOCATION_CLOSE_END\n?/g, '')
       .replace(/    \/\/ CRAFT_LOCATION_METHODS_START[\s\S]*?    \/\/ CRAFT_LOCATION_METHODS_END/, () => `    @JavascriptInterface
     fun getCurrentPosition(optionsJson: String) {
+        if (!requireTrustedPage("getCurrentPosition")) {
+            evaluatePromiseJavascript("window._craftLocationReject && window._craftLocationReject({code: 1, message: \${jsQuote("Untrusted origin")}})")
+            return
+        }
         evaluatePromiseJavascript("window._craftLocationReject && window._craftLocationReject({code: 1, message: \${jsQuote("Geolocation is disabled")}})")
     }
 
     @JavascriptInterface
-    fun watchPosition(optionsJson: String): Int = -1
+    fun watchPosition(optionsJson: String): Int {
+        if (!requireTrustedPage("watchPosition")) return -1
+        return -1
+    }
 
     @JavascriptInterface
     fun clearWatch(watchId: Int) {}
 
     @JavascriptInterface
-    fun recordingAction(method: String, optionsJson: String): String =
-        JSONObject().put("ok", false).put("code", "CAPABILITY_DISABLED").put("message", "Geolocation is disabled").toString()
+    fun recordingAction(method: String, optionsJson: String): String {
+        if (!requireTrustedPage("recordingAction")) return JSONObject().put("ok", false).put("code", "UNTRUSTED_ORIGIN").put("message", "Untrusted origin").toString()
+        return JSONObject().put("ok", false).put("code", "CAPABILITY_DISABLED").put("message", "Geolocation is disabled").toString()
+    }
 
     private fun legacyRecordingAction(method: String, optionsJson: String = "{}"): String {
         throw IllegalStateException("Geolocation is disabled")
@@ -1577,6 +1611,10 @@ export async function init(options: InitOptions): Promise<void> {
       .replace(/^import com\.google\.android\.play\.core\.review\..*\n/gm, '')
       .replace(/    \/\/ CRAFT_REVIEW_METHODS_START[\s\S]*?    \/\/ CRAFT_REVIEW_METHODS_END/, () => `    @JavascriptInterface
     fun requestReview() {
+        if (!requireTrustedPage("requestReview")) {
+            evaluatePromiseJavascript("window._craftReviewReject && window._craftReviewReject(\${jsQuote("Untrusted origin")})")
+            return
+        }
         evaluatePromiseJavascript("window._craftReviewReject && window._craftReviewReject(\${jsQuote("In-app review is disabled")})")
     }`)
   }
@@ -1587,25 +1625,59 @@ export async function init(options: InitOptions): Promise<void> {
       .replace(/        \/\/ CRAFT_BILLING_CLOSE_START[\s\S]*?        \/\/ CRAFT_BILLING_CLOSE_END\n?/g, '')
       .replace(/    \/\/ CRAFT_BILLING_METHODS_START[\s\S]*?    \/\/ CRAFT_BILLING_METHODS_END/, () => `    @JavascriptInterface
     fun getProducts(productIdsJson: String) {
+        if (!requireTrustedPage("getProducts")) {
+            evaluatePromiseJavascript("window._craftProductsReject && window._craftProductsReject(\${jsQuote("Untrusted origin")})")
+            return
+        }
         evaluatePromiseJavascript("window._craftProductsReject && window._craftProductsReject(\${jsQuote("In-app purchases are disabled")})")
     }
 
     @JavascriptInterface
     fun purchase(productId: String) {
+        if (!requireTrustedPage("purchase")) {
+            evaluatePromiseJavascript("window._craftPurchaseReject && window._craftPurchaseReject(\${jsQuote("Untrusted origin")})")
+            return
+        }
         evaluatePromiseJavascript("window._craftPurchaseReject && window._craftPurchaseReject(\${jsQuote("In-app purchases are disabled")})")
     }
 
     @JavascriptInterface
     fun restorePurchases() {
+        if (!requireTrustedPage("restorePurchases")) {
+            rejectRestore("Untrusted origin")
+            return
+        }
         rejectRestore("In-app purchases are disabled")
     }`)
+  }
+  if (!emitNotificationReceiver) {
+    craftBridge = craftBridge.replace(/    \/\/ CRAFT_LOCAL_NOTIFICATIONS_START[\s\S]*?    \/\/ CRAFT_LOCAL_NOTIFICATIONS_END/, () => `    @JavascriptInterface
+    fun scheduleNotification(notificationJson: String) {
+        if (!requireTrustedPage("scheduleNotification")) {
+            evaluatePromiseJavascript("window._craftNotifReject && window._craftNotifReject(\${jsQuote("Untrusted origin")})")
+            return
+        }
+        evaluatePromiseJavascript("window._craftNotifReject && window._craftNotifReject(\${jsQuote("Local notifications are disabled")})")
+    }
+
+    @JavascriptInterface
+    fun cancelNotification(id: String) {
+        if (!requireTrustedPage("cancelNotification")) return
+    }
+
+    @JavascriptInterface
+    fun cancelAllNotifications() {
+        if (!requireTrustedPage("cancelAllNotifications")) return
+    }
+
+    fun receiveNotificationTap(@Suppress("UNUSED_PARAMETER") intent: Intent) {}`)
   }
   if (!mlKitEnabled) {
     craftBridge = craftBridge
       .replace(/^import com\.google\.mlkit\..*\n/gm, '')
       .replace(/    \/\/ CRAFT_WEB_ML_START[\s\S]*?    \/\/ CRAFT_WEB_ML_END/, () =>
         ['classifyImage', 'detectObjects', 'recognizeText'].map(fn =>
-          `    @JavascriptInterface\n    fun ${fn}(imageBase64: String) {\n        val (_, reject) = createMlSettlement()\n        reject("Machine learning is disabled")\n    }`).join('\n\n'))
+          `    @JavascriptInterface\n    fun ${fn}(imageBase64: String) {\n        if (!requireTrustedPage("${fn}")) {\n            val (_, reject) = createMlSettlement()\n            reject("Untrusted origin")\n            return\n        }\n        val (_, reject) = createMlSettlement()\n        reject("Machine learning is disabled")\n    }`).join('\n\n'))
   }
   // Typed native screens have no WebView bridge or ML surface. Shipping its
   // otherwise unreachable OCR models added ~100 MB of native libraries.
@@ -1670,7 +1742,13 @@ export async function init(options: InitOptions): Promise<void> {
   const nativeDir = join(output, 'app/src/main/java/com/craft/runtime')
   mkdirSync(nativeDir, { recursive: true })
   writeFileSync(join(nativeDir, 'CraftNative.kt'), craftNative)
-  writeFileSync(join(nativeDir, 'CraftRecordingPressure.kt'), readFileSync(join(TEMPLATES_DIR, 'CraftRecordingPressure.kt.template'), 'utf-8'))
+  const pressureFile = join(nativeDir, 'CraftRecordingPressure.kt')
+  if (config.enableGeolocation || config.enableBackgroundLocation || config.enableBarometer) {
+    writeFileSync(pressureFile, readFileSync(join(TEMPLATES_DIR, 'CraftRecordingPressure.kt.template'), 'utf-8'))
+  }
+  else {
+    rmSync(pressureFile, { force: true })
+  }
   const locationServiceFile = join(nativeDir, 'LocationRecordingService.kt')
   if (config.enableGeolocation || config.enableBackgroundLocation) {
     const serviceTemplate = readFileSync(join(TEMPLATES_DIR, 'LocationRecordingService.kt.template'), 'utf-8')
@@ -1679,14 +1757,20 @@ export async function init(options: InitOptions): Promise<void> {
   else {
     rmSync(locationServiceFile, { force: true })
   }
-  const healthTemplate = readFileSync(join(
-    TEMPLATES_DIR,
-    config.enableHealthConnect ? 'CraftHealthConnect.kt.template' : 'CraftHealthConnectStub.kt.template',
-  ), 'utf-8')
-  writeFileSync(
-    join(output, 'app/src/main/java', packagePath, 'CraftHealthConnect.kt'),
-    healthTemplate.replace(/\{\{PACKAGE_NAME\}\}/g, finalPackageName),
-  )
+  const healthConnectFile = join(output, 'app/src/main/java', packagePath, 'CraftHealthConnect.kt')
+  if (config.renderer === 'native') {
+    rmSync(healthConnectFile, { force: true })
+  }
+  else {
+    const healthTemplate = readFileSync(join(
+      TEMPLATES_DIR,
+      config.enableHealthConnect ? 'CraftHealthConnect.kt.template' : 'CraftHealthConnectStub.kt.template',
+    ), 'utf-8')
+    writeFileSync(
+      healthConnectFile,
+      healthTemplate.replace(/\{\{PACKAGE_NAME\}\}/g, finalPackageName),
+    )
+  }
   // Heart-rate strap service: emitted only when enableHeartRate is enabled.
   for (const [template, file] of [['CraftHeartRateCore.kt.template', 'CraftHeartRateCore.kt'], ['CraftHeartRate.kt.template', 'CraftHeartRate.kt']]) {
     const target = join(output, 'app/src/main/java', packagePath, file!)
@@ -1809,6 +1893,12 @@ ${cleartextDomains.map(d => `        <domain includeSubdomains="false">${escapeX
   const appGradleTemplate = readFileSync(join(TEMPLATES_DIR, 'build.gradle.kts.app.template'), 'utf-8')
   const hasNativeMaps = config.renderer === 'native' && Boolean(config.enableMaps || config.mapProvider || config.mapsApiKey)
   const appGradle = appGradleTemplate
+    .replace(/\{\{RECYCLERVIEW_DEPENDENCY\}\}/g, config.renderer === 'native'
+      ? '    implementation("androidx.recyclerview:recyclerview:1.3.2")'
+      : '')
+    .replace(/\{\{BROWSER_DEPENDENCY\}\}/g, browserEnabled
+      ? '    implementation("androidx.browser:browser:1.8.0")'
+      : '')
     .replace(/\{\{WEBKIT_DEPENDENCY\}\}/g, config.renderer !== 'native'
       ? '    implementation("androidx.webkit:webkit:1.12.1")'
       : '')
@@ -1888,6 +1978,7 @@ ${cleartextDomains.map(d => `        <domain includeSubdomains="false">${escapeX
 android.useAndroidX=true
 kotlin.code.style=official
 android.nonTransitiveRClass=true
+android.enableR8.fullMode=true
 `
   writeFileSync(join(output, 'gradle.properties'), gradleProperties)
 

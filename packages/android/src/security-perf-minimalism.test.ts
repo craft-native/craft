@@ -358,4 +358,122 @@ describe('Android minimalism', () => {
     expect(fullBridge).toContain('import com.android.billingclient.api.*')
     expect(fullBridge).toContain('import com.google.mlkit.vision.label.ImageLabeling')
   })
+
+  it('enforces Pass 3 security, SQLite, networking, thread pool, bitmap, and APK minimalism hardening', async () => {
+    const webDir = createTempDir('craft-android-pass3-web-')
+    await init({ name: 'Pass3Web', packageName: 'dev.craft.pass3web', output: webDir, runtimeDir: null })
+    const webJava = join(webDir, 'app/src/main/java/dev/craft/pass3web')
+    const webBridge = readFileSync(join(webJava, 'CraftBridge.kt'), 'utf8')
+    const webActivity = readFileSync(join(webJava, 'MainActivity.kt'), 'utf8')
+    const webAppLinks = readFileSync(join(webJava, 'CraftAppLinks.kt'), 'utf8')
+    const webSecurePrefs = readFileSync(join(webJava, 'CraftSecurePreferences.kt'), 'utf8')
+    const webGradle = readFileSync(join(webDir, 'app/build.gradle.kts'), 'utf8')
+    const webGradleProps = readFileSync(join(webDir, 'gradle.properties'), 'utf8')
+
+    // CraftSecurePreferences: empty-string fix, v2 AAD key-binding, v1 fallback, cached SecretKey
+    expect(webSecurePrefs).toContain('if (payload.size < GCM_IV_LENGTH + GCM_TAG_BYTES)')
+    expect(webSecurePrefs).not.toContain('if (payload.size <= GCM_IV_LENGTH + GCM_TAG_BYTES)')
+    expect(webSecurePrefs).toContain('cipher.updateAAD(aad.toByteArray(Charsets.UTF_8))')
+    expect(webSecurePrefs).toContain('"$prefsName:$key"')
+    expect(webSecurePrefs).toContain('private const val VALUE_PREFIX_V2 = "v2:"')
+    expect(webSecurePrefs).toContain('private const val VALUE_PREFIX_V1 = "v1:"')
+    expect(webSecurePrefs).toContain('@Volatile\n    private var cachedKey: SecretKey? = null')
+    expect(webSecurePrefs).toContain('synchronized(keyLock)')
+
+    // requireTrustedPage across ALL sensitive @JavascriptInterface methods
+    for (const method of [
+      'authenticate', 'biometricCredential', 'clipboardRead', 'clipboardWrite',
+      'getContacts', 'addContact', 'pickContact', 'getCalendarEvents',
+      'createCalendarEvent', 'deleteCalendarEvent', 'getCurrentPosition',
+      'watchPosition', 'startLocationRecording', 'readLocationRecording',
+      'recordingAction', 'openCamera', 'pickImage', 'pickFile',
+      'startAudioRecording', 'startVideoRecording', 'takeScreenshot',
+      'startBluetoothScan', 'heartRate', 'requestFitnessAuthorization',
+      'getFitnessData', 'saveHealthWorkout', 'purchase', 'getProducts',
+      'restorePurchases', 'setAuthPersistence', 'openPDF', 'getInitialURL',
+      'classifyImage', 'detectObjects', 'recognizeText', 'share',
+      'requestReview', 'setFlashlight', 'startMotionUpdates',
+    ]) {
+      expect(webBridge).toContain(`if (!requireTrustedPage("${method}"))`)
+    }
+
+    // CraftBridge SQLite hardening & serialized access + typed columns
+    expect(webBridge).toContain('private fun validateSqlStatement(sql: String): String?')
+    expect(webBridge).toContain('enableWriteAheadLogging()')
+    expect(webBridge).toContain('PRAGMA busy_timeout = 5000')
+    expect(webBridge).toContain('private const val DB_MAX_ROWS = 10_000')
+    expect(webBridge).toContain('private const val DB_MAX_BYTES = 16 * 1024 * 1024')
+    expect(webBridge).toContain('Cursor.FIELD_TYPE_BLOB')
+    expect(webBridge).toContain('sharedDatabaseExecutor().execute')
+
+    // MainActivity removes OnGlobalLayoutListener in onDestroy
+    expect(webActivity).toContain('private var decorGlobalLayoutListener: ViewTreeObserver.OnGlobalLayoutListener? = null')
+    expect(webActivity).toContain('removeOnGlobalLayoutListener(listener)')
+
+    // Minimal WebView APK reductions
+    expect(webGradle).not.toContain('viewBinding = true')
+    expect(webGradle).not.toContain('androidx.recyclerview:recyclerview:1.3.2')
+    expect(webGradle).not.toContain('androidx.browser:browser:1.8.0')
+    expect(webGradle).toContain('META-INF/*.kotlin_module')
+    expect(webGradle).toContain('DebugProbesKt.bin')
+    expect(webGradleProps).toContain('android.enableR8.fullMode=true')
+    expect(webAppLinks).not.toContain('androidx.browser.')
+    expect(existsSync(join(webJava, 'CraftNativeNotificationReceiver.kt'))).toBe(false)
+    expect(existsSync(join(webDir, 'app/src/main/java/com/craft/runtime/CraftRecordingPressure.kt'))).toBe(false)
+
+    // Full WebView build reuses vaultExecutor & downsamples ML Kit bitmaps
+    const fullWebDir = createTempDir('craft-android-pass3-fullweb-')
+    await init({
+      name: 'Pass3Full',
+      packageName: 'dev.craft.pass3full',
+      output: fullWebDir,
+      runtimeDir: null,
+      config: { enableBiometric: true, enableMLKit: true, enableBrowser: true },
+    })
+    const fullBridge = readFileSync(join(fullWebDir, 'app/src/main/java/dev/craft/pass3full/CraftBridge.kt'), 'utf8')
+    const fullCraftNative = readFileSync(join(fullWebDir, 'app/src/main/java/com/craft/runtime/CraftNative.kt'), 'utf8')
+    const fullGradle = readFileSync(join(fullWebDir, 'app/build.gradle.kts'), 'utf8')
+    expect(fullGradle).toContain('androidx.browser:browser:1.8.0')
+    expect(fullBridge).toContain('sharedVaultExecutor().execute')
+    expect(fullBridge).not.toContain('Executors.newSingleThreadExecutor().let')
+    expect(fullBridge).toContain('private fun decodeBoundedMlBitmap(imageBase64: String): Bitmap')
+    expect(fullCraftNative).toContain('private fun decodeBoundedMlBitmap(imageBase64: String): Bitmap')
+
+    // Native app: bounded ThreadPoolExecutor, hardened SQLite, redirect/CRLF/size caps, bounded icon loader, pruned files
+    const nativeDir = createTempDir('craft-android-pass3-native-')
+    await init({ name: 'Pass3Native', packageName: 'dev.craft.pass3native', output: nativeDir, runtimeDir: null, config: { renderer: 'native' } })
+    const nativeJava = join(nativeDir, 'app/src/main/java/dev/craft/pass3native')
+    const nativeCaps = readFileSync(join(nativeJava, 'CraftNativeCapabilities.kt'), 'utf8')
+    const nativeShell = readFileSync(join(nativeJava, 'CraftNativeShell.kt'), 'utf8')
+    const nativeGradle = readFileSync(join(nativeDir, 'app/build.gradle.kts'), 'utf8')
+
+    expect(nativeGradle).toContain('androidx.recyclerview:recyclerview:1.3.2')
+    expect(nativeGradle).toContain('androidx.browser:browser:1.8.0')
+    expect(existsSync(join(nativeJava, 'CraftHealthConnect.kt'))).toBe(false)
+    expect(existsSync(join(nativeDir, 'app/src/main/java/com/craft/runtime/CraftRecordingPressure.kt'))).toBe(false)
+
+    expect(nativeCaps).not.toContain('Executors.newCachedThreadPool()')
+    expect(nativeCaps).toContain('ThreadPoolExecutor(')
+    expect(nativeCaps).toContain('LinkedBlockingQueue(256)')
+    expect(nativeCaps).toContain('allowCoreThreadTimeOut(true)')
+    expect(nativeCaps).toContain('instanceFollowRedirects = false')
+    expect(nativeCaps).not.toContain('instanceFollowRedirects = true')
+    expect(nativeCaps).toContain('private const val CRAFT_NATIVE_MAX_REDIRECTS = 5')
+    expect(nativeCaps).toContain('private const val CRAFT_NATIVE_DOWNLOAD_MAX_BYTES = 100L * 1024 * 1024')
+    expect(nativeCaps).toContain('private fun validateHttpHeader(name: String, value: String): String?')
+    expect(nativeCaps).toContain('isSensitiveRedirectHeader(name)')
+    expect(nativeCaps).toContain('private fun validateSqlStatement(sql: String): String?')
+    expect(nativeCaps).toContain('enableWriteAheadLogging()')
+    expect(nativeCaps).toContain('PRAGMA busy_timeout = 5000')
+    expect(nativeCaps).toContain('private const val CRAFT_NATIVE_DB_MAX_ROWS = 10_000')
+    expect(nativeCaps).toContain('private const val CRAFT_NATIVE_DB_MAX_BYTES = 16 * 1024 * 1024')
+
+    expect(nativeShell).toContain('private val craftTabIconExecutor = ThreadPoolExecutor(')
+    expect(nativeShell).toContain('CRAFT_TAB_ICON_MAX_BYTES')
+    expect(nativeShell).toContain('inJustDecodeBounds = true')
+    expect(nativeShell).toContain('inSampleSize = sample')
+    expect(nativeShell).toContain('if (scaled !== bitmap) bitmap.recycle()')
+    expect(nativeShell).not.toContain('androidx.security.crypto')
+    expect(nativeShell).toContain('CraftSecurePreferences.create(appContext, "craft_secure_prefs")')
+  })
 })

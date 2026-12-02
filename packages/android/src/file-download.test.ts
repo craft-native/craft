@@ -42,7 +42,7 @@ const template = readFileSync(join(import.meta.dir, '../templates/CraftNativeCap
 /** One member function of the capabilities class, as shipped. */
 const lift = (name: string): string => liftKotlinMember(template, name)
 
-const lifted = ['download', 'refusedDownload', 'downloadName', 'percentDecoded', 'removePartial', 'descriptor', 'safeFileName', 'validURL', 'success', 'failure']
+const lifted = ['validateHttpHeader', 'sameOrigin', 'isSensitiveRedirectHeader', 'resolveRedirectUrl', 'download', 'refusedDownload', 'downloadName', 'percentDecoded', 'removePartial', 'descriptor', 'safeFileName', 'validURL', 'success', 'failure']
 
 const fixture = `
 import org.json.JSONArray
@@ -66,6 +66,8 @@ import kotlin.concurrent.thread
 internal data class CraftNativeCapabilityResult(val data: Any? = null, val code: String? = null, val message: String? = null)
 private const val CRAFT_NATIVE_FETCH_TIMEOUT_MS = 5_000
 private const val CRAFT_NATIVE_FILE_ERROR_BODY_BYTES = 64 * 1024
+private const val CRAFT_NATIVE_DOWNLOAD_MAX_BYTES = 100L * 1024 * 1024
+private const val CRAFT_NATIVE_MAX_REDIRECTS = 5
 
 internal class Files(val fileRoot: File) {
     val cancelled: MutableSet<String> = ConcurrentHashMap.newKeySet<String>()
