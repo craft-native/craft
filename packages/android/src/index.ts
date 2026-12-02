@@ -174,10 +174,18 @@ export interface CraftAndroidConfig {
   backgroundColor?: string
   backgroundColorDark?: string
   enableSpeechRecognition?: boolean
+  enableTextToSpeech?: boolean
   enableAudioRecording?: boolean
+  enableSounds?: boolean
   enableHaptics?: boolean
   enableShare?: boolean
   enableCamera?: boolean
+  enableQRScanner?: boolean
+  enableMLKit?: boolean
+  enableFileDownload?: boolean
+  enableInAppPurchase?: boolean
+  enableAppReview?: boolean
+  enableMaps?: boolean
   enableBiometric?: boolean
   enablePushNotifications?: boolean
   /** Enable native SQLite queries and transactions. Disabled unless explicitly true. */
@@ -972,6 +980,46 @@ export function renderAndroidPermissions(config: CraftAndroidConfig): string {
   return [bluetooth, ...[...permissions].map(permission => `    <uses-permission android:name="${permission}" />`)].filter(Boolean).join('\n')
 }
 
+export function renderAndroidQueries(config: CraftAndroidConfig): string {
+  const entries: string[] = []
+  if (config.enableHealthConnect) {
+    entries.push('        <package android:name="com.google.android.apps.healthdata" />')
+  }
+  const needsBrowserQueries = config.renderer === 'native'
+    || Boolean(config.enableDeepLinks || config.appLinks?.length || config.devServerURL)
+  if (needsBrowserQueries) {
+    entries.push('        <intent><action android:name="android.support.customtabs.action.CustomTabsService" /></intent>')
+    entries.push(`        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="https" />
+        </intent>`)
+  }
+  if (config.enableSpeechRecognition || config.enableTextToSpeech) {
+    entries.push(`        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>`)
+  }
+  if (entries.length === 0) return ''
+  return `    <queries>\n${entries.join('\n')}\n    </queries>`
+}
+
+export function renderAndroidUsesFeatures(config: CraftAndroidConfig): string {
+  const features: string[] = []
+  if (config.enableCamera || config.enableQRScanner) {
+    features.push('    <uses-feature android:name="android.hardware.camera" android:required="false" />')
+    features.push('    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />')
+    features.push('    <uses-feature android:name="android.hardware.camera.flash" android:required="false" />')
+  }
+  if (config.enableGeolocation || config.enableBackgroundLocation) {
+    features.push('    <uses-feature android:name="android.hardware.location.gps" android:required="false" />')
+  }
+  if (config.enableBluetooth || config.enableHeartRate) {
+    features.push('    <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />')
+  }
+  return features.join('\n')
+}
+
 /**
  * The native renderer's own sources: the app around the screens (routes,
  * stores, bars), its services (dialogs, browser, share, push, Health
@@ -983,12 +1031,20 @@ function writeNativeShellSources(output: string, packagePath: string, packageNam
     const source = readFileSync(join(TEMPLATES_DIR, template), 'utf-8').replace(/\{\{PACKAGE_NAME\}\}/g, packageName)
     writeFileSync(join(javaDir, file), replace(source))
   }
-  write('CraftBluetooth.kt.template', 'CraftBluetooth.kt')
+  const syncOptional = (enabled: boolean, template: string, file: string, replace: (source: string) => string = source => source): void => {
+    if (enabled) write(template, file, replace)
+    else rmSync(join(javaDir, file), { force: true })
+  }
+  syncOptional(Boolean(config.enableBluetooth), 'CraftBluetooth.kt.template', 'CraftBluetooth.kt')
   write('CraftNativeShell.kt.template', 'CraftNativeShell.kt')
   write('CraftSnapshotFile.kt.template', 'CraftSnapshotFile.kt')
   write('CraftNativeImageCache.kt.template', 'CraftNativeImageCache.kt')
   write('CraftNativeHaptics.kt.template', 'CraftNativeHaptics.kt')
-  write('CraftNativeMotion.kt.template', 'CraftNativeMotion.kt')
+  syncOptional(
+    Boolean(config.enableMotionSensors || config.enableBarometer || config.enablePedometer),
+    'CraftNativeMotion.kt.template',
+    'CraftNativeMotion.kt',
+  )
   write('CraftNativeBackground.kt.template', 'CraftNativeBackground.kt')
   write(config.enableHealthConnect ? 'CraftNativeHealth.kt.template' : 'CraftNativeHealthStub.kt.template', 'CraftNativeHealth.kt')
   write(config.enableHealthServices ? 'CraftHealthServices.kt.template' : 'CraftHealthServicesStub.kt.template', 'CraftHealthServices.kt')
@@ -1060,7 +1116,7 @@ import com.google.android.gms.pay.PayClient` : '')
             done(failure("PUSH_UNAVAILABLE", error.message ?: "Firebase Cloud Messaging is not configured"))
         }`
       : '        done(failure("CAPABILITY_DISABLED", "Push notifications are disabled"))'))
-  write('CraftNativeSounds.kt.template', 'CraftNativeSounds.kt')
+  syncOptional(Boolean(config.enableSounds || config.enableAudioRecording), 'CraftNativeSounds.kt.template', 'CraftNativeSounds.kt')
   if (config.enablePushNotifications) write('CraftNativeMessagingService.kt.template', 'CraftNativeMessagingService.kt')
   else rmSync(join(javaDir, 'CraftNativeMessagingService.kt'), { force: true })
   // Files a screen shares (craft.files' copies, in the cache) go to other apps through this provider.
@@ -1333,13 +1389,19 @@ export async function init(options: InitOptions): Promise<void> {
     join(output, 'app/src/main/java', packagePath, 'CraftAppLinks.kt'),
     readFileSync(join(TEMPLATES_DIR, 'CraftAppLinks.kt.template'), 'utf8').replace(/\{\{PACKAGE_NAME\}\}/g, finalPackageName),
   )
-  // Both renderers: crash reporting does not depend on how screens are drawn.
-  writeFileSync(
-    join(output, 'app/src/main/java', packagePath, 'CraftCrashReporter.kt'),
-    readFileSync(join(TEMPLATES_DIR, 'CraftCrashReporter.kt.template'), 'utf-8')
-      .replace(/\{\{PACKAGE_NAME\}\}/g, finalPackageName)
-      .replace(/\{\{CRAFT_VERSION\}\}/g, CRAFT_ANDROID_VERSION),
-  )
+  // Crash reporting: emitted only when crashReporting.key is configured.
+  const crashReporterFile = join(output, 'app/src/main/java', packagePath, 'CraftCrashReporter.kt')
+  if (config.crashReporting?.key) {
+    writeFileSync(
+      crashReporterFile,
+      readFileSync(join(TEMPLATES_DIR, 'CraftCrashReporter.kt.template'), 'utf-8')
+        .replace(/\{\{PACKAGE_NAME\}\}/g, finalPackageName)
+        .replace(/\{\{CRAFT_VERSION\}\}/g, CRAFT_ANDROID_VERSION),
+    )
+  }
+  else {
+    rmSync(crashReporterFile, { force: true })
+  }
   if (config.renderer === 'native') {
     const mutationTemplate = readFileSync(join(TEMPLATES_DIR, 'CraftNativeMutation.kt.template'), 'utf-8')
     const flatListTemplate = readFileSync(join(TEMPLATES_DIR, 'CraftNativeFlatList.kt.template'), 'utf-8')
@@ -1387,12 +1449,17 @@ export async function init(options: InitOptions): Promise<void> {
 
   const permissionPolicy = readFileSync(join(TEMPLATES_DIR, 'CraftPermissionPolicy.kt.template'), 'utf8')
   writeFileSync(join(output, 'app/src/main/java', packagePath, 'CraftPermissionPolicy.kt'), permissionPolicy.replace(/\{\{PACKAGE_NAME\}\}/g, finalPackageName))
-  // Both renderers: native screens and the hybrid bridge share the
-  // biometric credential vault (#565).
-  writeFileSync(
-    join(output, 'app/src/main/java', packagePath, 'CraftBiometricVault.kt'),
-    readFileSync(join(TEMPLATES_DIR, 'CraftBiometricVault.kt.template'), 'utf8').replace(/\{\{PACKAGE_NAME\}\}/g, finalPackageName),
-  )
+  // Biometric credential vault: emitted only when enableBiometric is enabled.
+  const biometricVaultFile = join(output, 'app/src/main/java', packagePath, 'CraftBiometricVault.kt')
+  if (config.enableBiometric) {
+    writeFileSync(
+      biometricVaultFile,
+      readFileSync(join(TEMPLATES_DIR, 'CraftBiometricVault.kt.template'), 'utf8').replace(/\{\{PACKAGE_NAME\}\}/g, finalPackageName),
+    )
+  }
+  else {
+    rmSync(biometricVaultFile, { force: true })
+  }
 
   // Create CraftBridge.kt
   const craftBridgeTemplate = readFileSync(join(TEMPLATES_DIR, 'CraftBridge.kt.template'), 'utf-8')
@@ -1407,6 +1474,8 @@ export async function init(options: InitOptions): Promise<void> {
     .replace(/\{\{ENABLE_PUSH\}\}/g, String(Boolean(config.enablePushNotifications)))
     .replace(/\{\{ENABLE_LOCAL_NOTIFICATIONS\}\}/g, String(hasLocalNotifications))
     .replace(/\{\{ENABLE_SECURE_STORAGE\}\}/g, String(Boolean(config.enableSecureStorage)))
+    .replace(/\{\{ENABLE_LOCAL_DATABASE\}\}/g, String(Boolean(config.enableLocalDatabase)))
+    .replace(/\{\{ENABLE_FILE_DOWNLOAD\}\}/g, String(Boolean(config.enableFileDownload)))
     .replace(/\{\{ENABLE_GEOLOCATION\}\}/g, String(Boolean(config.enableGeolocation)))
     .replace(/\{\{ENABLE_BACKGROUND_LOCATION\}\}/g, String(Boolean(config.enableBackgroundLocation)))
     .replace(/\{\{ENABLE_KEEP_AWAKE\}\}/g, String(Boolean(config.enableKeepAwake)))
@@ -1445,25 +1514,28 @@ export async function init(options: InitOptions): Promise<void> {
   // libcraft.so binds its natives by class name in JNI_OnLoad, and it cannot
   // know a name chosen here — so this one file is deliberately not templated
   // and deliberately not under packagePath.
+  const mlKitEnabled = config.renderer !== 'native' && Boolean(config.enableMLKit || config.enableQRScanner)
   let craftNative = readFileSync(join(TEMPLATES_DIR, 'CraftNative.kt.template'), 'utf-8')
-  if (config.renderer === 'native') {
+  if (!mlKitEnabled) {
     craftNative = craftNative.replace(/^import com\.google\.mlkit\..*\n/gm, '')
       .replace(/    \/\/ CRAFT_WEB_ML_START[\s\S]*?    \/\/ CRAFT_WEB_ML_END/, () =>
         // The fixed JNI holder keeps these callback signatures, even though
-        // typed screens do not expose the WebView's machine-learning API.
+        // ML Kit dependencies are omitted unless enableMLKit or enableQRScanner is set.
         ['runImageClassification', 'runObjectDetection', 'runTextRecognition'].map(name =>
-          `    @JvmStatic\n    fun ${name}(imageBase64: String) {\n        val (_, reject) = createMlSettlement()\n        reject("Machine learning is unavailable in the native renderer")\n    }`).join('\n\n'))
+          `    @JvmStatic\n    fun ${name}(imageBase64: String) {\n        val (_, reject) = createMlSettlement()\n        reject("Machine learning is disabled")\n    }`).join('\n\n'))
   }
   const nativeDir = join(output, 'app/src/main/java/com/craft/runtime')
   mkdirSync(nativeDir, { recursive: true })
   writeFileSync(join(nativeDir, 'CraftNative.kt'), craftNative)
-  // The bridge and native holder both reference the recording store/service,
-  // even when the service is not registered in the manifest. Keep these
-  // support types in the same fixed package as CraftNative so every generated
-  // app compiles regardless of its chosen package name or feature flags.
   writeFileSync(join(nativeDir, 'CraftRecordingPressure.kt'), readFileSync(join(TEMPLATES_DIR, 'CraftRecordingPressure.kt.template'), 'utf-8'))
-  const serviceTemplate = readFileSync(join(TEMPLATES_DIR, 'LocationRecordingService.kt.template'), 'utf-8')
-  writeFileSync(join(nativeDir, 'LocationRecordingService.kt'), serviceTemplate.replace(/\{\{PACKAGE_NAME\}\}/g, finalPackageName))
+  const locationServiceFile = join(nativeDir, 'LocationRecordingService.kt')
+  if (config.enableGeolocation || config.enableBackgroundLocation) {
+    const serviceTemplate = readFileSync(join(TEMPLATES_DIR, 'LocationRecordingService.kt.template'), 'utf-8')
+    writeFileSync(locationServiceFile, serviceTemplate.replace(/\{\{PACKAGE_NAME\}\}/g, finalPackageName))
+  }
+  else {
+    rmSync(locationServiceFile, { force: true })
+  }
   const healthTemplate = readFileSync(join(
     TEMPLATES_DIR,
     config.enableHealthConnect ? 'CraftHealthConnect.kt.template' : 'CraftHealthConnectStub.kt.template',
@@ -1472,15 +1544,18 @@ export async function init(options: InitOptions): Promise<void> {
     join(output, 'app/src/main/java', packagePath, 'CraftHealthConnect.kt'),
     healthTemplate.replace(/\{\{PACKAGE_NAME\}\}/g, finalPackageName),
   )
-  // The heart-rate strap service, in every app as iOS has CraftHeartRate.swift
-  // in every app: the page's bridge and the native screens' services refer to
-  // it. Only `enableHeartRate` registers it, declares its service and asks
-  // for Bluetooth.
+  // Heart-rate strap service: emitted only when enableHeartRate is enabled.
   for (const [template, file] of [['CraftHeartRateCore.kt.template', 'CraftHeartRateCore.kt'], ['CraftHeartRate.kt.template', 'CraftHeartRate.kt']]) {
-    writeFileSync(
-      join(output, 'app/src/main/java', packagePath, file!),
-      readFileSync(join(TEMPLATES_DIR, template!), 'utf8').replace(/\{\{PACKAGE_NAME\}\}/g, finalPackageName),
-    )
+    const target = join(output, 'app/src/main/java', packagePath, file!)
+    if (config.enableHeartRate) {
+      writeFileSync(
+        target,
+        readFileSync(join(TEMPLATES_DIR, template!), 'utf8').replace(/\{\{PACKAGE_NAME\}\}/g, finalPackageName),
+      )
+    }
+    else {
+      rmSync(target, { force: true })
+    }
   }
   // Create AndroidManifest.xml
   const manifestTemplate = readFileSync(join(TEMPLATES_DIR, 'AndroidManifest.xml.template'), 'utf-8')
@@ -1488,6 +1563,8 @@ export async function init(options: InitOptions): Promise<void> {
     .replace(/\{\{PACKAGE_NAME\}\}/g, finalPackageName)
     .replace(/\{\{APP_NAME\}\}/g, name)
     .replace(/\{\{PERMISSIONS\}\}/g, renderAndroidPermissions(config))
+    .replace(/\{\{QUERIES\}\}/g, renderAndroidQueries(config))
+    .replace(/\{\{USES_FEATURES\}\}/g, renderAndroidUsesFeatures(config))
     // Plain HTTP only for a local dev server, or an app that talks to the
     // person's own devices on the LAN (which have no public certificate).
     .replace(/\{\{USES_CLEARTEXT\}\}/g, config.devServerURL?.startsWith('http://') || config.enableLocalNetwork ? 'true' : 'false')
@@ -1505,14 +1582,11 @@ export async function init(options: InitOptions): Promise<void> {
     .replace(/\{\{NATIVE_NOTIFICATION_RECEIVER\}\}/g, config.renderer === 'native'
       ? renderNativeShellManifest(config)
       : hasLocalNotifications ? localNotificationReceiver : '')
-    // Starts the crash reporter before Application.onCreate, for every way
-    // the process starts (CraftCrashReporter.kt). Inert without a key.
-    .replace(/\{\{CRASH_REPORTER_PROVIDER\}\}/g, `        <provider android:name=".CraftCrashReporterInit" android:authorities="\${applicationId}.craft-crash" android:exported="false" android:initOrder="1000" />`)
+    .replace(/\{\{CRASH_REPORTER_PROVIDER\}\}/g, config.crashReporting?.key
+      ? `        <provider android:name=".CraftCrashReporterInit" android:authorities="\${applicationId}.craft-crash" android:exported="false" android:initOrder="1000" />`
+      : '')
     .replace(/\{\{GOOGLE_MAPS_API_KEY\}\}/g, config.mapProvider !== 'maplibre' && config.mapsApiKey
       ? `        <meta-data android:name="com.google.android.geo.API_KEY" android:value="${escapeXml(config.mapsApiKey)}" />`
-      : '')
-    .replace(/\{\{HEALTH_CONNECT_QUERIES\}\}/g, config.enableHealthConnect
-      ? '    <queries>\n        <package android:name="com.google.android.apps.healthdata" />\n    </queries>'
       : '')
     .replace(/\{\{HEALTH_CONNECT_RATIONALE\}\}/g, config.enableHealthConnect
       ? `            <intent-filter>
@@ -1533,10 +1607,29 @@ export async function init(options: InitOptions): Promise<void> {
 
   // Create build.gradle.kts (app level)
   const appGradleTemplate = readFileSync(join(TEMPLATES_DIR, 'build.gradle.kts.app.template'), 'utf-8')
+  const hasNativeMaps = config.renderer === 'native' && Boolean(config.enableMaps || config.mapProvider || config.mapsApiKey)
   const appGradle = appGradleTemplate
-    .replace(/\{\{MACHINE_LEARNING_DEPENDENCIES\}\}/g, config.renderer === 'native' ? '' : [
-      'barcode-scanning:17.3.0', 'image-labeling:17.0.9', 'object-detection:17.0.2', 'text-recognition:16.0.1',
-    ].map(module => `    implementation("com.google.mlkit:${module}")`).join('\n'))
+    .replace(/\{\{WEBKIT_DEPENDENCY\}\}/g, config.renderer !== 'native'
+      ? '    implementation("androidx.webkit:webkit:1.12.1")'
+      : '')
+    .replace(/\{\{BIOMETRIC_DEPENDENCY\}\}/g, config.enableBiometric
+      ? '    implementation("androidx.biometric:biometric:1.1.0")'
+      : '')
+    .replace(/\{\{LOCATION_DEPENDENCY\}\}/g, config.enableGeolocation || config.enableBackgroundLocation
+      ? '    implementation("com.google.android.gms:play-services-location:21.1.0")'
+      : '')
+    .replace(/\{\{REVIEW_DEPENDENCIES\}\}/g, config.enableAppReview
+      ? `    implementation("com.google.android.play:review:2.0.1")
+    implementation("com.google.android.play:review-ktx:2.0.1")`
+      : '')
+    .replace(/\{\{BILLING_DEPENDENCIES\}\}/g, config.enableInAppPurchase
+      ? `    implementation("com.android.billingclient:billing:6.1.0")
+    implementation("com.android.billingclient:billing-ktx:6.1.0")`
+      : '')
+    .replace(/\{\{MACHINE_LEARNING_DEPENDENCIES\}\}/g, mlKitEnabled
+      ? ['barcode-scanning:17.3.0', 'image-labeling:17.0.9', 'object-detection:17.0.2', 'text-recognition:16.0.1']
+          .map(module => `    implementation("com.google.mlkit:${module}")`).join('\n')
+      : '')
     .replace(/\{\{PACKAGE_NAME\}\}/g, finalPackageName)
     .replace(/\{\{VERSION_NAME\}\}/g, escapeKotlinString(config.version || '1.0.0'))
     .replace(/\{\{VERSION_CODE\}\}/g, String(config.versionCode || 1))
@@ -1550,7 +1643,7 @@ export async function init(options: InitOptions): Promise<void> {
     .replace(/\{\{REFRESH_LAYOUT_DEPENDENCY\}\}/g, config.renderer === 'native'
       ? '    implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.1.0")'
       : '')
-    .replace(/\{\{NATIVE_MAP_DEPENDENCY\}\}/g, config.renderer === 'native'
+    .replace(/\{\{NATIVE_MAP_DEPENDENCY\}\}/g, hasNativeMaps
       ? `    // Native STX Map overlays and trail routes\n    implementation("${androidMapHost(config.mapProvider).dependency}")`
       : '')
     .replace(/\{\{HEALTH_CONNECT_DEPENDENCIES\}\}/g, config.enableHealthConnect

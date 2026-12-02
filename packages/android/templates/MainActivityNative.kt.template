@@ -5867,6 +5867,49 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var root: FrameLayout
     private var sandbox: JavaScriptSandbox? = null
+    /** Pre-warmed clean V8 isolates to avoid cold-start latency when opening screens. */
+    private val warmIsolates = ArrayDeque<JavaScriptIsolate>()
+    private val warmIsolateLock = Any()
+    private val warmIsolateExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "craft-v8-warm").apply { isDaemon = true }
+    }
+
+    private fun acquireIsolate(engine: JavaScriptSandbox): JavaScriptIsolate {
+        val pooled = synchronized(warmIsolateLock) {
+            if (warmIsolates.isNotEmpty()) warmIsolates.removeFirst() else null
+        }
+        scheduleWarmIsolate(engine)
+        return pooled ?: engine.createIsolate()
+    }
+
+    private fun scheduleWarmIsolate(engine: JavaScriptSandbox) {
+        if (isDestroyed || warmIsolateExecutor.isShutdown) return
+        warmIsolateExecutor.execute {
+            if (isDestroyed) return@execute
+            val needed = synchronized(warmIsolateLock) { warmIsolates.size < WARM_ISOLATE_POOL_SIZE }
+            if (!needed) return@execute
+            val fresh = runCatching { engine.createIsolate() }.getOrNull() ?: return@execute
+            val keep = synchronized(warmIsolateLock) {
+                if (!isDestroyed && warmIsolates.size < WARM_ISOLATE_POOL_SIZE) {
+                    warmIsolates.addLast(fresh)
+                    true
+                } else {
+                    false
+                }
+            }
+            if (!keep) runCatching { fresh.close() }
+        }
+    }
+
+    private fun drainWarmIsolates() {
+        warmIsolateExecutor.shutdownNow()
+        val leftover = synchronized(warmIsolateLock) {
+            val copy = warmIsolates.toList()
+            warmIsolates.clear()
+            copy
+        }
+        leftover.forEach { runCatching { it.close() } }
+    }
     /** The stack on screen: the current tab's, or the only one in an app without tabs. */
     private var screens = mutableListOf<Screen>()
     private lateinit var routes: CraftNativeRoutes
@@ -6083,6 +6126,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         Log.i(TAG, "Native STX bridge: ${if (useMessagePorts) "message ports" else "console callback"}")
+        scheduleWarmIsolate(engine)
         startApp()
     }
 
@@ -6547,7 +6591,7 @@ class MainActivity : AppCompatActivity() {
     private fun openScreen(route: String?, params: JSONObject = JSONObject(), props: JSONObject = JSONObject(), headless: Boolean = false, showImmediately: Boolean = true): Screen? {
         if (showImmediately && !headless) interruptTabSwipe()
         val engine = sandbox ?: return null
-        val isolate = engine.createIsolate()
+        val isolate = acquireIsolate(engine)
         val view = CraftNativeFlexLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = FrameLayout.LayoutParams(-1, -1)
@@ -10859,6 +10903,7 @@ class MainActivity : AppCompatActivity() {
         backgroundWaiters.values.forEach { it(false) }
         backgroundWaiters.clear()
         allScreens().forEach { closeScreen(it) }
+        drainWarmIsolates()
         screens.clear()
         tabStacks.clear()
         appScreen = null
@@ -10872,5 +10917,6 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val TAG = "CraftNativeAndroid"
+        private const val WARM_ISOLATE_POOL_SIZE = 2
     }
 }

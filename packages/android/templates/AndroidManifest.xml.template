@@ -3,27 +3,8 @@
     xmlns:tools="http://schemas.android.com/tools">
 
 {{PERMISSIONS}}
-{{HEALTH_CONNECT_QUERIES}}
-
-    <!-- craft.speech: from Android 11 an app cannot see, and so cannot bind,
-         a text-to-speech engine it has not declared it will look for. -->
-    <queries>
-        <intent><action android:name="android.support.customtabs.action.CustomTabsService" /></intent>
-        <intent>
-            <action android:name="android.intent.action.VIEW" />
-            <category android:name="android.intent.category.BROWSABLE" />
-            <data android:scheme="https" />
-        </intent>
-        <intent>
-            <action android:name="android.intent.action.TTS_SERVICE" />
-        </intent>
-    </queries>
-
-    <!-- Camera feature (optional) -->
-    <uses-feature android:name="android.hardware.camera" android:required="false" />
-    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
-    <uses-feature android:name="android.hardware.camera.flash" android:required="false" />
-    <uses-feature android:name="android.hardware.location.gps" android:required="false" />
+{{QUERIES}}
+{{USES_FEATURES}}
 
     <application
         android:allowBackup="false"

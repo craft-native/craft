@@ -739,7 +739,7 @@ describe('Craft Android builder', () => {
       expect(readFileSync(join(native, 'app/build.gradle.kts'), 'utf8'))
         .toContain('androidx.javascriptengine:javascriptengine:1.1.0')
       expect(readFileSync(join(native, 'app/build.gradle.kts'), 'utf8'))
-        .toContain('com.google.android.gms:play-services-maps:18.2.0')
+        .not.toContain('com.google.android.gms:play-services-maps')
       expect(readFileSync(join(native, 'app/build.gradle.kts'), 'utf8'))
         .toContain('androidx.recyclerview:recyclerview:1.3.2')
       expect(readFileSync(join(web, 'app/build.gradle.kts'), 'utf8'))
@@ -906,7 +906,7 @@ describe('Craft Android builder', () => {
 
   it('gives native screens screen-owned audio playback with cancellation and teardown', async () => {
     const output = createTempDir('craft-android-native-audio-')
-    await init({ name: 'NativeAudio', packageName: 'org.example.nativeaudio', output, runtimeDir: null, config: { renderer: 'native' } })
+    await init({ name: 'NativeAudio', packageName: 'org.example.nativeaudio', output, runtimeDir: null, config: { renderer: 'native', enableSounds: true } })
     const root = join(output, 'app/src/main/java/org/example/nativeaudio')
     const sounds = readFileSync(join(root, 'CraftNativeSounds.kt'), 'utf8')
     const native = readFileSync(join(root, 'MainActivity.kt'), 'utf8')
@@ -1500,7 +1500,7 @@ describe('Craft Android builder', () => {
       name: 'WildLoop',
       packageName: 'org.wildloop.app',
       output,
-      config: { enableHaptics: true, enableGeolocation: true, enableDeepLinks: true, urlSchemes: ['wildloop'] },
+      config: { enableHaptics: true, enableGeolocation: true, enableDeepLinks: true, enableTextToSpeech: true, urlSchemes: ['wildloop'] },
     })
 
     const bridge = readFileSync(join(output, 'app/src/main/java/org/wildloop/app/CraftBridge.kt'), 'utf8')
@@ -1834,7 +1834,7 @@ describe('Craft Android builder', () => {
 
   it('exposes native Android permission checks, requests, and settings', async () => {
     const output = createTempDir('craft-android-permissions-')
-    await init({ name: 'WildLoop', packageName: 'org.wildloop.app', output })
+    await init({ name: 'WildLoop', packageName: 'org.wildloop.app', output, config: { enableGeolocation: true } })
 
     const sourceRoot = join(output, 'app/src/main/java/org/wildloop/app')
     const bridge = readFileSync(join(sourceRoot, 'CraftBridge.kt'), 'utf8')
@@ -2002,7 +2002,7 @@ describe('Craft Android builder', () => {
       project_info: { project_number: '1' },
     }))
     const defaults = join(root, 'default')
-    await init({ name: 'Glyph', packageName: 'dev.craft.glyph', output: defaults, config: { renderer: 'native', nativeScreens: {}, enablePushNotifications: true, googleServicesFile } })
+    await init({ name: 'Glyph', packageName: 'dev.craft.glyph', output: defaults, config: { renderer: 'native', nativeScreens: {}, enablePushNotifications: true, enableGeolocation: true, googleServicesFile } })
     const drawable = join(defaults, 'app/src/main/res/drawable')
     expect(readFileSync(join(drawable, 'craft_notification_icon.xml'), 'utf8')).toContain('android:fillColor="#FFFFFFFF"')
     expect(readFileSync(join(defaults, 'app/src/main/res/values/colors.xml'), 'utf8')).toContain('<color name="craft_notification_color">#00000000</color>')
@@ -2090,7 +2090,7 @@ describe('Craft Android builder', () => {
 
   it('declares the libraries used by the generated bridge', async () => {
     const output = createTempDir('craft-android-dependencies-')
-    await init({ name: 'WildLoop', packageName: 'org.wildloop.app', output })
+    await init({ name: 'WildLoop', packageName: 'org.wildloop.app', output, config: { enableMLKit: true } })
     const gradle = readFileSync(join(output, 'app/build.gradle.kts'), 'utf8')
     expect(gradle).toContain('androidx.fragment:fragment-ktx')
     expect(gradle).toContain('com.google.mlkit:barcode-scanning')
@@ -2570,7 +2570,7 @@ describe('Craft Android builder', () => {
 
   it('settles ML task and serialization failures once and closes every client', async () => {
     const output = createTempDir('craft-android-ml-callbacks-')
-    await init({ name: 'WildLoop', packageName: 'org.wildloop.app', output })
+    await init({ name: 'WildLoop', packageName: 'org.wildloop.app', output, config: { enableMLKit: true } })
 
     const sourceRoot = join(output, 'app/src/main/java')
     const bridge = readFileSync(join(sourceRoot, 'org/wildloop/app/CraftBridge.kt'), 'utf8')
@@ -3139,7 +3139,7 @@ it('reads a heart-rate strap on the page and on native screens alike, declared o
       expect(plain).not.toContain('BLUETOOTH')
       expect(plain).not.toContain('CraftHeartRateService')
       expect(plain).not.toContain('FOREGROUND_SERVICE_CONNECTED_DEVICE')
-      expect(existsSync(join(off, 'app/src/main/java/dev/craft/plain/CraftHeartRate.kt'))).toBe(true)
+      expect(existsSync(join(off, 'app/src/main/java/dev/craft/plain/CraftHeartRate.kt'))).toBe(false)
       if (renderer !== 'native') expect(readFileSync(join(off, 'app/src/main/java/dev/craft/plain/CraftBridge.kt'), 'utf8')).toContain('heartRate: false,')
     }
     finally {
@@ -3184,8 +3184,8 @@ it('native projects omit the WebView ML models while preserving JNI callback sig
     expect(runtime).not.toContain('import com.google.mlkit.')
     for (const method of ['runTextRecognition', 'runObjectDetection', 'runImageClassification']) expect(runtime).toContain(`fun ${method}(imageBase64: String)`)
     expect(existsSync(join(root, 'app/src/main/java/dev/craft/lean/CraftBridge.kt'))).toBe(false)
-    // Switching a generated project back to web restores the public web API.
-    await init({ name: 'Lean', packageName: 'dev.craft.lean', output: root, runtimeDir: null, config: { renderer: 'web' } })
+    // Switching a generated project back to web with MLKit restores the ML models.
+    await init({ name: 'Lean', packageName: 'dev.craft.lean', output: root, runtimeDir: null, config: { renderer: 'web', enableMLKit: true } })
     expect(readFileSync(join(root, 'app/build.gradle.kts'), 'utf8')).toContain('com.google.mlkit:text-recognition')
     expect(readFileSync(join(root, 'app/src/main/java/com/craft/runtime/CraftNative.kt'), 'utf8')).toContain('import com.google.mlkit.')
     expect(existsSync(join(root, 'app/src/main/java/dev/craft/lean/CraftBridge.kt'))).toBe(true)

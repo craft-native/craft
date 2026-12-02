@@ -133,10 +133,14 @@ private data class PendingPermissionRequest(
 class CraftBridge(
     private val activity: Activity,
     private val webView: WebView,
-    private val healthConnect: CraftHealthConnect
+    private val healthConnect: CraftHealthConnect,
+    private val isTrustedUrl: (String) -> Boolean = { false },
+    private val allowedExternalSchemes: Set<String> = emptySet()
 ) {
     @Volatile
     private var closed = false
+    @Volatile
+    private var pageTrusted = false
     private var nativeDeepLinks = CraftNative.resetDeepLinks()
     private var speechRecognizer: SpeechRecognizer? = null
     private var biometricPrompt: BiometricPrompt? = null
@@ -169,6 +173,105 @@ class CraftBridge(
     private val speechEnabled = {{ENABLE_SPEECH}}
     private val shareEnabled = {{ENABLE_SHARE}}
     private val keepAwakeEnabled = {{ENABLE_KEEP_AWAKE}}
+    private val secureStorageEnabled = {{ENABLE_SECURE_STORAGE}}
+    private val localDatabaseEnabled = {{ENABLE_LOCAL_DATABASE}}
+    private val fileDownloadEnabled = {{ENABLE_FILE_DOWNLOAD}}
+
+    private val defaultExternalSchemes = setOf("https", "http", "mailto", "tel")
+    private val blockedExternalSchemes = setOf("intent", "content", "file", "javascript", "data", "blob", "about")
+    private val validSharedGroupPattern = Regex("^[A-Za-z0-9._-]{1,64}$")
+    private val sharedEncryptedPrefsCache = java.util.concurrent.ConcurrentHashMap<String, android.content.SharedPreferences>()
+
+    fun updatePageTrust(trusted: Boolean) {
+        pageTrusted = trusted
+    }
+
+    fun handleTrustedWebMessage(payload: String) {
+        // Entry point for WebViewCompat.addWebMessageListener main-frame trusted messages.
+        if (closed || !pageTrusted) return
+        val msg = runCatching { JSONObject(payload) }.getOrNull() ?: return
+        when (msg.optString("action")) {
+            "openURL" -> openURL(msg.optString("url"))
+            "secureSet" -> secureSet(msg.optString("key"), msg.optString("value"))
+            "secureRemove" -> secureRemove(msg.optString("key"))
+            "secureClear" -> secureClear()
+            "setSharedItem" -> setSharedItem(msg.optString("key"), msg.optString("value"), msg.optString("group"))
+            "getSharedItem" -> getSharedItem(msg.optString("key"), msg.optString("group"))
+            "removeSharedItem" -> removeSharedItem(msg.optString("key"), msg.optString("group"))
+            "downloadFile" -> downloadFile(msg.optString("url"), msg.optString("filename"))
+            "saveFile" -> saveFile(msg.optString("data"), msg.optString("filename"))
+            "dbExecute" -> dbExecute(msg.optString("sql"), msg.optString("params", "[]"))
+            "dbQuery" -> dbQuery(msg.optString("sql"), msg.optString("params", "[]"))
+        }
+    }
+
+    private fun requireTrustedPage(call: String): Boolean {
+        if (closed || !pageTrusted) {
+            android.util.Log.w("CraftBridge", "$call blocked: untrusted origin or closed webview")
+            return false
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            val currentUrl = webView.url
+            if (currentUrl == null || !isTrustedUrl(currentUrl)) {
+                pageTrusted = false
+                android.util.Log.w("CraftBridge", "$call blocked: current URL is not trusted")
+                return false
+            }
+        }
+        return true
+    }
+
+    private fun isAllowedExternalUrl(raw: String): Boolean {
+        val scheme = runCatching { Uri.parse(raw).scheme?.lowercase() }.getOrNull() ?: return false
+        if (scheme in blockedExternalSchemes) return false
+        return scheme in defaultExternalSchemes || scheme in allowedExternalSchemes
+    }
+
+    private fun isAllowedDownloadUrl(raw: String): Boolean {
+        val uri = runCatching { Uri.parse(raw) }.getOrNull() ?: return false
+        val scheme = uri.scheme?.lowercase() ?: return false
+        val host = uri.host?.lowercase() ?: return false
+        if (host.isBlank()) return false
+        if (scheme == "https") return true
+        if (scheme == "http") {
+            return uri.userInfo.isNullOrEmpty() && host in setOf("localhost", "127.0.0.1", "10.0.2.2", "::1", "[::1]")
+        }
+        return false
+    }
+
+    private fun safeFileName(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || trimmed.startsWith(".") || trimmed.contains("/") || trimmed.contains("\\") || trimmed.contains("..")) {
+            return null
+        }
+        if (trimmed.any { it.code == 0 || it.code < 0x20 }) return null
+        if (trimmed.codePointCount(0, trimmed.length) > 120 || trimmed.toByteArray(Charsets.UTF_8).size > 255) {
+            return null
+        }
+        return trimmed
+    }
+
+    private fun ownedFile(baseDir: File?, filename: String): File? {
+        val safe = safeFileName(filename) ?: return null
+        val root = runCatching { baseDir?.canonicalFile }.getOrNull() ?: return null
+        val candidate = runCatching { File(root, safe).canonicalFile }.getOrNull() ?: return null
+        if (!candidate.path.startsWith(root.path + File.separator) || candidate.parentFile != root) return null
+        return candidate
+    }
+
+    private fun encryptedSharedPrefs(group: String): android.content.SharedPreferences? {
+        if (group.isNotEmpty() && !validSharedGroupPattern.matches(group)) return null
+        val prefsName = if (group.isNotEmpty()) "craft_shared_encrypted_$group" else "craft_shared_encrypted"
+        return sharedEncryptedPrefsCache.computeIfAbsent(prefsName) { name ->
+            EncryptedSharedPreferences.create(
+                activity,
+                name,
+                masterKey,
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+            )
+        }
+    }
 
     private fun disabled(capability: String, call: String): Boolean {
         android.util.Log.d("CraftBridge", "$call refused: $capability is disabled in craft.config.json")
@@ -2505,6 +2608,8 @@ class CraftBridge(
 
     @JavascriptInterface
     fun secureSet(key: String, value: String): Boolean {
+        if (!requireTrustedPage("secureSet")) return false
+        if (!secureStorageEnabled && disabled("secureStorage", "secureSet")) return false
         if (CraftNative.secureSet(securePrefs, key, value)) return true
 
         return try {
@@ -2517,6 +2622,8 @@ class CraftBridge(
 
     @JavascriptInterface
     fun secureGet(key: String): String? {
+        if (!requireTrustedPage("secureGet")) return null
+        if (!secureStorageEnabled && disabled("secureStorage", "secureGet")) return null
         // Three answers, not two: Declined falls through, NotFound is a real
         // null, Found is a real value that may be the empty string.
         when (val read = CraftNative.secureGet(securePrefs, key)) {
@@ -2534,6 +2641,8 @@ class CraftBridge(
 
     @JavascriptInterface
     fun secureRemove(key: String): Boolean {
+        if (!requireTrustedPage("secureRemove")) return false
+        if (!secureStorageEnabled && disabled("secureStorage", "secureRemove")) return false
         if (CraftNative.secureRemove(securePrefs, key)) return true
 
         return try {
@@ -2546,6 +2655,8 @@ class CraftBridge(
 
     @JavascriptInterface
     fun secureClear(): Boolean {
+        if (!requireTrustedPage("secureClear")) return false
+        if (!secureStorageEnabled && disabled("secureStorage", "secureClear")) return false
         if (CraftNative.secureClear(securePrefs)) return true
 
         return try {
@@ -3263,6 +3374,8 @@ class CraftBridge(
 
     @JavascriptInterface
     fun openURL(url: String): Boolean {
+        if (!requireTrustedPage("openURL")) return false
+        if (!isAllowedExternalUrl(url)) return false
         if (CraftNative.openURL(activity, url)) return true
 
         return try {
@@ -4179,16 +4292,42 @@ class CraftBridge(
 
     @JavascriptInterface
     fun downloadFile(url: String, filename: String) {
+        if (!requireTrustedPage("downloadFile")) {
+            evaluatePromiseJavascript(
+                "window._craftDownloadReject && window._craftDownloadReject(${jsQuote("Untrusted origin")})"
+            )
+            return
+        }
+        if (!fileDownloadEnabled && disabled("fileDownload", "downloadFile")) {
+            evaluatePromiseJavascript(
+                "window._craftDownloadReject && window._craftDownloadReject(${jsQuote("File download is disabled")})"
+            )
+            return
+        }
+        if (!isAllowedDownloadUrl(url)) {
+            evaluatePromiseJavascript(
+                "window._craftDownloadReject && window._craftDownloadReject(${jsQuote("Unsupported download URL scheme")})"
+            )
+            return
+        }
+        val safeName = safeFileName(filename)
+        if (safeName == null) {
+            evaluatePromiseJavascript(
+                "window._craftDownloadReject && window._craftDownloadReject(${jsQuote("Invalid filename")})"
+            )
+            return
+        }
+
         // Zig answers through the reply channel, so returning here is what
         // stops the promise being settled twice.
-        if (CraftNative.downloadFile(activity, url, filename)) return
+        if (CraftNative.downloadFile(activity, url, safeName)) return
 
         try {
             val request = DownloadManager.Request(Uri.parse(url)).apply {
-                setTitle(filename)
+                setTitle(safeName)
                 setDescription("Downloading...")
                 setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                setDestinationInExternalPublicDir(android.os.Environment.DIRECTORY_DOWNLOADS, filename)
+                setDestinationInExternalPublicDir(android.os.Environment.DIRECTORY_DOWNLOADS, safeName)
             }
 
             val downloadManager = activity.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
@@ -4206,14 +4345,26 @@ class CraftBridge(
 
     @JavascriptInterface
     fun saveFile(data: String, filename: String) {
+        if (!requireTrustedPage("saveFile")) {
+            rejectSaveFile("Untrusted origin")
+            return
+        }
+        if (!fileDownloadEnabled && disabled("fileDownload", "saveFile")) {
+            rejectSaveFile("File download is disabled")
+            return
+        }
+        val documentsDir = activity.getExternalFilesDir(android.os.Environment.DIRECTORY_DOCUMENTS)
+        val file = ownedFile(documentsDir, filename)
+        if (file == null) {
+            rejectSaveFile("Invalid filename")
+            return
+        }
+
         // Zig answers through the reply channel, so returning here is what
         // stops the promise being settled twice.
-        if (CraftNative.saveFile(activity, data, filename)) return
+        if (CraftNative.saveFile(activity, data, file.name)) return
 
         try {
-            val documentsDir = activity.getExternalFilesDir(android.os.Environment.DIRECTORY_DOCUMENTS)
-            val file = File(documentsDir, filename)
-
             if (data.startsWith("data:")) {
                 // Base64 data URL
                 val parts = data.split(",")
@@ -4397,6 +4548,18 @@ class CraftBridge(
 
     @JavascriptInterface
     fun dbExecute(sql: String, paramsJson: String) {
+        if (!requireTrustedPage("dbExecute")) {
+            evaluatePromiseJavascript(
+                "window._craftDbExecReject && window._craftDbExecReject(${jsQuote("Untrusted origin")})"
+            )
+            return
+        }
+        if (!localDatabaseEnabled && disabled("localDatabase", "dbExecute")) {
+            evaluatePromiseJavascript(
+                "window._craftDbExecReject && window._craftDbExecReject(${jsQuote("Local database is disabled")})"
+            )
+            return
+        }
         try {
             if (database == null) {
                 database = activity.openOrCreateDatabase("craft.db", Context.MODE_PRIVATE, null)
@@ -4430,6 +4593,18 @@ class CraftBridge(
 
     @JavascriptInterface
     fun dbQuery(sql: String, paramsJson: String) {
+        if (!requireTrustedPage("dbQuery")) {
+            evaluatePromiseJavascript(
+                "window._craftDbQueryReject && window._craftDbQueryReject(${jsQuote("Untrusted origin")})"
+            )
+            return
+        }
+        if (!localDatabaseEnabled && disabled("localDatabase", "dbQuery")) {
+            evaluatePromiseJavascript(
+                "window._craftDbQueryReject && window._craftDbQueryReject(${jsQuote("Local database is disabled")})"
+            )
+            return
+        }
         try {
             if (database == null) {
                 database = activity.openOrCreateDatabase("craft.db", Context.MODE_PRIVATE, null)
@@ -5017,13 +5192,27 @@ class CraftBridge(
 
     @JavascriptInterface
     fun setSharedItem(key: String, value: String, group: String) {
-        // Zig answers through the reply channel, so returning here is what
-        // stops the promise being settled twice.
-        if (CraftNative.setSharedItem(activity, key, value, group)) return
+        if (!requireTrustedPage("setSharedItem")) {
+            evaluatePromiseJavascript(
+                "window._craftSharedKeychainReject && window._craftSharedKeychainReject(${jsQuote("Untrusted origin")})"
+            )
+            return
+        }
+        if (!secureStorageEnabled && disabled("secureStorage", "setSharedItem")) {
+            evaluatePromiseJavascript(
+                "window._craftSharedKeychainReject && window._craftSharedKeychainReject(${jsQuote("Secure storage is disabled")})"
+            )
+            return
+        }
+        val prefs = encryptedSharedPrefs(group)
+        if (prefs == null) {
+            evaluatePromiseJavascript(
+                "window._craftSharedKeychainReject && window._craftSharedKeychainReject(${jsQuote("Invalid shared storage group")})"
+            )
+            return
+        }
 
         try {
-            val prefsName = if (group.isNotEmpty()) "craft_shared_$group" else "craft_shared"
-            val prefs = activity.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
             prefs.edit().putString(key, value).apply()
 
             evaluatePromiseJavascript(
@@ -5038,13 +5227,27 @@ class CraftBridge(
 
     @JavascriptInterface
     fun getSharedItem(key: String, group: String) {
-        // Zig answers through the reply channel, so returning here is what
-        // stops the promise being settled twice.
-        if (CraftNative.getSharedItem(activity, key, group)) return
+        if (!requireTrustedPage("getSharedItem")) {
+            evaluatePromiseJavascript(
+                "window._craftSharedKeychainReject && window._craftSharedKeychainReject(${jsQuote("Untrusted origin")})"
+            )
+            return
+        }
+        if (!secureStorageEnabled && disabled("secureStorage", "getSharedItem")) {
+            evaluatePromiseJavascript(
+                "window._craftSharedKeychainReject && window._craftSharedKeychainReject(${jsQuote("Secure storage is disabled")})"
+            )
+            return
+        }
+        val prefs = encryptedSharedPrefs(group)
+        if (prefs == null) {
+            evaluatePromiseJavascript(
+                "window._craftSharedKeychainReject && window._craftSharedKeychainReject(${jsQuote("Invalid shared storage group")})"
+            )
+            return
+        }
 
         try {
-            val prefsName = if (group.isNotEmpty()) "craft_shared_$group" else "craft_shared"
-            val prefs = activity.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
             val value = prefs.getString(key, null)
 
             val payload = if (value != null) {
@@ -5064,13 +5267,27 @@ class CraftBridge(
 
     @JavascriptInterface
     fun removeSharedItem(key: String, group: String) {
-        // Zig answers through the reply channel, so returning here is what
-        // stops the promise being settled twice.
-        if (CraftNative.removeSharedItem(activity, key, group)) return
+        if (!requireTrustedPage("removeSharedItem")) {
+            evaluatePromiseJavascript(
+                "window._craftSharedKeychainReject && window._craftSharedKeychainReject(${jsQuote("Untrusted origin")})"
+            )
+            return
+        }
+        if (!secureStorageEnabled && disabled("secureStorage", "removeSharedItem")) {
+            evaluatePromiseJavascript(
+                "window._craftSharedKeychainReject && window._craftSharedKeychainReject(${jsQuote("Secure storage is disabled")})"
+            )
+            return
+        }
+        val prefs = encryptedSharedPrefs(group)
+        if (prefs == null) {
+            evaluatePromiseJavascript(
+                "window._craftSharedKeychainReject && window._craftSharedKeychainReject(${jsQuote("Invalid shared storage group")})"
+            )
+            return
+        }
 
         try {
-            val prefsName = if (group.isNotEmpty()) "craft_shared_$group" else "craft_shared"
-            val prefs = activity.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
             prefs.edit().remove(key).apply()
 
             evaluatePromiseJavascript(

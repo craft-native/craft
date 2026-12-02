@@ -1,0 +1,289 @@
+import { afterAll, describe, expect, it } from 'bun:test'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { init, renderAndroidQueries, renderAndroidUsesFeatures } from './index'
+import { runKotlinFixture } from './testing'
+import { createTempDir, removeAllTempDirs } from '../../typescript/src/temp-dir'
+
+afterAll(removeAllTempDirs)
+
+describe('Android security hardening', () => {
+  it('enforces main-frame trusted origin checks, WebMessageListener, and capability gates in CraftBridge', async () => {
+    const output = createTempDir('craft-android-sec-bridge-')
+    await init({ name: 'SecApp', packageName: 'dev.craft.secapp', output, runtimeDir: null })
+
+    const activity = readFileSync(join(output, 'app/src/main/java/dev/craft/secapp/MainActivity.kt'), 'utf8')
+    const bridge = readFileSync(join(output, 'app/src/main/java/dev/craft/secapp/CraftBridge.kt'), 'utf8')
+
+    // WebViewCompat.addWebMessageListener + main-frame & trusted origin guard
+    expect(activity).toContain('WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)')
+    expect(activity).toContain('WebViewCompat.addWebMessageListener(')
+    expect(activity).toContain('if (!isMainFrame || !isTrustedUrl(sourceOrigin.toString())) return@addWebMessageListener')
+    expect(activity).toContain('craftBridge.updatePageTrust(url != null && isTrustedUrl(url))')
+
+    // External navigation requires main-frame + scheme allowlist
+    expect(activity).toContain('if (request.isForMainFrame && isAllowedExternalUrl(url))')
+    expect(activity).toContain('private val DEFAULT_EXTERNAL_SCHEMES = setOf("https", "http", "mailto", "tel")')
+    expect(activity).toContain('private val BLOCKED_EXTERNAL_SCHEMES = setOf("intent", "content", "file", "javascript", "data", "blob", "about")')
+
+    // Capability flags and trusted-origin checks inside CraftBridge
+    expect(bridge).toContain('private val secureStorageEnabled = false')
+    expect(bridge).toContain('private val localDatabaseEnabled = false')
+    expect(bridge).toContain('private val fileDownloadEnabled = false')
+    for (const method of ['secureSet', 'secureGet', 'secureRemove', 'secureClear', 'dbExecute', 'dbQuery', 'downloadFile', 'saveFile', 'setSharedItem', 'getSharedItem', 'removeSharedItem', 'openURL']) {
+      expect(bridge).toContain(`if (!requireTrustedPage("${method}"))`)
+    }
+    expect(bridge).toContain('if (!isAllowedExternalUrl(url)) return false')
+  })
+
+  it('prevents path traversal, arbitrary download URLs, and plaintext sharedKeychain storage', async () => {
+    const output = createTempDir('craft-android-sec-storage-')
+    await init({
+      name: 'StoreApp',
+      packageName: 'dev.craft.storeapp',
+      output,
+      runtimeDir: null,
+      config: { enableSecureStorage: true, enableFileDownload: true, enableLocalDatabase: true },
+    })
+
+    const bridge = readFileSync(join(output, 'app/src/main/java/dev/craft/storeapp/CraftBridge.kt'), 'utf8')
+
+    // Capability flags enabled when configured
+    expect(bridge).toContain('private val secureStorageEnabled = true')
+    expect(bridge).toContain('private val localDatabaseEnabled = true')
+    expect(bridge).toContain('private val fileDownloadEnabled = true')
+
+    // Download URL & safeFileName / ownedFile canonical path checks
+    expect(bridge).toContain('private fun isAllowedDownloadUrl(raw: String): Boolean')
+    expect(bridge).toContain('private fun safeFileName(raw: String): String?')
+    expect(bridge).toContain('private fun ownedFile(baseDir: File?, filename: String): File?')
+    expect(bridge).toContain('!candidate.path.startsWith(root.path + File.separator) || candidate.parentFile != root')
+    expect(bridge).toContain('Unsupported download URL scheme')
+
+    // EncryptedSharedPreferences + strict group validation for sharedKeychain
+    expect(bridge).toContain('private val validSharedGroupPattern = Regex("^[A-Za-z0-9._-]{1,64}$")')
+    expect(bridge).toContain('private fun encryptedSharedPrefs(group: String): android.content.SharedPreferences?')
+    expect(bridge).toContain('EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM')
+    expect(bridge).not.toContain('activity.getSharedPreferences(prefsName, Context.MODE_PRIVATE)')
+  })
+})
+
+describe('Android performance optimizations', () => {
+  it('uses copy-on-write staging, lazy document materialization, and warm V8 isolate pooling', async () => {
+    const output = createTempDir('craft-android-perf-')
+    await init({ name: 'PerfApp', packageName: 'dev.craft.perfapp', output, runtimeDir: null, config: { renderer: 'native' } })
+
+    const mutation = readFileSync(join(output, 'app/src/main/java/dev/craft/perfapp/CraftNativeMutation.kt'), 'utf8')
+    const activity = readFileSync(join(output, 'app/src/main/java/dev/craft/perfapp/MainActivity.kt'), 'utf8')
+
+    // No O(N) JSON stringification round-trip per node
+    expect(mutation).not.toContain('JSONObject(props.toString())')
+    expect(mutation).not.toContain('JSONObject(style.toString())')
+    expect(mutation).not.toContain('JSONObject(events.toString())')
+    expect(mutation).toContain('private class StagedNodes')
+    expect(mutation).toContain('var reshaped = false')
+    expect(mutation).toContain('val document: JSONObject? by lazy(LazyThreadSafetyMode.NONE)')
+
+    // Warm V8 isolate pooling
+    expect(activity).toContain('private val warmIsolates = ArrayDeque<JavaScriptIsolate>()')
+    expect(activity).toContain('val isolate = acquireIsolate(engine)')
+    expect(activity).toContain('drainWarmIsolates()')
+  })
+
+  it('compiles and executes copy-on-write CraftNativeMutationDocument with atomic rollback and lazy document', async () => {
+    const mutationSource = readFileSync(join(import.meta.dir, '../templates/CraftNativeMutation.kt.template'), 'utf8')
+      .replace(/^package \{\{PACKAGE_NAME\}\}\n/, '')
+      .replace(/^import org\.json\.(?:JSONArray|JSONObject)\n/gm, '')
+
+    await runKotlinFixture(`
+class JSONArray {
+    private val items = mutableListOf<Any?>()
+    fun length(): Int = items.size
+    fun opt(index: Int): Any? = items.getOrNull(index)
+    fun put(value: Any?): JSONArray { items.add(value); return this }
+}
+
+class JSONObject {
+    companion object {
+        val NULL = Any()
+    }
+    private val values = linkedMapOf<String, Any?>()
+    fun has(key: String): Boolean = values.containsKey(key)
+    fun keys(): Iterator<String> = values.keys.iterator()
+    fun opt(key: String): Any? = values[key]
+    fun optString(key: String, fallback: String = ""): String = (values[key] as? String) ?: fallback
+    fun optJSONArray(key: String): JSONArray? = values[key] as? JSONArray
+    fun getJSONObject(key: String): JSONObject = values[key] as JSONObject
+    fun getJSONArray(key: String): JSONArray = values[key] as JSONArray
+    fun getString(key: String): String = values[key] as String
+    fun put(key: String, value: Any?): JSONObject { values[key] = value; return this }
+    fun remove(key: String): Any? = values.remove(key)
+    override fun toString(): String = throw AssertionError("JSONObject.toString() must not be called in copy-on-write mutation path")
+}
+
+${mutationSource}
+
+fun main() {
+    val doc = CraftNativeMutationDocument()
+    val children = JSONArray()
+    for (i in 0 until 200) {
+        children.put(JSONObject()
+            .put("id", "item-\$i")
+            .put("type", "Text")
+            .put("props", JSONObject().put("text", "Item \$i"))
+            .put("style", JSONObject().put("padding", i))
+            .put("events", JSONObject())
+            .put("children", JSONArray().put("Item \$i")))
+    }
+    doc.replace(JSONObject()
+        .put("id", "root")
+        .put("type", "View")
+        .put("props", JSONObject())
+        .put("style", JSONObject())
+        .put("events", JSONObject())
+        .put("children", children))
+
+    // Single updateNode uses copy-on-write without reshaping and zero JSONObject.toString()
+    val update = doc.apply(JSONObject()
+        .put("batchId", "b1")
+        .put("version", 1)
+        .put("baseRevision", 0)
+        .put("revision", 1)
+        .put("operations", JSONArray().put(
+            JSONObject()
+                .put("op", "updateNode")
+                .put("id", "item-42")
+                .put("patch", JSONObject().put("props", JSONObject().put("text", "Updated 42")))
+        )))
+    check(update.revision == 1)
+    check(update.updatedNodeIds == listOf("item-42"))
+    check(!update.requiresFullRender)
+    check(doc.node("item-42")!!.getJSONObject("props").getString("text") == "Updated 42")
+    check(doc.node("item-41")!!.getJSONObject("props").getString("text") == "Item 41")
+
+    // Atomic rollback on mid-batch failure leaves committed state untouched
+    var failed = false
+    try {
+        doc.apply(JSONObject()
+            .put("batchId", "b2")
+            .put("version", 1)
+            .put("baseRevision", 1)
+            .put("revision", 2)
+            .put("operations", JSONArray()
+                .put(JSONObject().put("op", "updateNode").put("id", "item-42").put("patch", JSONObject().put("props", JSONObject().put("text", "Should Rollback"))))
+                .put(JSONObject().put("op", "updateNode").put("id", "missing-node").put("patch", JSONObject()))
+            ))
+    } catch (e: CraftNativeMutationFailure) {
+        failed = e.code == "UNKNOWN_NODE" && e.operationIndex == 1
+    }
+    check(failed) { "Expected atomic batch failure at index 1" }
+    check(doc.revision == 1)
+    check(doc.node("item-42")!!.getJSONObject("props").getString("text") == "Updated 42")
+
+    // Structural operations (createNode + insertChild + moveChild + removeNode) still validate tree integrity
+    val create = doc.apply(JSONObject()
+        .put("batchId", "b3")
+        .put("version", 1)
+        .put("baseRevision", 1)
+        .put("revision", 2)
+        .put("operations", JSONArray()
+            .put(JSONObject().put("op", "createNode").put("id", "item-new").put("node", JSONObject().put("type", "Text").put("text", "Fresh")))
+            .put(JSONObject().put("op", "insertChild").put("parentId", "root").put("childId", "item-new").put("index", 0))
+            .put(JSONObject().put("op", "moveChild").put("parentId", "root").put("childId", "item-new").put("index", 2))
+            .put(JSONObject().put("op", "removeNode").put("id", "item-0"))
+        ))
+    check(create.revision == 2)
+    check(!doc.containsNode("item-0"))
+    check(doc.containsNode("item-new"))
+    check(create.document!!.getJSONArray("children").length() == 200)
+    println("PASS copy-on-write Android CraftNativeMutationDocument")
+}
+`)
+  }, 180_000)
+})
+
+describe('Android minimalism', () => {
+  it('omits heavy Gradle dependencies, optional Kotlin files, and unused manifest entries by default', async () => {
+    const webDir = createTempDir('craft-android-min-web-')
+    await init({ name: 'LeanWeb', packageName: 'dev.craft.leanweb', output: webDir, runtimeDir: null })
+
+    const webGradle = readFileSync(join(webDir, 'app/build.gradle.kts'), 'utf8')
+    const webManifest = readFileSync(join(webDir, 'app/src/main/AndroidManifest.xml'), 'utf8')
+    const webJava = join(webDir, 'app/src/main/java/dev/craft/leanweb')
+
+    // Heavy dependencies omitted when disabled
+    for (const dep of [
+      'com.android.billingclient:billing',
+      'com.google.android.gms:play-services-location',
+      'com.google.android.play:review',
+      'androidx.biometric:biometric',
+      'com.google.mlkit:',
+      'play-services-maps',
+      'org.maplibre.gl:android-sdk',
+    ]) {
+      expect(webGradle).not.toContain(dep)
+    }
+    expect(webGradle).toContain('androidx.webkit:webkit:1.12.1')
+
+    // Optional Kotlin files omitted when disabled
+    expect(existsSync(join(webJava, 'CraftHeartRate.kt'))).toBe(false)
+    expect(existsSync(join(webJava, 'CraftHeartRateCore.kt'))).toBe(false)
+    expect(existsSync(join(webJava, 'CraftBiometricVault.kt'))).toBe(false)
+    expect(existsSync(join(webJava, 'CraftCrashReporter.kt'))).toBe(false)
+    expect(existsSync(join(webDir, 'app/src/main/java/com/craft/runtime/LocationRecordingService.kt'))).toBe(false)
+
+    // Manifest omits unused queries, uses-feature, and crash reporter provider
+    expect(webManifest).not.toContain('<queries>')
+    expect(webManifest).not.toContain('android.hardware.camera')
+    expect(webManifest).not.toContain('android.hardware.location.gps')
+    expect(webManifest).not.toContain('CraftCrashReporterInit')
+
+    // Native minimal app also omits androidx.webkit, CraftBluetooth, CraftNativeMotion, CraftNativeSounds
+    const nativeDir = createTempDir('craft-android-min-native-')
+    await init({ name: 'LeanNative', packageName: 'dev.craft.leannative', output: nativeDir, runtimeDir: null, config: { renderer: 'native' } })
+    const nativeGradle = readFileSync(join(nativeDir, 'app/build.gradle.kts'), 'utf8')
+    const nativeJava = join(nativeDir, 'app/src/main/java/dev/craft/leannative')
+    expect(nativeGradle).not.toContain('androidx.webkit:webkit')
+    expect(existsSync(join(nativeJava, 'CraftBluetooth.kt'))).toBe(false)
+    expect(existsSync(join(nativeJava, 'CraftNativeMotion.kt'))).toBe(false)
+    expect(existsSync(join(nativeJava, 'CraftNativeSounds.kt'))).toBe(false)
+
+    // Helper functions emit entries only when configured
+    expect(renderAndroidQueries({ appName: 'A', packageName: 'a.b' })).toBe('')
+    expect(renderAndroidQueries({ appName: 'A', packageName: 'a.b', enableTextToSpeech: true })).toContain('TTS_SERVICE')
+    expect(renderAndroidUsesFeatures({ appName: 'A', packageName: 'a.b' })).toBe('')
+    expect(renderAndroidUsesFeatures({ appName: 'A', packageName: 'a.b', enableCamera: true, enableGeolocation: true })).toContain('android.hardware.camera')
+    expect(renderAndroidUsesFeatures({ appName: 'A', packageName: 'a.b', enableCamera: true, enableGeolocation: true })).toContain('android.hardware.location.gps')
+  })
+
+  it('includes gated Gradle dependencies and optional Kotlin files when features are enabled', async () => {
+    const fullDir = createTempDir('craft-android-full-')
+    await init({
+      name: 'FullApp',
+      packageName: 'dev.craft.fullapp',
+      output: fullDir,
+      runtimeDir: null,
+      config: {
+        enableBiometric: true,
+        enableGeolocation: true,
+        enableInAppPurchase: true,
+        enableAppReview: true,
+        enableMLKit: true,
+        enableHeartRate: true,
+        crashReporting: { key: 'bughq_test' },
+      },
+    })
+    const gradle = readFileSync(join(fullDir, 'app/build.gradle.kts'), 'utf8')
+    const java = join(fullDir, 'app/src/main/java/dev/craft/fullapp')
+    expect(gradle).toContain('androidx.biometric:biometric:1.1.0')
+    expect(gradle).toContain('com.google.android.gms:play-services-location:21.1.0')
+    expect(gradle).toContain('com.google.android.play:review:2.0.1')
+    expect(gradle).toContain('com.android.billingclient:billing:6.1.0')
+    expect(gradle).toContain('com.google.mlkit:barcode-scanning:17.3.0')
+    expect(existsSync(join(java, 'CraftBiometricVault.kt'))).toBe(true)
+    expect(existsSync(join(java, 'CraftHeartRate.kt'))).toBe(true)
+    expect(existsSync(join(java, 'CraftHeartRateCore.kt'))).toBe(true)
+    expect(existsSync(join(java, 'CraftCrashReporter.kt'))).toBe(true)
+    expect(existsSync(join(fullDir, 'app/src/main/java/com/craft/runtime/LocationRecordingService.kt'))).toBe(true)
+  })
+})

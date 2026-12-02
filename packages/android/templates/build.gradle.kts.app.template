@@ -79,15 +79,15 @@ dependencies {
     implementation("androidx.fragment:fragment-ktx:1.6.2")
     implementation("androidx.recyclerview:recyclerview:1.3.2")
 {{REFRESH_LAYOUT_DEPENDENCY}}
-    implementation("androidx.webkit:webkit:1.12.1")
+{{WEBKIT_DEPENDENCY}}
     // App Link exclusions hand off to a browser in both renderers.
     implementation("androidx.browser:browser:1.8.0")
 {{JAVASCRIPT_ENGINE_DEPENDENCY}}
     implementation("com.google.android.material:material:1.11.0")
     implementation("androidx.coordinatorlayout:coordinatorlayout:1.2.0")
 
-    // Biometric
-    implementation("androidx.biometric:biometric:1.1.0")
+    // Biometric (included only when enabled)
+{{BIOMETRIC_DEPENDENCY}}
 
     // Security / Encrypted SharedPreferences
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
@@ -96,14 +96,13 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.7.0")
     implementation("androidx.lifecycle:lifecycle-process:2.7.0")
 
-    // Google Play Location Services (for geolocation)
-    implementation("com.google.android.gms:play-services-location:21.1.0")
+    // Google Play Location Services (included only when geolocation is enabled)
+{{LOCATION_DEPENDENCY}}
 
 {{NATIVE_MAP_DEPENDENCY}}
 
-    // Google Play In-App Review
-    implementation("com.google.android.play:review:2.0.1")
-    implementation("com.google.android.play:review-ktx:2.0.1")
+    // Google Play In-App Review (included only when enabled)
+{{REVIEW_DEPENDENCIES}}
 
     // Native push notifications (included only when enabled)
 {{FIREBASE_MESSAGING_DEPENDENCY}}
@@ -120,9 +119,8 @@ dependencies {
 
 {{MACHINE_LEARNING_DEPENDENCIES}}
 
-    // Google Play Billing (In-App Purchase)
-    implementation("com.android.billingclient:billing:6.1.0")
-    implementation("com.android.billingclient:billing-ktx:6.1.0")
+    // Google Play Billing (included only when in-app purchase is enabled)
+{{BILLING_DEPENDENCIES}}
 
     // Testing
     testImplementation("junit:junit:4.13.2")

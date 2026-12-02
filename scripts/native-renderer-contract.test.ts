@@ -1244,7 +1244,7 @@ describe('native renderer component contract', () => {
     expect(android).toContain('released.filterIsInstance<CraftNativeMapView>().forEach { it.destroy() }')
     expect(androidBuild).toContain('{{NATIVE_MAP_DEPENDENCY}}')
     expect(androidBuilder).toContain('mapsApiKey?: string')
-    expect(androidBuilder).toContain(".replace(/\\{\\{NATIVE_MAP_DEPENDENCY\\}\\}/g, config.renderer === 'native'")
+    expect(androidBuilder).toContain('.replace(/\\{\\{NATIVE_MAP_DEPENDENCY\\}\\}/g, hasNativeMaps')
     expect(androidBuilder).toContain('com.google.android.geo.API_KEY')
     expect(androidManifest).toContain('{{GOOGLE_MAPS_API_KEY}}')
     expect(guide).toContain('| `Map` | `CraftNativeMapView` (`MKMapView`) |')

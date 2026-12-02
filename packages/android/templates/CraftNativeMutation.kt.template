@@ -11,16 +11,19 @@ data class CraftNativeMutationFailure(
     val operationIndex: Int? = null
 ) : Exception(message)
 
-data class CraftNativeMutationResult(
+class CraftNativeMutationResult(
     val batchId: String,
     val revision: Int,
-    val document: JSONObject?,
+    private val materializeDocument: () -> JSONObject?,
     val updatedNodeIds: List<String>,
     val affectedNodeIds: List<String>,
     val requiresFullRender: Boolean
-)
+) {
+    /** Built only when asked for: targeted updates never need a full tree materialization. */
+    val document: JSONObject? by lazy(LazyThreadSafetyMode.NONE) { materializeDocument() }
+}
 
-/** Validates a complete batch against a copy before committing any state. */
+/** Validates a complete batch via copy-on-write staging before committing any state. */
 class CraftNativeMutationDocument {
     private data class Node(
         val id: String,
@@ -34,12 +37,58 @@ class CraftNativeMutationDocument {
         val key: String? = null
     ) {
         fun duplicate(): Node = copy(
-            props = JSONObject(props.toString()),
-            style = JSONObject(style.toString()),
-            events = JSONObject(events.toString()),
+            props = copyJsonObject(props),
+            style = copyJsonObject(style),
+            events = copyJsonObject(events),
             text = text.toMutableList(),
             children = children.toMutableList()
         )
+    }
+
+    /** Copy-on-write overlay over committed nodes so only touched nodes are cloned. */
+    private class StagedNodes(private val base: Map<String, Node>) {
+        private val clones = linkedMapOf<String, Node>()
+        private val removed = hashSetOf<String>()
+        var size: Int = base.size
+            private set
+
+        fun isNotEmpty(): Boolean = size > 0
+
+        fun containsKey(id: String): Boolean =
+            id !in removed && (clones.containsKey(id) || base.containsKey(id))
+
+        operator fun get(id: String): Node? {
+            if (id in removed) return null
+            return clones[id] ?: base[id]
+        }
+
+        fun mutable(id: String): Node? {
+            if (id in removed) return null
+            clones[id]?.let { return it }
+            val existing = base[id] ?: return null
+            val cloned = existing.duplicate()
+            clones[id] = cloned
+            return cloned
+        }
+
+        operator fun set(id: String, node: Node) {
+            val existed = containsKey(id)
+            removed.remove(id)
+            clones[id] = node
+            if (!existed) size += 1
+        }
+
+        fun remove(id: String) {
+            if (!containsKey(id)) return
+            clones.remove(id)
+            if (base.containsKey(id)) removed.add(id)
+            size -= 1
+        }
+
+        fun commitInto(target: MutableMap<String, Node>) {
+            removed.forEach { target.remove(it) }
+            clones.forEach { (id, node) -> target[id] = node }
+        }
     }
 
     private var nodes = linkedMapOf<String, Node>()
@@ -76,13 +125,13 @@ class CraftNativeMutationDocument {
             fail("INVALID_BATCH", "operations must be a non-empty array")
         }
 
-        val candidateNodes = linkedMapOf<String, Node>().apply {
-            nodes.forEach { (id, node) -> put(id, node.duplicate()) }
-        }
+        val staged = StagedNodes(nodes)
         var candidateRoot = rootId
         val updatedNodeIds = mutableListOf<String>()
         val affectedNodeIds = mutableListOf<String>()
         var requiresFullRender = false
+        // Only an operation that adds, moves or removes nodes can leave one unreachable.
+        var reshaped = false
         for (index in 0 until operations.length()) {
             val operation = operations.opt(index) as? JSONObject
                 ?: failAt("INVALID_OPERATION", "operation must be an object with an op string", index)
@@ -90,29 +139,30 @@ class CraftNativeMutationDocument {
             if (name.isNullOrBlank()) {
                 failAt("INVALID_OPERATION", "operation must be an object with an op string", index)
             }
+            if (name != "updateNode") reshaped = true
             try {
                 when (name) {
                     "createNode" -> {
                         if (operation.opt("root") == true) requiresFullRender = true
-                        candidateRoot = createNode(operation, candidateNodes, candidateRoot)
+                        candidateRoot = createNode(operation, staged, candidateRoot)
                     }
                     "updateNode" -> {
-                        updateNode(operation, candidateNodes)
+                        updateNode(operation, staged)
                         operation.optString("id").let {
                             if (it !in updatedNodeIds) updatedNodeIds.add(it)
                             if (it !in affectedNodeIds) affectedNodeIds.add(it)
                         }
                     }
                     "insertChild" -> {
-                        insertChild(operation, candidateNodes)
+                        insertChild(operation, staged)
                         operation.optString("parentId").takeIf { it !in affectedNodeIds }?.let { affectedNodeIds.add(it) }
                     }
                     "moveChild" -> {
-                        moveChild(operation, candidateNodes)
+                        moveChild(operation, staged)
                         operation.optString("parentId").takeIf { it !in affectedNodeIds }?.let { affectedNodeIds.add(it) }
                     }
                     "reparentChild" -> {
-                        val previousParent = reparentChild(operation, candidateNodes)
+                        val previousParent = reparentChild(operation, staged)
                         operation.optString("parentId").takeIf { it !in affectedNodeIds }?.let { affectedNodeIds.add(it) }
                         previousParent.takeIf { it !in affectedNodeIds }?.let { affectedNodeIds.add(it) }
                         // A child crossing parents needs the committed tree to
@@ -120,14 +170,14 @@ class CraftNativeMutationDocument {
                         requiresFullRender = true
                     }
                     "replaceChildren" -> {
-                        val parentId = replaceChildren(operation, candidateNodes)
+                        val parentId = replaceChildren(operation, staged)
                         if (parentId !in affectedNodeIds) affectedNodeIds.add(parentId)
                     }
                     "removeNode" -> {
-                        val parent = candidateNodes[operation.optString("id")]?.parent
+                        val parent = staged[operation.optString("id")]?.parent
                         if (parent == null) requiresFullRender = true
                         else if (parent !in affectedNodeIds) affectedNodeIds.add(parent)
-                        candidateRoot = removeNode(operation, candidateNodes, candidateRoot)
+                        candidateRoot = removeNode(operation, staged, candidateRoot)
                     }
                     else -> fail("UNKNOWN_OPERATION", "unsupported operation $name")
                 }
@@ -136,26 +186,29 @@ class CraftNativeMutationDocument {
                 throw CraftNativeMutationFailure(failure.code, failure.message, index)
             }
         }
-        if (candidateRoot == null && candidateNodes.isNotEmpty()) {
-            fail("MISSING_ROOT", "a non-empty document must have one root node")
-        }
-        if (candidateRoot != null) {
-            val root = candidateNodes[candidateRoot]
-            if (root == null || root.parent != null) {
-                fail("INVALID_TREE", "root node must not have a parent")
+        if (reshaped) {
+            if (candidateRoot == null && staged.isNotEmpty()) {
+                fail("MISSING_ROOT", "a non-empty document must have one root node")
             }
-            if (descendants(candidateRoot, candidateNodes).size + 1 != candidateNodes.size) {
-                fail("INVALID_TREE", "all nodes must be reachable from the root")
+            if (candidateRoot != null) {
+                val root = staged[candidateRoot]
+                if (root == null || root.parent != null) {
+                    fail("INVALID_TREE", "root node must not have a parent")
+                }
+                if (descendants(candidateRoot, staged).size + 1 != staged.size) {
+                    fail("INVALID_TREE", "all nodes must be reachable from the root")
+                }
             }
         }
 
-        nodes = candidateNodes
+        staged.commitInto(nodes)
         rootId = candidateRoot
         revision = nextRevision!!
+        val committedRoot = rootId
         return CraftNativeMutationResult(
             batchId,
             revision,
-            candidateRoot?.let { materialize(it, candidateNodes) },
+            { committedRoot?.let { materialize(it, nodes) } },
             updatedNodeIds,
             affectedNodeIds,
             requiresFullRender
@@ -175,7 +228,7 @@ class CraftNativeMutationDocument {
 
     private fun createNode(
         operation: JSONObject,
-        nodes: MutableMap<String, Node>,
+        nodes: StagedNodes,
         root: String?
     ): String? {
         val id = requiredId(operation, "id", "createNode")
@@ -200,14 +253,15 @@ class CraftNativeMutationDocument {
         return if (makeRoot) id else root
     }
 
-    private fun updateNode(operation: JSONObject, nodes: MutableMap<String, Node>) {
+    private fun updateNode(operation: JSONObject, nodes: StagedNodes) {
         val id = requiredId(operation, "id", "updateNode")
-        val node = nodes[id] ?: fail("UNKNOWN_NODE", "node $id does not exist")
+        if (!nodes.containsKey(id)) fail("UNKNOWN_NODE", "node $id does not exist")
         val patch = operation.opt("patch") as? JSONObject
             ?: fail("INVALID_PATCH", "updateNode.patch must be an object")
         val allowed = setOf("props", "style", "events", "children", "text")
         val unknown = patch.keys().asSequence().filter { it !in allowed }.sorted().firstOrNull()
         if (unknown != null) fail("INVALID_PATCH", "unsupported patch field $unknown")
+        val node = nodes.mutable(id) ?: fail("UNKNOWN_NODE", "node $id does not exist")
         if (patch.has("props")) mergePatch(node.props, patch.opt("props"))
         if (patch.has("style")) mergePatch(node.style, patch.opt("style"))
         if (patch.has("events")) mergePatch(node.events, patch.opt("events"))
@@ -216,48 +270,56 @@ class CraftNativeMutationDocument {
         }
     }
 
-    private fun insertChild(operation: JSONObject, nodes: MutableMap<String, Node>) {
+    private fun insertChild(operation: JSONObject, nodes: StagedNodes) {
         val parentId = requiredId(operation, "parentId", "insertChild")
         val childId = requiredId(operation, "childId", "insertChild")
-        val parent = nodes[parentId] ?: fail("UNKNOWN_PARENT", "parent node $parentId does not exist")
-        val child = nodes[childId] ?: fail("UNKNOWN_NODE", "node $childId does not exist")
-        if (!acceptsChildren(parent.type)) fail("INVALID_PARENT", "node $parentId cannot contain child nodes")
-        if (child.parent != null) fail("NODE_ATTACHED", "node $childId already has a parent")
+        val parentRead = nodes[parentId] ?: fail("UNKNOWN_PARENT", "parent node $parentId does not exist")
+        val childRead = nodes[childId] ?: fail("UNKNOWN_NODE", "node $childId does not exist")
+        if (!acceptsChildren(parentRead.type)) fail("INVALID_PARENT", "node $parentId cannot contain child nodes")
+        if (childRead.parent != null) fail("NODE_ATTACHED", "node $childId already has a parent")
         if (parentId == childId || parentId in descendants(childId, nodes)) {
             fail("CYCLE", "inserting node $childId would create a cycle")
         }
-        val index = insertionIndex(operation, parent.children.size)
+        val index = insertionIndex(operation, parentRead.children.size)
+        val parent = nodes.mutable(parentId)!!
+        val child = nodes.mutable(childId)!!
         parent.children.add(index, childId)
         child.parent = parentId
     }
 
-    private fun moveChild(operation: JSONObject, nodes: MutableMap<String, Node>) {
+    private fun moveChild(operation: JSONObject, nodes: StagedNodes) {
         val parentId = requiredId(operation, "parentId", "moveChild")
         val childId = requiredId(operation, "childId", "moveChild")
-        val parent = nodes[parentId] ?: fail("UNKNOWN_PARENT", "parent node $parentId does not exist")
-        val oldIndex = parent.children.indexOf(childId)
+        val parentRead = nodes[parentId] ?: fail("UNKNOWN_PARENT", "parent node $parentId does not exist")
+        val oldIndex = parentRead.children.indexOf(childId)
         if (nodes[childId]?.parent != parentId || oldIndex < 0) {
             fail("NOT_A_CHILD", "node $childId is not a child of $parentId")
         }
+        val nextIndex = insertionIndex(operation, parentRead.children.size - 1)
+        val parent = nodes.mutable(parentId)!!
         parent.children.removeAt(oldIndex)
-        parent.children.add(insertionIndex(operation, parent.children.size), childId)
+        parent.children.add(nextIndex, childId)
     }
 
-    private fun reparentChild(operation: JSONObject, nodes: MutableMap<String, Node>): String {
+    private fun reparentChild(operation: JSONObject, nodes: StagedNodes): String {
         val parentId = requiredId(operation, "parentId", "reparentChild")
         val childId = requiredId(operation, "childId", "reparentChild")
-        val parent = nodes[parentId] ?: fail("UNKNOWN_PARENT", "node $parentId does not exist")
-        val child = nodes[childId] ?: fail("UNKNOWN_NODE", "node $childId does not exist")
-        val previousParentId = child.parent
+        val parentRead = nodes[parentId] ?: fail("UNKNOWN_PARENT", "parent node $parentId does not exist")
+        val childRead = nodes[childId] ?: fail("UNKNOWN_NODE", "node $childId does not exist")
+        val previousParentId = childRead.parent
             ?: fail("NOT_ATTACHED", "node $childId is not attached to a parent")
-        val previousParent = nodes[previousParentId]
-            ?: fail("INVALID_TREE", "node $childId has a missing parent")
-        if (!acceptsChildren(parent.type)) fail("INVALID_PARENT", "node $parentId cannot contain child nodes")
+        if (nodes[previousParentId] == null) {
+            fail("INVALID_TREE", "node $childId has a missing parent")
+        }
+        if (!acceptsChildren(parentRead.type)) fail("INVALID_PARENT", "node $parentId cannot contain child nodes")
         if (parentId == childId || parentId in descendants(childId, nodes)) {
             fail("CYCLE", "reparenting node $childId would create a cycle")
         }
         if (parentId == previousParentId) fail("SAME_PARENT", "node $childId is already a child of $parentId")
-        val index = insertionIndex(operation, parent.children.size)
+        val index = insertionIndex(operation, parentRead.children.size)
+        val previousParent = nodes.mutable(previousParentId)!!
+        val parent = nodes.mutable(parentId)!!
+        val child = nodes.mutable(childId)!!
         previousParent.children.remove(childId)
         parent.children.add(index, childId)
         child.parent = parentId
@@ -265,10 +327,10 @@ class CraftNativeMutationDocument {
     }
 
     /** Replaces a container's ordered child snapshot in one atomic mutation. */
-    private fun replaceChildren(operation: JSONObject, nodes: MutableMap<String, Node>): String {
+    private fun replaceChildren(operation: JSONObject, nodes: StagedNodes): String {
         val parentId = requiredId(operation, "parentId", "replaceChildren")
-        val parent = nodes[parentId] ?: fail("UNKNOWN_PARENT", "node $parentId does not exist")
-        if (!acceptsChildren(parent.type)) fail("INVALID_PARENT", "node $parentId cannot contain child nodes")
+        val parentRead = nodes[parentId] ?: fail("UNKNOWN_PARENT", "node $parentId does not exist")
+        if (!acceptsChildren(parentRead.type)) fail("INVALID_PARENT", "node $parentId cannot contain child nodes")
         val values = operation.optJSONArray("children")
             ?: fail("INVALID_CHILDREN", "replaceChildren.children must be an array")
         val childIds = mutableListOf<String>()
@@ -287,22 +349,26 @@ class CraftNativeMutationDocument {
             }
             childIds.add(childId)
         }
-        parent.children.filterNot { it in childIds }.forEach { childId ->
+        val parent = nodes.mutable(parentId)!!
+        val kept = childIds.toHashSet()
+        parent.children.filterNot { it in kept }.forEach { childId ->
             (descendants(childId, nodes) + childId).forEach { nodes.remove(it) }
         }
         parent.children = childIds
-        childIds.forEach { nodes[it]?.parent = parentId }
+        childIds.forEach { childId ->
+            if (nodes[childId]?.parent != parentId) nodes.mutable(childId)?.parent = parentId
+        }
         return parentId
     }
 
     private fun removeNode(
         operation: JSONObject,
-        nodes: MutableMap<String, Node>,
+        nodes: StagedNodes,
         root: String?
     ): String? {
         val id = requiredId(operation, "id", "removeNode")
         val node = nodes[id] ?: fail("UNKNOWN_NODE", "node $id does not exist")
-        node.parent?.let { nodes[it]?.children?.remove(id) }
+        node.parent?.let { parentId -> nodes.mutable(parentId)?.children?.remove(id) }
         (descendants(id, nodes) + id).forEach { nodes.remove(it) }
         return if (root == id) null else root
     }
@@ -350,9 +416,33 @@ class CraftNativeMutationDocument {
             // A shape holds its `Animate`: SMIL keyframes.
             "Path", "Line", "Rect", "Circle", "Ellipse", "Polyline", "Polygon",
         )
+
+        fun copyJsonObject(source: JSONObject): JSONObject {
+            val copy = JSONObject()
+            val keys = source.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                copy.put(key, copyJsonValue(source.opt(key)))
+            }
+            return copy
+        }
+
+        private fun copyJsonArray(source: JSONArray): JSONArray {
+            val copy = JSONArray()
+            for (index in 0 until source.length()) {
+                copy.put(copyJsonValue(source.opt(index)))
+            }
+            return copy
+        }
+
+        private fun copyJsonValue(value: Any?): Any? = when (value) {
+            is JSONObject -> copyJsonObject(value)
+            is JSONArray -> copyJsonArray(value)
+            else -> value
+        }
     }
 
-    private fun descendants(id: String, nodes: Map<String, Node>): Set<String> {
+    private fun descendants(id: String, nodes: StagedNodes): Set<String> {
         val result = linkedSetOf<String>()
         nodes[id]?.children?.forEach { child ->
             result.add(child)
@@ -411,7 +501,7 @@ class CraftNativeMutationDocument {
     }
 
     private fun dictionary(value: Any?): JSONObject =
-        if (value is JSONObject) JSONObject(value.toString()) else JSONObject()
+        if (value is JSONObject) copyJsonObject(value) else JSONObject()
 
     private fun mergePatch(target: JSONObject, value: Any?) {
         val patch = value as? JSONObject ?: return

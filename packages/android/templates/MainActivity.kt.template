@@ -30,6 +30,8 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.WebViewAssetLoader
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import org.json.JSONObject
 import java.io.FileNotFoundException
 import java.net.URLConnection
@@ -64,6 +66,7 @@ class MainActivity : AppCompatActivity() {
     }
     private val devServerUrl: String? by lazy { loadDevServerUrl() }
     private val trustedOrigins: Set<String> by lazy { loadTrustedOrigins() }
+    private val configuredUrlSchemes: Set<String> by lazy { loadConfiguredUrlSchemes() }
     private val hasBundledFallback: Boolean by lazy { configJson()?.optBoolean("hasBundledFallback", false) == true }
     private val bundledAssetLoader: WebViewAssetLoader by lazy {
         WebViewAssetLoader.Builder()
@@ -120,7 +123,13 @@ class MainActivity : AppCompatActivity() {
         }
 
         webView = findViewById(R.id.webview)
-        craftBridge = CraftBridge(this, webView, CraftHealthConnect(this, webView))
+        craftBridge = CraftBridge(
+            this,
+            webView,
+            CraftHealthConnect(this, webView),
+            isTrustedUrl = ::isTrustedUrl,
+            allowedExternalSchemes = configuredUrlSchemes
+        )
         // The link that launched the app (#215). Queued until the page's bridge
         // is injected, then dispatched once with `initial: true`, so a page that
         // subscribes rather than calling getInitialURL still hears it.
@@ -215,12 +224,15 @@ class MainActivity : AppCompatActivity() {
         webView.webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
+                craftBridge.updatePageTrust(url != null && isTrustedUrl(url))
                 craftBridge.markBridgeLoading()
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
-                if (url != null && isTrustedUrl(url)) craftBridge.injectBridge()
+                val trusted = url != null && isTrustedUrl(url)
+                craftBridge.updatePageTrust(trusted)
+                if (trusted) craftBridge.injectBridge()
             }
 
             override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
@@ -238,7 +250,9 @@ class MainActivity : AppCompatActivity() {
                     return true
                 }
                 if (isTrustedUrl(url)) return false
-                runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                if (request.isForMainFrame && isAllowedExternalUrl(url)) {
+                    runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                }
                 return true
             }
 
@@ -282,7 +296,21 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // Add JavaScript interface
+        // Bind origin-scoped main-frame WebMessageListener where supported by WebView
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            val allowedOrigins = (trustedOrigins + BUNDLED_APP_ORIGIN).filter { it.isNotBlank() }.toSet()
+            WebViewCompat.addWebMessageListener(
+                webView,
+                "CraftAndroidMessage",
+                allowedOrigins
+            ) { _, message, sourceOrigin, isMainFrame, _ ->
+                if (!isMainFrame || !isTrustedUrl(sourceOrigin.toString())) return@addWebMessageListener
+                val payload = message.data ?: return@addWebMessageListener
+                craftBridge.handleTrustedWebMessage(payload)
+            }
+        }
+
+        // Add JavaScript interface (methods enforce main-frame trusted origin and capability gates)
         webView.addJavascriptInterface(craftBridge, "CraftAndroid")
     }
 
@@ -407,6 +435,22 @@ class MainActivity : AppCompatActivity() {
         return origins
     }
 
+    private fun loadConfiguredUrlSchemes(): Set<String> {
+        val schemes = mutableSetOf<String>()
+        val configured = configJson()?.optJSONArray("urlSchemes") ?: return schemes
+        for (index in 0 until configured.length()) {
+            val scheme = configured.optString(index).trim().lowercase()
+            if (scheme.isNotEmpty() && scheme !in BLOCKED_EXTERNAL_SCHEMES) schemes.add(scheme)
+        }
+        return schemes
+    }
+
+    private fun isAllowedExternalUrl(value: String): Boolean {
+        val scheme = Uri.parse(value).scheme?.lowercase() ?: return false
+        if (scheme in BLOCKED_EXTERNAL_SCHEMES) return false
+        return scheme in DEFAULT_EXTERNAL_SCHEMES || scheme in configuredUrlSchemes
+    }
+
     private fun isTrustedUrl(value: String): Boolean {
         val uri = Uri.parse(value)
         val origin = "${uri.scheme}://${uri.authority}"
@@ -487,5 +531,7 @@ class MainActivity : AppCompatActivity() {
         private const val BUNDLED_APP_URL = "$BUNDLED_APP_ORIGIN/"
         private const val BUNDLED_RETRY_URL = "$BUNDLED_APP_ORIGIN/.craft/retry"
         private const val SHORTCUT_TYPE_EXTRA = "shortcut_type"
+        private val DEFAULT_EXTERNAL_SCHEMES = setOf("https", "http", "mailto", "tel")
+        private val BLOCKED_EXTERNAL_SCHEMES = setOf("intent", "content", "file", "javascript", "data", "blob", "about")
     }
 }
