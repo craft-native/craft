@@ -100,12 +100,12 @@ const config: CraftAppConfig & {
   entry: string
   capabilities: Record<string, boolean>
 } = {
-  name: '${projectName}',
+  name: ${JSON.stringify(projectName)},
   version: '0.0.1',
-  identifier: '${bundleId}',
-  entry: './src/index.ts',
+  identifier: ${JSON.stringify(bundleId)},
+  entry: './index.html',
   window: {
-    title: '${projectName}',
+    title: ${JSON.stringify(projectName)},
     width: ${windowConfig.width},
     height: ${windowConfig.height},
     resizable: true,
@@ -128,6 +128,71 @@ zig-cache
 `
 
   writeFileSync(join(projectPath, '.gitignore'), gitignore)
+}
+
+/**
+ * Generate the Bun desktop launcher (`src/index.ts`) that loads `index.html`,
+ * inlines `src/styles.css` and optional `src/main.ts`, and injects exact
+ * `'sha256-...'` CSP hashes so both `bun run dev` and `bun run build:app`
+ * (`craft build`) work cleanly under strict CSP with zero `'unsafe-inline'`.
+ */
+function buildLauncherSource(
+  projectName: string,
+  windowConfig: { width: number; height: number },
+  hasScript: boolean,
+): string {
+  const scriptSection = hasScript
+    ? `const built = await Bun.build({
+  entrypoints: [new URL('./main.ts', import.meta.url).pathname],
+  target: 'browser',
+  format: 'esm',
+})
+if (!built.success) {
+  throw new Error(built.logs.map(log => log.message).join('\\n') || 'Failed to bundle src/main.ts')
+}
+const js = (await built.outputs[0]!.text()).replace(/<\\/script>/gi, () => '<\\\\/script>')
+const scriptHash = \`'sha256-\${createHash('sha256').update(js, 'utf8').digest('base64')}'\`
+`
+    : ''
+
+  const replaceScript = hasScript
+    ? `  .replace(
+    /<script\\b[^>]*src=["']\\.\\/src\\/main\\.ts["'][^>]*>\\s*<\\/script>/i,
+    () => \`<script type="module">\${js}</script>\`,
+  )\n`
+    : ''
+
+  const cspScriptDirective = hasScript
+    ? `script-src 'self' \${scriptHash}`
+    : `script-src 'self'`
+
+  return `import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { show } from 'craft-native'
+
+const template = readFileSync(new URL('../index.html', import.meta.url), 'utf-8')
+const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf-8')
+  .replace(/<\\/style>/gi, () => '<\\\\/style>')
+const styleHash = \`'sha256-\${createHash('sha256').update(css, 'utf8').digest('base64')}'\`
+${scriptSection}const csp = \`default-src 'self'; ${cspScriptDirective}; style-src 'self' \${styleHash}; object-src 'none'; base-uri 'none'\`
+
+const html = template
+  .replace(
+    /(<meta\\b[^>]*http-equiv=["']Content-Security-Policy["'][^>]*content=)(["'])[^"']*\\2/i,
+    (_m, prefix: string, quote: string) => \`\${prefix}\${quote}\${csp}\${quote}\`,
+  )
+  .replace(
+    /<link\\b[^>]*href=["']\\.\\/src\\/styles\\.css["'][^>]*>/i,
+    () => \`<style>\${css}</style>\`,
+  )
+${replaceScript}
+await show(html, {
+  title: ${JSON.stringify(projectName)},
+  width: ${windowConfig.width},
+  height: ${windowConfig.height},
+  devTools: false,
+})
+`
 }
 
 // Default command - create a new project
@@ -225,45 +290,41 @@ function createMinimalTemplate(projectPath: string, projectName: string): void {
   writeCommonProjectFiles(projectPath, projectName, { width: 600, height: 400 })
   mkdirSync(join(projectPath, 'src'))
 
-  const indexTs = `import { show } from 'craft-native'
-
-const html = \`<!DOCTYPE html>
+  const indexHtml = `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta http-equiv="Content-Security-Policy" content="${STRICT_CSP}">
-  <style>
-    body {
-      margin: 0;
-      height: 100vh;
-      display: flex;
-      justify-content: center;
-      align-items: center;
-      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-      color: white;
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-    }
-    h1 {
-      font-size: 3rem;
-      text-shadow: 2px 2px 4px rgba(0,0,0,0.3);
-    }
-  </style>
+  <title>${projectName}</title>
+  <link rel="stylesheet" href="./src/styles.css">
 </head>
 <body>
   <h1>⚡ Hello from ${projectName}!</h1>
 </body>
 </html>
-\`
-
-await show(html, {
-  title: '${projectName}',
-  width: 600,
-  height: 400,
-  devTools: false,
-})
 `
 
-  writeFileSync(join(projectPath, 'src/index.ts'), indexTs)
+  const stylesCss = `body {
+  margin: 0;
+  height: 100vh;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  color: white;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+}
+
+h1 {
+  font-size: 3rem;
+  text-shadow: 2px 2px 4px rgba(0, 0, 0, 0.3);
+}
+`
+
+  writeFileSync(join(projectPath, 'index.html'), indexHtml)
+  writeFileSync(join(projectPath, 'src/styles.css'), stylesCss)
+  writeFileSync(join(projectPath, 'src/index.ts'), buildLauncherSource(projectName, { width: 600, height: 400 }, false))
 
   const readme = `# ${projectName}
 
@@ -301,73 +362,14 @@ function createFullFeaturedTemplate(projectPath: string, projectName: string): v
   writeCommonProjectFiles(projectPath, projectName, { width: 800, height: 600 })
   mkdirSync(join(projectPath, 'src'))
 
-  const indexTs = `import { show } from 'craft-native'
-
-const html = \`<!DOCTYPE html>
+  const indexHtml = `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta http-equiv="Content-Security-Policy" content="${STRICT_CSP}">
-  <style>
-    * {
-      margin: 0;
-      padding: 0;
-      box-sizing: border-box;
-    }
-
-    body {
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-      min-height: 100vh;
-      display: flex;
-      justify-content: center;
-      align-items: center;
-      padding: 20px;
-    }
-
-    .container {
-      background: white;
-      border-radius: 16px;
-      padding: 40px;
-      max-width: 600px;
-      box-shadow: 0 20px 60px rgba(0,0,0,0.3);
-    }
-
-    h1 {
-      color: #667eea;
-      font-size: 2.5rem;
-      margin-bottom: 20px;
-    }
-
-    p {
-      color: #666;
-      line-height: 1.6;
-      margin-bottom: 30px;
-    }
-
-    .features {
-      display: grid;
-      gap: 15px;
-    }
-
-    .feature {
-      padding: 15px;
-      background: #f8f9fa;
-      border-radius: 8px;
-      border-left: 4px solid #667eea;
-    }
-
-    .feature h3 {
-      color: #333;
-      margin-bottom: 5px;
-    }
-
-    .feature p {
-      margin: 0;
-      font-size: 0.9rem;
-    }
-  </style>
+  <title>${projectName}</title>
+  <link rel="stylesheet" href="./src/styles.css">
 </head>
 <body>
   <div class="container">
@@ -391,17 +393,70 @@ const html = \`<!DOCTYPE html>
   </div>
 </body>
 </html>
-\`
-
-await show(html, {
-  title: '${projectName}',
-  width: 800,
-  height: 600,
-  devTools: false,
-})
 `
 
-  writeFileSync(join(projectPath, 'src/index.ts'), indexTs)
+  const stylesCss = `* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  min-height: 100vh;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 20px;
+}
+
+.container {
+  background: white;
+  border-radius: 16px;
+  padding: 40px;
+  max-width: 600px;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
+}
+
+h1 {
+  color: #667eea;
+  font-size: 2.5rem;
+  margin-bottom: 20px;
+}
+
+p {
+  color: #666;
+  line-height: 1.6;
+  margin-bottom: 30px;
+}
+
+.features {
+  display: grid;
+  gap: 15px;
+}
+
+.feature {
+  padding: 15px;
+  background: #f8f9fa;
+  border-radius: 8px;
+  border-left: 4px solid #667eea;
+}
+
+.feature h3 {
+  color: #333;
+  margin-bottom: 5px;
+}
+
+.feature p {
+  margin: 0;
+  font-size: 0.9rem;
+}
+`
+
+  writeFileSync(join(projectPath, 'index.html'), indexHtml)
+  writeFileSync(join(projectPath, 'src/styles.css'), stylesCss)
+  writeFileSync(join(projectPath, 'src/index.ts'), buildLauncherSource(projectName, { width: 800, height: 600 }, false))
 
   const readme = `# ${projectName}
 
@@ -446,123 +501,14 @@ function createTodoAppTemplate(projectPath: string, projectName: string): void {
   writeCommonProjectFiles(projectPath, projectName, { width: 600, height: 700 })
   mkdirSync(join(projectPath, 'src'))
 
-  const indexTs = `import { show } from 'craft-native'
-
-const html = \`<!DOCTYPE html>
+  const indexHtml = `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta http-equiv="Content-Security-Policy" content="${STRICT_CSP}">
-  <style>
-    * {
-      margin: 0;
-      padding: 0;
-      box-sizing: border-box;
-    }
-
-    body {
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-      min-height: 100vh;
-      display: flex;
-      justify-content: center;
-      align-items: center;
-      padding: 20px;
-    }
-
-    .container {
-      background: white;
-      border-radius: 16px;
-      padding: 30px;
-      width: 100%;
-      max-width: 500px;
-      box-shadow: 0 20px 60px rgba(0,0,0,0.3);
-    }
-
-    h1 {
-      color: #667eea;
-      margin-bottom: 20px;
-      font-size: 2rem;
-    }
-
-    .input-group {
-      display: flex;
-      gap: 10px;
-      margin-bottom: 20px;
-    }
-
-    input[type="text"] {
-      flex: 1;
-      padding: 12px;
-      border: 2px solid #e0e0e0;
-      border-radius: 8px;
-      font-size: 1rem;
-    }
-
-    button {
-      padding: 12px 24px;
-      background: #667eea;
-      color: white;
-      border: none;
-      border-radius: 8px;
-      cursor: pointer;
-      font-size: 1rem;
-      font-weight: 600;
-    }
-
-    button:hover {
-      background: #5568d3;
-    }
-
-    .todo-list {
-      list-style: none;
-    }
-
-    .todo-item {
-      display: flex;
-      align-items: center;
-      padding: 15px;
-      background: #f8f9fa;
-      border-radius: 8px;
-      margin-bottom: 10px;
-      gap: 10px;
-    }
-
-    .todo-item.completed {
-      opacity: 0.6;
-    }
-
-    .todo-item.completed span {
-      text-decoration: line-through;
-    }
-
-    input[type="checkbox"] {
-      width: 20px;
-      height: 20px;
-      cursor: pointer;
-    }
-
-    .todo-text {
-      flex: 1;
-      color: #333;
-    }
-
-    .delete-btn {
-      padding: 6px 12px;
-      background: #ff6b6b;
-      font-size: 0.9rem;
-    }
-
-    .delete-btn:hover {
-      background: #ee5a52;
-    }
-
-    .empty-state {
-      text-align: center;
-      padding: 40px;
-      color: #999;
-    }
-  </style>
+  <title>${projectName}</title>
+  <link rel="stylesheet" href="./src/styles.css">
 </head>
 <body>
   <div class="container">
@@ -577,90 +523,205 @@ const html = \`<!DOCTYPE html>
     <div id="emptyState" class="empty-state">No todos yet. Add one above!</div>
   </div>
 
-  <script>
-    const todos = []
-    const todoInput = document.getElementById('todoInput')
-    const addTodoBtn = document.getElementById('addTodoBtn')
-    const todoList = document.getElementById('todoList')
-    const emptyState = document.getElementById('emptyState')
-
-    function render() {
-      if (todos.length === 0) {
-        todoList.replaceChildren()
-        emptyState.style.display = 'block'
-        return
-      }
-
-      emptyState.style.display = 'none'
-      const fragment = document.createDocumentFragment()
-
-      todos.forEach((todo, index) => {
-        const item = document.createElement('li')
-        item.className = todo.completed ? 'todo-item completed' : 'todo-item'
-
-        const checkbox = document.createElement('input')
-        checkbox.type = 'checkbox'
-        checkbox.checked = todo.completed
-        checkbox.addEventListener('change', () => toggleTodo(index))
-
-        const text = document.createElement('span')
-        text.className = 'todo-text'
-        text.textContent = todo.text
-
-        const deleteBtn = document.createElement('button')
-        deleteBtn.type = 'button'
-        deleteBtn.className = 'delete-btn'
-        deleteBtn.textContent = 'Delete'
-        deleteBtn.addEventListener('click', () => deleteTodo(index))
-
-        item.append(checkbox, text, deleteBtn)
-        fragment.append(item)
-      })
-
-      todoList.replaceChildren(fragment)
-    }
-
-    function addTodo() {
-      const text = todoInput.value.trim()
-      if (text) {
-        todos.push({ text, completed: false })
-        todoInput.value = ''
-        render()
-      }
-    }
-
-    function toggleTodo(index) {
-      todos[index].completed = !todos[index].completed
-      render()
-    }
-
-    function deleteTodo(index) {
-      todos.splice(index, 1)
-      render()
-    }
-
-    addTodoBtn.addEventListener('click', addTodo)
-    todoInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
-        addTodo()
-      }
-    })
-
-    render()
-  </script>
+  <script type="module" src="./src/main.ts"></script>
 </body>
 </html>
-\`
-
-await show(html, {
-  title: '${projectName}',
-  width: 600,
-  height: 700,
-  devTools: false,
-})
 `
 
-  writeFileSync(join(projectPath, 'src/index.ts'), indexTs)
+  const stylesCss = `* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  min-height: 100vh;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 20px;
+}
+
+.container {
+  background: white;
+  border-radius: 16px;
+  padding: 30px;
+  width: 100%;
+  max-width: 500px;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
+}
+
+h1 {
+  color: #667eea;
+  margin-bottom: 20px;
+  font-size: 2rem;
+}
+
+.input-group {
+  display: flex;
+  gap: 10px;
+  margin-bottom: 20px;
+}
+
+input[type="text"] {
+  flex: 1;
+  padding: 12px;
+  border: 2px solid #e0e0e0;
+  border-radius: 8px;
+  font-size: 1rem;
+}
+
+button {
+  padding: 12px 24px;
+  background: #667eea;
+  color: white;
+  border: none;
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+button:hover {
+  background: #5568d3;
+}
+
+.todo-list {
+  list-style: none;
+}
+
+.todo-item {
+  display: flex;
+  align-items: center;
+  padding: 15px;
+  background: #f8f9fa;
+  border-radius: 8px;
+  margin-bottom: 10px;
+  gap: 10px;
+}
+
+.todo-item.completed {
+  opacity: 0.6;
+}
+
+.todo-item.completed span {
+  text-decoration: line-through;
+}
+
+input[type="checkbox"] {
+  width: 20px;
+  height: 20px;
+  cursor: pointer;
+}
+
+.todo-text {
+  flex: 1;
+  color: #333;
+}
+
+.delete-btn {
+  padding: 6px 12px;
+  background: #ff6b6b;
+  font-size: 0.9rem;
+}
+
+.delete-btn:hover {
+  background: #ee5a52;
+}
+
+.empty-state {
+  text-align: center;
+  padding: 40px;
+  color: #999;
+}
+
+.hidden {
+  display: none;
+}
+`
+
+  const mainTs = `interface TodoItem {
+  text: string
+  completed: boolean
+}
+
+const todos: TodoItem[] = []
+const todoInput = document.getElementById('todoInput') as HTMLInputElement
+const addTodoBtn = document.getElementById('addTodoBtn') as HTMLButtonElement
+const todoList = document.getElementById('todoList') as HTMLUListElement
+const emptyState = document.getElementById('emptyState') as HTMLDivElement
+
+function render(): void {
+  if (todos.length === 0) {
+    todoList.replaceChildren()
+    emptyState.classList.remove('hidden')
+    return
+  }
+
+  emptyState.classList.add('hidden')
+  const fragment = document.createDocumentFragment()
+
+  todos.forEach((todo, index) => {
+    const item = document.createElement('li')
+    item.className = todo.completed ? 'todo-item completed' : 'todo-item'
+
+    const checkbox = document.createElement('input')
+    checkbox.type = 'checkbox'
+    checkbox.checked = todo.completed
+    checkbox.addEventListener('change', () => toggleTodo(index))
+
+    const text = document.createElement('span')
+    text.className = 'todo-text'
+    text.textContent = todo.text
+
+    const deleteBtn = document.createElement('button')
+    deleteBtn.type = 'button'
+    deleteBtn.className = 'delete-btn'
+    deleteBtn.textContent = 'Delete'
+    deleteBtn.addEventListener('click', () => deleteTodo(index))
+
+    item.append(checkbox, text, deleteBtn)
+    fragment.append(item)
+  })
+
+  todoList.replaceChildren(fragment)
+}
+
+function addTodo(): void {
+  const text = todoInput.value.trim()
+  if (text) {
+    todos.push({ text, completed: false })
+    todoInput.value = ''
+    render()
+  }
+}
+
+function toggleTodo(index: number): void {
+  todos[index]!.completed = !todos[index]!.completed
+  render()
+}
+
+function deleteTodo(index: number): void {
+  todos.splice(index, 1)
+  render()
+}
+
+addTodoBtn.addEventListener('click', addTodo)
+todoInput.addEventListener('keydown', (event: KeyboardEvent) => {
+  if (event.key === 'Enter') {
+    addTodo()
+  }
+})
+
+render()
+`
+
+  writeFileSync(join(projectPath, 'index.html'), indexHtml)
+  writeFileSync(join(projectPath, 'src/styles.css'), stylesCss)
+  writeFileSync(join(projectPath, 'src/main.ts'), mainTs)
+  writeFileSync(join(projectPath, 'src/index.ts'), buildLauncherSource(projectName, { width: 600, height: 700 }, true))
 
   const readme = `# ${projectName}
 

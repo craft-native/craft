@@ -80,11 +80,19 @@ export class HotReloadServer extends EventEmitter {
     // server — no separate `ws` WebSocketServer. Per-connection identity is
     // attached at upgrade via `data` and read back off `ws.data`.
     this.server = Bun.serve<HmrSocketData>({
+      hostname: '127.0.0.1',
       port: this.config.port,
       fetch: (req, server) => {
-        const platform = req.headers.get('x-craft-platform') || 'unknown'
-        if (server.upgrade(req, { data: { id: this.generateClientId(), platform } }))
-          return undefined // upgraded to a WebSocket; handled below
+        if (req.headers.get('upgrade')?.toLowerCase() === 'websocket') {
+          const origin = req.headers.get('origin') || ''
+          if (!this.isAllowedOrigin(origin)) {
+            return new Response('Forbidden WebSocket origin', { status: 403 })
+          }
+          const platform = req.headers.get('x-craft-platform') || 'unknown'
+          if (server.upgrade(req, { data: { id: this.generateClientId(), platform } }))
+            return undefined // upgraded to a WebSocket; handled below
+          return new Response('WebSocket upgrade failed', { status: 400 })
+        }
         return this.handleHttpRequest(req)
       },
       websocket: {
@@ -313,6 +321,10 @@ else {
    * Anything else returns 403 — silently 404'ing made traversal probes
    * indistinguishable from "file not found".
    */
+  private isAllowedOrigin(origin: string): boolean {
+    return /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(origin)
+  }
+
   private handleHttpRequest(req: Request): Response {
     const { pathname } = new URL(req.url)
     if (pathname === '/hmr-runtime.js') {

@@ -201,8 +201,7 @@ export class DevToolsServer extends EventEmitter {
   }
 
   private isAllowedOrigin(origin: string): boolean {
-    return origin === 'null'
-      || /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(origin)
+    return /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(origin)
       || /^devtools:\/\//i.test(origin)
   }
 
