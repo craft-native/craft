@@ -65,6 +65,7 @@ pub const SpotlightBridge = struct {
             const content_type = item.contentType orelse "public.data";
             const attribute_set_alloc = macos.msgSend0(CSSearchableItemAttributeSet, "alloc");
             const attribute_set = macos.msgSend1(attribute_set_alloc, "initWithItemContentType:", macos.createNSString(content_type));
+            defer macos.msgSendVoid0(attribute_set, "release");
             _ = macos.msgSend1(attribute_set, "setTitle:", macos.createNSString(item.title));
 
             if (item.contentDescription) |description| {
@@ -100,6 +101,7 @@ pub const SpotlightBridge = struct {
                 if (item.domainIdentifier) |domain| macos.createNSString(domain) else @as(?*anyopaque, null),
                 attribute_set,
             );
+            defer macos.msgSendVoid0(searchable_item, "release");
             _ = macos.msgSend1(items_array, "addObject:", searchable_item);
         }
 

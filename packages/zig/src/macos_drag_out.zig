@@ -33,7 +33,10 @@ pub fn handleMessage(action: []const u8, data: []const u8) !void {
     if (!std.mem.eql(u8, action, "start")) return;
 
     const paths = parsePaths(data) catch return;
-    defer std.heap.c_allocator.free(paths);
+    defer {
+        for (paths) |p| std.heap.c_allocator.free(p);
+        std.heap.c_allocator.free(paths);
+    }
     if (paths.len == 0) return;
 
     const webview = macos.getMessageWebView() orelse return;
@@ -47,17 +50,14 @@ pub fn handleMessage(action: []const u8, data: []const u8) !void {
 
     const items_arr = macos.msgSend0(NSMutableArray, "array");
 
-    var i: usize = 0;
-    while (i < paths.len) : (i += 1) {
-        const path = paths[i];
-        defer std.heap.c_allocator.free(path);
-
+    for (paths) |path| {
         const path_ns = macos.createNSString(path);
         const url = macos.msgSend1(NSURL, "fileURLWithPath:", path_ns);
         if (@intFromPtr(url) == 0) continue;
 
         const item = macos.msgSend1(macos.msgSend0(NSDraggingItem, "alloc"), "initWithPasteboardWriter:", url);
         if (@intFromPtr(item) == 0) continue;
+        defer macos.msgSendVoid0(item, "release");
 
         // Pull the file's actual icon via [NSWorkspace iconForFile:].
         // Earlier we passed nil here, which left an empty rectangle

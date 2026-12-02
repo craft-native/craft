@@ -399,6 +399,11 @@ export fn productsRequestDidReceiveResponse(
         const id_ns = macos.msgSend0(product, "productIdentifier");
         const id_utf8 = macos.msgSend0(id_ns, "UTF8String");
         const id_slice = std.mem.span(@as([*:0]const u8, @ptrCast(id_utf8)));
+        // Release any prior cached SKProduct/key on duplicate product reload.
+        if (product_cache.fetchRemove(id_slice)) |old| {
+            std.heap.c_allocator.free(old.key);
+            _ = macos.msgSend0(old.value, "release");
+        }
         const id_owned = std.heap.c_allocator.dupe(u8, id_slice) catch continue;
 
         _ = macos.msgSend0(product, "retain");

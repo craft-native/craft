@@ -165,14 +165,5 @@ fn appendNSStringEscaped(allocator: std.mem.Allocator, buf: *std.ArrayListUnmana
     const utf8 = macos.msgSend0(ns_string, "UTF8String");
     if (@intFromPtr(utf8) == 0) return;
     const slice = std.mem.span(@as([*:0]const u8, @ptrCast(utf8)));
-    for (slice) |b| {
-        switch (b) {
-            '"' => buf.appendSlice(allocator, "\\\"") catch return,
-            '\\' => buf.appendSlice(allocator, "\\\\") catch return,
-            '\n' => buf.appendSlice(allocator, "\\n") catch return,
-            '\r' => buf.appendSlice(allocator, "\\r") catch return,
-            '\t' => buf.appendSlice(allocator, "\\t") catch return,
-            else => buf.append(allocator, b) catch return,
-        }
-    }
+    bridge_error.appendJsonEscaped(allocator, buf, slice) catch return;
 }

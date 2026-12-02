@@ -213,13 +213,7 @@ pub const ClipboardBridge = struct {
             const pasteboard = macos.msgSend0(NSPasteboard, "generalPasteboard");
             _ = macos.msgSend0(pasteboard, "clearContents");
 
-            const text_cstr = try @import("memory.zig").dupeZ(std.heap.c_allocator, u8, text);
-            defer std.heap.c_allocator.free(text_cstr);
-
-            const NSString = macos.getClass("NSString");
-            const str_alloc = macos.msgSend0(NSString, "alloc");
-            const ns_text = macos.msgSend1(str_alloc, "initWithUTF8String:", text_cstr.ptr);
-
+            const ns_text = macos.createNSString(text);
             const NSArray = macos.getClass("NSArray");
             const array = macos.msgSend1(NSArray, "arrayWithObject:", ns_text);
 
@@ -245,18 +239,12 @@ pub const ClipboardBridge = struct {
             const NSPasteboard = macos.getClass("NSPasteboard");
             const pasteboard = macos.msgSend0(NSPasteboard, "generalPasteboard");
 
-            // Get string from pasteboard
-            const NSString = macos.getClass("NSString");
-
-            // NSPasteboardTypeString
-            const type_str = "public.utf8-plain-text";
-            const type_cstr = @as([*:0]const u8, @ptrCast(type_str.ptr));
-            const str_alloc = macos.msgSend0(NSString, "alloc");
-            const ns_type = macos.msgSend1(str_alloc, "initWithUTF8String:", type_cstr);
-
+            // NSPasteboardTypeString (autoreleased, zero leak)
+            const ns_type = macos.createNSString("public.utf8-plain-text");
             const text = macos.msgSend1(pasteboard, "stringForType:", ns_type);
 
-            var result_json: []const u8 = "{\"text\":\"\"}";
+            var owned_json: ?[]u8 = null;
+            defer if (owned_json) |buf_slice| self.allocator.free(buf_slice);
 
             if (text != null) {
                 const text_cstr = macos.msgSend0(text, "UTF8String");
@@ -264,35 +252,19 @@ pub const ClipboardBridge = struct {
                     const text_str = std.mem.span(@as([*:0]const u8, @ptrCast(text_cstr)));
                     log.debug("Read clipboard text", .{});
 
-                    // Escape backslashes and quotes for safe JSON embedding
-                    var buf: std.ArrayList(u8) = .empty;
+                    var buf: std.ArrayListUnmanaged(u8) = .empty;
                     defer buf.deinit(self.allocator);
 
                     try buf.appendSlice(self.allocator, "{\"text\":\"");
-                    for (text_str) |ch| {
-                        switch (ch) {
-                            '"' => try buf.appendSlice(self.allocator, "\\\""),
-                            '\\' => try buf.appendSlice(self.allocator, "\\\\"),
-                            '\n' => try buf.appendSlice(self.allocator, "\\n"),
-                            '\r' => try buf.appendSlice(self.allocator, "\\r"),
-                            '\t' => try buf.appendSlice(self.allocator, "\\t"),
-                            else => try buf.append(self.allocator, ch),
-                        }
-                    }
+                    try bridge_error.appendJsonEscaped(self.allocator, &buf, text_str);
                     try buf.appendSlice(self.allocator, "\"}");
-                    result_json = try buf.toOwnedSlice(self.allocator);
+                    owned_json = try buf.toOwnedSlice(self.allocator);
                 }
             } else {
                 log.debug("No text in clipboard", .{});
             }
 
-            // Send result back to JS (action name matches clipboard action)
-            bridge_error.sendResultToJS(self.allocator, "readText", result_json);
-
-            // If we allocated a custom JSON buffer, free it
-            if (!std.mem.eql(u8, result_json, "{\"text\":\"\"}")) {
-                self.allocator.free(result_json);
-            }
+            bridge_error.sendResultToJS(self.allocator, "readText", owned_json orelse "{\"text\":\"\"}");
         }
     }
 

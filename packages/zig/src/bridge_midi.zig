@@ -92,16 +92,11 @@ fn appendEndpoint(allocator: std.mem.Allocator, buf: *std.ArrayListUnmanaged(u8)
             var cf: ?*anyopaque = null;
             const status = MIDIObjectGetStringProperty(ep, @ptrCast(display_name_key), &cf);
             if (status == 0 and cf != null) {
+                defer macos.msgSendVoid0(@as(macos.objc.id, @ptrCast(@constCast(cf))), "release");
                 const utf8 = macos.msgSend0(@as(macos.objc.id, @ptrCast(@constCast(cf))), "UTF8String");
                 if (@intFromPtr(utf8) != 0) {
                     const slice = std.mem.span(@as([*:0]const u8, @ptrCast(utf8)));
-                    for (slice) |b| {
-                        switch (b) {
-                            '"' => try buf.appendSlice(allocator, "\\\""),
-                            '\\' => try buf.appendSlice(allocator, "\\\\"),
-                            else => try buf.append(allocator, b),
-                        }
-                    }
+                    try bridge_error.appendJsonEscaped(allocator, buf, slice);
                 }
             }
         }

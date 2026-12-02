@@ -952,6 +952,13 @@ pub const DialogBridge = struct {
         try args.append("--save");
         try args.append("--confirm-overwrite");
 
+        // Track heap-allocated argument strings until after `child.wait()`.
+        var owned_args = std.ArrayList([]const u8).init(self.allocator);
+        defer {
+            for (owned_args.items) |s| self.allocator.free(s);
+            owned_args.deinit();
+        }
+
         // Parse title and default name from data
         if (data) |json_data| {
             if (std.mem.indexOf(u8, json_data, "\"title\":\"")) |idx| {
@@ -959,7 +966,7 @@ pub const DialogBridge = struct {
                 if (std.mem.indexOfPos(u8, json_data, start, "\"")) |end| {
                     const title = json_data[start..end];
                     const title_arg = try std.fmt.allocPrint(self.allocator, "--title={s}", .{title});
-                    defer self.allocator.free(title_arg);
+                    try owned_args.append(title_arg);
                     try args.append(title_arg);
                 }
             }
@@ -969,7 +976,7 @@ pub const DialogBridge = struct {
                 if (std.mem.indexOfPos(u8, json_data, start, "\"")) |end| {
                     const name = json_data[start..end];
                     const name_arg = try std.fmt.allocPrint(self.allocator, "--filename={s}", .{name});
-                    defer self.allocator.free(name_arg);
+                    try owned_args.append(name_arg);
                     try args.append(name_arg);
                 }
             }
@@ -977,19 +984,21 @@ pub const DialogBridge = struct {
 
         var child = std.process.Child.init(args.items, self.allocator);
         child.stdout_behavior = .Pipe;
-        child.stderr_behavior = .Pipe;
+        child.stderr_behavior = .Ignore;
 
         try child.spawn();
+        var output: ?[]u8 = null;
+        defer if (output) |buf| self.allocator.free(buf);
+        if (child.stdout) |stdout| {
+            output = stdout.reader().readAllAlloc(self.allocator, 1024 * 1024) catch null;
+        }
         const result = try child.wait();
 
         var json: []const u8 = "{\"canceled\":true}";
 
         if (result.Exited == 0) {
-            if (child.stdout) |stdout| {
-                const output = try stdout.reader().readAllAlloc(self.allocator, 1024 * 1024);
-                defer self.allocator.free(output);
-
-                const trimmed = std.mem.trim(u8, output, "\n\r ");
+            if (output) |out| {
+                const trimmed = std.mem.trim(u8, out, "\n\r ");
 
                 if (trimmed.len > 0) {
                     var buf = std.ArrayList(u8).init(self.allocator);
@@ -1037,6 +1046,12 @@ pub const DialogBridge = struct {
             try args.append(icon_type);
         }
 
+        var owned_args = std.ArrayList([]const u8).init(self.allocator);
+        defer {
+            for (owned_args.items) |s| self.allocator.free(s);
+            owned_args.deinit();
+        }
+
         // Parse title and message from data
         if (data) |json_data| {
             if (std.mem.indexOf(u8, json_data, "\"title\":\"")) |idx| {
@@ -1044,7 +1059,7 @@ pub const DialogBridge = struct {
                 if (std.mem.indexOfPos(u8, json_data, start, "\"")) |end| {
                     const title = json_data[start..end];
                     const title_arg = try std.fmt.allocPrint(self.allocator, "--title={s}", .{title});
-                    defer self.allocator.free(title_arg);
+                    try owned_args.append(title_arg);
                     try args.append(title_arg);
                 }
             }
@@ -1054,7 +1069,7 @@ pub const DialogBridge = struct {
                 if (std.mem.indexOfPos(u8, json_data, start, "\"")) |end| {
                     const message = json_data[start..end];
                     const msg_arg = try std.fmt.allocPrint(self.allocator, "--text={s}", .{message});
-                    defer self.allocator.free(msg_arg);
+                    try owned_args.append(msg_arg);
                     try args.append(msg_arg);
                 }
             }

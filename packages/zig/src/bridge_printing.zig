@@ -100,6 +100,7 @@ pub const PrintingBridge = struct {
         const NSPrintInfo = macos.getClass("NSPrintInfo");
         const info_alloc = macos.msgSend0(NSPrintInfo, "alloc");
         const info = macos.msgSend1(info_alloc, "initWithDictionary:", dict);
+        defer macos.msgSendVoid0(info, "release");
 
         const op = macos.msgSend1(webview, "printOperationWithPrintInfo:", info);
         if (@intFromPtr(op) == 0) {
@@ -113,13 +114,7 @@ pub const PrintingBridge = struct {
         var buf: std.ArrayListUnmanaged(u8) = .empty;
         defer buf.deinit(self.allocator);
         try buf.appendSlice(self.allocator, "{\"ok\":true,\"path\":\"");
-        for (path) |b| {
-            switch (b) {
-                '"' => try buf.appendSlice(self.allocator, "\\\""),
-                '\\' => try buf.appendSlice(self.allocator, "\\\\"),
-                else => try buf.append(self.allocator, b),
-            }
-        }
+        try bridge_error.appendJsonEscaped(self.allocator, &buf, path);
         try buf.appendSlice(self.allocator, "\"}");
         const owned = try buf.toOwnedSlice(self.allocator);
         defer self.allocator.free(owned);

@@ -597,13 +597,20 @@ pub const MarketplaceBridge = struct {
         }
 
         var child = std.process.Child.init(&.{ self.pantry_path.?, "publish", path }, self.allocator);
-        child.stdout_behavior = .Pipe;
+        child.stdout_behavior = .Ignore;
         child.stderr_behavior = .Pipe;
 
         child.spawn() catch {
             self.sendError(callback_id, "publish", "Failed to run pantry");
             return;
         };
+
+        // Drain stderr before waiting to prevent a pipe buffer deadlock if pantry writes >64 KiB.
+        const err_output: ?[]u8 = if (child.stderr) |stderr|
+            stderr.reader().readAllAlloc(self.allocator, 4096) catch null
+        else
+            null;
+        defer if (err_output) |owned| self.allocator.free(owned);
 
         const result = child.wait() catch {
             self.sendError(callback_id, "publish", "Publish failed");
@@ -612,14 +619,10 @@ pub const MarketplaceBridge = struct {
 
         if (result.Exited == 0) {
             self.sendResult(callback_id, "publish", "{\"success\":true}");
+        } else if (err_output) |msg| {
+            self.sendResultEscaped(callback_id, "publish", msg);
         } else {
-            if (child.stderr) |stderr| {
-                const err_output = stderr.reader().readAllAlloc(self.allocator, 4096) catch "Unknown error";
-                defer if (@TypeOf(err_output) != @TypeOf("Unknown error")) self.allocator.free(err_output);
-                self.sendResultEscaped(callback_id, "publish", err_output);
-            } else {
-                self.sendError(callback_id, "publish", "Publish failed");
-            }
+            self.sendError(callback_id, "publish", "Publish failed");
         }
     }
 
