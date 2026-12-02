@@ -47,7 +47,12 @@ function writeCommonProjectFiles(
   projectPath: string,
   projectName: string,
   windowConfig: { width: number; height: number },
+  hasScript: boolean = false,
 ): void {
+  const buildScript = hasScript
+    ? `bun build src/index.ts --outdir dist --target bun --minify && bun build src/main.ts --outdir dist --target browser --format esm --minify && bun -e "const{copyFileSync}=require('node:fs');copyFileSync('src/styles.css','dist/styles.css');copyFileSync('src/main.ts','dist/main.ts')"`
+    : `bun build src/index.ts --outdir dist --target bun --minify && bun -e "const{copyFileSync}=require('node:fs');copyFileSync('src/styles.css','dist/styles.css')"`
+
   const packageJson = {
     name: projectName,
     version: '0.0.1',
@@ -56,7 +61,7 @@ function writeCommonProjectFiles(
     scripts: {
       doctor: 'craft --version',
       dev: 'bun run src/index.ts',
-      build: 'bun build src/index.ts --outdir dist --target bun --minify',
+      build: buildScript,
       'build:app': 'craft build',
     },
     dependencies: {
@@ -143,7 +148,7 @@ function buildLauncherSource(
 ): string {
   const scriptSection = hasScript
     ? `const built = await Bun.build({
-  entrypoints: [new URL('./main.ts', import.meta.url).pathname],
+  entrypoints: [fileURLToPath(new URL('./main.ts', import.meta.url))],
   target: 'browser',
   format: 'esm',
 })
@@ -166,9 +171,11 @@ const scriptHash = \`'sha256-\${createHash('sha256').update(js, 'utf8').digest('
     ? `script-src 'self' \${scriptHash}`
     : `script-src 'self'`
 
+  const urlImport = hasScript ? `import { fileURLToPath } from 'node:url'\n` : ''
+
   return `import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { show } from 'craft-native'
+${urlImport}import { show } from 'craft-native'
 
 const template = readFileSync(new URL('../index.html', import.meta.url), 'utf-8')
 const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf-8')
@@ -498,7 +505,7 @@ bun run build:app
 function createTodoAppTemplate(projectPath: string, projectName: string): void {
   console.log('📝 Generating todo app template...')
 
-  writeCommonProjectFiles(projectPath, projectName, { width: 600, height: 700 })
+  writeCommonProjectFiles(projectPath, projectName, { width: 600, height: 700 }, true)
   mkdirSync(join(projectPath, 'src'))
 
   const indexHtml = `<!DOCTYPE html>
@@ -766,12 +773,12 @@ function installDependencies(projectPath: string): Promise<void> {
       stdio: 'inherit',
     })
 
-    proc.on('exit', (code) => {
-      if (code === 0 || code === null) {
+    proc.on('exit', (code, signal) => {
+      if (code === 0) {
         resolve()
       }
       else {
-        reject(new Error(`Installation failed with code ${code}`))
+        reject(new Error(`Installation failed (${signal ? `signal ${signal}` : `code ${code}`})`))
       }
     })
 

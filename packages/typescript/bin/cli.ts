@@ -695,14 +695,50 @@ cli
     if (options?.watch) {
       console.log('\n👀 Watching for changes...\n')
       const { watch } = await import('node:fs')
-      const { dirname } = await import('node:path')
+      const { dirname, resolve, sep } = await import('node:path')
 
-      const watchPath = options?.htmlPath ? dirname(options.htmlPath) : '.'
-      watch(watchPath, { recursive: true }, async (event, filename) => {
-        if (filename && (filename.endsWith('.html') || filename.endsWith('.js') || filename.endsWith('.css'))) {
-          console.log(`\n📝 ${filename} changed, rebuilding...`)
+      const watchPath = resolve(options?.htmlPath ? dirname(options.htmlPath) : '.')
+      const outputDir = resolve(options?.output || './ios')
+      const ignoredDirs = new Set(['node_modules', '.git', 'dist', 'build', 'ios', 'android', 'zig-out', 'zig-cache'])
+      let timer: ReturnType<typeof setTimeout> | null = null
+      let building = false
+      let pendingRebuild = false
+
+      const runRebuild = async (changedFile: string): Promise<void> => {
+        if (building) {
+          pendingRebuild = true
+          return
+        }
+        building = true
+        try {
+          console.log(`\n📝 ${changedFile} changed, rebuilding...`)
           await doBuild()
         }
+        catch (err) {
+          console.error('❌ iOS rebuild failed:', err instanceof Error ? err.message : String(err))
+        }
+        finally {
+          building = false
+          if (pendingRebuild) {
+            pendingRebuild = false
+            void runRebuild('queued changes')
+          }
+        }
+      }
+
+      watch(watchPath, { recursive: true }, (_event, filename) => {
+        if (!filename) return
+        const normalized = filename.replace(/\\/g, '/')
+        const segments = normalized.split('/')
+        if (segments.some(seg => ignoredDirs.has(seg))) return
+        const absChanged = resolve(watchPath, filename)
+        if (absChanged === outputDir || absChanged.startsWith(`${outputDir}${sep}`)) return
+        if (!/\.(?:html|js|ts|tsx|jsx|css)$/i.test(filename)) return
+        if (timer) clearTimeout(timer)
+        timer = setTimeout(() => {
+          timer = null
+          void runRebuild(filename)
+        }, 150)
       })
 
       // Keep process running
@@ -786,14 +822,50 @@ cli
     if (options?.watch) {
       console.log('\n👀 Watching for changes...\n')
       const { watch } = await import('node:fs')
-      const { dirname } = await import('node:path')
+      const { dirname, resolve, sep } = await import('node:path')
 
-      const watchPath = options?.htmlPath ? dirname(options.htmlPath) : '.'
-      watch(watchPath, { recursive: true }, async (event, filename) => {
-        if (filename && (filename.endsWith('.html') || filename.endsWith('.js') || filename.endsWith('.css'))) {
-          console.log(`\n📝 ${filename} changed, rebuilding...`)
+      const watchPath = resolve(options?.htmlPath ? dirname(options.htmlPath) : '.')
+      const outputDir = resolve(options?.output || './android')
+      const ignoredDirs = new Set(['node_modules', '.git', 'dist', 'build', 'ios', 'android', 'zig-out', 'zig-cache'])
+      let timer: ReturnType<typeof setTimeout> | null = null
+      let building = false
+      let pendingRebuild = false
+
+      const runRebuild = async (changedFile: string): Promise<void> => {
+        if (building) {
+          pendingRebuild = true
+          return
+        }
+        building = true
+        try {
+          console.log(`\n📝 ${changedFile} changed, rebuilding...`)
           await doBuild()
         }
+        catch (err) {
+          console.error('❌ Android rebuild failed:', err instanceof Error ? err.message : String(err))
+        }
+        finally {
+          building = false
+          if (pendingRebuild) {
+            pendingRebuild = false
+            void runRebuild('queued changes')
+          }
+        }
+      }
+
+      watch(watchPath, { recursive: true }, (_event, filename) => {
+        if (!filename) return
+        const normalized = filename.replace(/\\/g, '/')
+        const segments = normalized.split('/')
+        if (segments.some(seg => ignoredDirs.has(seg))) return
+        const absChanged = resolve(watchPath, filename)
+        if (absChanged === outputDir || absChanged.startsWith(`${outputDir}${sep}`)) return
+        if (!/\.(?:html|js|ts|tsx|jsx|css)$/i.test(filename)) return
+        if (timer) clearTimeout(timer)
+        timer = setTimeout(() => {
+          timer = null
+          void runRebuild(filename)
+        }, 150)
       })
 
       // Keep process running
@@ -853,16 +925,35 @@ cli
     const { spawn } = await import('node:child_process')
 
     // Bind strictly to `--host` (default 127.0.0.1) instead of 0.0.0.0.
-    const proc = spawn('bunx', preview.bunxArgs, {
-      stdio: 'inherit',
-    })
+    const exitCode = await new Promise<number>((resolveExit) => {
+      const startPythonFallback = (): void => {
+        console.log('Falling back to python http.server...')
+        const py = spawn('python3', preview.pythonArgs, {
+          stdio: 'inherit',
+        })
+        py.once('error', (err) => {
+          console.error(`❌ Failed to start preview server: ${err.message}`)
+          resolveExit(1)
+        })
+        py.once('close', code => resolveExit(code ?? 1))
+      }
 
-    proc.on('error', () => {
-      console.log('Falling back to python http.server...')
-      spawn('python3', preview.pythonArgs, {
+      const proc = spawn('bunx', preview.bunxArgs, {
         stdio: 'inherit',
       })
+
+      let fellBack = false
+      proc.once('error', () => {
+        fellBack = true
+        startPythonFallback()
+      })
+      proc.once('close', (code) => {
+        if (!fellBack) resolveExit(code ?? 0)
+      })
     })
+    if (exitCode !== 0) {
+      process.exit(exitCode)
+    }
   })
 
 // Publish command - publish to App Store / Play Store
@@ -913,6 +1004,8 @@ catch (error) {
         console.error('   - Valid signing certificates')
         console.error('   - App Store Connect API key (--api-key)')
         console.error('   - ExportOptions.plist in your ios directory')
+        if (error instanceof Error && error.message) console.error(`   Details: ${error.message}`)
+        process.exit(1)
       }
     }
 
@@ -952,6 +1045,8 @@ catch (error) {
         console.error('❌ Build failed. Make sure you have:')
         console.error('   - Valid signing key (keystore)')
         console.error('   - Release signing config in build.gradle.kts')
+        if (error instanceof Error && error.message) console.error(`   Details: ${error.message}`)
+        process.exit(1)
       }
     }
 
@@ -1048,16 +1143,30 @@ cli
       const copied = await copyTemplate(template, name)
 
       if (!copied) {
-        // Fallback: create basic project inline
+        // Fallback: create basic project inline with strict CSP and external CSS
         mkdirSync(join(name, 'src'), { recursive: true })
         const safeHtmlName = escapeHtml(name)
+        const strictCsp = `default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'`
+
+        writeFileSync(join(name, 'src/styles.css'), `* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+  min-height: 100vh;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+#app { text-align: center; }
+`)
 
         writeFileSync(join(name, 'index.html'), `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="${strictCsp}">
   <title>${safeHtmlName}</title>
+  <link rel="stylesheet" href="./src/styles.css">
 </head>
 <body>
   <div id="app">
@@ -1093,6 +1202,7 @@ cli
       if (!existsSync(name)) {
         mkdirSync(name, { recursive: true })
       }
+      mkdirSync(join(name, 'src'), { recursive: true })
 
       // Create craft.config.ts with JSON-escaped string literals
       const jsonName = JSON.stringify(name)
@@ -1110,29 +1220,33 @@ export default {
 `
       writeFileSync(`${name}/craft.config.ts`, configContent)
 
-      // Create index.html with HTML-escaped interpolation
+      // Create external stylesheet + index.html with strict CSP and HTML-escaped interpolation
       const safeHtmlName = escapeHtml(name)
+      const strictCsp = `default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'`
+      const cssContent = `* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+  font-family: -apple-system, system-ui, sans-serif;
+  background: #1a1a2e;
+  color: white;
+  min-height: 100vh;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+.container { text-align: center; }
+h1 { font-size: 3rem; margin-bottom: 1rem; }
+p { opacity: 0.7; }
+`
+      writeFileSync(join(name, 'src/styles.css'), cssContent)
+
       const htmlContent = `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="${strictCsp}">
   <title>${safeHtmlName}</title>
-  <style>
-    * { margin: 0; padding: 0; box-sizing: border-box; }
-    body {
-      font-family: -apple-system, system-ui, sans-serif;
-      background: #1a1a2e;
-      color: white;
-      min-height: 100vh;
-      display: flex;
-      justify-content: center;
-      align-items: center;
-    }
-    .container { text-align: center; }
-    h1 { font-size: 3rem; margin-bottom: 1rem; }
-    p { opacity: 0.7; }
-  </style>
+  <link rel="stylesheet" href="./src/styles.css">
 </head>
 <body>
   <div class="container">

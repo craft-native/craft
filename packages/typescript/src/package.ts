@@ -1563,6 +1563,12 @@ export function windowsArchitecture(architecture: string): 'x86' | 'x64' | 'arm6
   throw new Error(`Unsupported Windows package architecture: ${architecture}`)
 }
 
+function wixFormatted(value: string): string {
+  // Windows Installer Formatted strings interpret `[...]` as property references.
+  // Single-pass replace so `]` inside `[\[]` is not escaped a second time.
+  return value.replace(/[[\]]/g, ch => (ch === '[' ? '[\\[]' : '[\\]]'))
+}
+
 export function renderWixSource(opts: Pick<MSIOptions, 'name' | 'version' | 'manufacturer' | 'architecture' | 'urlSchemes' | 'launchUrl'>, sourceName: string, additionalFileNames: string[] = []): string {
   if (!/^[0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?$/.test(opts.version)) throw new Error(`MSI version must have 3 or 4 numeric parts: ${opts.version}`)
   const id = wixIdentifier(opts.name)
@@ -1572,7 +1578,8 @@ export function renderWixSource(opts: Pick<MSIOptions, 'name' | 'version' | 'man
   const win64 = opts.architecture === 'x86' ? 'no' : 'yes'
   const notificationAppId = windowsNotificationAppId(opts.name, manufacturer)
   const schemes = uniqueUrlSchemes(opts.urlSchemes || [])
-  const page = opts.launchUrl ? ` --url &quot;${xml(launchPageUrl(opts.launchUrl))}&quot;` : ''
+  const page = opts.launchUrl ? ` --url &quot;${xml(wixFormatted(launchPageUrl(opts.launchUrl)))}&quot;` : ''
+  const formattedName = xml(wixFormatted(opts.name))
   return `<?xml version="1.0" encoding="UTF-8"?>
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
   <Product Id="*" Name="${xml(opts.name)}" Language="1033" Version="${opts.version}" Manufacturer="${xml(manufacturer)}" UpgradeCode="${upgradeCode}">
@@ -1597,7 +1604,7 @@ ${additionalFileNames.map((name, index) => `          <Component Id="${id}Extra$
           </Component>`).join('\n')}
 ${schemes.map((scheme, index) => `          <Component Id="${id}Protocol${index}" Guid="${deterministicGuid(`${manufacturer}/${opts.name}/protocol/${scheme.toLowerCase()}`)}" Win64="${win64}">
             <RegistryKey Root="HKLM" Key="Software\\Classes\\${xml(scheme.toLowerCase())}" Action="createAndRemoveOnUninstall">
-              <RegistryValue Type="string" Value="URL:${xml(opts.name)} Protocol" KeyPath="yes" />
+              <RegistryValue Type="string" Value="URL:${formattedName} Protocol" KeyPath="yes" />
               <RegistryValue Type="string" Name="URL Protocol" Value="" />
               <RegistryKey Key="shell\\open\\command">
                 <RegistryValue Type="string" Value="&quot;[#${id}File]&quot;${page} --deep-link &quot;%1&quot;" />
@@ -1667,6 +1674,7 @@ function runCommand(command: string, args: string[], cwd?: string): Promise<void
 
 async function createMSI(opts: MSIOptions): Promise<{ success: boolean; outputPath?: string; error?: string }> {
   const tempDir = createTempDir('craft-msi-')
+  let activeTool = 'WiX Toolset'
   try {
     const binaryName = windowsExecutableName(opts.name)
     const additionalFiles = windowsCompanionFiles(opts.additionalFiles, binaryName)
@@ -1677,6 +1685,7 @@ async function createMSI(opts: MSIOptions): Promise<{ success: boolean; outputPa
     writeFileSync(join(tempDir, WINDOWS_NOTIFICATION_ID_FILE), windowsNotificationAppId(opts.name, opts.manufacturer))
     for (const file of additionalFiles) copyFileSync(file.path, join(tempDir, file.name))
     writeFileSync(wxsPath, renderWixSource(opts, binaryName, additionalFiles.map(file => file.name)))
+    activeTool = 'WiX Toolset'
     await runCommand('candle.exe', candleArguments(opts.architecture, wixobjPath, wxsPath), tempDir)
     await runCommand('light.exe', ['-nologo', '-sval', '-out', opts.outputPath, wixobjPath], tempDir)
     if (opts.certificatePath) {
@@ -1689,6 +1698,7 @@ async function createMSI(opts: MSIOptions): Promise<{ success: boolean; outputPa
           const passFile = join(passDir, 'pass')
           writeFileSync(passFile, opts.certificatePassword, { encoding: 'utf8', mode: 0o600 })
           try { chmodSync(passFile, 0o600) } catch { /* Windows best-effort */ }
+          activeTool = 'osslsigncode'
           await runCommand('osslsigncode', [
             'sign', '-pkcs12', opts.certificatePath,
             '-readpass', passFile,
@@ -1698,13 +1708,14 @@ async function createMSI(opts: MSIOptions): Promise<{ success: boolean; outputPa
             '-out', signedPath,
           ])
           copyFileSync(signedPath, opts.outputPath)
-          rmSync(signedPath, { force: true })
         }
         finally {
+          rmSync(signedPath, { force: true })
           removeTempDir(passDir)
         }
       }
       else {
+        activeTool = 'signtool.exe'
         const signArgs = ['sign', '/fd', 'sha256', '/tr', 'https://timestamp.digicert.com', '/td', 'sha256', '/f', opts.certificatePath, opts.outputPath]
         await runCommand('signtool.exe', signArgs)
         await runCommand('signtool.exe', ['verify', '/pa', '/all', opts.outputPath])
@@ -1714,8 +1725,8 @@ async function createMSI(opts: MSIOptions): Promise<{ success: boolean; outputPa
   }
   catch (error) {
     const message = error instanceof Error ? error.message : String(error)
-    const missingTool = /ENOENT|not found/i.test(message)
-    return { success: false, error: missingTool ? `WiX Toolset not found: ${message}` : message }
+    const missingTool = (error as NodeJS.ErrnoException | null)?.code === 'ENOENT' || /ENOENT|not found/i.test(message)
+    return { success: false, error: missingTool ? `${activeTool} not found: ${message}` : message }
   }
   finally {
     removeTempDir(tempDir)
@@ -1827,16 +1838,24 @@ Description: ${description || opts.name}
       // Create .desktop file
       writeFileSync(join(applicationsDir, `${binaryName}.desktop`), desktopContent)
 
-      // Build DEB using dpkg-deb
+      // Build DEB using dpkg-deb (drain stdout/stderr to avoid 64 KB pipe deadlocks)
       const proc = spawn('dpkg-deb', ['--build', tempDir, opts.outputPath])
+      let output = ''
+      const appendOutput = (chunk: Buffer): void => {
+        output += chunk.toString()
+        if (output.length > 16384) output = output.slice(-8192)
+      }
+      proc.stdout?.on('data', appendOutput)
+      proc.stderr?.on('data', appendOutput)
 
       proc.on('close', (code) => {
         removeTempDir(tempDir)
         if (code === 0) {
           resolve({ success: true, outputPath: opts.outputPath })
         }
-else {
-          resolve({ success: false, error: `dpkg-deb exited with code ${code}` })
+        else {
+          const detail = output.trim()
+          resolve({ success: false, error: detail ? `dpkg-deb exited with code ${code}: ${detail}` : `dpkg-deb exited with code ${code}` })
         }
       })
 
@@ -2047,8 +2066,9 @@ exec "\${HERE}/usr/bin/${binaryName}" "$@"
       writeFileSync(join(appDirPath, 'AppRun'), appRunContent)
       chmodSync(join(appDirPath, 'AppRun'), 0o755)
 
-      // Create .desktop file with quoted Exec per FreeDesktop Desktop Entry spec.
-      const quotedExec = `"${binaryName.replace(/(["\\`$])/g, '\\$1')}"`
+      // Create .desktop file with quoted Exec per FreeDesktop Desktop Entry spec
+      // (escapes `%` -> `%%` as well as quotes/backslashes/shell chars).
+      const quotedExec = desktopExecArgument(binaryName)
       const desktopContent = `[Desktop Entry]
 Type=Application
 Name=${opts.name}
@@ -2078,10 +2098,17 @@ Icon=${binaryName}
 
       const appImageArch = opts.arch || normalizeLinuxArch().appImageArch
 
-      // Use appimagetool if available
+      // Use appimagetool if available (drain stdout/stderr to avoid 64 KB pipe deadlocks)
       const proc = spawn('appimagetool', [appDirPath, opts.outputPath], {
         env: { ...process.env, ARCH: appImageArch },
       })
+      let output = ''
+      const appendOutput = (chunk: Buffer): void => {
+        output += chunk.toString()
+        if (output.length > 16384) output = output.slice(-8192)
+      }
+      proc.stdout?.on('data', appendOutput)
+      proc.stderr?.on('data', appendOutput)
 
       proc.on('close', (code) => {
         removeTempDir(appDir)
@@ -2089,8 +2116,14 @@ Icon=${binaryName}
           chmodSync(opts.outputPath, 0o755)
           resolve({ success: true, outputPath: opts.outputPath })
         }
-else {
-          resolve({ success: false, error: `appimagetool exited with code ${code}. Install from https://appimage.github.io/appimagetool/` })
+        else {
+          const detail = output.trim()
+          resolve({
+            success: false,
+            error: detail
+              ? `appimagetool exited with code ${code}: ${detail}`
+              : `appimagetool exited with code ${code}. Install from https://appimage.github.io/appimagetool/`,
+          })
         }
       })
 

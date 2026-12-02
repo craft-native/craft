@@ -283,6 +283,73 @@ const DEV_SECURITY_HEADERS: Record<string, string> = {
 
 type TsBuildResult = { ok: true; code: string } | { ok: false; error: string }
 
+const MAX_TS_CACHE_ENTRIES = 64
+const RELATIVE_IMPORT_RE = /(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"](\.[^'"]+)['"]|import\s*\(\s*['"](\.[^'"]+)['"]\s*\)/g
+const RESOLVE_EXTENSIONS = ['', '.ts', '.tsx', '.mts', '.js', '.jsx', '.mjs', '/index.ts', '/index.tsx', '/index.js']
+
+function collectTransitiveDeps(entryRealPath: string, rootPrefix: string): Map<string, number> {
+  const deps = new Map<string, number>()
+  const queue = [entryRealPath]
+  const seen = new Set<string>([entryRealPath])
+
+  while (queue.length > 0 && deps.size < 256) {
+    const current = queue.shift()!
+    let source: string
+    try {
+      source = readFileSync(current, 'utf-8')
+    }
+    catch {
+      continue
+    }
+    const baseDir = dirname(current)
+    RELATIVE_IMPORT_RE.lastIndex = 0
+    for (const match of source.matchAll(RELATIVE_IMPORT_RE)) {
+      const spec = match[1] || match[2]
+      if (!spec) continue
+      const stripped = spec.replace(/\.js$/, '')
+      const candidates = [spec, ...(stripped !== spec ? [stripped] : [])]
+      let resolvedDep: string | null = null
+      for (const baseSpec of candidates) {
+        for (const ext of RESOLVE_EXTENSIONS) {
+          const tryPath = resolve(baseDir, `${baseSpec}${ext}`)
+          if (existsSync(tryPath)) {
+            try {
+              const realDep = realpathSync(tryPath)
+              if (realDep.startsWith(rootPrefix) && statSync(realDep).isFile()) {
+                resolvedDep = realDep
+                break
+              }
+            }
+            catch { /* ignore unreadable dep */ }
+          }
+        }
+        if (resolvedDep) break
+      }
+      if (resolvedDep && !seen.has(resolvedDep)) {
+        seen.add(resolvedDep)
+        try {
+          deps.set(resolvedDep, statSync(resolvedDep).mtimeMs)
+          queue.push(resolvedDep)
+        }
+        catch { /* ignore */ }
+      }
+    }
+  }
+  return deps
+}
+
+function areDepsFresh(deps: Map<string, number>): boolean {
+  for (const [depPath, recordedMtime] of deps) {
+    try {
+      if (statSync(depPath).mtimeMs !== recordedMtime) return false
+    }
+    catch {
+      return false
+    }
+  }
+  return true
+}
+
 /**
  * Create the hardened `fetch` handler for `craft dev`.
  *
@@ -290,7 +357,8 @@ type TsBuildResult = { ok: true; code: string } | { ok: false; error: string }
  * - Enforces `realpathSync` root containment (blocks traversal & symlink escapes)
  * - Blocks dotfiles (`.env*`, `.git/*`, etc.) and directory reads
  * - Sets `X-Content-Type-Options: nosniff` and `Cross-Origin-Resource-Policy: same-origin`
- * - Caches on-the-fly `.ts`/`.tsx`/`.jsx`/`.mts` builds by mtime with in-flight deduplication
+ * - Caches on-the-fly `.ts`/`.tsx`/`.jsx`/`.mts` builds by mtime + transitive local imports
+ *   with bounded LRU/FIFO eviction and in-flight deduplication
  */
 export function createDevServerFetchHandler(
   projectDir: string,
@@ -298,12 +366,12 @@ export function createDevServerFetchHandler(
 ): (request: Request) => Promise<Response> {
   const realRoot = realpathSync(projectDir)
   const rootPrefix = realRoot.endsWith(sep) ? realRoot : `${realRoot}${sep}`
-  const tsCache = new Map<string, { mtimeMs: number; code: string }>()
+  const tsCache = new Map<string, { mtimeMs: number; deps: Map<string, number>; code: string }>()
   const inFlightBuilds = new Map<string, Promise<TsBuildResult>>()
 
   const compileTs = (realPath: string, mtimeMs: number): Promise<TsBuildResult> => {
     const cached = tsCache.get(realPath)
-    if (cached && cached.mtimeMs === mtimeMs) {
+    if (cached && cached.mtimeMs === mtimeMs && areDepsFresh(cached.deps)) {
       return Promise.resolve({ ok: true, code: cached.code })
     }
     const existing = inFlightBuilds.get(realPath)
@@ -311,6 +379,7 @@ export function createDevServerFetchHandler(
 
     const work = (async (): Promise<TsBuildResult> => {
       try {
+        const deps = collectTransitiveDeps(realPath, rootPrefix)
         const built = await Bun.build({
           entrypoints: [realPath],
           target: 'browser',
@@ -321,7 +390,13 @@ export function createDevServerFetchHandler(
           return { ok: false, error: built.logs.map(l => l.message).join('\n') || `Failed to build ${realPath}` }
         }
         const code = await built.outputs[0]!.text()
-        tsCache.set(realPath, { mtimeMs, code })
+        tsCache.delete(realPath)
+        tsCache.set(realPath, { mtimeMs, deps, code })
+        while (tsCache.size > MAX_TS_CACHE_ENTRIES) {
+          const oldest = tsCache.keys().next().value
+          if (oldest === undefined) break
+          tsCache.delete(oldest)
+        }
         return { ok: true, code }
       }
       finally {
