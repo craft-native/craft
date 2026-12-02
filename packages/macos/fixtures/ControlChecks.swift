@@ -1,0 +1,146 @@
+import AppKit
+
+// The renderer's controls beyond layout: drawings and form controls, through real AppKit views and the
+// real Zig layout ABI, without a script engine. The same external boundary as LayoutChecks.
+final class FixtureNetwork {
+    let session = URLSession.shared
+    func request(_ options: [String: Any]) -> URLRequest? { nil }
+    func resume(_ task: URLSessionTask) { task.resume() }
+}
+final class CraftMacRuntime {
+    var errors: [String] = []
+    let network = FixtureNetwork()
+    var events: [(String, [String: Any])] = []
+    var sent: [(String, [String: Any])] = []
+    func event(_ handler: String?, payload: [String: Any]) { if let handler { events.append((handler, payload)) } }
+    func send(_ type: String, _ payload: [String: Any], correlation: String? = nil) { sent.append((type, payload)) }
+}
+
+@main struct ControlChecks {
+    static func require(_ condition: @autoclosure () -> Bool, _ message: String) {
+        if !condition() { fatalError(message) }
+    }
+    static func node(_ id: String, _ type: String = "View", _ style: [String: Any] = [:], _ children: [Any] = [], props: [String: Any] = [:], events: [String: String] = [:]) -> [String: Any] {
+        ["id": id, "type": type, "style": style, "props": props, "children": children, "events": events]
+    }
+    /// The view as drawn, so a check reads the pixels a person would see.
+    static func pixels(_ view: NSView) -> NSBitmapImageRep {
+        view.layoutSubtreeIfNeeded()
+        let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+        view.cacheDisplay(in: view.bounds, to: rep)
+        return rep
+    }
+    /// Red, green and blue, 0 to 255, at a point in the view's own (top-left) coordinates.
+    static func rgb(_ rep: NSBitmapImageRep, _ view: NSView, _ x: CGFloat, _ y: CGFloat) -> (Int, Int, Int, Int) {
+        let scale = CGFloat(rep.pixelsWide) / view.bounds.width
+        let color = rep.colorAt(x: Int(x * scale), y: Int(y * scale))!.usingColorSpace(.sRGB)!
+        return (Int(color.redComponent * 255), Int(color.greenComponent * 255), Int(color.blueComponent * 255), Int(color.alphaComponent * 255))
+    }
+
+    static func main() {
+        _ = NSApplication.shared
+        let runtime = CraftMacRuntime()
+        let renderer = CraftMacRenderer(runtime: runtime)
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 400, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.contentView = renderer.root; renderer.window = window
+        renderer.root.frame = CGRect(x: 0, y: 0, width: 400, height: 400)
+        svgChecks(renderer, runtime)
+        require(runtime.errors.isEmpty, "The renderer reported an unsupported control: \(runtime.errors)")
+        print("PASS native drawings")
+    }
+
+    // MARK: Svg (#618)
+
+    static func chart(_ points: [CGFloat]) -> [String: Any] {
+        // A line chart as stx compiles one: a 100x50 viewBox, a polyline of the data, an axis, a dot and a label.
+        var geometry: [CGFloat] = []
+        for (index, value) in points.enumerated() { geometry += [index == 0 ? 0 : 1, CGFloat(index) * 100 / CGFloat(points.count - 1), 50 - value] }
+        let line = node("line", "Path", [:], props: ["geometry": geometry, "fill": "none", "stroke": "#ff0000", "strokeWidth": 4, "strokeLinecap": "round", "strokeLinejoin": "round"])
+        let axis = node("axis", "Line", [:], props: ["geometry": [0, 0, 49.5, 1, 100, 49.5], "stroke": "label", "strokeWidth": 1, "strokeDasharray": [2, 1]])
+        let rect = node("bar", "Rect", [:], props: ["geometry": [0, 0, 0, 1, 10, 0, 1, 10, 10, 1, 0, 10, 4], "fill": "rgb(0, 0, 255)", "fillOpacity": 0.5])
+        let dot = node("dot", "Circle", [:], props: ["geometry": [0, 94, 8, 2, 94, 10.21, 92.21, 12, 90, 12, 2, 87.79, 12, 86, 10.21, 86, 8, 2, 86, 5.79, 87.79, 4, 90, 4, 2, 92.21, 4, 94, 5.79, 94, 8, 4], "fill": "currentColor"])
+        let poly = node("poly", "Polygon", [:], props: ["geometry": [0, 20, 0, 1, 30, 0, 1, 25, 8, 4], "fill": "#0f0"])
+        let polyline = node("polyline", "Polyline", [:], props: ["geometry": [0, 40, 2, 1, 50, 2, 1, 60, 4], "fill": "none", "stroke": "#000"])
+        let ellipse = node("ellipse", "Ellipse", [:], props: ["geometry": [0, 70, 2, 3, 75, 0, 80, 2, 3, 75, 4, 70, 2, 4], "fill": "#00f"])
+        let text = node("label", "SvgText", ["fontSize": 6], ["Peak"], props: ["x": 50, "y": 8, "textAnchor": "middle"])
+        let group = node("group", "G", ["color": "#00ff00"], [dot, poly, polyline, ellipse, text])
+        return node("chart", "Svg", ["width": 200, "height": 100], [axis, rect, line, group], props: ["viewBox": [0, 0, 100, 50], "accessibilityLabel": "Requests per day"], events: ["onPress": "chart-press"])
+    }
+
+    static func svgChecks(_ renderer: CraftMacRenderer, _ runtime: CraftMacRuntime) {
+        renderer.render(node("root", "View", ["flexGrow": 1, "alignItems": "flex-start"], [chart([10, 40, 20])]))
+        let box = renderer.boxes["chart"]!
+        let drawing = box.control as! CraftMacSvgView
+        require(box.frame.size == CGSize(width: 200, height: 100), "A drawing its style sizes took \(box.frame.size)")
+        require(renderer.boxes["line"] == nil, "A shape inside a drawing was made a box of its own")
+        var rep = pixels(drawing)
+        require(Set(drawing.drawnShapes) == ["Line", "Rect", "Path", "Circle", "Polygon", "Polyline", "Ellipse", "SvgText"], "Primitives went undrawn: \(drawing.drawnShapes)")
+        // The polyline's middle point, (50, 10) in the viewBox, is (100, 20) in the view: stroked red.
+        let middle = rgb(rep, drawing, 100, 20)
+        require(middle.0 - middle.1 > 80 && middle.0 - middle.2 > 80, "The chart's line was not stroked at its data point: \(middle)")
+        // The rect is blue at half opacity over nothing.
+        let bar = rgb(rep, drawing, 10, 10)
+        require(bar.2 - bar.0 > 100 && bar.3 > 100 && bar.3 < 160, "A rect's fill or fill opacity was lost: \(bar)")
+        // The dot inherits the group's colour through currentColor.
+        let dot = rgb(rep, drawing, 180, 16)
+        require(dot.1 - dot.0 > 80, "currentColor did not follow the group's colour: \(dot)")
+        require(drawing.isAccessibilityElement() && drawing.accessibilityLabel() == "Requests per day" && drawing.accessibilityRole() == .image, "The drawing has no accessibility label")
+
+        // New data redraws the same view: the line moves, nothing is recreated.
+        renderer.render(node("root", "View", ["flexGrow": 1, "alignItems": "flex-start"], [chart([10, 10, 20])]))
+        require(renderer.boxes["chart"] === box && box.control === drawing, "Changing the data recreated the drawing")
+        rep = pixels(drawing)
+        let moved = rgb(rep, drawing, 100, 20)
+        require(!(moved.0 - moved.1 > 80), "The old line stayed drawn after the data changed")
+        let lowered = rgb(rep, drawing, 100, 80)
+        require(lowered.0 - lowered.1 > 80, "The new line was not drawn: \(lowered)")
+
+        // An in-place update of one shape (a mutation's affected id) reaches the drawing that holds it.
+        var tree: [String: [String: Any]] = [:]
+        var parents: [String: String] = [:]
+        func index(_ node: [String: Any], parent: String?) {
+            let id = node["id"] as! String
+            tree[id] = node; parents[id] = parent
+            for case let child as [String: Any] in node["children"] as? [Any] ?? [] { index(child, parent: id) }
+        }
+        index(node("root", "View", ["flexGrow": 1, "alignItems": "flex-start"], [chart([40, 40, 40])]), parent: nil)
+        require(renderer.update(["line"], parentOf: { parents[$0] }, node: { tree[$0] }), "A shape's change could not be drawn in place")
+        rep = pixels(drawing)
+        let top = rgb(rep, drawing, 100, 20)
+        require(top.0 - top.1 > 80 && renderer.boxes["chart"] === box, "An in-place shape update did not redraw its drawing")
+
+        // Colours follow the appearance: the axis is `label`, dark in light mode and light in dark mode.
+        let original = NSApp.appearance
+        NSApp.appearance = NSAppearance(named: .aqua)
+        let lightAxis = rgb(pixels(drawing), drawing, 1, 99)
+        NSApp.appearance = NSAppearance(named: .darkAqua)
+        drawing.appearance = NSAppearance(named: .darkAqua)
+        let darkAxis = rgb(pixels(drawing), drawing, 1, 99)
+        require(lightAxis.0 < 100 && darkAxis.0 > 150, "A system colour did not follow the appearance: light \(lightAxis), dark \(darkAxis)")
+        drawing.appearance = nil
+        NSApp.appearance = original
+
+        // `preserveAspectRatio="none"` stretches each axis; the default centres at one scale.
+        let meet = CraftMacSvgView.transform(box: CGRect(x: 0, y: 0, width: 100, height: 50), bounds: CGSize(width: 200, height: 200), preserveAspectRatio: nil)!
+        require(CGPoint(x: 0, y: 0).applying(meet) == CGPoint(x: 0, y: 50), "The default aspect ratio did not centre the drawing")
+        let stretch = CraftMacSvgView.transform(box: CGRect(x: 0, y: 0, width: 100, height: 50), bounds: CGSize(width: 200, height: 200), preserveAspectRatio: "none")!
+        require(CGPoint(x: 100, y: 50).applying(stretch) == CGPoint(x: 200, y: 200), "preserveAspectRatio=none did not stretch the drawing")
+
+        // Without a height, a drawing takes its viewBox's proportions at the width it is given.
+        renderer.render(node("root", "View", ["flexGrow": 1], [node("auto", "Svg", [:], props: ["viewBox": "0 0 100 25"])]))
+        require(abs(renderer.boxes["auto"]!.frame.height - 100) < 1, "A drawing without a height ignored its viewBox: \(renderer.boxes["auto"]!.frame)")
+
+        // A press on the drawing reaches its handler.
+        renderer.render(node("root", "View", ["flexGrow": 1, "alignItems": "flex-start"], [chart([10, 40, 20])]))
+        runtime.events.removeAll()
+        let pressBox = renderer.boxes["chart"]!
+        let hit = pressBox.hitTest(pressBox.superview!.convert(CGPoint(x: pressBox.frame.midX, y: pressBox.frame.midY), from: pressBox.superview))
+        require(hit != nil, "A press on the drawing found no view")
+        pressBox.mouseDown(with: NSEvent.mouseEvent(with: .leftMouseDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!)
+        require(runtime.events.last?.0 == "chart-press", "A press on the drawing did not fire onPress")
+
+        // CSS colours as the iOS host reads them.
+        require(CraftMacColor.css("#f00")?.usingColorSpace(.sRGB)?.redComponent == 1, "#rgb was not read")
+        require(abs((CraftMacColor.css("rgba(0, 0, 255, 0.5)")?.alphaComponent ?? 0) - 0.5) < 0.01, "rgba() lost its alpha")
+    }
+}

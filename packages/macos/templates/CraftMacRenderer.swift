@@ -49,7 +49,35 @@ enum CraftMacColor {
             return NSColor(srgbRed: CGFloat((rgb >> 16) & 255) / 255, green: CGFloat((rgb >> 8) & 255) / 255, blue: CGFloat(rgb & 255) / 255,
                            alpha: hex.count == 8 ? CGFloat(n & 255) / 255 : 1)
         }
-        return fallback
+        return css(text) ?? fallback
+    }
+
+    /// The CSS spellings the iOS host's `UIColor(css:)` reads, for what a drawing or a style writes by hand:
+    /// `#rgb`/`#rgba`, `rgb()`/`rgba()`, `color(display-p3 r g b / a)` and the basic names.
+    static func css(_ value: String) -> NSColor? {
+        let text = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if text.hasPrefix("#"), [4, 5].contains(text.count), let n = UInt64(text.dropFirst().map { "\($0)\($0)" }.joined(), radix: 16) {
+            let alpha = text.count == 5
+            let rgb = alpha ? n >> 8 : n
+            return NSColor(srgbRed: CGFloat((rgb >> 16) & 255) / 255, green: CGFloat((rgb >> 8) & 255) / 255, blue: CGFloat(rgb & 255) / 255, alpha: alpha ? CGFloat(n & 255) / 255 : 1)
+        }
+        func channel(_ part: Substring, scale: CGFloat) -> CGFloat? {
+            let value = part.hasSuffix("%") ? Double(part.dropLast()).map { CGFloat($0) / 100 } : Double(part).map { CGFloat($0) / scale }
+            return value.flatMap { $0.isFinite ? min(max($0, 0), 1) : nil }
+        }
+        if text.hasPrefix("color("), text.hasSuffix(")") {
+            let parts = text.dropFirst(6).dropLast().split(whereSeparator: { $0 == " " || $0 == "," || $0 == "/" })
+            guard parts.count == 4 || parts.count == 5, parts[0] == "display-p3",
+                  let r = channel(parts[1], scale: 1), let g = channel(parts[2], scale: 1), let b = channel(parts[3], scale: 1) else { return nil }
+            return NSColor(displayP3Red: r, green: g, blue: b, alpha: parts.count == 5 ? channel(parts[4], scale: 1) ?? 1 : 1)
+        }
+        if text.hasPrefix("rgb"), let open = text.firstIndex(of: "("), let close = text.lastIndex(of: ")"), open < close {
+            let parts = text[text.index(after: open)..<close].split(whereSeparator: { $0 == "," || $0 == " " || $0 == "/" })
+            guard parts.count == 3 || parts.count == 4, let r = channel(parts[0], scale: 255), let g = channel(parts[1], scale: 255), let b = channel(parts[2], scale: 255) else { return nil }
+            return NSColor(srgbRed: r, green: g, blue: b, alpha: parts.count == 4 ? channel(parts[3], scale: 1) ?? 1 : 1)
+        }
+        let named: [String: (CGFloat, CGFloat, CGFloat)] = ["red": (1, 0, 0), "green": (0, 0.5, 0), "blue": (0, 0, 1), "gray": (0.5, 0.5, 0.5), "grey": (0.5, 0.5, 0.5)]
+        return named[text].map { NSColor(srgbRed: $0.0, green: $0.1, blue: $0.2, alpha: 1) }
     }
 }
 
@@ -431,6 +459,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             scroll.contentView.postsBoundsChangedNotifications = true
             NotificationCenter.default.addObserver(self, selector: #selector(scrollBoundsChanged), name: NSView.boundsDidChangeNotification, object: scroll.contentView)
         case "Sidebar": control = CraftMacSidebar(box: self)
+        case "Svg": control = CraftMacSvgView()
         #if CRAFT_WEBKIT
         case "WebView": control = CraftMacWebHost(box: self)
         #endif
@@ -573,6 +602,12 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         }
         #endif
         if let sidebar = control as? CraftMacSidebar { sidebar.configure(props) }
+        if let drawing = control as? CraftMacSvgView {
+            let previousBox = drawing.viewBox
+            drawing.drawing = node
+            drawing.configureAccessibility(label: label)
+            if drawing.viewBox != previousBox { forgetMeasurements() }
+        }
         let dropTarget = events["onDrop"] != nil || events["onDragOver"] != nil
         if dropTarget != acceptsDrops {
             acceptsDrops = dropTarget
@@ -906,6 +941,8 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             size.height += textPadding.top + textPadding.bottom
         } else if kind == "ScrollView" || kind == "FlatList" || kind == "Sidebar" { size = CGSize(width: limit, height: 100) }
         else if kind == "WebView" { size = CGSize(width: limit, height: 300) }
+        // A drawing's height follows its viewBox's proportions when no style gives one, as on iOS.
+        else if let drawing = control as? CraftMacSvgView { size = CGSize(width: limit, height: drawing.viewBox.map { limit * $0.height / $0.width } ?? 0) }
         else if kind == "Icon" { size = CGSize(width: 18, height: 18) }
         else if kind == "Image" || kind == "Video" { size = CGSize(width: limit, height: 160) }
         else if kind == "TextInput" { size = CGSize(width: limit, height: props["multiline"] as? Bool == true ? 48 : 28) }
@@ -1181,6 +1218,228 @@ final class CraftMacSidebar: NSScrollView, NSOutlineViewDataSource, NSOutlineVie
         box?.fire("onValueChange", ["value": item.id, "nativeEvent": ["value": item.id]])
     }
     override func layout() { super.layout(); outline.frame.size.width = contentSize.width }
+}
+
+/// An `Svg` node and the shapes under it (stx svg.ts), drawn as the iOS host's CraftNativeSvgView draws
+/// them. The compiler reduces every shape (path data, line, rect, circle, ellipse, polyline, polygon) to one
+/// flat list of absolute commands in viewBox units, its `geometry`: 0 move, 1 line, 2 cubic, 3 quadratic, 4 close.
+/// The shapes are not boxes of their own: a change to one redraws its drawing, which keeps its view.
+final class CraftMacSvgView: NSView {
+    override var isFlipped: Bool { true }
+    var drawing: [String: Any] = [:] { didSet { needsDisplay = true } }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+        setAccessibilityElement(false)
+    }
+    required init?(coder: NSCoder) { fatalError("Native drawings are created from STX") }
+
+    /// Colours resolve when drawn, so a dark-mode switch draws them again in the new appearance.
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); needsDisplay = true }
+
+    /// The drawing's own accessibility: an image with the label the screen gave it, or nothing for decoration.
+    func configureAccessibility(label: String?) {
+        setAccessibilityElement(label?.isEmpty == false)
+        setAccessibilityRole(label?.isEmpty == false ? .image : nil)
+        setAccessibilityLabel(label)
+    }
+
+    var viewBox: CGRect? { Self.viewBox(drawing["props"]) }
+    static func viewBox(_ props: Any?) -> CGRect? {
+        let props = props as? [String: Any] ?? [:]
+        let raw: [Any]? = props["viewBox"] as? [Any] ?? (props["viewBox"] as? String).map { $0.split(whereSeparator: { $0 == " " || $0 == "," }).map { String($0) as Any } }
+        guard let box = raw, box.count == 4 else { return nil }
+        let n = box.compactMap { number($0) ?? ($0 as? String).flatMap(Double.init).map { CGFloat($0) } }
+        guard n.count == 4, n.allSatisfy(\.isFinite), n[2] > 0, n[3] > 0 else { return nil }
+        return CGRect(x: n[0], y: n[1], width: n[2], height: n[3])
+    }
+
+    /// viewBox to view: centred at one scale (SVG's default, `xMidYMid meet`), or each axis stretched
+    /// to fill (`preserveAspectRatio="none"`), as the iOS host does.
+    static func transform(box: CGRect, bounds: CGSize, preserveAspectRatio: String?) -> CGAffineTransform? {
+        var sx = bounds.width / box.width, sy = bounds.height / box.height
+        var dx: CGFloat = 0, dy: CGFloat = 0
+        if preserveAspectRatio?.trimmingCharacters(in: .whitespaces) != "none" {
+            let scale = min(sx, sy)
+            sx = scale; sy = scale
+            dx = (bounds.width - box.width * scale) / 2
+            dy = (bounds.height - box.height * scale) / 2
+        }
+        guard sx.isFinite, sy.isFinite, sx > 0, sy > 0 else { return nil }
+        return CGAffineTransform(translationX: dx, y: dy).scaledBy(x: sx, y: sy).translatedBy(x: -box.minX, y: -box.minY)
+    }
+
+    /// The `geometry` commands as a path, nil when they are not a list of finite numbers.
+    static func path(_ value: Any?) -> CGPath? {
+        guard let list = value as? [Any] else { return nil }
+        let n = list.compactMap(number)
+        guard !n.isEmpty, n.count == list.count, n.allSatisfy(\.isFinite) else { return nil }
+        let path = CGMutablePath()
+        var i = 0
+        func point(_ at: Int) -> CGPoint { CGPoint(x: n[at], y: n[at + 1]) }
+        while i < n.count {
+            switch Int(n[i]) {
+            case 0 where i + 2 < n.count: path.move(to: point(i + 1)); i += 3
+            case 1 where i + 2 < n.count: if path.isEmpty { path.move(to: point(i + 1)) } else { path.addLine(to: point(i + 1)) }; i += 3
+            case 2 where i + 6 < n.count: path.addCurve(to: point(i + 5), control1: point(i + 1), control2: point(i + 3)); i += 7
+            case 3 where i + 4 < n.count: path.addQuadCurve(to: point(i + 3), control: point(i + 1)); i += 5
+            case 4: path.closeSubpath(); i += 1
+            default: return path
+            }
+        }
+        return path
+    }
+
+    /// What a shape inherits down the tree, as SVG's cascade and the iOS host have it.
+    struct Paint {
+        var fill: String? = "#000000"
+        var stroke: String?
+        var strokeWidth: CGFloat = 1
+        var color: String? = "#000000"
+        var opacity: CGFloat = 1
+        var fillOpacity: CGFloat = 1
+        var strokeOpacity: CGFloat = 1
+        var strokeDashoffset: CGFloat = 0
+        var strokeMiterlimit: CGFloat = 4
+        var fillRule = "nonzero"
+        var linecap: String?
+        var linejoin: String?
+        var dashes: [CGFloat]?
+        var vectorEffect: String?
+        var fontWeight: String?
+        var dominantBaseline: String?
+
+        func merged(_ node: [String: Any]) -> Paint {
+            var next = self
+            let props = node["props"] as? [String: Any] ?? [:]
+            let style = node["style"] as? [String: Any] ?? [:]
+            func value(_ key: String) -> Any? { style[key] ?? props[key] }
+            func string(_ raw: Any?) -> String? { raw as? String ?? (raw as? NSNumber)?.stringValue }
+            if let color = style["color"] as? String { next.color = color }
+            if let fill = value("fill") as? String { next.fill = fill }
+            if let stroke = value("stroke") as? String { next.stroke = stroke }
+            if let width = number(value("strokeWidth")) { next.strokeWidth = width }
+            if let opacity = number(value("opacity")) { next.opacity *= opacity }
+            if let opacity = number(value("fillOpacity")) { next.fillOpacity = opacity }
+            if let opacity = number(value("strokeOpacity")) { next.strokeOpacity = opacity }
+            if let offset = number(value("strokeDashoffset")) { next.strokeDashoffset = offset }
+            if let limit = number(value("strokeMiterlimit")), limit > 0 { next.strokeMiterlimit = limit }
+            if let rule = value("fillRule") as? String { next.fillRule = rule }
+            if let cap = value("strokeLinecap") as? String { next.linecap = cap }
+            if let join = value("strokeLinejoin") as? String { next.linejoin = join }
+            if let dashes = value("strokeDasharray") as? [Any] { next.dashes = dashes.compactMap(number).filter { $0 >= 0 } }
+            else if let dashes = value("strokeDasharray") as? String { next.dashes = dashes.split(whereSeparator: { $0 == " " || $0 == "," }).compactMap { Double($0).map { CGFloat($0) } }.filter { $0 >= 0 } }
+            if let effect = value("vectorEffect") as? String { next.vectorEffect = effect }
+            if let weight = string(value("fontWeight")) { next.fontWeight = weight }
+            if let baseline = value("dominantBaseline") as? String { next.dominantBaseline = baseline }
+            return next
+        }
+
+        /// `currentColor` is the inherited `color`; tokens and the system's names resolve as for every control.
+        func resolve(_ value: String?) -> NSColor? {
+            guard let value, value != "none", value != "transparent" else { return nil }
+            return CraftMacColor.parse(value == "currentColor" ? (color ?? "#000000") : value, fallback: .clear)
+        }
+    }
+
+    /// Shapes drawn by the last pass, by kind: what the drawing checks read.
+    private(set) var drawnShapes: [String] = []
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        drawnShapes.removeAll(keepingCapacity: true)
+        context.saveGState(); defer { context.restoreGState() }
+        var viewTransform = CGAffineTransform.identity
+        if let box = viewBox {
+            let props = drawing["props"] as? [String: Any] ?? [:]
+            guard let transform = Self.transform(box: box, bounds: bounds.size, preserveAspectRatio: props["preserveAspectRatio"] as? String) else { return }
+            viewTransform = transform
+            context.concatenate(transform)
+        }
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            draw(children: drawing["children"] as? [Any] ?? [], paint: Paint().merged(drawing), in: context, viewTransform: viewTransform)
+        }
+    }
+
+    private func draw(children: [Any], paint: Paint, in context: CGContext, viewTransform: CGAffineTransform) {
+        for case let shape as [String: Any] in children {
+            if (shape["style"] as? [String: Any])?["display"] as? String == "none" { continue }
+            let own = paint.merged(shape)
+            switch shape["type"] as? String {
+            case "G": draw(children: shape["children"] as? [Any] ?? [], paint: own, in: context, viewTransform: viewTransform)
+            case "SvgText": drawText(shape, paint: own); drawnShapes.append("SvgText")
+            case "Animate": continue
+            default:
+                guard let path = Self.path((shape["props"] as? [String: Any])?["geometry"]) else { continue }
+                drawnShapes.append(shape["type"] as? String ?? "Path")
+                if let fill = own.resolve(own.fill) {
+                    context.saveGState()
+                    context.setAlpha(max(0, min(1, own.opacity * own.fillOpacity)))
+                    context.setFillColor(fill.cgColor)
+                    context.addPath(path)
+                    context.fillPath(using: own.fillRule == "evenodd" ? .evenOdd : .winding)
+                    context.restoreGState()
+                }
+                if let stroke = own.resolve(own.stroke), own.strokeWidth > 0 {
+                    context.saveGState()
+                    // `vector-effect="non-scaling-stroke"`: the stroke is in the view's points, so a stretched
+                    // chart's line keeps its width and a round cap stays a round dot.
+                    if own.vectorEffect == "non-scaling-stroke" {
+                        var transform = viewTransform
+                        context.concatenate(viewTransform.inverted())
+                        context.addPath(path.copy(using: &transform) ?? path)
+                    } else { context.addPath(path) }
+                    context.setAlpha(max(0, min(1, own.opacity * own.strokeOpacity)))
+                    context.setStrokeColor(stroke.cgColor)
+                    context.setLineWidth(own.strokeWidth)
+                    context.setMiterLimit(own.strokeMiterlimit)
+                    context.setLineCap(own.linecap == "round" ? .round : own.linecap == "square" ? .square : .butt)
+                    context.setLineJoin(own.linejoin == "round" ? .round : own.linejoin == "bevel" ? .bevel : .miter)
+                    if let dashes = own.dashes, !dashes.isEmpty { context.setLineDash(phase: own.strokeDashoffset, lengths: dashes) }
+                    context.strokePath()
+                    context.restoreGState()
+                }
+            }
+        }
+    }
+
+    private func drawText(_ node: [String: Any], paint: Paint) {
+        let text = (node["children"] as? [Any] ?? []).compactMap { $0 as? String }.joined()
+        guard !text.isEmpty else { return }
+        let props = node["props"] as? [String: Any] ?? [:]
+        let style = node["style"] as? [String: Any] ?? [:]
+        let size = number(props["fontSize"]) ?? number(style["fontSize"]) ?? 12
+        let weight: NSFont.Weight = {
+            switch paint.fontWeight?.lowercased() {
+            case "500": return .medium
+            case "600": return .semibold
+            case "bold", "700", "800", "900": return .bold
+            default: return .regular
+            }
+        }()
+        let font = NSFont.systemFont(ofSize: size, weight: weight)
+        let color = paint.resolve(paint.fill) ?? .labelColor
+        let alpha = max(0, min(1, paint.opacity * paint.fillOpacity))
+        let string = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color.withAlphaComponent((color.usingColorSpace(.sRGB)?.alphaComponent ?? 1) * alpha)])
+        var x = number(props["x"]) ?? 0
+        let y = number(props["y"]) ?? 0
+        switch props["textAnchor"] as? String {
+        case "middle": x -= string.size().width / 2
+        case "end": x -= string.size().width
+        default: break
+        }
+        let baseline: CGFloat
+        switch paint.dominantBaseline {
+        case "middle", "central", "mathematical": baseline = y - (font.ascender + font.descender) / 2
+        case "hanging", "text-before-edge", "before-edge": baseline = y + font.ascender
+        case "text-after-edge", "after-edge": baseline = y + font.descender
+        default: baseline = y
+        }
+        // The view is flipped, as UIKit is, so the point is the text's top-left corner on both hosts.
+        string.draw(at: CGPoint(x: x, y: baseline - font.ascender))
+    }
 }
 
 final class CraftMacRenderer {
