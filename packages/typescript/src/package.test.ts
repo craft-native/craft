@@ -501,20 +501,13 @@ describe('macOS signing and delivery arguments', () => {
     ])
   })
 
-  it('waits for the notarization verdict instead of returning on submission', () => {
-    expect(notarytoolArguments({
+  it('refuses plaintext applePassword on argv to prevent secret leakage', () => {
+    expect(() => notarytoolArguments({
       artifactPath: '/tmp/Craft.dmg',
       appleId: 'dev@example.com',
       applePassword: 'app-specific',
       teamId: 'TEAMID',
-    })).toEqual([
-      'notarytool',
-      'submit', '/tmp/Craft.dmg',
-      '--apple-id', 'dev@example.com',
-      '--password', 'app-specific',
-      '--team-id', 'TEAMID',
-      '--wait',
-    ])
+    })).toThrow(/--password/)
   })
 })
 

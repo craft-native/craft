@@ -341,22 +341,23 @@ describe('Item 10 & 11 & 12: bridge singleton config + per-instance counters', (
 })
 
 // -------------------------------------------------------------------------
-// Item 13: process.open(target) on Windows uses cmd.exe /c start.
+// Item 13: process.open(target) avoids cmd.exe /c injection and validates URLs.
 // -------------------------------------------------------------------------
 import { open as openTarget } from '../api/process'
 
-describe('Item 13: process.open Windows path', () => {
-  it('source contains the cmd.exe /c start fix-up', async () => {
+describe('Item 13: process.open Windows path & scheme validation', () => {
+  it('uses env-var PowerShell Start-Process instead of cmd.exe /c', async () => {
     const src = await Bun.file(new URL('../api/process.ts', import.meta.url)).text()
-    expect(src).toContain("'cmd.exe'")
-    expect(src).toContain("'/c'")
-    expect(src).toContain("'start'")
+    expect(src).not.toContain("'cmd.exe'")
+    expect(src).toContain('CRAFT_OPEN_TARGET')
+    expect(src).toContain('Start-Process')
   })
 
-  it('still works on the host platform (smoke test)', async () => {
-    // We don't actually want to launch anything; just assert it doesn't
-    // throw a sync error from the validator path.
+  it('rejects disallowed URL schemes and control characters', async () => {
     expect(typeof openTarget).toBe('function')
+    await expect(openTarget('javascript:alert(1)')).rejects.toThrow(/disallowed scheme/i)
+    await expect(openTarget('ms-msdt:/id PCWDiagnostic')).rejects.toThrow(/disallowed scheme/i)
+    await expect(openTarget('https://example.com\nfoo')).rejects.toThrow(/control characters/i)
   })
 })
 
@@ -412,6 +413,9 @@ describe('Item 15: SystemTray id filtering & teardown', () => {
 
   it('removes every listener it registered when destroy() runs', () => {
     const tray = new SystemTray('t1')
+    // Listeners attach lazily on first subscription.
+    expect(added.length).toBe(0)
+    tray.on('click', () => {})
     const beforeAdd = added.length
     expect(beforeAdd).toBeGreaterThan(0)
     // Skip the native call by directly invoking the protected teardown —
@@ -780,6 +784,7 @@ describe('Item 38 & 39: updater find parsing & install verification', () => {
       updateUrl: 'https://example.com/manifest.json',
       currentVersion: '1.0.0',
       appPath: '/tmp/x',
+      allowUnsignedUpdates: true,
     })
     await expect(u.installUpdate(false)).rejects.toThrow(/No update downloaded/)
   })

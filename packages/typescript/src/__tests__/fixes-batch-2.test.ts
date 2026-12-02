@@ -486,6 +486,7 @@ describe('R2 Item 21: SystemTray listener parity', () => {
   it('100 trays + teardowns produces equal add/remove counts', () => {
     for (let i = 0; i < 100; i++) {
       const t = new SystemTray(`t${i}`)
+      t.on('click', () => {})
       ;(t as unknown as { _teardownDomListeners(): void })._teardownDomListeners()
     }
     expect(added).toBeGreaterThan(0)

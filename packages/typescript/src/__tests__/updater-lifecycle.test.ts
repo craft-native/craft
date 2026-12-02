@@ -15,7 +15,7 @@ const waitFor = async (condition: () => boolean) => {
   throw new Error('Updater did not settle')
 }
 function fixture() {
-  const updater = new AutoUpdater({ updateUrl: 'https://example.com/update.json', currentVersion: '1.0.0', appPath: '/Applications/Fixture.app', checkInterval: 80, autoDownload: false })
+  const updater = new AutoUpdater({ updateUrl: 'https://example.com/update.json', currentVersion: '1.0.0', appPath: '/Applications/Fixture.app', checkInterval: 80, autoDownload: false, allowUnsignedUpdates: true })
   running.push(updater)
   let checks = 0
   let downloads = 0
@@ -80,7 +80,7 @@ describe('automatic update lifecycle', () => {
     let requests = 0
     let release!: () => void
     const gate = new Promise<void>(resolve => { release = resolve })
-    const updater = new AutoUpdater({ updateUrl: 'https://example.com/update.json', currentVersion: '1.0.0', appPath: '/Applications/Fixture.app', autoDownload: false })
+    const updater = new AutoUpdater({ updateUrl: 'https://example.com/update.json', currentVersion: '1.0.0', appPath: '/Applications/Fixture.app', autoDownload: false, allowUnsignedUpdates: true })
     globalThis.fetch = (async () => { requests++; await gate; return Response.json({ version: '1.0.1', platforms: {}, releaseDate: '2026-01-01' }) }) as unknown as typeof fetch
     try {
       const first = updater.checkForUpdates()
@@ -97,7 +97,7 @@ describe('automatic update lifecycle', () => {
     const payload = 'verified archive fixture'
     let downloads = 0
     let fail = true
-    const updater = new AutoUpdater({ updateUrl: 'https://example.com/update.json', currentVersion: '1.0.0', appPath: '/Applications/Fixture.app', downloadDir: directory, autoDownload: false, checkInterval: 10 })
+    const updater = new AutoUpdater({ updateUrl: 'https://example.com/update.json', currentVersion: '1.0.0', appPath: '/Applications/Fixture.app', downloadDir: directory, autoDownload: false, checkInterval: 10, allowUnsignedUpdates: true })
     running.push(updater)
     updater.on('error', () => {})
     const platform = { url: 'https://example.com/update.zip', size: payload.length, sha256: createHash('sha256').update(payload).digest('hex') }

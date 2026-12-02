@@ -255,6 +255,8 @@ describe('AutoUpdater.getLastError', () => {
       currentVersion: '1.0.0',
       appPath: join(work, 'App.app'),
       autoDownload: false,
+      allowUnsignedUpdates: true,
+      allowFileUrls: true,
     })
     // An EventEmitter with no `error` listener throws on emit.
     updater.on('error', () => {})
@@ -301,24 +303,29 @@ describe('AutoUpdater conditional downloads', () => {
     const manifest = {
       version: '2.0.0', releaseDate: '2026-10-23',
       platforms: { [process.platform]: {
-        url: `http://127.0.0.1:${server.port}/App.zip`, size: payload.length,
+        url: 'https://releases.example.test/App.zip', size: payload.length,
         sha256: createHash('sha256').update(payload).digest('hex'),
       } },
     }
     const originalFetch = globalThis.fetch
     let checks = 0
     const fetcher = spyOn(globalThis, 'fetch').mockImplementation((async (input, init) => {
-      if (String(input).startsWith('https://releases.example.test/')) {
+      const target = String(input)
+      if (target.startsWith('https://releases.example.test/update.json')) {
         checks++
         if (checks === 1) return Response.json(manifest, { headers: { etag: 'release-2' } })
         expect(new Headers(init?.headers).get('If-None-Match')).toBe('release-2')
         return new Response(null, { status: 304 })
+      }
+      if (target === 'https://releases.example.test/App.zip') {
+        return originalFetch(`http://127.0.0.1:${server.port}/App.zip`, init)
       }
       return originalFetch(input, init)
     }) as typeof fetch)
     const updater = new AutoUpdater({
       updateUrl: 'https://releases.example.test/update.json', currentVersion: '1.0.0',
       appPath: join(work, 'App.app'), downloadDir: join(work, 'downloads'), autoDownload: true,
+      allowUnsignedUpdates: true,
     })
     updater.on('error', () => {})
     let downloaded = ''
@@ -350,7 +357,7 @@ describe('alternate release manifests', () => {
     let parses = 0
     const updater = new AutoUpdater({
       updateUrl: 'https://releases.example.test/release-manifest.json', currentVersion: '1.0.0',
-      appPath: join(work, 'App.app'), autoDownload: false,
+      appPath: join(work, 'App.app'), autoDownload: false, allowUnsignedUpdates: true,
       parseManifest(input) {
         parses++
         expect(input).toEqual({ tag: 'v2.0.0' })
@@ -369,7 +376,7 @@ describe('alternate release manifests', () => {
     const fetcher = spyOn(globalThis, 'fetch').mockImplementation((async () => Response.json({})) as unknown as typeof fetch)
     const updater = new AutoUpdater({
       updateUrl: 'https://releases.example.test/release-manifest.json', currentVersion: '1.0.0',
-      appPath: join(work, 'App.app'), autoDownload: false,
+      appPath: join(work, 'App.app'), autoDownload: false, allowUnsignedUpdates: true,
       parseManifest() { throw new Error('Invalid release manifest') },
     })
     updater.on('error', () => {})

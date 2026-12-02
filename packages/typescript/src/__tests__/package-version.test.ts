@@ -43,7 +43,7 @@ test('relocated ESM and CJS bundles retain their build-time SDK version', async 
       for (const nativeVersion of ['7.8.9', '7.8.10']) {
         const result = Bun.spawnSync([format === 'cjs' ? cjsRuntime : process.execPath, consumer], {
           cwd: temp,
-          env: { ...process.env, CRAFT_TEST_VERSION: nativeVersion },
+          env: { ...process.env, CRAFT_DEBUG: '1', CRAFT_TEST_VERSION: nativeVersion },
           stdout: 'pipe', stderr: 'pipe',
         })
         expect(result.exitCode).toBe(0)
