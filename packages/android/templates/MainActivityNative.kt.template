@@ -4575,6 +4575,7 @@ internal class CraftNativeModalView(context: Context) : FrameLayout(context) {
         }
         if (renderedVisible == visible) {
             if (visible && alpha != opacity) alpha = opacity
+            if (visible && sheet?.isHidden == true) sheet?.resetDetent()
             return
         }
         renderedVisible = visible
@@ -4639,8 +4640,10 @@ internal class CraftNativeModalView(context: Context) : FrameLayout(context) {
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked != MotionEvent.ACTION_CANCEL && !CraftNativePointers.ownsTouch(this)) return false
         if (!blocksBackground) {
-            if (dismissOnOutsideTap && event.action == MotionEvent.ACTION_UP) {
-                requestClose(reason = "backdrop")
+            if (dismissOnOutsideTap) {
+                if (event.actionMasked == MotionEvent.ACTION_UP) {
+                    requestClose(reason = "backdrop")
+                }
                 return true
             }
             // Do not let an outside popup tap fall through to a blocking modal

@@ -5217,8 +5217,13 @@ private final class CraftNativeModalView: UIView, UIGestureRecognizerDelegate, U
         if controller.isBeingPresented, let coordinator = controller.transitionCoordinator {
             coordinator.animate(alongsideTransition: nil) { [weak controller] _ in
                 guard let controller else { return completion() }
+                guard controller.presentingViewController != nil else { return completion() }
                 controller.dismiss(animated: animated, completion: completion)
             }
+            return
+        }
+        guard controller.presentingViewController != nil else {
+            completion()
             return
         }
         controller.dismiss(animated: animated, completion: completion)
@@ -5259,7 +5264,11 @@ private final class CraftNativeModalView: UIView, UIGestureRecognizerDelegate, U
                 self.sheetDismissalInFlight = false
                 self.restoreSheetContent(controller)
                 if self.renderedVisible {
-                    self.setSheetVisible(true, changed: false, animated: animated)
+                    if self.blocksBackground && (self.presentationStyle == "pageSheet" || self.presentationStyle == "formSheet") {
+                        self.setSheetVisible(true, changed: false, animated: animated)
+                    } else {
+                        self.isHidden = false
+                    }
                 } else {
                     self.completeDismissal(self.animationGeneration)
                 }
@@ -5373,6 +5382,13 @@ private final class CraftNativeModalView: UIView, UIGestureRecognizerDelegate, U
         if blocksBackground && (presentationStyle == "pageSheet" || presentationStyle == "formSheet") {
             setSheetVisible(visible, changed: changed, animated: animation != "none")
             return
+        }
+        if sheetController != nil {
+            setSheetVisible(false, changed: false, animated: false)
+            if visible {
+                isHidden = false
+                alpha = opacity
+            }
         }
         guard changed else {
             if visible, alpha != opacity { alpha = opacity }
@@ -15274,7 +15290,8 @@ final class CraftRowSwipeReveal: NSObject, UIGestureRecognizerDelegate {
     }
 
     func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
-        guard recognizer === pan, let view, reveal > 0 else { return true }
+        guard recognizer === pan else { return true }
+        guard let view, reveal > 0 else { return false }
         let velocity = pan.velocity(in: view.superview)
         guard abs(velocity.x) > abs(velocity.y) * 1.2 else { return false }
         return open || sign * velocity.x > 0
@@ -15299,6 +15316,7 @@ final class CraftRowSwipeReveal: NSObject, UIGestureRecognizerDelegate {
             }
             startRevealed = revealed
         case .changed:
+            guard reveal > 0 else { apply(0); return }
             var amount = startRevealed + sign * translationX
             if amount < 0 { amount = 0 }
             if amount > reveal {

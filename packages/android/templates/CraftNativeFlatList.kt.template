@@ -128,6 +128,7 @@ internal class CraftNativeFlatList(context: Context) : RecyclerView(context) {
     private var keyboardShouldPersistTaps = "never"
     private var submissionGeneration = 0
     private var isSubmittingList = false
+    private var submittedIds: Set<String> = emptySet()
     private var userScrolledDuringSubmit = false
     private var pendingThemeRefresh = false
     var onScrollEvent: (() -> Unit)? = null
@@ -424,7 +425,11 @@ internal class CraftNativeFlatList(context: Context) : RecyclerView(context) {
                     outRect.left = (spanIndex * contentColumnGapPx) / columns
                     outRect.right = contentColumnGapPx - ((spanIndex + spanSize) * contentColumnGapPx) / columns
                 }
-                if (position < count - 1 && contentRowGapPx > 0) outRect.bottom = contentRowGapPx
+                if (contentRowGapPx > 0) {
+                    val rowGroup = lm.spanSizeLookup.getSpanGroupIndex(position, columns)
+                    val lastGroup = lm.spanSizeLookup.getSpanGroupIndex(count - 1, columns)
+                    if (rowGroup < lastGroup) outRect.bottom = contentRowGapPx
+                }
             } else if (position < count - 1 && contentRowGapPx > 0) {
                 outRect.bottom = contentRowGapPx
             }
@@ -500,9 +505,10 @@ internal class CraftNativeFlatList(context: Context) : RecyclerView(context) {
             Item(unique, node, node.toString(), role.isNotBlank() && role != "item")
         }.let { if (inverted) it.reversed() else it }
 
-        val oldIds = listAdapter.currentList.mapTo(mutableSetOf()) { it.identity }
+        val oldIds = submittedIds
         val nextIds = next.mapTo(mutableSetOf()) { it.identity }
         (oldIds - nextIds).forEach(removeItem)
+        submittedIds = nextIds
         val dataItems = next.filterNot { it.chrome }
         val contentSignature = dataItems.joinToString("") {
             "${it.identity.length}:${it.identity}${it.signature.length}:${it.signature}"
@@ -565,6 +571,7 @@ internal class CraftNativeFlatList(context: Context) : RecyclerView(context) {
         listAdapter.currentList.forEach { recycleItem?.invoke(it.identity) }
         val generation = ++submissionGeneration
         isSubmittingList = true
+        submittedIds = emptySet()
         pendingThemeRefresh = false
         listAdapter.submitList(emptyList()) {
             if (generation == submissionGeneration) isSubmittingList = false

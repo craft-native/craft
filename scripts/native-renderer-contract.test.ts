@@ -2101,7 +2101,7 @@ describe('native renderer component contract', () => {
     expect(ios).toContain('if !modal.bounds.contains(local) && (modal.dismissOnOutsideTap || controller.hasBlockingModalBelow(modal)) { return modal }')
     expect(ios).toContain('!($0.element is CraftNativeModalView)')
     expect(android).toContain('internal class CraftNativeModalView(context: Context) : FrameLayout(context)')
-    expect(android).toMatch(/if \(renderedVisible == visible\) \{\s+if \(visible && alpha != opacity\) alpha = opacity\s+return\s+\}/)
+    expect(android).toMatch(/if \(renderedVisible == visible\) \{\s+if \(visible && alpha != opacity\) alpha = opacity\s+if \(visible && sheet\?\.isHidden == true\) sheet\?\.resetDetent\(\)\s+return\s+\}/)
     expect(android).toContain('fun resetForTeardown()')
     expect(android).toContain('released.filterIsInstance<CraftNativeModalView>().forEach { it.resetForTeardown() }')
     expect(android).toContain('setVisible(visible, craftNativeFiniteFloat(style, "opacity", 1f), craftNativeOptionalString(props.opt("animationType")))')

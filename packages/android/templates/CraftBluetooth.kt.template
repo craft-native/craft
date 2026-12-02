@@ -69,6 +69,7 @@ internal class CraftBluetooth(private val context: Context) {
                 }
             } catch (_: SecurityException) { disconnect(); done(failure("NOT_AUTHORIZED", "Bluetooth permission is required")) }
               catch (_: IllegalArgumentException) { done(failure("INVALID_ARGUMENT", "Invalid Bluetooth channel options")) }
+              catch (_: org.json.JSONException) { done(failure("INVALID_ARGUMENT", "Invalid Bluetooth channel options")) }
         }
     }
 
@@ -103,7 +104,9 @@ internal class CraftBluetooth(private val context: Context) {
         prefix = options.optString("namePrefix")
         val services = options.getJSONArray("services")
         val filters = (0 until services.length()).map { ScanFilter.Builder().setServiceUuid(ParcelUuid(UUID.fromString(services.getString(it)))).build() }
-        radio.bluetoothLeScanner.startScan(filters, ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(), scanner)
+        val leScanner = radio.bluetoothLeScanner
+        if (leScanner == null) { stopScan(failure("BLUETOOTH_OFF", "Turn on Bluetooth")); return }
+        leScanner.startScan(filters, ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(), scanner)
         scanTimer = timer(options.optLong("timeoutMs", 10000).coerceIn(1000, 20000)) {
             stopScan(CraftNativeCapabilityResult(JSONArray(rows.values.toList())))
         }

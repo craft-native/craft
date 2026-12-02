@@ -532,7 +532,7 @@ final class CraftNativeFlatList: UICollectionView, UICollectionViewDelegateFlowL
         self.removeItem = removeItem
         self.endReached = endReached
         self.endReachedThreshold = max(0, endReachedThreshold)
-        let nextColumns = max(1, columns)
+        let nextColumns = min(max(1, columns), 1024)
         let layoutChanged = self.columns != nextColumns || flowLayout.scrollDirection != (horizontal ? .horizontal : .vertical)
         self.columns = nextColumns
 
