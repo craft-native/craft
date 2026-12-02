@@ -276,7 +276,7 @@ test "the registry covers exactly the namespaces the dispatcher routes" {
     // The live chain only; `handleBridgeMessage` below it is a dead fallback
     // that parses `type`/`action`/`data` while every injected script posts
     // `t`/`a`/`d`.
-    const end = std.mem.indexOfPos(u8, source, start, "\npub fn handleBridgeMessage(") orelse source.len;
+    const end = std.mem.indexOfPos(u8, source, start, "\nexport fn didReceiveScriptMessage(") orelse source.len;
     const chain = source[start..end];
 
     for (registry) |ns| {
@@ -325,7 +325,7 @@ test "an unrouted namespace really is unrouted" {
     const source = dispatcher_source;
     const start = std.mem.indexOf(u8, source, "pub fn handleBridgeMessageJSON") orelse
         return error.DispatcherNotFound;
-    const end = std.mem.indexOfPos(u8, source, start, "\npub fn handleBridgeMessage(") orelse source.len;
+    const end = std.mem.indexOfPos(u8, source, start, "\nexport fn didReceiveScriptMessage(") orelse source.len;
     const chain = source[start..end];
 
     for (registry) |ns| {
@@ -433,7 +433,7 @@ test "every bridge type the page can send is routed by the dispatcher" {
     const chain = blk: {
         const start = std.mem.indexOf(u8, dispatcher_source, "pub fn handleBridgeMessageJSON") orelse
             return error.DispatcherNotFound;
-        const end = std.mem.indexOfPos(u8, dispatcher_source, start, "\npub fn handleBridgeMessage(") orelse
+        const end = std.mem.indexOfPos(u8, dispatcher_source, start, "\nexport fn didReceiveScriptMessage(") orelse
             dispatcher_source.len;
         break :blk dispatcher_source[start..end];
     };

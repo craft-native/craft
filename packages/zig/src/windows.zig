@@ -493,7 +493,7 @@ const TrustedOriginSlot = struct {
     inline_html: bool = false,
 };
 
-var trusted_origin_slots: [32]TrustedOriginSlot = @splat(.{});
+var trusted_origin_slots: [64]TrustedOriginSlot = @splat(.{});
 
 fn rememberTrustedOrigin(window_id: u32, raw_url: []const u8, inline_html: bool) void {
     const duped = std.heap.c_allocator.dupe(u8, raw_url) catch return;
@@ -511,8 +511,9 @@ fn rememberTrustedOrigin(window_id: u32, raw_url: []const u8, inline_html: bool)
             return;
         }
     }
-    if (trusted_origin_slots[0].url) |old| std.heap.c_allocator.free(old);
-    trusted_origin_slots[0] = .{ .window_id = window_id, .url = duped, .inline_html = inline_html };
+    // Fail-closed: never evict slot 0 (main window) or any active window's origin.
+    std.heap.c_allocator.free(duped);
+    std.log.warn("windows: trusted origin table full (64); refusing to register additional window origin", .{});
 }
 
 fn forgetTrustedOrigin(window_id: u32) void {
@@ -796,12 +797,11 @@ const PermissionRequestedHandler = extern struct {
         var kind: COREWEBVIEW2_PERMISSION_KIND = .UNKNOWN_PERMISSION;
         _ = args.lpVtbl.get_PermissionKind(args, &kind);
 
-        // Verify the requesting URI matches the window's trusted origin before
-        // granting any sensitive permission.
-        var origin_trusted = true;
+        // Fail-closed: verify the requesting URI matches the window's trusted
+        // origin before granting any sensitive permission.
+        var origin_trusted = false;
         if (desktop_windows.byWebview(@intFromPtr(webview))) |entry| {
             if (trustedOriginFor(entry.id)) |trusted| {
-                origin_trusted = false;
                 var uri_wide: LPWSTR = undefined;
                 if (succeeded(args.lpVtbl.get_Uri(args, &uri_wide))) {
                     defer CoTaskMemFree(@ptrCast(uri_wide));
@@ -875,22 +875,21 @@ const WebMessageReceivedHandler = extern struct {
         // Bind its live registry id rather than comparing raw COM interface
         // pointers, which need not have the same address for one object.
         const entry = desktop_windows.byId(self.window_id) orelse return S_OK;
-        // Verify sender source URI matches the window's trusted origin.
-        if (trustedOriginFor(self.window_id)) |trusted| {
-            var source_wide: ?LPWSTR = null;
-            if (!succeeded(args.lpVtbl.get_Source(args, &source_wide))) return S_OK;
-            const sw = source_wide orelse return S_OK;
-            defer CoTaskMemFree(@ptrCast(sw));
-            const source_utf8 = desktop_bridge_text.fromUtf16(std.heap.c_allocator, std.mem.span(sw)) catch return S_OK;
-            defer std.heap.c_allocator.free(source_utf8);
-            const candidate = bridge_origin.parseURL(source_utf8) orelse return S_OK;
-            const frame_origin = if (trusted.inline_html and std.ascii.eqlIgnoreCase(candidate.scheme, "about") and std.mem.eql(u8, candidate.path, "blank"))
-                trusted.url
-            else
-                candidate;
-            if (!bridge_origin.allowsBridge(trusted.url, frame_origin, candidate, true, trusted.inline_html)) {
-                return S_OK;
-            }
+        // Fail-closed: verify sender source URI matches the window's trusted origin.
+        const trusted = trustedOriginFor(self.window_id) orelse return S_OK;
+        var source_wide: ?LPWSTR = null;
+        if (!succeeded(args.lpVtbl.get_Source(args, &source_wide))) return S_OK;
+        const sw = source_wide orelse return S_OK;
+        defer CoTaskMemFree(@ptrCast(sw));
+        const source_utf8 = desktop_bridge_text.fromUtf16(std.heap.c_allocator, std.mem.span(sw)) catch return S_OK;
+        defer std.heap.c_allocator.free(source_utf8);
+        const candidate = bridge_origin.parseURL(source_utf8) orelse return S_OK;
+        const frame_origin = if (trusted.inline_html and std.ascii.eqlIgnoreCase(candidate.scheme, "about") and std.mem.eql(u8, candidate.path, "blank"))
+            trusted.url
+        else
+            candidate;
+        if (!bridge_origin.allowsBridge(trusted.url, frame_origin, candidate, true, trusted.inline_html)) {
+            return S_OK;
         }
         var message_wide: ?LPWSTR = null;
         if (!succeeded(args.lpVtbl.get_WebMessageAsJson(args, &message_wide))) return S_OK;
@@ -1190,30 +1189,36 @@ const NavigationStartingHandler = extern struct {
 
     fn invoke(self: *NavigationStartingHandler, _: *ICoreWebView2, raw_args: *anyopaque) callconv(.c) HRESULT {
         if (desktop_windows.byId(self.window_id) != null) invalidateEvaluations(self.window_id);
-        if (trustedOriginFor(self.window_id)) |trusted| {
-            const nav_args: *ICoreWebView2NavigationStartingEventArgs = @ptrCast(@alignCast(raw_args));
-            var uri_wide: ?LPWSTR = null;
-            if (succeeded(nav_args.lpVtbl.get_Uri(nav_args, &uri_wide))) {
-                if (uri_wide) |uw| {
-                    defer CoTaskMemFree(@ptrCast(uw));
-                    if (desktop_bridge_text.fromUtf16(std.heap.c_allocator, std.mem.span(uw))) |uri_utf8| {
-                        defer std.heap.c_allocator.free(uri_utf8);
-                        const allow = if (bridge_origin.parseURL(uri_utf8)) |candidate|
-                            (if (trusted.inline_html)
-                                (bridge_origin.sameOrigin(trusted.url, candidate) and std.mem.eql(u8, trusted.url.path, candidate.path)) or
-                                    (std.ascii.eqlIgnoreCase(candidate.scheme, "about") and std.mem.eql(u8, candidate.path, "blank"))
-                            else
-                                bridge_origin.allowsNavigation(trusted.url, candidate, false))
+        const nav_args: *ICoreWebView2NavigationStartingEventArgs = @ptrCast(@alignCast(raw_args));
+        const trusted = trustedOriginFor(self.window_id) orelse {
+            _ = nav_args.lpVtbl.put_Cancel(nav_args, 1);
+            return S_OK;
+        };
+        var uri_wide: ?LPWSTR = null;
+        if (succeeded(nav_args.lpVtbl.get_Uri(nav_args, &uri_wide))) {
+            if (uri_wide) |uw| {
+                defer CoTaskMemFree(@ptrCast(uw));
+                if (desktop_bridge_text.fromUtf16(std.heap.c_allocator, std.mem.span(uw))) |uri_utf8| {
+                    defer std.heap.c_allocator.free(uri_utf8);
+                    const allow = if (bridge_origin.parseURL(uri_utf8)) |candidate|
+                        (if (trusted.inline_html)
+                            (bridge_origin.sameOrigin(trusted.url, candidate) and std.mem.eql(u8, trusted.url.path, candidate.path)) or
+                                (std.ascii.eqlIgnoreCase(candidate.scheme, "about") and std.mem.eql(u8, candidate.path, "blank"))
                         else
-                            false;
-                        if (!allow) {
-                            _ = nav_args.lpVtbl.put_Cancel(nav_args, 1);
-                        }
-                    } else |_| {
+                            bridge_origin.allowsNavigation(trusted.url, candidate, false))
+                    else
+                        false;
+                    if (!allow) {
                         _ = nav_args.lpVtbl.put_Cancel(nav_args, 1);
                     }
+                } else |_| {
+                    _ = nav_args.lpVtbl.put_Cancel(nav_args, 1);
                 }
+            } else {
+                _ = nav_args.lpVtbl.put_Cancel(nav_args, 1);
             }
+        } else {
+            _ = nav_args.lpVtbl.put_Cancel(nav_args, 1);
         }
         return S_OK;
     }
@@ -2256,7 +2261,7 @@ pub const Window = struct {
         {
             var combined: std.ArrayListUnmanaged(u8) = .empty;
             defer combined.deinit(std.heap.c_allocator);
-            const bridge_js = @embedFile("js/craft-bridge.js");
+            const bridge_js = @embedFile("craft_bridge_js");
             const desktop_js = @embedFile("js/craft-desktop.js");
             const deep_link_js = try @import("desktop_deep_link.zig").initialScript(std.heap.c_allocator);
             defer if (deep_link_js) |s| std.heap.c_allocator.free(s);

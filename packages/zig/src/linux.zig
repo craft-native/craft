@@ -466,7 +466,7 @@ const TrustedOriginSlot = struct {
     inline_html: bool = false,
 };
 
-var trusted_origin_slots: [32]TrustedOriginSlot = @splat(.{});
+var trusted_origin_slots: [64]TrustedOriginSlot = @splat(.{});
 
 fn rememberTrustedOrigin(webview: *anyopaque, raw_url: []const u8, inline_html: bool) void {
     const key = @intFromPtr(webview);
@@ -485,8 +485,9 @@ fn rememberTrustedOrigin(webview: *anyopaque, raw_url: []const u8, inline_html: 
             return;
         }
     }
-    if (trusted_origin_slots[0].url) |old| std.heap.c_allocator.free(old);
-    trusted_origin_slots[0] = .{ .webview = key, .url = duped, .inline_html = inline_html };
+    // Fail-closed: never evict slot 0 (main window) or any active window's origin.
+    std.heap.c_allocator.free(duped);
+    std.log.warn("linux: trusted origin table full (64); refusing to register additional webview origin", .{});
 }
 
 fn forgetTrustedOrigin(webview: usize) void {
@@ -513,9 +514,18 @@ fn trustedOriginFor(webview: *anyopaque) ?struct { url: bridge_origin.URL, inlin
 fn onDecidePolicy(webview: *anyopaque, decision: *anyopaque, decision_type: c_int, _: ?*anyopaque) callconv(.c) c_int {
     // WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION = 0, RESPONSE = 2
     if (decision_type != 0 and decision_type != 2) return 0;
-    const trusted = trustedOriginFor(webview) orelse return 0;
-    const nav_action = webkit_navigation_policy_decision_get_navigation_action(decision) orelse return 0;
-    const req = webkit_navigation_action_get_request(nav_action) orelse return 0;
+    const trusted = trustedOriginFor(webview) orelse {
+        webkit_policy_decision_ignore(decision);
+        return 1;
+    };
+    const nav_action = webkit_navigation_policy_decision_get_navigation_action(decision) orelse {
+        webkit_policy_decision_ignore(decision);
+        return 1;
+    };
+    const req = webkit_navigation_action_get_request(nav_action) orelse {
+        webkit_policy_decision_ignore(decision);
+        return 1;
+    };
     const uri_z = webkit_uri_request_get_uri(req) orelse {
         webkit_policy_decision_ignore(decision);
         return 1;
@@ -542,17 +552,16 @@ fn onDecidePolicy(webview: *anyopaque, decision: *anyopaque, decision_type: c_in
 fn onScriptMessage(_: *anyopaque, result: *anyopaque, user_data: ?*anyopaque) callconv(.c) void {
     const sender = user_data orelse return;
     const entry = desktop_windows.byWebview(@intFromPtr(sender)) orelse return;
-    // Enforce trusted origin on Linux matching macOS `bridge_origin.allowsBridge`.
-    if (trustedOriginFor(sender)) |trusted| {
-        const current_z = webkit_web_view_get_uri(sender) orelse return;
-        const current = bridge_origin.parseURL(std.mem.span(current_z)) orelse return;
-        const frame_origin = if (trusted.inline_html and std.ascii.eqlIgnoreCase(current.scheme, "about") and std.mem.eql(u8, current.path, "blank"))
-            trusted.url
-        else
-            current;
-        if (!bridge_origin.allowsBridge(trusted.url, frame_origin, current, true, trusted.inline_html)) {
-            return;
-        }
+    // Fail-closed: enforce trusted origin on Linux matching macOS `bridge_origin.allowsBridge`.
+    const trusted = trustedOriginFor(sender) orelse return;
+    const current_z = webkit_web_view_get_uri(sender) orelse return;
+    const current = bridge_origin.parseURL(std.mem.span(current_z)) orelse return;
+    const frame_origin = if (trusted.inline_html and std.ascii.eqlIgnoreCase(current.scheme, "about") and std.mem.eql(u8, current.path, "blank"))
+        trusted.url
+    else
+        current;
+    if (!bridge_origin.allowsBridge(trusted.url, frame_origin, current, true, trusted.inline_html)) {
+        return;
     }
     const value = webkit_javascript_result_get_js_value(result);
     const json_z = jsc_value_to_json(value, 0) orelse return;
@@ -1237,7 +1246,7 @@ pub const Window = struct {
         linux_desktop.attachWindow(window, window_id);
         // Register the page API before any load. The user-content manager
         // reapplies this document-start script after navigation too.
-        try created.injectScriptZ(@embedFile("js/craft-bridge.js"));
+        try created.injectScriptZ(@embedFile("craft_bridge_js"));
         try created.injectScriptZ(@embedFile("js/craft-desktop.js"));
         if (try @import("desktop_deep_link.zig").initialScript(std.heap.c_allocator)) |script| {
             defer std.heap.c_allocator.free(script);

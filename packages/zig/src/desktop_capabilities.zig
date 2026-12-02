@@ -208,7 +208,9 @@ pub fn normalizeLexicalPath(allocator: std.mem.Allocator, raw_path: []const u8) 
     if (raw_path.len == 0 or std.mem.indexOfScalar(u8, raw_path, 0) != null) {
         return error.InvalidPath;
     }
-    const is_abs = raw_path[0] == '/' or (builtin.os.tag == .windows and raw_path.len >= 3 and raw_path[1] == ':' and (raw_path[2] == '\\' or raw_path[2] == '/'));
+    const is_unc = builtin.os.tag == .windows and raw_path.len >= 2 and
+        ((raw_path[0] == '\\' and raw_path[1] == '\\') or (raw_path[0] == '/' and raw_path[1] == '/'));
+    const is_abs = is_unc or raw_path[0] == '/' or (builtin.os.tag == .windows and raw_path.len >= 3 and raw_path[1] == ':' and (raw_path[2] == '\\' or raw_path[2] == '/'));
     var parts: std.ArrayListUnmanaged([]const u8) = .empty;
     defer parts.deinit(allocator);
 
@@ -228,7 +230,11 @@ pub fn normalizeLexicalPath(allocator: std.mem.Allocator, raw_path: []const u8) 
 
     var out: std.ArrayListUnmanaged(u8) = .empty;
     errdefer out.deinit(allocator);
-    if (is_abs and raw_path[0] == '/') try out.append(allocator, '/');
+    if (is_unc) {
+        try out.appendSlice(allocator, "//");
+    } else if (is_abs and raw_path[0] == '/') {
+        try out.append(allocator, '/');
+    }
     for (parts.items, 0..) |seg, i| {
         if (i > 0) try out.append(allocator, '/');
         try out.appendSlice(allocator, seg);
@@ -247,7 +253,11 @@ pub fn isPathWithinRoot(root: []const u8, candidate: []const u8) bool {
         return root.len > 0 and candidate.len > 0 and (candidate[0] == '/' or candidate[0] == '\\');
     }
     if (candidate.len < trimmed_root.len) return false;
-    if (!std.mem.eql(u8, candidate[0..trimmed_root.len], trimmed_root)) return false;
+    const prefix_matches = if (builtin.os.tag == .windows)
+        std.ascii.eqlIgnoreCase(candidate[0..trimmed_root.len], trimmed_root)
+    else
+        std.mem.eql(u8, candidate[0..trimmed_root.len], trimmed_root);
+    if (!prefix_matches) return false;
     if (candidate.len == trimmed_root.len) return true;
     const next = candidate[trimmed_root.len];
     return next == '/' or next == '\\';
