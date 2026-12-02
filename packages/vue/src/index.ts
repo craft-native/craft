@@ -1,253 +1,275 @@
-import { ref, onMounted, onUnmounted, computed, watch } from 'vue';
-
-// Core owns Window.craft; bindings retain their legacy flat host view.
-import type { CraftBindingsAPI as CraftAPI } from 'craft-native';
+import { ref, onMounted, onUnmounted, computed, watch } from 'vue'
+import type { CraftBindingsAPI as CraftAPI } from 'craft-native'
+import { runtime } from 'craft-native/client'
+import {
+  fetchDeviceInfo,
+  fetchPlatformInfo,
+  getCachedDeviceInfo,
+  getCachedPlatform,
+  getCraftGlobal,
+  requestCraftPermission,
+  showCraftToast,
+  subscribeCraftEvent,
+  subscribeCraftReady,
+  triggerCraftHaptic,
+  type DeviceInfoResult,
+  type PlatformInfo,
+} from './craft-bridge.js'
 
 /**
  * Composable to access the Craft API
  */
 export function useCraft() {
-  const craft = ref<CraftAPI | null>(null);
-  const isReady = ref(false);
-  let checkCraft: ReturnType<typeof setInterval> | null = null;
-  let readyListener: (() => void) | null = null;
+  const craft = ref<CraftAPI | null>(null)
+  const isReady = ref(false)
+  let unsubscribeReady: (() => void) | null = null
 
   const cleanup = () => {
-    if (checkCraft !== null) {
-      clearInterval(checkCraft);
-      checkCraft = null;
-    }
-    if (readyListener && typeof window !== 'undefined') {
-      window.removeEventListener('craft:ready', readyListener);
-      readyListener = null;
-    }
-  };
+    unsubscribeReady?.()
+    unsubscribeReady = null
+  }
 
   onMounted(() => {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined') return
 
-    const attach = () => {
-      if (window.craft) {
-        craft.value = window.craft as unknown as CraftAPI;
-        isReady.value = true;
-        cleanup();
-        return true;
+    const attach = (): boolean => {
+      const api = getCraftGlobal()
+      if (api) {
+        craft.value = api
+        isReady.value = true
+        cleanup()
+        return true
       }
-      return false;
-    };
+      return false
+    }
 
-    if (attach()) return;
+    if (attach()) return
 
-    readyListener = () => {
-      attach();
-    };
-    window.addEventListener('craft:ready', readyListener);
-    checkCraft = setInterval(() => {
-      attach();
-    }, 100);
-  });
+    unsubscribeReady = subscribeCraftReady(() => {
+      attach()
+    })
+  })
 
-  onUnmounted(cleanup);
+  onUnmounted(cleanup)
 
-  return { craft, isReady };
+  return { craft, isReady }
 }
 
 /**
  * Composable to get platform information
  */
 export function usePlatform() {
-  const { craft, isReady } = useCraft();
-  const platform = ref<{ platform: string; version: string } | null>(null);
-  const loading = ref(true);
-  const error = ref<Error | null>(null);
+  const { craft, isReady } = useCraft()
+  const platform = ref<PlatformInfo | null>(null)
+  const loading = ref(true)
+  const error = ref<Error | null>(null)
+  let isActive = true
+
+  onUnmounted(() => {
+    isActive = false
+  })
 
   watch(isReady, async (ready) => {
     if (ready && craft.value) {
+      const cached = getCachedPlatform(craft.value)
+      if (cached) {
+        platform.value = cached
+        loading.value = false
+        return
+      }
       try {
-        platform.value = await craft.value.getPlatform();
+        const info = await fetchPlatformInfo(craft.value)
+        if (isActive) platform.value = info
       }
-catch (err) {
-        error.value = err as Error;
+      catch (err) {
+        if (isActive) error.value = err as Error
       }
-finally {
-        loading.value = false;
+      finally {
+        if (isActive) loading.value = false
       }
     }
-  }, { immediate: true });
+  }, { immediate: true })
 
-  return { platform, loading, error };
+  return { platform, loading, error }
 }
 
 /**
  * Composable to get device information
  */
 export function useDeviceInfo() {
-  const { craft, isReady } = useCraft();
-  const deviceInfo = ref<{ platform: string; model: string; os_version: string } | null>(null);
-  const loading = ref(true);
-  const error = ref<Error | null>(null);
+  const { craft, isReady } = useCraft()
+  const deviceInfo = ref<DeviceInfoResult | null>(null)
+  const loading = ref(true)
+  const error = ref<Error | null>(null)
+  let isActive = true
+
+  onUnmounted(() => {
+    isActive = false
+  })
 
   watch(isReady, async (ready) => {
     if (ready && craft.value) {
+      const cached = getCachedDeviceInfo(craft.value)
+      if (cached) {
+        deviceInfo.value = cached
+        loading.value = false
+        return
+      }
       try {
-        deviceInfo.value = await craft.value.getDeviceInfo();
+        const info = await fetchDeviceInfo(craft.value)
+        if (isActive) deviceInfo.value = info
       }
-catch (err) {
-        error.value = err as Error;
+      catch (err) {
+        if (isActive) error.value = err as Error
       }
-finally {
-        loading.value = false;
+      finally {
+        if (isActive) loading.value = false
       }
     }
-  }, { immediate: true });
+  }, { immediate: true })
 
-  return { deviceInfo, loading, error };
+  return { deviceInfo, loading, error }
 }
 
 /**
  * Composable to show toast notifications
  */
 export function useToast() {
-  const { craft, isReady } = useCraft();
+  const { craft, isReady } = useCraft()
 
   const showToast = async (message: string, duration: 'short' | 'long' = 'short') => {
     if (!isReady.value || !craft.value) {
-      console.warn('Craft not ready');
-      return;
+      console.warn('Craft not ready')
+      return
     }
-    await craft.value.showToast(message, duration);
-  };
+    await showCraftToast(craft.value, message, duration)
+  }
 
-  return { showToast };
+  return { showToast }
 }
 
 /**
  * Composable to trigger haptic feedback
  */
 export function useHaptic() {
-  const { craft, isReady } = useCraft();
+  const { craft, isReady } = useCraft()
 
   const haptic = async (type: string = 'selection') => {
     if (!isReady.value || !craft.value) {
-      console.warn('Craft not ready');
-      return;
+      console.warn('Craft not ready')
+      return
     }
-    try {
-      await craft.value.haptic(type);
-    }
-    catch (error) {
-      // Feedback: an app built with haptics off plays nothing, the same as
-      // Craft not being ready. Any other failure still reaches the caller.
-      if ((error as { code?: string } | null)?.code !== 'CAPABILITY_DISABLED') throw error;
-    }
-  };
+    await triggerCraftHaptic(craft.value, type)
+  }
 
-  return { haptic };
+  return { haptic }
 }
 
 /**
  * Composable to request permissions
  */
 export function usePermission(permission: string) {
-  const { craft, isReady } = useCraft();
-  const granted = ref<boolean | null>(null);
-  const loading = ref(false);
-  const error = ref<Error | null>(null);
+  const { craft, isReady } = useCraft()
+  const granted = ref<boolean | null>(null)
+  const loading = ref(false)
+  const error = ref<Error | null>(null)
 
   const request = async () => {
     if (!isReady.value || !craft.value) {
-      console.warn('Craft not ready');
-      return;
+      console.warn('Craft not ready')
+      return
     }
 
-    loading.value = true;
+    loading.value = true
+    error.value = null
     try {
-      const result = await craft.value.requestPermission(permission);
-      granted.value = result.granted;
+      const result = await requestCraftPermission(craft.value, permission)
+      granted.value = result.granted
     }
-catch (err) {
-      error.value = err as Error;
+    catch (err) {
+      error.value = err as Error
     }
-finally {
-      loading.value = false;
+    finally {
+      loading.value = false
     }
-  };
+  }
 
-  return { granted, request, loading, error };
+  return { granted, request, loading, error }
 }
 
 /**
  * Composable to listen to Craft events
  */
 export function useCraftEvent(event: string, callback: (...args: any[]) => void) {
-  const { craft, isReady } = useCraft();
+  const { craft, isReady } = useCraft()
+  let off: (() => void) | null = null
 
   const unsubscribe = () => {
-    if (craft.value) {
-      craft.value.off(event, callback);
-    }
-  };
+    off?.()
+    off = null
+  }
 
   watch(isReady, (ready) => {
+    unsubscribe()
     if (ready && craft.value) {
-      craft.value.on(event, callback);
+      off = subscribeCraftEvent(craft.value, event, callback)
     }
-  }, { immediate: true });
+  }, { immediate: true })
 
-  onUnmounted(unsubscribe);
+  onUnmounted(unsubscribe)
 
-  return { unsubscribe };
+  return { unsubscribe }
 }
 
 /**
  * Composable to invoke Craft methods
  */
 export function useCraftInvoke() {
-  const { craft, isReady } = useCraft();
+  const { craft, isReady } = useCraft()
 
   const invoke = async (method: string, params?: any) => {
     if (!isReady.value || !craft.value) {
-      throw new Error('Craft not ready');
+      throw new Error('Craft not ready')
     }
-    return await craft.value.invoke(method, params);
-  };
+    return await runtime.invoke(method, params)
+  }
 
-  return { invoke, isReady };
+  return { invoke, isReady }
 }
 
 /**
  * Composable to check if running on mobile
  */
 export function useIsMobile() {
-  const { platform } = usePlatform();
+  const { platform } = usePlatform()
 
   const isMobile = computed(() => {
-    if (!platform.value) return false;
-    return platform.value.platform === 'ios' || platform.value.platform === 'android';
-  });
+    if (!platform.value) return false
+    return platform.value.platform === 'ios' || platform.value.platform === 'android'
+  })
 
-  return isMobile;
+  return isMobile
 }
 
 /**
  * Composable to check if running on desktop
  */
 export function useIsDesktop() {
-  const { platform } = usePlatform();
+  const { platform } = usePlatform()
 
   const isDesktop = computed(() => {
-    if (!platform.value) return false;
-    return ['macos', 'windows', 'linux'].includes(platform.value.platform);
-  });
+    if (!platform.value) return false
+    return ['macos', 'windows', 'linux'].includes(platform.value.platform)
+  })
 
-  return isDesktop;
+  return isDesktop
 }
 
 // Re-export composables
-export * from './composables/useWindow.js';
-export * from './composables/useTray.js';
-export * from './composables/useNotification.js';
-export * from './composables/useFileSystem.js';
-export * from './composables/useDatabase.js';
-export * from './composables/useHttp.js';
-export * from './composables/useNative.js';
+export * from './composables/useWindow.js'
+export * from './composables/useTray.js'
+export * from './composables/useNotification.js'
+export * from './composables/useFileSystem.js'
+export * from './composables/useDatabase.js'
+export * from './composables/useHttp.js'
+export * from './composables/useNative.js'

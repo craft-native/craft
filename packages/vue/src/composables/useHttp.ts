@@ -1,87 +1,124 @@
-import { ref } from 'vue';
-import { useCraft } from '../index';
+import { ref } from 'vue'
+import { http, runtime } from 'craft-native/client'
+import { stripFunctionProps, subscribeCraftEvent } from '../craft-bridge.js'
+import { useCraft } from '../index.js'
 
-interface HttpOptions {
-  method?: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH';
-  headers?: Record<string, string>;
-  body?: any;
-  timeout?: number;
+export interface HttpOptions {
+  method?: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH'
+  headers?: Record<string, string>
+  body?: any
+  timeout?: number
 }
 
-interface DownloadOptions {
-  onProgress?: (progress: number) => void;
+export interface DownloadOptions {
+  onProgress?: (progress: number) => void
 }
 
 export function useHttp() {
-  const { craft, isReady } = useCraft();
-  const loading = ref(false);
-  const error = ref<Error | null>(null);
+  const { craft, isReady } = useCraft()
+  const loading = ref(false)
+  const error = ref<Error | null>(null)
 
   const fetch = async <T = any>(url: string, options: HttpOptions = {}): Promise<T> => {
-    if (!isReady.value || !craft.value) throw new Error('Craft not ready');
-    loading.value = true;
-    error.value = null;
+    if (!isReady.value || !craft.value) throw new Error('Craft not ready')
+    loading.value = true
+    error.value = null
     try {
-      const result = await craft.value.invoke('http.fetch', { url, ...options });
-      return result;
+      const cleanOptions = stripFunctionProps(options as Record<string, unknown>)
+      if (typeof window !== 'undefined' && window.craft?.http?.fetch) {
+        return (await http.fetch(url, cleanOptions as RequestInit)) as unknown as T
+      }
+      return await runtime.invoke<T>('http.fetch', { url, ...cleanOptions })
     }
-catch (err) {
-      error.value = err as Error;
-      throw err;
+    catch (err) {
+      error.value = err as Error
+      throw err
     }
-finally {
-      loading.value = false;
+    finally {
+      loading.value = false
     }
-  };
+  }
 
   const download = async (url: string, path: string, options: DownloadOptions = {}) => {
-    if (!isReady.value || !craft.value) throw new Error('Craft not ready');
-    loading.value = true;
-    error.value = null;
+    if (!isReady.value || !craft.value) throw new Error('Craft not ready')
+    loading.value = true
+    error.value = null
 
-    if (options.onProgress) {
-      craft.value.on('download.progress', options.onProgress);
-    }
-
-    try {
-      await craft.value.invoke('http.download', { url, path });
-    }
-catch (err) {
-      error.value = err as Error;
-      throw err;
-    }
-finally {
-      if (options.onProgress) {
-        craft.value.off('download.progress', options.onProgress);
+    const { onProgress } = options
+    if (typeof window !== 'undefined' && window.craft?.http?.download) {
+      try {
+        await http.download(
+          url,
+          path,
+          onProgress
+            ? ({ loaded, total }) => onProgress(total > 0 ? loaded / total : loaded)
+            : undefined,
+        )
+        return
       }
-      loading.value = false;
+      catch (err) {
+        error.value = err as Error
+        throw err
+      }
+      finally {
+        loading.value = false
+      }
     }
-  };
+
+    const off = onProgress ? subscribeCraftEvent(craft.value, 'download.progress', onProgress) : null
+    try {
+      await runtime.invoke('http.download', { url, path })
+    }
+    catch (err) {
+      error.value = err as Error
+      throw err
+    }
+    finally {
+      off?.()
+      loading.value = false
+    }
+  }
 
   const upload = async (url: string, filePath: string, options: HttpOptions & DownloadOptions = {}) => {
-    if (!isReady.value || !craft.value) throw new Error('Craft not ready');
-    loading.value = true;
-    error.value = null;
+    if (!isReady.value || !craft.value) throw new Error('Craft not ready')
+    loading.value = true
+    error.value = null
 
-    if (options.onProgress) {
-      craft.value.on('upload.progress', options.onProgress);
-    }
+    const { onProgress, ...restOptions } = options
+    const cleanOptions = stripFunctionProps(restOptions as Record<string, unknown>)
 
-    try {
-      const result = await craft.value.invoke('http.upload', { url, filePath, ...options });
-      return result;
-    }
-catch (err) {
-      error.value = err as Error;
-      throw err;
-    }
-finally {
-      if (options.onProgress) {
-        craft.value.off('upload.progress', options.onProgress);
+    if (typeof window !== 'undefined' && window.craft?.http?.upload) {
+      try {
+        return await http.upload(
+          url,
+          filePath,
+          onProgress
+            ? ({ loaded, total }) => onProgress(total > 0 ? loaded / total : loaded)
+            : undefined,
+        )
       }
-      loading.value = false;
+      catch (err) {
+        error.value = err as Error
+        throw err
+      }
+      finally {
+        loading.value = false
+      }
     }
-  };
+
+    const off = onProgress ? subscribeCraftEvent(craft.value, 'upload.progress', onProgress) : null
+    try {
+      return await runtime.invoke('http.upload', { url, filePath, ...cleanOptions })
+    }
+    catch (err) {
+      error.value = err as Error
+      throw err
+    }
+    finally {
+      off?.()
+      loading.value = false
+    }
+  }
 
   return {
     fetch,
@@ -89,5 +126,5 @@ finally {
     upload,
     loading,
     error,
-  };
+  }
 }

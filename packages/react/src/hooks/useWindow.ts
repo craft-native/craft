@@ -1,93 +1,116 @@
-import { useState, useCallback } from 'react';
-import { useCraft } from '../index';
-
-interface WindowOptions {
-  title?: string;
-  width?: number;
-  height?: number;
-  x?: number;
-  y?: number;
-  resizable?: boolean;
-  fullscreen?: boolean;
-  transparent?: boolean;
-  alwaysOnTop?: boolean;
-}
+import { useState, useCallback, useEffect } from 'react'
+import { windowManager } from 'craft-native/client'
+import { useCraft } from '../index.js'
 
 /**
  * Hook to manage application window
  */
 export function useWindow() {
-  const { craft, isReady } = useCraft();
-  const [isFullscreen, setIsFullscreen] = useState(false);
-  const [isMaximized, setIsMaximized] = useState(false);
-  const [isMinimized, setIsMinimized] = useState(false);
+  const { craft, isReady } = useCraft()
+  const [isFullscreen, setIsFullscreen] = useState(false)
+  const [isMaximized, setIsMaximized] = useState(false)
+  const [isMinimized, setIsMinimized] = useState(false)
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+
+    const onEnterFullscreen = () => setIsFullscreen(true)
+    const onLeaveFullscreen = () => setIsFullscreen(false)
+    const onMinimize = () => setIsMinimized(true)
+    const onMaximize = () => {
+      setIsMaximized(true)
+      setIsMinimized(false)
+    }
+    const onUnmaximize = () => setIsMaximized(false)
+    const onRestore = () => {
+      setIsMinimized(false)
+      setIsMaximized(false)
+    }
+
+    window.addEventListener('craft:window:enter-fullscreen', onEnterFullscreen)
+    window.addEventListener('craft:window:leave-fullscreen', onLeaveFullscreen)
+    window.addEventListener('craft:window:minimize', onMinimize)
+    window.addEventListener('craft:window:maximize', onMaximize)
+    window.addEventListener('craft:window:unmaximize', onUnmaximize)
+    window.addEventListener('craft:window:restore', onRestore)
+
+    return () => {
+      window.removeEventListener('craft:window:enter-fullscreen', onEnterFullscreen)
+      window.removeEventListener('craft:window:leave-fullscreen', onLeaveFullscreen)
+      window.removeEventListener('craft:window:minimize', onMinimize)
+      window.removeEventListener('craft:window:maximize', onMaximize)
+      window.removeEventListener('craft:window:unmaximize', onUnmaximize)
+      window.removeEventListener('craft:window:restore', onRestore)
+    }
+  }, [])
 
   const setTitle = useCallback(
     async (title: string) => {
-      if (!isReady || !craft) return;
-      await craft.invoke('window.setTitle', { title });
+      if (!isReady || !craft) return
+      await windowManager.setTitle(title)
     },
-    [craft, isReady]
-  );
+    [craft, isReady],
+  )
 
   const setSize = useCallback(
     async (width: number, height: number) => {
-      if (!isReady || !craft) return;
-      await craft.invoke('window.setSize', { width, height });
+      if (!isReady || !craft) return
+      await windowManager.setSize(width, height)
     },
-    [craft, isReady]
-  );
+    [craft, isReady],
+  )
 
   const setPosition = useCallback(
     async (x: number, y: number) => {
-      if (!isReady || !craft) return;
-      await craft.invoke('window.setPosition', { x, y });
+      if (!isReady || !craft) return
+      await windowManager.setPosition(x, y)
     },
-    [craft, isReady]
-  );
+    [craft, isReady],
+  )
 
   const maximize = useCallback(async () => {
-    if (!isReady || !craft) return;
-    await craft.invoke('window.maximize');
-    setIsMaximized(true);
-  }, [craft, isReady]);
+    if (!isReady || !craft) return
+    await windowManager.maximize()
+    setIsMaximized(true)
+    setIsMinimized(false)
+  }, [craft, isReady])
 
   const minimize = useCallback(async () => {
-    if (!isReady || !craft) return;
-    await craft.invoke('window.minimize');
-    setIsMinimized(true);
-  }, [craft, isReady]);
+    if (!isReady || !craft) return
+    await windowManager.minimize()
+    setIsMinimized(true)
+  }, [craft, isReady])
 
   const restore = useCallback(async () => {
-    if (!isReady || !craft) return;
-    await craft.invoke('window.restore');
-    setIsMaximized(false);
-    setIsMinimized(false);
-  }, [craft, isReady]);
+    if (!isReady || !craft) return
+    await windowManager.current.restore()
+    setIsMaximized(false)
+    setIsMinimized(false)
+  }, [craft, isReady])
 
   const toggleFullscreen = useCallback(async () => {
-    if (!isReady || !craft) return;
-    await craft.invoke('window.toggleFullscreen');
-    setIsFullscreen(!isFullscreen);
-  }, [craft, isReady, isFullscreen]);
+    if (!isReady || !craft) return
+    await windowManager.toggleFullscreen()
+    setIsFullscreen(prev => !prev)
+  }, [craft, isReady])
 
   const close = useCallback(async () => {
-    if (!isReady || !craft) return;
-    await craft.invoke('window.close');
-  }, [craft, isReady]);
+    if (!isReady || !craft) return
+    await windowManager.close()
+  }, [craft, isReady])
 
   const center = useCallback(async () => {
-    if (!isReady || !craft) return;
-    await craft.invoke('window.center');
-  }, [craft, isReady]);
+    if (!isReady || !craft) return
+    await windowManager.center()
+  }, [craft, isReady])
 
   const setAlwaysOnTop = useCallback(
     async (alwaysOnTop: boolean) => {
-      if (!isReady || !craft) return;
-      await craft.invoke('window.setAlwaysOnTop', { alwaysOnTop });
+      if (!isReady || !craft) return
+      await windowManager.setAlwaysOnTop(alwaysOnTop)
     },
-    [craft, isReady]
-  );
+    [craft, isReady],
+  )
 
   return {
     isFullscreen,
@@ -103,5 +126,5 @@ export function useWindow() {
     close,
     center,
     setAlwaysOnTop,
-  };
+  }
 }

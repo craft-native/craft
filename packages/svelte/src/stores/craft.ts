@@ -1,42 +1,41 @@
-import { writable, derived } from 'svelte/store';
-import type { Readable } from 'svelte/store';
+import { derived, readable } from 'svelte/store'
+import type { Readable } from 'svelte/store'
+import type { CraftBindingsAPI as CraftAPI } from 'craft-native'
+import { getCraftGlobal, subscribeCraftReady } from '../craft-bridge.js'
 
-// Core owns Window.craft; bindings retain their legacy flat host view.
-import type { CraftBindingsAPI as CraftAPI } from 'craft-native';
-
-function createCraftStore(): Readable<CraftAPI | null> {
-  const { subscribe, set } = writable<CraftAPI | null>(null);
-
-  if (typeof window !== 'undefined') {
-    const attach = () => {
-      if (window.craft) {
-        set(window.craft as unknown as CraftAPI);
-        return true;
-      }
-      return false;
-    };
-
-    if (!attach()) {
-      const onReady = () => {
-        if (attach()) {
-          clearInterval(checkCraft);
-          window.removeEventListener('craft:ready', onReady);
-        }
-      };
-      window.addEventListener('craft:ready', onReady);
-      const checkCraft = setInterval(() => {
-        if (attach()) {
-          clearInterval(checkCraft);
-          window.removeEventListener('craft:ready', onReady);
-        }
-      }, 100);
+/**
+ * Create a lazy, SSR-safe readable Craft store.
+ * Attaches a shared `craft:ready` listener only while subscribed, with zero
+ * polling intervals and zero work at module import time.
+ */
+export function createCraftStore(): Readable<CraftAPI | null> {
+  return readable<CraftAPI | null>(null, (set) => {
+    if (typeof window === 'undefined') {
+      return () => {}
     }
-  }
 
-  return {
-    subscribe,
-  };
+    const current = getCraftGlobal()
+    if (current) {
+      set(current)
+      return () => {}
+    }
+
+    let unsubscribe: (() => void) | null = null
+    unsubscribe = subscribeCraftReady(() => {
+      const api = getCraftGlobal()
+      if (api) {
+        set(api)
+        unsubscribe?.()
+        unsubscribe = null
+      }
+    })
+
+    return () => {
+      unsubscribe?.()
+      unsubscribe = null
+    }
+  })
 }
 
-export const craft = createCraftStore();
-export const isReady = derived(craft, (_$craft) => _$craft !== null);
+export const craft: Readable<CraftAPI | null> = createCraftStore()
+export const isReady: Readable<boolean> = derived(craft, _$craft => _$craft !== null)

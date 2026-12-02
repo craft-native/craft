@@ -1,25 +1,24 @@
-import { get } from 'svelte/store';
-import { craft } from '../stores/craft';
+import { get } from 'svelte/store'
+import { triggerCraftHaptic } from '../craft-bridge.js'
+import { craft } from '../stores/craft.js'
 
 export function haptic(node: HTMLElement, type: string = 'selection') {
-  const handleClick = async () => {
-    const _$craft = get(craft);
-    if (!_$craft) return;
-    try {
-      await _$craft.haptic(type);
-    }
-    catch (error) {
-      // Feedback: an app built with haptics off plays nothing on click, rather
-      // than an unhandled rejection. Any other failure still surfaces.
-      if ((error as { code?: string } | null)?.code !== 'CAPABILITY_DISABLED') throw error;
-    }
-  };
+  let currentType = type
 
-  node.addEventListener('click', handleClick);
+  const handleClick = async () => {
+    const _$craft = get(craft)
+    if (!_$craft) return
+    await triggerCraftHaptic(_$craft, currentType)
+  }
+
+  node.addEventListener('click', handleClick)
 
   return {
-    destroy() {
-      node.removeEventListener('click', handleClick);
+    update(nextType: string = 'selection') {
+      currentType = nextType
     },
-  };
+    destroy() {
+      node.removeEventListener('click', handleClick)
+    },
+  }
 }

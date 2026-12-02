@@ -9,8 +9,8 @@ if (!['@craft-native/react', '@craft-native/vue', '@craft-native/svelte'].includ
 const outdir = resolve(root, 'dist')
 await rm(outdir, { recursive: true, force: true })
 await mkdir(outdir, { recursive: true })
-// Keep framework peers external: consumers supply their own React/Vue/Svelte.
-// Bun builds the fixed entrypoint directly, without a glob-parser dependency.
+// Keep framework peers and craft-native external so consumers supply their own
+// React/Vue/Svelte and bundlers can tree-shake dead adapter exports cleanly.
 for (const format of ['cjs', 'esm'] as const) {
   const result = await Bun.build({
     entrypoints: [resolve(root, 'src/index.ts')],
@@ -18,6 +18,7 @@ for (const format of ['cjs', 'esm'] as const) {
     naming: format === 'cjs' ? 'index.js' : 'index.mjs',
     target: 'browser',
     format,
+    minify: true,
     packages: 'external',
   })
   if (!result.success) throw new AggregateError(result.logs, `Cannot build ${pkg.name} ${format}`)

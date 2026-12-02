@@ -1,29 +1,43 @@
-import { get } from 'svelte/store';
-import { craft } from '../stores/craft';
+import { get } from 'svelte/store'
+import { http as clientHttp, runtime } from 'craft-native/client'
+import { stripFunctionProps } from '../craft-bridge.js'
+import { craft } from '../stores/craft.js'
 
-interface HttpOptions {
-  method?: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH';
-  headers?: Record<string, string>;
-  body?: any;
-  timeout?: number;
+export interface HttpOptions {
+  method?: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH'
+  headers?: Record<string, string>
+  body?: any
+  timeout?: number
 }
 
 export const http = {
   async fetch<T = any>(url: string, options: HttpOptions = {}): Promise<T> {
-    const _$craft = get(craft);
-    if (!_$craft) throw new Error('Craft not ready');
-    return await _$craft.invoke('http.fetch', { url, ...options });
+    const _$craft = get(craft)
+    if (!_$craft) throw new Error('Craft not ready')
+    const cleanOptions = stripFunctionProps(options as Record<string, unknown>)
+    if (typeof window !== 'undefined' && window.craft?.http?.fetch) {
+      return (await clientHttp.fetch(url, cleanOptions as RequestInit)) as unknown as T
+    }
+    return await runtime.invoke<T>('http.fetch', { url, ...cleanOptions })
   },
 
   async download(url: string, path: string) {
-    const _$craft = get(craft);
-    if (!_$craft) throw new Error('Craft not ready');
-    await _$craft.invoke('http.download', { url, path });
+    const _$craft = get(craft)
+    if (!_$craft) throw new Error('Craft not ready')
+    if (typeof window !== 'undefined' && window.craft?.http?.download) {
+      await clientHttp.download(url, path)
+      return
+    }
+    await runtime.invoke('http.download', { url, path })
   },
 
   async upload(url: string, filePath: string, options: HttpOptions = {}) {
-    const _$craft = get(craft);
-    if (!_$craft) throw new Error('Craft not ready');
-    return await _$craft.invoke('http.upload', { url, filePath, ...options });
+    const _$craft = get(craft)
+    if (!_$craft) throw new Error('Craft not ready')
+    const cleanOptions = stripFunctionProps(options as Record<string, unknown>)
+    if (typeof window !== 'undefined' && window.craft?.http?.upload) {
+      return await clientHttp.upload(url, filePath)
+    }
+    return await runtime.invoke('http.upload', { url, filePath, ...cleanOptions })
   },
-};
+}

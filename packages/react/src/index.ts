@@ -1,53 +1,59 @@
-import { useEffect, useState, useCallback, useRef, useMemo } from 'react';
-
-// Core owns Window.craft; bindings retain their legacy flat host view.
-import type { CraftBindingsAPI as CraftAPI } from 'craft-native';
+import { useEffect, useState, useCallback, useRef, useMemo } from 'react'
+import type { CraftBindingsAPI as CraftAPI } from 'craft-native'
+import { runtime } from 'craft-native/client'
+import {
+  fetchDeviceInfo,
+  fetchPlatformInfo,
+  getCachedDeviceInfo,
+  getCachedPlatform,
+  getCraftGlobal,
+  requestCraftPermission,
+  showCraftToast,
+  subscribeCraftEvent,
+  subscribeCraftReady,
+  triggerCraftHaptic,
+  type DeviceInfoResult,
+  type PlatformInfo,
+} from './craft-bridge.js'
 
 /**
  * Hook to access the Craft API
  * @returns The Craft API object or null if not available
  */
 export function useCraft() {
-  const [craft, setCraft] = useState<CraftAPI | null>(() => {
-    if (typeof window !== 'undefined' && window.craft) {
-      return window.craft as unknown as CraftAPI;
-    }
-    return null;
-  });
-  const [isReady, setIsReady] = useState(() => typeof window !== 'undefined' && Boolean(window.craft));
+  const [craft, setCraft] = useState<CraftAPI | null>(() => getCraftGlobal())
+  const [isReady, setIsReady] = useState(() => getCraftGlobal() !== null)
 
   useEffect(() => {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined') return
 
-    const attach = () => {
-      if (window.craft) {
-        setCraft(window.craft as unknown as CraftAPI);
-        setIsReady(true);
-        return true;
+    const attach = (): boolean => {
+      const api = getCraftGlobal()
+      if (api) {
+        setCraft(api)
+        setIsReady(true)
+        return true
       }
-      return false;
-    };
+      return false
+    }
 
-    if (attach()) return;
+    if (attach()) return
 
-    const onReady = () => {
-      if (attach()) clearInterval(checkCraft);
-    };
-    window.addEventListener('craft:ready', onReady);
-    const checkCraft = setInterval(() => {
+    let unsubscribe: (() => void) | null = null
+    unsubscribe = subscribeCraftReady(() => {
       if (attach()) {
-        clearInterval(checkCraft);
-        window.removeEventListener('craft:ready', onReady);
+        unsubscribe?.()
+        unsubscribe = null
       }
-    }, 100);
+    })
 
     return () => {
-      clearInterval(checkCraft);
-      window.removeEventListener('craft:ready', onReady);
-    };
-  }, []);
+      unsubscribe?.()
+      unsubscribe = null
+    }
+  }, [])
 
-  return { craft, isReady };
+  return { craft, isReady }
 }
 
 /**
@@ -55,21 +61,40 @@ export function useCraft() {
  * @returns Platform information and loading state
  */
 export function usePlatform() {
-  const { craft, isReady } = useCraft();
-  const [platform, setPlatform] = useState<{ platform: string; version: string } | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<Error | null>(null);
+  const { craft, isReady } = useCraft()
+  const [platform, setPlatform] = useState<PlatformInfo | null>(() => getCachedPlatform(craft))
+  const [loading, setLoading] = useState(() => getCachedPlatform(craft) === null)
+  const [error, setError] = useState<Error | null>(null)
 
   useEffect(() => {
-    if (!isReady || !craft) return;
+    if (!isReady || !craft) return
 
-    craft.getPlatform()
-      .then(setPlatform)
-      .catch(setError)
-      .finally(() => setLoading(false));
-  }, [craft, isReady]);
+    const cached = getCachedPlatform(craft)
+    if (cached) {
+      setPlatform(cached)
+      setLoading(false)
+      return
+    }
 
-  return { platform, loading, error };
+    let active = true
+    setLoading(true)
+    fetchPlatformInfo(craft)
+      .then((info) => {
+        if (active) setPlatform(info)
+      })
+      .catch((err) => {
+        if (active) setError(err as Error)
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
+
+    return () => {
+      active = false
+    }
+  }, [craft, isReady])
+
+  return { platform, loading, error }
 }
 
 /**
@@ -77,21 +102,40 @@ export function usePlatform() {
  * @returns Device information and loading state
  */
 export function useDeviceInfo() {
-  const { craft, isReady } = useCraft();
-  const [deviceInfo, setDeviceInfo] = useState<{ platform: string; model: string; os_version: string } | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<Error | null>(null);
+  const { craft, isReady } = useCraft()
+  const [deviceInfo, setDeviceInfo] = useState<DeviceInfoResult | null>(() => getCachedDeviceInfo(craft))
+  const [loading, setLoading] = useState(() => getCachedDeviceInfo(craft) === null)
+  const [error, setError] = useState<Error | null>(null)
 
   useEffect(() => {
-    if (!isReady || !craft) return;
+    if (!isReady || !craft) return
 
-    craft.getDeviceInfo()
-      .then(setDeviceInfo)
-      .catch(setError)
-      .finally(() => setLoading(false));
-  }, [craft, isReady]);
+    const cached = getCachedDeviceInfo(craft)
+    if (cached) {
+      setDeviceInfo(cached)
+      setLoading(false)
+      return
+    }
 
-  return { deviceInfo, loading, error };
+    let active = true
+    setLoading(true)
+    fetchDeviceInfo(craft)
+      .then((info) => {
+        if (active) setDeviceInfo(info)
+      })
+      .catch((err) => {
+        if (active) setError(err as Error)
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
+
+    return () => {
+      active = false
+    }
+  }, [craft, isReady])
+
+  return { deviceInfo, loading, error }
 }
 
 /**
@@ -99,20 +143,20 @@ export function useDeviceInfo() {
  * @returns Function to show toast
  */
 export function useToast() {
-  const { craft, isReady } = useCraft();
+  const { craft, isReady } = useCraft()
 
   const showToast = useCallback(
     async (message: string, duration: 'short' | 'long' = 'short') => {
       if (!isReady || !craft) {
-        console.warn('Craft not ready');
-        return;
+        console.warn('Craft not ready')
+        return
       }
-      await craft.showToast(message, duration);
+      await showCraftToast(craft, message, duration)
     },
-    [craft, isReady]
-  );
+    [craft, isReady],
+  )
 
-  return { showToast };
+  return { showToast }
 }
 
 /**
@@ -120,27 +164,20 @@ export function useToast() {
  * @returns Function to trigger haptic
  */
 export function useHaptic() {
-  const { craft, isReady } = useCraft();
+  const { craft, isReady } = useCraft()
 
   const haptic = useCallback(
     async (type: string = 'selection') => {
       if (!isReady || !craft) {
-        console.warn('Craft not ready');
-        return;
+        console.warn('Craft not ready')
+        return
       }
-      try {
-        await craft.haptic(type);
-      }
-      catch (error) {
-        // Feedback: an app built with haptics off plays nothing, the same as
-        // Craft not being ready. Any other failure still reaches the caller.
-        if ((error as { code?: string } | null)?.code !== 'CAPABILITY_DISABLED') throw error;
-      }
+      await triggerCraftHaptic(craft, type)
     },
-    [craft, isReady]
-  );
+    [craft, isReady],
+  )
 
-  return { haptic };
+  return { haptic }
 }
 
 /**
@@ -148,31 +185,32 @@ export function useHaptic() {
  * @returns Function to request permission and permission state
  */
 export function usePermission(permission: string) {
-  const { craft, isReady } = useCraft();
-  const [granted, setGranted] = useState<boolean | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<Error | null>(null);
+  const { craft, isReady } = useCraft()
+  const [granted, setGranted] = useState<boolean | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<Error | null>(null)
 
   const request = useCallback(async () => {
     if (!isReady || !craft) {
-      console.warn('Craft not ready');
-      return;
+      console.warn('Craft not ready')
+      return
     }
 
-    setLoading(true);
+    setLoading(true)
+    setError(null)
     try {
-      const result = await craft.requestPermission(permission);
-      setGranted(result.granted);
+      const result = await requestCraftPermission(craft, permission)
+      setGranted(result.granted)
     }
-catch (err) {
-      setError(err as Error);
+    catch (err) {
+      setError(err as Error)
     }
-finally {
-      setLoading(false);
+    finally {
+      setLoading(false)
     }
-  }, [craft, isReady, permission]);
+  }, [craft, isReady, permission])
 
-  return { granted, request, loading, error };
+  return { granted, request, loading, error }
 }
 
 /**
@@ -181,23 +219,19 @@ finally {
  * @param callback Callback function
  */
 export function useCraftEvent(event: string, callback: (...args: any[]) => void) {
-  const { craft, isReady } = useCraft();
-  const callbackRef = useRef(callback);
+  const { craft, isReady } = useCraft()
+  const callbackRef = useRef(callback)
 
   useEffect(() => {
-    callbackRef.current = callback;
-  }, [callback]);
+    callbackRef.current = callback
+  }, [callback])
 
   useEffect(() => {
-    if (!isReady || !craft) return;
+    if (!isReady || !craft) return
 
-    const handler = (...args: any[]) => callbackRef.current(...args);
-    craft.on(event, handler);
-
-    return () => {
-      craft.off(event, handler);
-    };
-  }, [craft, isReady, event]);
+    const handler = (...args: any[]) => callbackRef.current(...args)
+    return subscribeCraftEvent(craft, event, handler)
+  }, [craft, isReady, event])
 }
 
 /**
@@ -205,19 +239,19 @@ export function useCraftEvent(event: string, callback: (...args: any[]) => void)
  * @returns Function to invoke methods
  */
 export function useCraftInvoke() {
-  const { craft, isReady } = useCraft();
+  const { craft, isReady } = useCraft()
 
   const invoke = useCallback(
     async (method: string, params?: any) => {
       if (!isReady || !craft) {
-        throw new Error('Craft not ready');
+        throw new Error('Craft not ready')
       }
-      return await craft.invoke(method, params);
+      return await runtime.invoke(method, params)
     },
-    [craft, isReady]
-  );
+    [craft, isReady],
+  )
 
-  return { invoke, isReady };
+  return { invoke, isReady }
 }
 
 /**
@@ -225,12 +259,12 @@ export function useCraftInvoke() {
  * @returns Whether running on mobile platform
  */
 export function useIsMobile() {
-  const { platform } = usePlatform();
+  const { platform } = usePlatform()
 
   return useMemo(() => {
-    if (!platform) return false;
-    return platform.platform === 'ios' || platform.platform === 'android';
-  }, [platform]);
+    if (!platform) return false
+    return platform.platform === 'ios' || platform.platform === 'android'
+  }, [platform])
 }
 
 /**
@@ -238,19 +272,19 @@ export function useIsMobile() {
  * @returns Whether running on desktop platform
  */
 export function useIsDesktop() {
-  const { platform } = usePlatform();
+  const { platform } = usePlatform()
 
   return useMemo(() => {
-    if (!platform) return false;
-    return platform.platform === 'macos' || platform.platform === 'windows' || platform.platform === 'linux';
-  }, [platform]);
+    if (!platform) return false
+    return platform.platform === 'macos' || platform.platform === 'windows' || platform.platform === 'linux'
+  }, [platform])
 }
 
 // Re-export everything
-export * from './hooks/useWindow.js';
-export * from './hooks/useTray.js';
-export * from './hooks/useNotification.js';
-export * from './hooks/useFileSystem.js';
-export * from './hooks/useDatabase.js';
-export * from './hooks/useHttp.js';
-export * from './hooks/useNative.js';
+export * from './hooks/useWindow.js'
+export * from './hooks/useTray.js'
+export * from './hooks/useNotification.js'
+export * from './hooks/useFileSystem.js'
+export * from './hooks/useDatabase.js'
+export * from './hooks/useHttp.js'
+export * from './hooks/useNative.js'

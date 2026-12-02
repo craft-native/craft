@@ -1,101 +1,136 @@
-import { useCallback, useState } from 'react';
-import { useCraft } from '../index';
+import { useCallback, useState } from 'react'
+import { http, runtime } from 'craft-native/client'
+import { stripFunctionProps, subscribeCraftEvent } from '../craft-bridge.js'
+import { useCraft } from '../index.js'
 
-interface HttpOptions {
-  method?: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH';
-  headers?: Record<string, string>;
-  body?: any;
-  timeout?: number;
+export interface HttpOptions {
+  method?: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH'
+  headers?: Record<string, string>
+  body?: any
+  timeout?: number
 }
 
-interface DownloadOptions {
-  onProgress?: (progress: number) => void;
+export interface DownloadOptions {
+  onProgress?: (progress: number) => void
 }
 
 /**
  * Hook to make HTTP requests
  */
 export function useHttp() {
-  const { craft, isReady } = useCraft();
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<Error | null>(null);
+  const { craft, isReady } = useCraft()
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<Error | null>(null)
 
   const fetch = useCallback(
     async <T = any>(url: string, options: HttpOptions = {}): Promise<T> => {
-      if (!isReady || !craft) throw new Error('Craft not ready');
-      setLoading(true);
-      setError(null);
+      if (!isReady || !craft) throw new Error('Craft not ready')
+      setLoading(true)
+      setError(null)
       try {
-        const result = await craft.invoke('http.fetch', { url, ...options });
-        return result;
+        const cleanOptions = stripFunctionProps(options as Record<string, unknown>)
+        if (typeof window !== 'undefined' && window.craft?.http?.fetch) {
+          return (await http.fetch(url, cleanOptions as RequestInit)) as unknown as T
+        }
+        return await runtime.invoke<T>('http.fetch', { url, ...cleanOptions })
       }
-catch (err) {
-        setError(err as Error);
-        throw err;
+      catch (err) {
+        setError(err as Error)
+        throw err
       }
-finally {
-        setLoading(false);
+      finally {
+        setLoading(false)
       }
     },
-    [craft, isReady]
-  );
+    [craft, isReady],
+  )
 
   const download = useCallback(
     async (url: string, path: string, options: DownloadOptions = {}) => {
-      if (!isReady || !craft) throw new Error('Craft not ready');
-      setLoading(true);
-      setError(null);
+      if (!isReady || !craft) throw new Error('Craft not ready')
+      setLoading(true)
+      setError(null)
 
-      // Listen for progress events
-      if (options.onProgress) {
-        craft.on('download.progress', options.onProgress);
-      }
-
-      try {
-        await craft.invoke('http.download', { url, path });
-      }
-catch (err) {
-        setError(err as Error);
-        throw err;
-      }
-finally {
-        if (options.onProgress) {
-          craft.off('download.progress', options.onProgress);
+      const { onProgress } = options
+      if (typeof window !== 'undefined' && window.craft?.http?.download) {
+        try {
+          await http.download(
+            url,
+            path,
+            onProgress
+              ? ({ loaded, total }) => onProgress(total > 0 ? loaded / total : loaded)
+              : undefined,
+          )
+          return
         }
-        setLoading(false);
+        catch (err) {
+          setError(err as Error)
+          throw err
+        }
+        finally {
+          setLoading(false)
+        }
+      }
+
+      const off = onProgress ? subscribeCraftEvent(craft, 'download.progress', onProgress) : null
+      try {
+        await runtime.invoke('http.download', { url, path })
+      }
+      catch (err) {
+        setError(err as Error)
+        throw err
+      }
+      finally {
+        off?.()
+        setLoading(false)
       }
     },
-    [craft, isReady]
-  );
+    [craft, isReady],
+  )
 
   const upload = useCallback(
     async (url: string, filePath: string, options: HttpOptions & DownloadOptions = {}) => {
-      if (!isReady || !craft) throw new Error('Craft not ready');
-      setLoading(true);
-      setError(null);
+      if (!isReady || !craft) throw new Error('Craft not ready')
+      setLoading(true)
+      setError(null)
 
-      // Listen for progress events
-      if (options.onProgress) {
-        craft.on('upload.progress', options.onProgress);
-      }
+      const { onProgress, ...restOptions } = options
+      const cleanOptions = stripFunctionProps(restOptions as Record<string, unknown>)
 
-      try {
-        const result = await craft.invoke('http.upload', { url, filePath, ...options });
-        return result;
-      }
-catch (err) {
-        setError(err as Error);
-        throw err;
-      }
-finally {
-        if (options.onProgress) {
-          craft.off('upload.progress', options.onProgress);
+      if (typeof window !== 'undefined' && window.craft?.http?.upload) {
+        try {
+          return await http.upload(
+            url,
+            filePath,
+            onProgress
+              ? ({ loaded, total }) => onProgress(total > 0 ? loaded / total : loaded)
+              : undefined,
+          )
         }
-        setLoading(false);
+        catch (err) {
+          setError(err as Error)
+          throw err
+        }
+        finally {
+          setLoading(false)
+        }
+      }
+
+      const off = onProgress ? subscribeCraftEvent(craft, 'upload.progress', onProgress) : null
+      try {
+        return await runtime.invoke('http.upload', { url, filePath, ...cleanOptions })
+      }
+      catch (err) {
+        setError(err as Error)
+        throw err
+      }
+      finally {
+        off?.()
+        setLoading(false)
       }
     },
-    [craft, isReady]
-  );
+    [craft, isReady],
+  )
 
   return {
     fetch,
@@ -103,5 +138,5 @@ finally {
     upload,
     loading,
     error,
-  };
+  }
 }

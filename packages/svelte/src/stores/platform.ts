@@ -1,18 +1,33 @@
-import { writable } from 'svelte/store';
-import type { Readable } from 'svelte/store';
-import { craft } from './craft';
+import { readable } from 'svelte/store'
+import type { Readable } from 'svelte/store'
+import { fetchPlatformInfo } from '../craft-bridge.js'
+import { craft } from './craft.js'
 
+/**
+ * Create a lazy, SSR-safe readable platform store.
+ * Only subscribes to `craft` while active subscribers exist and tears down cleanly.
+ */
 export function createPlatformStore(): Readable<{ platform: string; version: string } | null> {
-  const { subscribe, set } = writable<{ platform: string; version: string } | null>(null);
-
-  craft.subscribe(async (_$craft) => {
-    if (_$craft) {
-      const info = await _$craft.getPlatform();
-      set(info);
+  return readable<{ platform: string; version: string } | null>(null, (set) => {
+    if (typeof window === 'undefined') {
+      return () => {}
     }
-  });
 
-  return { subscribe };
+    let active = true
+    const unsubscribe = craft.subscribe((_$craft) => {
+      if (!_$craft) return
+      fetchPlatformInfo(_$craft)
+        .then((info) => {
+          if (active) set(info)
+        })
+        .catch(() => {})
+    })
+
+    return () => {
+      active = false
+      unsubscribe()
+    }
+  })
 }
 
-export const platform = createPlatformStore();
+export const platform: Readable<{ platform: string; version: string } | null> = createPlatformStore()

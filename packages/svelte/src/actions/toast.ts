@@ -1,8 +1,9 @@
-import { get } from 'svelte/store';
-import { craft } from '../stores/craft';
+import { get } from 'svelte/store'
+import { showCraftToast } from '../craft-bridge.js'
+import { craft } from '../stores/craft.js'
 
 export async function showToast(message: string, duration: 'short' | 'long' = 'short') {
-  const _$craft = get(craft);
-  if (!_$craft) return;
-  await _$craft.showToast(message, duration);
+  const _$craft = get(craft)
+  if (!_$craft) return
+  await showCraftToast(_$craft, message, duration)
 }

@@ -1,4 +1,4 @@
-import { computed, onMounted, onUnmounted, ref, shallowRef, type ShallowRef } from 'vue';
+import { computed, onMounted, onUnmounted, ref, shallowRef, type ShallowRef } from 'vue'
 import {
   audio,
   biometrics,
@@ -38,31 +38,35 @@ import {
   type ThemeAppearance,
   type ViewportMetrics,
   type VirtualListOptions,
-} from 'craft-native/client';
+} from 'craft-native/client'
+import { evaluateCapabilitySupport } from '../craft-bridge.js'
 
 /**
  * Reactive OS light/dark theme composable across desktop, mobile, and browsers.
  */
 export function useTheme() {
-  const appearance = ref<ThemeAppearance>('light');
-  const isDark = computed(() => appearance.value === 'dark');
-  let off: (() => void) | null = null;
+  const appearance = ref<ThemeAppearance>('light')
+  const isDark = computed(() => appearance.value === 'dark')
+  let off: (() => void) | null = null
+  let isActive = true
 
   onMounted(() => {
+    isActive = true
     theme.get().then((info) => {
-      appearance.value = info.appearance;
-    }).catch(() => {});
+      if (isActive) appearance.value = info.appearance
+    }).catch(() => {})
     off = theme.onChange((info) => {
-      appearance.value = info.appearance;
-    });
-  });
+      if (isActive) appearance.value = info.appearance
+    })
+  })
 
   onUnmounted(() => {
-    off?.();
-    off = null;
-  });
+    isActive = false
+    off?.()
+    off = null
+  })
 
-  return { appearance, isDark };
+  return { appearance, isDark }
 }
 
 /**
@@ -76,7 +80,7 @@ export function useClipboard() {
     writeHTML: (html: string): Promise<void> => clipboard.writeHTML(html),
     clear: (): Promise<void> => clipboard.clear(),
     historySnapshot: (since?: number) => clipboard.historySnapshot(since),
-  };
+  }
 }
 
 /**
@@ -94,36 +98,40 @@ export function useDialog() {
     grantedFolders: dialog.grantedFolders,
     revokeFolderAccess: dialog.revokeFolderAccess,
     showColorPicker: dialog.showColorPicker,
-  };
+  }
 }
 
 /**
  * Reactive deep-link composable across desktop and mobile.
  */
 export function useDeepLink(onUrl?: (url: string) => void) {
-  const initialUrl = ref<string | null>(null);
-  const lastUrl = ref<string | null>(null);
-  let off: (() => void) | null = null;
+  const initialUrl = ref<string | null>(null)
+  const lastUrl = ref<string | null>(null)
+  let off: (() => void) | null = null
+  let isActive = true
 
   onMounted(() => {
+    isActive = true
     deepLink.getInitialUrl().then((url) => {
-      if (!url) return;
-      initialUrl.value = url;
-      lastUrl.value = url;
-      onUrl?.(url);
-    }).catch(() => {});
+      if (!isActive || !url) return
+      initialUrl.value = url
+      lastUrl.value = url
+      onUrl?.(url)
+    }).catch(() => {})
     off = deepLink.onUrl(({ url }) => {
-      lastUrl.value = url;
-      onUrl?.(url);
-    });
-  });
+      if (!isActive) return
+      lastUrl.value = url
+      onUrl?.(url)
+    })
+  })
 
   onUnmounted(() => {
-    off?.();
-    off = null;
-  });
+    isActive = false
+    off?.()
+    off = null
+  })
 
-  return { initialUrl, lastUrl };
+  return { initialUrl, lastUrl }
 }
 
 /**
@@ -135,39 +143,39 @@ export function useShortcut(
   handler: (event: ShortcutEvent) => void,
   options?: ShortcutOptions,
 ) {
-  let dispose: (() => Promise<void>) | null = null;
-  let unmounted = false;
+  let dispose: (() => Promise<void>) | null = null
+  let unmounted = false
 
   onMounted(() => {
     shortcuts.bind(id, accelerator, handler, options)
       .then((fn) => {
-        if (unmounted) void fn();
-        else dispose = fn;
+        if (unmounted) void fn()
+        else dispose = fn
       })
-      .catch(() => {});
-  });
+      .catch(() => {})
+  })
 
   onUnmounted(() => {
-    unmounted = true;
-    if (dispose) void dispose();
-    dispose = null;
-  });
+    unmounted = true
+    if (dispose) void dispose()
+    dispose = null
+  })
 }
 
 /**
  * Subscribe to native OS file drops scoped to the current component lifecycle.
  */
 export function useFileDrop(onDrop: (paths: string[]) => void) {
-  let off: (() => void) | null = null;
+  let off: (() => void) | null = null
 
   onMounted(() => {
-    off = dragDrop.onFileDrop(({ paths }) => onDrop(paths));
-  });
+    off = dragDrop.onFileDrop(({ paths }) => onDrop(paths))
+  })
 
   onUnmounted(() => {
-    off?.();
-    off = null;
-  });
+    off?.()
+    off = null
+  })
 }
 
 /**
@@ -184,29 +192,38 @@ export function usePrefs() {
     info: prefs.info,
     getJson: prefs.getJson,
     setJson: prefs.setJson,
-  };
+  }
 }
 
 /**
  * Reactive host capability manifest composable.
+ * `supports(path)` reads `capabilities.value` so Vue templates and computeds
+ * re-evaluate automatically when capabilities resolve.
  */
 export function useCapabilities() {
-  const capabilities = ref<CapabilitiesManifest | null>(runtime.getCapabilitiesSync());
-  const loading = ref(capabilities.value === null);
+  const capabilities = ref<CapabilitiesManifest | null>(runtime.getCapabilitiesSync())
+  const loading = ref(capabilities.value === null)
+  let isActive = true
 
   onMounted(() => {
+    isActive = true
     runtime.getCapabilities()
       .then((manifest) => {
-        capabilities.value = manifest;
+        if (isActive) capabilities.value = manifest
       })
+      .catch(() => {})
       .finally(() => {
-        loading.value = false;
-      });
-  });
+        if (isActive) loading.value = false
+      })
+  })
 
-  const supports = (path: string) => runtime.supports(path);
+  onUnmounted(() => {
+    isActive = false
+  })
 
-  return { capabilities, supports, loading };
+  const supports = (path: string) => evaluateCapabilitySupport(capabilities.value, path)
+
+  return { capabilities, supports, loading }
 }
 
 /**
@@ -218,22 +235,29 @@ export function usePayments() {
     applePay: false,
     googlePay: false,
     paymentSheet: false,
-  });
-  const loading = ref(true);
+  })
+  const loading = ref(true)
+  let isActive = true
 
   onMounted(() => {
+    isActive = true
     payments.getCapabilities()
       .then((caps) => {
-        capabilities.value = caps;
+        if (isActive) capabilities.value = caps
       })
+      .catch(() => {})
       .finally(() => {
-        loading.value = false;
-      });
-  });
+        if (isActive) loading.value = false
+      })
+  })
 
-  const presentSheet = (request: NativePaymentRequest) => payments.presentSheet(request);
+  onUnmounted(() => {
+    isActive = false
+  })
 
-  return { capabilities, loading, presentSheet };
+  const presentSheet = (request: NativePaymentRequest) => payments.presentSheet(request)
+
+  return { capabilities, loading, presentSheet }
 }
 
 /**
@@ -241,33 +265,33 @@ export function usePayments() {
  */
 export function usePrinter() {
   const printTicket = (ticket: KitchenTicket, opts?: EscPosEncodeOptions & { printerHost?: string; printerPort?: number }) =>
-    printer.printKitchenTicket(ticket, opts);
+    printer.printKitchenTicket(ticket, opts)
 
   return {
     printTicket,
     encodeEscPos: printer.encodeKitchenTicketEscPos,
     renderHtml: printer.renderKitchenTicketHtml,
-  };
+  }
 }
 
 /**
  * Reactive adaptive viewport composable across phones, tablets, and desktop windows.
  */
 export function useViewport() {
-  const metrics = ref<ViewportMetrics>(viewport.getMetrics());
-  let off: (() => void) | null = null;
+  const metrics = ref<ViewportMetrics>(viewport.getMetrics())
+  let off: (() => void) | null = null
 
   onMounted(() => {
-    metrics.value = viewport.getMetrics();
+    metrics.value = viewport.getMetrics()
     off = viewport.onChange((next) => {
-      metrics.value = next;
-    });
-  });
+      metrics.value = next
+    })
+  })
 
   onUnmounted(() => {
-    off?.();
-    off = null;
-  });
+    off?.()
+    off = null
+  })
 
   return {
     metrics,
@@ -276,36 +300,36 @@ export function useViewport() {
     orientation: computed(() => metrics.value.orientation),
     isKeyboardVisible: computed(() => metrics.value.isKeyboardVisible),
     keyboardHeight: computed(() => metrics.value.keyboardHeight),
-  };
+  }
 }
 
 /**
  * Reactive virtual keyboard composable for phones and tablets.
  */
 export function useKeyboard() {
-  const initial = viewport.getMetrics();
+  const initial = viewport.getMetrics()
   const keyboard = ref<KeyboardMetrics>({
     visible: initial.isKeyboardVisible,
     height: initial.keyboardHeight,
-  });
-  let off: (() => void) | null = null;
+  })
+  let off: (() => void) | null = null
 
   onMounted(() => {
     off = viewport.onKeyboard((next) => {
-      keyboard.value = next;
-    });
-  });
+      keyboard.value = next
+    })
+  })
 
   onUnmounted(() => {
-    off?.();
-    off = null;
-  });
+    off?.()
+    off = null
+  })
 
   return {
     keyboard,
     visible: computed(() => keyboard.value.visible),
     height: computed(() => keyboard.value.height),
-  };
+  }
 }
 
 /**
@@ -315,53 +339,63 @@ export function useNetwork() {
   const status = ref<{ type: string; isConnected: boolean }>({
     type: 'unknown',
     isConnected: typeof navigator === 'undefined' ? true : navigator.onLine,
-  });
-  let off: (() => void) | null = null;
+  })
+  let off: (() => void) | null = null
+  let isActive = true
 
   onMounted(() => {
+    isActive = true
     network.getStatus().then((s) => {
-      status.value = s;
-    }).catch(() => {});
+      if (isActive) status.value = s
+    }).catch(() => {})
     off = network.onChange((s) => {
-      status.value = s;
-    });
-  });
+      if (isActive) status.value = s
+    })
+  })
 
   onUnmounted(() => {
-    off?.();
-    off = null;
-  });
+    isActive = false
+    off?.()
+    off = null
+  })
 
   return {
     status,
     isConnected: computed(() => status.value.isConnected),
     type: computed(() => status.value.type),
-  };
+  }
 }
 
 /**
  * Unified Face ID / Touch ID / Fingerprint biometrics composable across iOS, Android, and macOS.
  */
 export function useBiometrics() {
-  const available = ref(false);
-  const biometricType = ref<string | null>(null);
-  const loading = ref(true);
+  const available = ref(false)
+  const biometricType = ref<string | null>(null)
+  const loading = ref(true)
+  let isActive = true
 
   onMounted(() => {
+    isActive = true
     Promise.all([biometrics.isAvailable(), biometrics.getBiometricType()])
       .then(([avail, type]) => {
-        available.value = avail;
-        biometricType.value = type;
+        if (!isActive) return
+        available.value = avail
+        biometricType.value = type
       })
       .catch(() => {})
       .finally(() => {
-        loading.value = false;
-      });
-  });
+        if (isActive) loading.value = false
+      })
+  })
 
-  const authenticate = (reason: string): Promise<boolean> => biometrics.authenticate(reason);
+  onUnmounted(() => {
+    isActive = false
+  })
 
-  return { available, biometricType, loading, authenticate };
+  const authenticate = (reason: string): Promise<boolean> => biometrics.authenticate(reason)
+
+  return { available, biometricType, loading, authenticate }
 }
 
 /**
@@ -376,7 +410,7 @@ export function useAudio() {
     startRecording: (path: string, opts?: Parameters<typeof audio.startRecording>[1]): Promise<boolean> => audio.startRecording(path, opts),
     stopRecording: (): Promise<void> => audio.stopRecording(),
     isRecording: (): Promise<boolean> => audio.isRecording(),
-  };
+  }
 }
 
 /**
@@ -389,41 +423,41 @@ export function useFocusMode() {
     setEnabled: (enabled: boolean, opts?: { shortcutName?: string; [key: string]: unknown }) => focusMode.setEnabled(enabled, opts),
     runShortcut: (name: string) => focusMode.runShortcut(name),
     listShortcuts: () => focusMode.listShortcuts(),
-  };
+  }
 }
 
 /**
  * 120fps virtual list / adaptive grid composable for Vue 3.
  */
 export function useVirtualList(options: VirtualListOptions) {
-  const list = createVirtualList(options);
-  const scrollTop = ref(0);
-  const viewportHeight = ref(600);
-  const version = ref(0);
+  const list = createVirtualList(options)
+  const scrollTop = ref(0)
+  const viewportHeight = ref(600)
+  const version = ref(0)
 
   const range = computed(() => {
-    void version.value;
-    return list.getVisibleRange(scrollTop.value, viewportHeight.value);
-  });
+    void version.value
+    return list.getVisibleRange(scrollTop.value, viewportHeight.value)
+  })
 
   const measureItem = (index: number, height: number): boolean => {
-    const changed = list.measureItem(index, height);
-    if (changed) version.value++;
-    return changed;
-  };
+    const changed = list.measureItem(index, height)
+    if (changed) version.value++
+    return changed
+  }
 
   const setTotalCount = (count: number): void => {
-    list.setTotalCount(count);
-    version.value++;
-  };
+    list.setTotalCount(count)
+    version.value++
+  }
 
   const setColumns = (cols: number): void => {
-    list.setColumns(cols);
-    version.value++;
-  };
+    list.setColumns(cols)
+    version.value++
+  }
 
   const scrollToIndex = (index: number, align: 'start' | 'center' | 'end' | 'auto' = 'auto'): number =>
-    list.scrollToIndex(index, viewportHeight.value, scrollTop.value, align);
+    list.scrollToIndex(index, viewportHeight.value, scrollTop.value, align)
 
   return {
     scrollTop,
@@ -433,31 +467,31 @@ export function useVirtualList(options: VirtualListOptions) {
     setTotalCount,
     setColumns,
     scrollToIndex,
-  };
+  }
 }
 
 /**
  * Cross-platform navigation stack composable with Android hardware back-button support.
  */
 export function useNavigation(options?: NavigationStackOptions) {
-  const nav = createNavigationStack(options);
-  const current = ref<NavigationEntry>(nav.current());
-  const stack = ref<NavigationEntry[]>(nav.stack());
-  const canGoBack = computed(() => stack.value.length > 1);
-  let off: (() => void) | null = null;
+  const nav = createNavigationStack(options)
+  const current = ref<NavigationEntry>(nav.current())
+  const stack = ref<NavigationEntry[]>(nav.stack())
+  const canGoBack = computed(() => stack.value.length > 1)
+  let off: (() => void) | null = null
 
   onMounted(() => {
     off = nav.onChange((event) => {
-      current.value = event.current;
-      stack.value = event.stack;
-    });
-  });
+      current.value = event.current
+      stack.value = event.stack
+    })
+  })
 
   onUnmounted(() => {
-    off?.();
-    off = null;
-    nav.destroy();
-  });
+    off?.()
+    off = null
+    nav.destroy()
+  })
 
   return {
     current,
@@ -470,29 +504,29 @@ export function useNavigation(options?: NavigationStackOptions) {
     reset: nav.reset,
     matchRoute: nav.matchRoute,
     onBeforePop: nav.onBeforePop,
-  };
+  }
 }
 
 /**
  * Offline-first persistent sync queue composable with automatic reconnect flushing.
  */
 export function useOfflineQueue<TPayload = unknown>(options: OfflineQueueOptions<TPayload>) {
-  const queue = createOfflineQueue(options);
-  const status = ref<OfflineQueueStatus>(queue.getStatus());
-  let off: (() => void) | null = null;
+  const queue = createOfflineQueue(options)
+  const status = ref<OfflineQueueStatus>(queue.getStatus())
+  let off: (() => void) | null = null
 
   onMounted(() => {
-    void queue.hydrate();
+    void queue.hydrate().catch(() => {})
     off = queue.onStatusChange((next) => {
-      status.value = next;
-    });
-  });
+      status.value = next
+    })
+  })
 
   onUnmounted(() => {
-    off?.();
-    off = null;
-    queue.destroy();
-  });
+    off?.()
+    off = null
+    queue.destroy()
+  })
 
   return {
     status,
@@ -502,11 +536,11 @@ export function useOfflineQueue<TPayload = unknown>(options: OfflineQueueOptions
     pause: queue.pause,
     resume: queue.resume,
     clear: queue.clear,
-  };
+  }
 }
 
 function isNativeStoreInstance<T>(value: NativeStoreOptions<T> | NativeStore<T>): value is NativeStore<T> {
-  return typeof (value as NativeStore<T>).get === 'function' && typeof (value as NativeStore<T>).subscribe === 'function';
+  return typeof (value as NativeStore<T>).get === 'function' && typeof (value as NativeStore<T>).subscribe === 'function'
 }
 
 export interface UseNativeStoreReturn<T> {
@@ -524,25 +558,25 @@ export interface UseNativeStoreReturn<T> {
  * Pass either a shared `NativeStore<T>` instance or `NativeStoreOptions<T>`.
  */
 export function useNativeStore<T>(optionsOrStore: NativeStoreOptions<T> | NativeStore<T>): UseNativeStoreReturn<T> {
-  const owned = !isNativeStoreInstance(optionsOrStore);
-  const store = owned ? createNativeStore(optionsOrStore as NativeStoreOptions<T>) : (optionsOrStore as NativeStore<T>);
-  const state = shallowRef<T>(store.get());
-  let off: (() => void) | null = null;
+  const owned = !isNativeStoreInstance(optionsOrStore)
+  const store = owned ? createNativeStore(optionsOrStore as NativeStoreOptions<T>) : (optionsOrStore as NativeStore<T>)
+  const state = shallowRef<T>(store.get())
+  let off: (() => void) | null = null
 
   onMounted(() => {
-    state.value = store.get();
+    state.value = store.get()
     off = store.subscribe((next) => {
-      state.value = next;
-    });
-  });
+      state.value = next
+    })
+  })
 
   onUnmounted(() => {
-    off?.();
-    off = null;
+    off?.()
+    off = null
     if (owned) {
-      store.destroy();
+      store.destroy()
     }
-  });
+  })
 
   return {
     state,
@@ -552,59 +586,64 @@ export function useNativeStore<T>(optionsOrStore: NativeStoreOptions<T> | Native
     reset: store.reset,
     flush: store.flush,
     store,
-  };
+  }
 }
 
 /**
  * On-device speech-to-text composable with live partial and final transcripts.
  */
 export function useSpeechRecognition() {
-  const available = ref(false);
-  const listening = ref(false);
-  const transcript = ref('');
-  const isFinal = ref(false);
-  let offPartial: (() => void) | null = null;
-  let offFinal: (() => void) | null = null;
+  const available = ref(false)
+  const listening = ref(false)
+  const transcript = ref('')
+  const isFinal = ref(false)
+  let offPartial: (() => void) | null = null
+  let offFinal: (() => void) | null = null
+  let isActive = true
 
   onMounted(() => {
+    isActive = true
     speechRecognition.isAvailable().then((ok) => {
-      available.value = ok;
-    }).catch(() => {});
+      if (isActive) available.value = ok
+    }).catch(() => {})
 
     offPartial = speechRecognition.onPartial((event) => {
-      transcript.value = event.transcript ?? event.text ?? '';
-      isFinal.value = false;
-    });
+      if (!isActive) return
+      transcript.value = event.transcript ?? event.text ?? ''
+      isFinal.value = false
+    })
     offFinal = speechRecognition.onFinal((event) => {
-      transcript.value = event.transcript ?? event.text ?? '';
-      isFinal.value = true;
-      listening.value = false;
-    });
-  });
+      if (!isActive) return
+      transcript.value = event.transcript ?? event.text ?? ''
+      isFinal.value = true
+      listening.value = false
+    })
+  })
 
   onUnmounted(() => {
-    offPartial?.();
-    offFinal?.();
-    offPartial = null;
-    offFinal = null;
-  });
+    isActive = false
+    offPartial?.()
+    offFinal?.()
+    offPartial = null
+    offFinal = null
+  })
 
   const start = async (options?: SpeechRecognitionOptions): Promise<unknown> => {
-    isFinal.value = false;
-    listening.value = true;
+    isFinal.value = false
+    listening.value = true
     try {
-      return await speechRecognition.start(options);
+      return await speechRecognition.start(options)
     }
     catch (err) {
-      listening.value = false;
-      throw err;
+      if (isActive) listening.value = false
+      throw err
     }
-  };
+  }
 
   const stop = async (): Promise<void> => {
-    listening.value = false;
-    await speechRecognition.stop();
-  };
+    listening.value = false
+    await speechRecognition.stop()
+  }
 
-  return { available, listening, transcript, isFinal, start, stop };
+  return { available, listening, transcript, isFinal, start, stop }
 }

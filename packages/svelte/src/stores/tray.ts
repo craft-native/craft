@@ -1,26 +1,53 @@
-import { writable, get } from 'svelte/store';
-import { craft } from './craft';
+import { writable, get } from 'svelte/store'
+import type { Writable } from 'svelte/store'
+import { tray, type MenuItem } from 'craft-native/client'
+import { craft } from './craft.js'
 
-export const trayVisible = writable(false);
+/**
+ * Create an isolated tray visibility store (SSR-safe).
+ */
+export function createTrayStore(): Writable<boolean> {
+  return writable(false)
+}
+
+export const trayVisible: Writable<boolean> = createTrayStore()
 
 export const trayActions = {
   async create(icon?: string, tooltip?: string) {
-    const _$craft = get(craft);
-    if (!_$craft) return;
-    await _$craft.invoke('tray.create', { icon, tooltip });
-    trayVisible.set(true);
+    if (typeof window === 'undefined' || !get(craft)) return
+    await tray.main.show()
+    if (icon !== undefined) {
+      await tray.setIcon(icon)
+    }
+    if (tooltip !== undefined) {
+      await tray.setTooltip(tooltip)
+    }
+    trayVisible.set(true)
   },
 
   async destroy() {
-    const _$craft = get(craft);
-    if (!_$craft) return;
-    await _$craft.invoke('tray.destroy');
-    trayVisible.set(false);
+    if (typeof window === 'undefined' || !get(craft)) return
+    await tray.destroy('main')
+    trayVisible.set(false)
   },
 
   async setIcon(icon: string) {
-    const _$craft = get(craft);
-    if (!_$craft) return;
-    await _$craft.invoke('tray.setIcon', { icon });
+    if (typeof window === 'undefined' || !get(craft)) return
+    await tray.setIcon(icon)
   },
-};
+
+  async setTooltip(tooltip: string) {
+    if (typeof window === 'undefined' || !get(craft)) return
+    await tray.setTooltip(tooltip)
+  },
+
+  async setMenu(items: MenuItem[]) {
+    if (typeof window === 'undefined' || !get(craft)) return
+    await tray.setMenu(items)
+  },
+
+  async setTitle(title: string) {
+    if (typeof window === 'undefined' || !get(craft)) return
+    await tray.setTitle(title)
+  },
+}

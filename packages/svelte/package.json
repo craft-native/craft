@@ -15,6 +15,7 @@
     "src"
   ],
   "description": "Svelte bindings for Craft framework",
+  "sideEffects": false,
   "svelte": "src/index.ts",
   "main": "dist/index.js",
   "module": "dist/index.mjs",

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   audio,
   biometrics,
@@ -20,6 +20,7 @@ import {
   speechRecognition,
   theme,
   viewport,
+  type BeforePopGuard,
   type CapabilitiesManifest,
   type EscPosEncodeOptions,
   type KeyboardMetrics,
@@ -29,7 +30,9 @@ import {
   type NativeStore,
   type NativeStoreOptions,
   type NavigationEntry,
+  type NavigationStack,
   type NavigationStackOptions,
+  type OfflineQueue,
   type OfflineQueueOptions,
   type OfflineQueueStatus,
   type ShortcutEvent,
@@ -39,44 +42,45 @@ import {
   type ViewportMetrics,
   type VirtualListOptions,
   type VirtualRange,
-} from 'craft-native/client';
+} from 'craft-native/client'
+import { evaluateCapabilitySupport } from '../craft-bridge.js'
 
 /**
  * Subscribe to the OS light/dark theme across desktop, mobile, and browsers.
  */
 export function useTheme() {
-  const [appearance, setAppearance] = useState<ThemeAppearance>('light');
+  const [appearance, setAppearance] = useState<ThemeAppearance>('light')
 
   useEffect(() => {
-    let active = true;
+    let active = true
     theme.get().then((info) => {
-      if (active) setAppearance(info.appearance);
-    }).catch(() => {});
+      if (active) setAppearance(info.appearance)
+    }).catch(() => {})
     const off = theme.onChange((info) => {
-      if (active) setAppearance(info.appearance);
-    });
+      if (active) setAppearance(info.appearance)
+    })
     return () => {
-      active = false;
-      off();
-    };
-  }, []);
+      active = false
+      off()
+    }
+  }, [])
 
   return {
     appearance,
     isDark: appearance === 'dark',
-  };
+  }
 }
 
 /**
  * Read and write system clipboard contents (with automatic browser fallback).
  */
 export function useClipboard() {
-  const readText = useCallback(() => clipboard.readText(), []);
-  const writeText = useCallback((text: string) => clipboard.writeText(text), []);
-  const readHTML = useCallback(() => clipboard.readHTML(), []);
-  const writeHTML = useCallback((html: string) => clipboard.writeHTML(html), []);
-  const clear = useCallback(() => clipboard.clear(), []);
-  const historySnapshot = useCallback((since?: number) => clipboard.historySnapshot(since), []);
+  const readText = useCallback(() => clipboard.readText(), [])
+  const writeText = useCallback((text: string) => clipboard.writeText(text), [])
+  const readHTML = useCallback(() => clipboard.readHTML(), [])
+  const writeHTML = useCallback((html: string) => clipboard.writeHTML(html), [])
+  const clear = useCallback(() => clipboard.clear(), [])
+  const historySnapshot = useCallback((since?: number) => clipboard.historySnapshot(since), [])
 
   return {
     readText,
@@ -85,7 +89,7 @@ export function useClipboard() {
     writeHTML,
     clear,
     historySnapshot,
-  };
+  }
 }
 
 /**
@@ -103,43 +107,43 @@ export function useDialog() {
     grantedFolders: dialog.grantedFolders,
     revokeFolderAccess: dialog.revokeFolderAccess,
     showColorPicker: dialog.showColorPicker,
-  };
+  }
 }
 
 /**
  * Listen for incoming custom URL scheme / universal deep links across desktop and mobile.
  */
 export function useDeepLink(onUrl?: (url: string) => void) {
-  const [initialUrl, setInitialUrl] = useState<string | null>(null);
-  const [lastUrl, setLastUrl] = useState<string | null>(null);
-  const cbRef = useRef(onUrl);
+  const [initialUrl, setInitialUrl] = useState<string | null>(null)
+  const [lastUrl, setLastUrl] = useState<string | null>(null)
+  const cbRef = useRef(onUrl)
 
   useEffect(() => {
-    cbRef.current = onUrl;
-  }, [onUrl]);
+    cbRef.current = onUrl
+  }, [onUrl])
 
   useEffect(() => {
-    let active = true;
+    let active = true
     deepLink.getInitialUrl().then((url) => {
-      if (!active || !url) return;
-      setInitialUrl(url);
-      setLastUrl(url);
-      cbRef.current?.(url);
-    }).catch(() => {});
+      if (!active || !url) return
+      setInitialUrl(url)
+      setLastUrl(url)
+      cbRef.current?.(url)
+    }).catch(() => {})
 
     const off = deepLink.onUrl(({ url }) => {
-      if (!active) return;
-      setLastUrl(url);
-      cbRef.current?.(url);
-    });
+      if (!active) return
+      setLastUrl(url)
+      cbRef.current?.(url)
+    })
 
     return () => {
-      active = false;
-      off();
-    };
-  }, []);
+      active = false
+      off()
+    }
+  }, [])
 
-  return { initialUrl, lastUrl };
+  return { initialUrl, lastUrl }
 }
 
 /**
@@ -152,50 +156,50 @@ export function useShortcut(
   handler: (event: ShortcutEvent) => void,
   options?: ShortcutOptions & { enabled?: boolean },
 ) {
-  const handlerRef = useRef(handler);
+  const handlerRef = useRef(handler)
   useEffect(() => {
-    handlerRef.current = handler;
-  }, [handler]);
+    handlerRef.current = handler
+  }, [handler])
 
-  const enabled = options?.enabled !== false;
+  const enabled = options?.enabled !== false
 
   useEffect(() => {
-    if (!enabled || !id || !accelerator) return;
-    let dispose: (() => Promise<void>) | null = null;
-    let cancelled = false;
+    if (!enabled || !id || !accelerator) return
+    let dispose: (() => Promise<void>) | null = null
+    let cancelled = false
 
-    shortcuts.bind(id, accelerator, (event) => handlerRef.current(event), options)
+    shortcuts.bind(id, accelerator, event => handlerRef.current(event), options)
       .then((fn) => {
         if (cancelled) {
-          void fn();
+          void fn()
         }
         else {
-          dispose = fn;
+          dispose = fn
         }
       })
-      .catch(() => {});
+      .catch(() => {})
 
     return () => {
-      cancelled = true;
-      if (dispose) void dispose();
-    };
-  }, [id, accelerator, enabled]);
+      cancelled = true
+      if (dispose) void dispose()
+    }
+  }, [id, accelerator, enabled])
 }
 
 /**
  * Subscribe to native OS file drops onto the Craft window.
  */
 export function useFileDrop(onDrop: (paths: string[]) => void) {
-  const cbRef = useRef(onDrop);
+  const cbRef = useRef(onDrop)
   useEffect(() => {
-    cbRef.current = onDrop;
-  }, [onDrop]);
+    cbRef.current = onDrop
+  }, [onDrop])
 
   useEffect(() => {
     return dragDrop.onFileDrop(({ paths }) => {
-      cbRef.current(paths);
-    });
-  }, []);
+      cbRef.current(paths)
+    })
+  }, [])
 }
 
 /**
@@ -212,33 +216,37 @@ export function usePrefs() {
     info: prefs.info,
     getJson: prefs.getJson,
     setJson: prefs.setJson,
-  };
+  }
 }
 
 /**
  * Inspect the host's live capability manifest and query feature availability.
  */
 export function useCapabilities() {
-  const [capabilities, setCapabilities] = useState<CapabilitiesManifest | null>(() => runtime.getCapabilitiesSync());
-  const [loading, setLoading] = useState(capabilities === null);
+  const [capabilities, setCapabilities] = useState<CapabilitiesManifest | null>(() => runtime.getCapabilitiesSync())
+  const [loading, setLoading] = useState(capabilities === null)
 
   useEffect(() => {
-    let active = true;
+    let active = true
     runtime.getCapabilities()
       .then((manifest) => {
-        if (active) setCapabilities(manifest);
+        if (active) setCapabilities(manifest)
       })
+      .catch(() => {})
       .finally(() => {
-        if (active) setLoading(false);
-      });
+        if (active) setLoading(false)
+      })
     return () => {
-      active = false;
-    };
-  }, []);
+      active = false
+    }
+  }, [])
 
-  const supports = useCallback((path: string) => runtime.supports(path), [capabilities]);
+  const supports = useCallback(
+    (path: string) => evaluateCapabilitySupport(capabilities, path),
+    [capabilities],
+  )
 
-  return { capabilities, supports, loading };
+  return { capabilities, supports, loading }
 }
 
 /**
@@ -250,26 +258,27 @@ export function usePayments() {
     applePay: false,
     googlePay: false,
     paymentSheet: false,
-  });
-  const [loading, setLoading] = useState(true);
+  })
+  const [loading, setLoading] = useState(true)
 
   useEffect(() => {
-    let active = true;
+    let active = true
     payments.getCapabilities()
       .then((caps) => {
-        if (active) setCapabilities(caps);
+        if (active) setCapabilities(caps)
       })
+      .catch(() => {})
       .finally(() => {
-        if (active) setLoading(false);
-      });
+        if (active) setLoading(false)
+      })
     return () => {
-      active = false;
-    };
-  }, []);
+      active = false
+    }
+  }, [])
 
-  const presentSheet = useCallback((request: NativePaymentRequest) => payments.presentSheet(request), []);
+  const presentSheet = useCallback((request: NativePaymentRequest) => payments.presentSheet(request), [])
 
-  return { capabilities, loading, presentSheet };
+  return { capabilities, loading, presentSheet }
 }
 
 /**
@@ -280,13 +289,13 @@ export function usePrinter() {
     (ticket: KitchenTicket, opts?: EscPosEncodeOptions & { printerHost?: string; printerPort?: number }) =>
       printer.printKitchenTicket(ticket, opts),
     [],
-  );
+  )
 
   return {
     printTicket,
     encodeEscPos: printer.encodeKitchenTicketEscPos,
     renderHtml: printer.renderKitchenTicketHtml,
-  };
+  }
 }
 
 /**
@@ -294,14 +303,14 @@ export function usePrinter() {
  * (dimensions, `formFactor`, `sizeClass`, `orientation`, `safeArea`, `keyboardHeight`).
  */
 export function useViewport(): ViewportMetrics {
-  const [metrics, setMetrics] = useState<ViewportMetrics>(() => viewport.getMetrics());
+  const [metrics, setMetrics] = useState<ViewportMetrics>(() => viewport.getMetrics())
 
   useEffect(() => {
-    setMetrics(viewport.getMetrics());
-    return viewport.onChange(setMetrics);
-  }, []);
+    setMetrics(viewport.getMetrics())
+    return viewport.onChange(setMetrics)
+  }, [])
 
-  return metrics;
+  return metrics
 }
 
 /**
@@ -309,15 +318,15 @@ export function useViewport(): ViewportMetrics {
  */
 export function useKeyboard(): KeyboardMetrics {
   const [keyboard, setKeyboard] = useState<KeyboardMetrics>(() => {
-    const m = viewport.getMetrics();
-    return { visible: m.isKeyboardVisible, height: m.keyboardHeight };
-  });
+    const m = viewport.getMetrics()
+    return { visible: m.isKeyboardVisible, height: m.keyboardHeight }
+  })
 
   useEffect(() => {
-    return viewport.onKeyboard(setKeyboard);
-  }, []);
+    return viewport.onKeyboard(setKeyboard)
+  }, [])
 
-  return keyboard;
+  return keyboard
 }
 
 /**
@@ -327,53 +336,53 @@ export function useNetwork() {
   const [status, setStatus] = useState<{ type: string; isConnected: boolean }>({
     type: 'unknown',
     isConnected: typeof navigator === 'undefined' ? true : navigator.onLine,
-  });
+  })
 
   useEffect(() => {
-    let active = true;
+    let active = true
     network.getStatus().then((s) => {
-      if (active) setStatus(s);
-    }).catch(() => {});
+      if (active) setStatus(s)
+    }).catch(() => {})
     const off = network.onChange((s) => {
-      if (active) setStatus(s);
-    });
+      if (active) setStatus(s)
+    })
     return () => {
-      active = false;
-      off();
-    };
-  }, []);
+      active = false
+      off()
+    }
+  }, [])
 
-  return status;
+  return status
 }
 
 /**
  * Unified Face ID / Touch ID / Fingerprint biometrics hook across iOS, Android, and macOS.
  */
 export function useBiometrics() {
-  const [available, setAvailable] = useState(false);
-  const [biometricType, setBiometricType] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [available, setAvailable] = useState(false)
+  const [biometricType, setBiometricType] = useState<string | null>(null)
+  const [loading, setLoading] = useState(true)
 
   useEffect(() => {
-    let active = true;
+    let active = true
     Promise.all([biometrics.isAvailable(), biometrics.getBiometricType()])
       .then(([avail, type]) => {
-        if (!active) return;
-        setAvailable(avail);
-        setBiometricType(type);
+        if (!active) return
+        setAvailable(avail)
+        setBiometricType(type)
       })
       .catch(() => {})
       .finally(() => {
-        if (active) setLoading(false);
-      });
+        if (active) setLoading(false)
+      })
     return () => {
-      active = false;
-    };
-  }, []);
+      active = false
+    }
+  }, [])
 
-  const authenticate = useCallback((reason: string) => biometrics.authenticate(reason), []);
+  const authenticate = useCallback((reason: string) => biometrics.authenticate(reason), [])
 
-  return { available, biometricType, loading, authenticate };
+  return { available, biometricType, loading, authenticate }
 }
 
 /**
@@ -388,7 +397,7 @@ export function useAudio() {
     startRecording: audio.startRecording,
     stopRecording: audio.stopRecording,
     isRecording: audio.isRecording,
-  };
+  }
 }
 
 /**
@@ -401,220 +410,312 @@ export function useFocusMode() {
     setEnabled: focusMode.setEnabled,
     runShortcut: focusMode.runShortcut,
     listShortcuts: focusMode.listShortcuts,
-  };
+  }
 }
 
 /**
  * 120fps virtual list / adaptive grid hook for React.
  */
 export function useVirtualList(options: VirtualListOptions & { scrollTop: number; viewportHeight: number }): VirtualRange & {
-  measureItem: (index: number, height: number) => boolean;
-  scrollToIndex: (index: number, align?: 'start' | 'center' | 'end' | 'auto') => number;
+  measureItem: (index: number, height: number) => boolean
+  scrollToIndex: (index: number, align?: 'start' | 'center' | 'end' | 'auto') => number
 } {
-  const listRef = useRef<ReturnType<typeof createVirtualList> | null>(null);
-  const [measureVersion, setMeasureVersion] = useState(0);
+  const listRef = useRef<ReturnType<typeof createVirtualList> | null>(null)
+  const [measureVersion, setMeasureVersion] = useState(0)
 
   if (!listRef.current) {
-    listRef.current = createVirtualList(options);
+    listRef.current = createVirtualList(options)
   }
 
   useEffect(() => {
-    listRef.current?.setTotalCount(options.totalCount);
-  }, [options.totalCount]);
+    listRef.current?.setTotalCount(options.totalCount)
+  }, [options.totalCount])
 
   useEffect(() => {
     if (options.columns !== undefined) {
-      listRef.current?.setColumns(options.columns);
+      listRef.current?.setColumns(options.columns)
     }
-  }, [options.columns]);
+  }, [options.columns])
 
   const measureItem = useCallback((index: number, height: number) => {
-    const changed = listRef.current?.measureItem(index, height) ?? false;
-    if (changed) setMeasureVersion(v => v + 1);
-    return changed;
-  }, []);
+    const changed = listRef.current?.measureItem(index, height) ?? false
+    if (changed) setMeasureVersion(v => v + 1)
+    return changed
+  }, [])
 
   const scrollToIndex = useCallback(
     (index: number, align: 'start' | 'center' | 'end' | 'auto' = 'auto') =>
       listRef.current?.scrollToIndex(index, options.viewportHeight, options.scrollTop, align) ?? 0,
     [options.viewportHeight, options.scrollTop],
-  );
+  )
 
   const range = useMemo(
     () => listRef.current!.getVisibleRange(options.scrollTop, options.viewportHeight),
     [options.scrollTop, options.viewportHeight, options.totalCount, options.columns, measureVersion],
-  );
+  )
 
-  return { ...range, measureItem, scrollToIndex };
+  return { ...range, measureItem, scrollToIndex }
 }
 
 /**
  * Cross-platform navigation stack hook with Android hardware back-button support.
+ * Safe under React 18 StrictMode double-mount: recreates a fresh stack if the
+ * previous instance was destroyed on cleanup.
  */
 export function useNavigation(options?: NavigationStackOptions) {
-  const navRef = useRef<ReturnType<typeof createNavigationStack> | null>(null);
-  if (!navRef.current) {
-    navRef.current = createNavigationStack(options);
-  }
-  const nav = navRef.current;
+  const optionsRef = useRef(options)
+  optionsRef.current = options
 
-  const [current, setCurrent] = useState<NavigationEntry>(() => nav.current());
-  const [stack, setStack] = useState<NavigationEntry[]>(() => nav.stack());
+  const navRef = useRef<NavigationStack | null>(null)
+  const destroyedRef = useRef(false)
+  if (!navRef.current) {
+    navRef.current = createNavigationStack(options)
+  }
+
+  const [current, setCurrent] = useState<NavigationEntry>(() => navRef.current!.current())
+  const [stack, setStack] = useState<NavigationEntry[]>(() => navRef.current!.stack())
 
   useEffect(() => {
+    if (!navRef.current || destroyedRef.current) {
+      navRef.current = createNavigationStack(optionsRef.current)
+      destroyedRef.current = false
+    }
+    const nav = navRef.current
+    setCurrent(nav.current())
+    setStack(nav.stack())
+
     const off = nav.onChange((event) => {
-      setCurrent(event.current);
-      setStack(event.stack);
-    });
+      setCurrent(event.current)
+      setStack(event.stack)
+    })
     return () => {
-      off();
-      nav.destroy();
-    };
-  }, [nav]);
+      off()
+      nav.destroy()
+      destroyedRef.current = true
+    }
+  }, [])
+
+  const push: NavigationStack['push'] = useCallback(
+    (path, opts) => navRef.current!.push(path, opts),
+    [],
+  )
+  const pop = useCallback(() => navRef.current!.pop(), [])
+  const popToRoot = useCallback(() => navRef.current!.popToRoot(), [])
+  const replace: NavigationStack['replace'] = useCallback(
+    (path, opts) => navRef.current!.replace(path, opts),
+    [],
+  )
+  const reset: NavigationStack['reset'] = useCallback(
+    (path, opts) => navRef.current!.reset(path, opts),
+    [],
+  )
+  const matchRoute: NavigationStack['matchRoute'] = useCallback(
+    (pattern, constraints) => navRef.current!.matchRoute(pattern, constraints),
+    [],
+  )
+  const onBeforePop = useCallback(
+    (guard: BeforePopGuard) => navRef.current!.onBeforePop(guard),
+    [],
+  )
 
   return {
     current,
     stack,
     canGoBack: stack.length > 1,
-    push: nav.push,
-    pop: nav.pop,
-    popToRoot: nav.popToRoot,
-    replace: nav.replace,
-    reset: nav.reset,
-    matchRoute: nav.matchRoute,
-    onBeforePop: nav.onBeforePop,
-  };
+    push,
+    pop,
+    popToRoot,
+    replace,
+    reset,
+    matchRoute,
+    onBeforePop,
+  }
 }
 
 /**
  * Offline-first persistent sync queue hook with automatic reconnect flushing.
+ * Safe under React 18 StrictMode double-mount: recreates a fresh queue if the
+ * previous instance was destroyed on cleanup.
  */
 export function useOfflineQueue<TPayload = unknown>(options: OfflineQueueOptions<TPayload>) {
-  const queueRef = useRef<ReturnType<typeof createOfflineQueue<TPayload>> | null>(null);
+  const optionsRef = useRef(options)
+  optionsRef.current = options
+
+  const queueRef = useRef<OfflineQueue<TPayload> | null>(null)
+  const destroyedRef = useRef(false)
   if (!queueRef.current) {
-    queueRef.current = createOfflineQueue(options);
+    queueRef.current = createOfflineQueue(options)
   }
-  const queue = queueRef.current;
-  const [status, setStatus] = useState<OfflineQueueStatus>(() => queue.getStatus());
+
+  const [status, setStatus] = useState<OfflineQueueStatus>(() => queueRef.current!.getStatus())
 
   useEffect(() => {
-    void queue.hydrate();
-    const off = queue.onStatusChange(setStatus);
+    let active = true
+    if (!queueRef.current || destroyedRef.current) {
+      queueRef.current = createOfflineQueue(optionsRef.current)
+      destroyedRef.current = false
+    }
+    const queue = queueRef.current
+    setStatus(queue.getStatus())
+    void queue.hydrate().catch(() => {})
+    const off = queue.onStatusChange((next) => {
+      if (active) setStatus(next)
+    })
     return () => {
-      off();
-      queue.destroy();
-    };
-  }, [queue]);
+      active = false
+      off()
+      queue.destroy()
+      destroyedRef.current = true
+    }
+  }, [])
+
+  const enqueue: OfflineQueue<TPayload>['enqueue'] = useCallback(
+    (type, payload, opts) => queueRef.current!.enqueue(type, payload, opts),
+    [],
+  )
+  const flush = useCallback(() => queueRef.current!.flush(), [])
+  const getPending = useCallback(() => queueRef.current!.getPending(), [])
+  const pause = useCallback(() => queueRef.current!.pause(), [])
+  const resume = useCallback(() => queueRef.current!.resume(), [])
+  const clear = useCallback(() => queueRef.current!.clear(), [])
 
   return {
     status,
-    enqueue: queue.enqueue,
-    flush: queue.flush,
-    getPending: queue.getPending,
-    pause: queue.pause,
-    resume: queue.resume,
-    clear: queue.clear,
-  };
+    enqueue,
+    flush,
+    getPending,
+    pause,
+    resume,
+    clear,
+  }
 }
 
 function isNativeStoreInstance<T>(value: NativeStoreOptions<T> | NativeStore<T>): value is NativeStore<T> {
-  return typeof (value as NativeStore<T>).get === 'function' && typeof (value as NativeStore<T>).subscribe === 'function';
+  return typeof (value as NativeStore<T>).get === 'function' && typeof (value as NativeStore<T>).subscribe === 'function'
 }
 
 /**
  * Reactive persisted native state store hook with cross-window sync.
  * Pass either a shared `NativeStore<T>` instance or `NativeStoreOptions<T>`.
+ * Safe under React 18 StrictMode double-mount and handles changing external `store` props.
  */
 export function useNativeStore<T>(optionsOrStore: NativeStoreOptions<T> | NativeStore<T>) {
-  const ownedRef = useRef(false);
-  const storeRef = useRef<NativeStore<T> | null>(null);
-  if (!storeRef.current) {
-    if (isNativeStoreInstance(optionsOrStore)) {
-      storeRef.current = optionsOrStore;
-      ownedRef.current = false;
-    }
-    else {
-      storeRef.current = createNativeStore(optionsOrStore);
-      ownedRef.current = true;
-    }
+  const externalStore = isNativeStoreInstance(optionsOrStore) ? optionsOrStore : null
+  const optionsRef = useRef<NativeStoreOptions<T> | null>(externalStore ? null : (optionsOrStore as NativeStoreOptions<T>))
+  if (!externalStore) {
+    optionsRef.current = optionsOrStore as NativeStoreOptions<T>
   }
-  const store = storeRef.current;
-  const [state, setState] = useState<T>(() => store.get());
+
+  const ownedStoreRef = useRef<NativeStore<T> | null>(null)
+  const ownedDestroyedRef = useRef(false)
+  if (!externalStore && !ownedStoreRef.current) {
+    ownedStoreRef.current = createNativeStore(optionsOrStore as NativeStoreOptions<T>)
+  }
+
+  const activeStoreRef = useRef<NativeStore<T>>(externalStore ?? ownedStoreRef.current!)
+  activeStoreRef.current = externalStore ?? ownedStoreRef.current!
+
+  const [state, setState] = useState<T>(() => activeStoreRef.current.get())
+  const [, setStoreRevision] = useState(0)
 
   useEffect(() => {
-    setState(store.get());
-    const off = store.subscribe(next => setState(next));
-    return () => {
-      off();
-      if (ownedRef.current) {
-        store.destroy();
+    let store: NativeStore<T>
+    let owned = false
+    if (externalStore) {
+      store = externalStore
+    }
+    else {
+      if (!ownedStoreRef.current || ownedDestroyedRef.current) {
+        ownedStoreRef.current = createNativeStore(optionsRef.current!)
+        ownedDestroyedRef.current = false
+        setStoreRevision(v => v + 1)
       }
-    };
-  }, [store]);
+      store = ownedStoreRef.current
+      owned = true
+    }
+
+    activeStoreRef.current = store
+    setState(store.get())
+    const off = store.subscribe(next => setState(next))
+
+    return () => {
+      off()
+      if (owned) {
+        store.destroy()
+        ownedDestroyedRef.current = true
+      }
+    }
+  }, [externalStore])
+
+  const set = useCallback((next: T) => activeStoreRef.current.set(next), [])
+  const update = useCallback((updater: (current: T) => T) => activeStoreRef.current.update(updater), [])
+  const patch = useCallback((partial: Partial<T>) => activeStoreRef.current.patch(partial), [])
+  const reset = useCallback(() => activeStoreRef.current.reset(), [])
+  const flush = useCallback(() => activeStoreRef.current.flush(), [])
 
   return {
     state,
-    set: store.set,
-    update: store.update,
-    patch: store.patch,
-    reset: store.reset,
-    flush: store.flush,
-    store,
-  };
+    set,
+    update,
+    patch,
+    reset,
+    flush,
+    store: activeStoreRef.current,
+  }
 }
 
 /**
  * On-device speech-to-text hook with live partial and final transcripts.
  */
 export function useSpeechRecognition() {
-  const [available, setAvailable] = useState(false);
-  const [listening, setListening] = useState(false);
-  const [transcript, setTranscript] = useState('');
-  const [isFinal, setIsFinal] = useState(false);
+  const [available, setAvailable] = useState(false)
+  const [listening, setListening] = useState(false)
+  const [transcript, setTranscript] = useState('')
+  const [isFinal, setIsFinal] = useState(false)
 
   useEffect(() => {
-    let active = true;
+    let active = true
     speechRecognition.isAvailable().then((ok) => {
-      if (active) setAvailable(ok);
-    }).catch(() => {});
+      if (active) setAvailable(ok)
+    }).catch(() => {})
 
     const offPartial = speechRecognition.onPartial((event) => {
-      if (!active) return;
-      const text = event.transcript ?? event.text ?? '';
-      setTranscript(text);
-      setIsFinal(false);
-    });
+      if (!active) return
+      const text = event.transcript ?? event.text ?? ''
+      setTranscript(text)
+      setIsFinal(false)
+    })
     const offFinal = speechRecognition.onFinal((event) => {
-      if (!active) return;
-      const text = event.transcript ?? event.text ?? '';
-      setTranscript(text);
-      setIsFinal(true);
-      setListening(false);
-    });
+      if (!active) return
+      const text = event.transcript ?? event.text ?? ''
+      setTranscript(text)
+      setIsFinal(true)
+      setListening(false)
+    })
 
     return () => {
-      active = false;
-      offPartial();
-      offFinal();
-    };
-  }, []);
+      active = false
+      offPartial()
+      offFinal()
+    }
+  }, [])
 
   const start = useCallback(async (options?: SpeechRecognitionOptions) => {
-    setIsFinal(false);
-    setListening(true);
+    setIsFinal(false)
+    setListening(true)
     try {
-      return await speechRecognition.start(options);
+      return await speechRecognition.start(options)
     }
     catch (err) {
-      setListening(false);
-      throw err;
+      setListening(false)
+      throw err
     }
-  }, []);
+  }, [])
 
   const stop = useCallback(async () => {
-    setListening(false);
-    await speechRecognition.stop();
-  }, []);
+    setListening(false)
+    await speechRecognition.stop()
+  }, [])
 
-  return { available, listening, transcript, isFinal, start, stop };
+  return { available, listening, transcript, isFinal, start, stop }
 }
