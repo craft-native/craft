@@ -198,7 +198,6 @@ pub const BluetoothBridge = struct {
     /// Get list of connected Bluetooth devices
     /// JSON: {"callbackId": "cb1"}
     fn getConnectedDevices(self: *Self, data: []const u8) !void {
-        _ = self;
         var callback_id: []const u8 = "";
 
         if (std.mem.indexOf(u8, data, "\"callbackId\":\"")) |idx| {
@@ -213,15 +212,15 @@ pub const BluetoothBridge = struct {
         if (builtin.os.tag == .macos) {
             const macos = @import("macos.zig");
 
-            // Get connected devices from IOBluetoothDevice
+            // Get connected devices from IOBluetoothDevice into a dynamic buffer
+            // (eliminates fixed-buffer OOB panic and trailing-comma invalid JSON).
             const IOBluetoothDevice = macos.getClass("IOBluetoothDevice");
+            var js: std.ArrayListUnmanaged(u8) = .empty;
+            defer js.deinit(self.allocator);
 
-            var result_buf: [4096]u8 = undefined;
-            var result_pos: usize = 0;
-
-            const prefix = "[";
-            @memcpy(result_buf[result_pos .. result_pos + prefix.len], prefix);
-            result_pos += prefix.len;
+            try js.appendSlice(self.allocator, "if(window.__craftBluetoothCallback)window.__craftBluetoothCallback('");
+            try bridge_error.appendJsSingleQuoted(self.allocator, &js, callback_id);
+            try js.appendSlice(self.allocator, "','getConnectedDevices',[");
 
             if (IOBluetoothDevice != null) {
                 const paired_devices = macos.msgSend0(IOBluetoothDevice, "pairedDevices");
@@ -233,64 +232,40 @@ pub const BluetoothBridge = struct {
                     while (i < count) : (i += 1) {
                         const device = macos.msgSend1(paired_devices, "objectAtIndex:", i);
                         if (device != null) {
-                            // Check if connected
                             const is_connected = macos.msgSendBool(device, "isConnected");
                             if (is_connected) {
-                                if (!first) {
-                                    result_buf[result_pos] = ',';
-                                    result_pos += 1;
-                                }
+                                if (!first) try js.append(self.allocator, ',');
                                 first = false;
 
-                                // Get device name
                                 const name_obj = macos.msgSend0(device, "name");
                                 var name: []const u8 = "Unknown";
                                 if (name_obj != null) {
                                     const name_cstr: [*c]const u8 = @ptrCast(macos.msgSend0(name_obj, "UTF8String"));
-                                    if (name_cstr != null) {
-                                        name = std.mem.span(name_cstr);
-                                    }
+                                    if (name_cstr != null) name = std.mem.span(name_cstr);
                                 }
 
-                                // Get device address
                                 const addr_obj = macos.msgSend0(device, "addressString");
                                 var addr: []const u8 = "";
                                 if (addr_obj != null) {
                                     const addr_cstr: [*c]const u8 = @ptrCast(macos.msgSend0(addr_obj, "UTF8String"));
-                                    if (addr_cstr != null) {
-                                        addr = std.mem.span(addr_cstr);
-                                    }
+                                    if (addr_cstr != null) addr = std.mem.span(addr_cstr);
                                 }
 
-                                // Escape attacker-controlled device name and
-                                // address before building JSON. Previously a
-                                // device named `"; dropTable(); //` would have
-                                // produced invalid/injectable JSON.
-                                var name_esc_buf: [512]u8 = undefined;
-                                var addr_esc_buf: [128]u8 = undefined;
-                                const name_esc = bridge_error.escapeJsonString(&name_esc_buf, name) catch break;
-                                const addr_esc = bridge_error.escapeJsonString(&addr_esc_buf, addr) catch break;
-
-                                const entry = std.fmt.bufPrint(result_buf[result_pos..], "{{\"name\":\"{s}\",\"address\":\"{s}\",\"connected\":true}}", .{ name_esc, addr_esc }) catch break;
-                                result_pos += entry.len;
+                                try js.appendSlice(self.allocator, "{\"name\":\"");
+                                try bridge_error.appendJsonEscaped(self.allocator, &js, name);
+                                try js.appendSlice(self.allocator, "\",\"address\":\"");
+                                try bridge_error.appendJsonEscaped(self.allocator, &js, addr);
+                                try js.appendSlice(self.allocator, "\",\"connected\":true}");
                             }
                         }
                     }
                 }
             }
 
-            result_buf[result_pos] = ']';
-            result_pos += 1;
-
-            // Also escape the callback id for JS embedding.
-            var cb_esc_buf: [128]u8 = undefined;
-            const cb_esc = bridge_error.escapeJsSingleQuoted(&cb_esc_buf, callback_id) catch return;
-
-            var buf: [4500]u8 = undefined;
-            const js = std.fmt.bufPrint(&buf, "if(window.__craftBluetoothCallback)window.__craftBluetoothCallback('{s}','getConnectedDevices',{s});", .{ cb_esc, result_buf[0..result_pos] }) catch return;
+            try js.appendSlice(self.allocator, "]);");
 
             const cross_bridge = @import("bridge.zig");
-            cross_bridge.evalJS(js) catch |err| {
+            cross_bridge.evalJS(js.items) catch |err| {
                 std.log.debug("JS eval failed for bluetooth getConnectedDevices callback: {}", .{err});
             };
         }
@@ -299,7 +274,6 @@ pub const BluetoothBridge = struct {
     /// Get list of paired Bluetooth devices
     /// JSON: {"callbackId": "cb1"}
     fn getPairedDevices(self: *Self, data: []const u8) !void {
-        _ = self;
         var callback_id: []const u8 = "";
 
         if (std.mem.indexOf(u8, data, "\"callbackId\":\"")) |idx| {
@@ -315,13 +289,12 @@ pub const BluetoothBridge = struct {
             const macos = @import("macos.zig");
 
             const IOBluetoothDevice = macos.getClass("IOBluetoothDevice");
+            var js: std.ArrayListUnmanaged(u8) = .empty;
+            defer js.deinit(self.allocator);
 
-            var result_buf: [4096]u8 = undefined;
-            var result_pos: usize = 0;
-
-            const prefix = "[";
-            @memcpy(result_buf[result_pos .. result_pos + prefix.len], prefix);
-            result_pos += prefix.len;
+            try js.appendSlice(self.allocator, "if(window.__craftBluetoothCallback)window.__craftBluetoothCallback('");
+            try bridge_error.appendJsSingleQuoted(self.allocator, &js, callback_id);
+            try js.appendSlice(self.allocator, "','getPairedDevices',[");
 
             if (IOBluetoothDevice != null) {
                 const paired_devices = macos.msgSend0(IOBluetoothDevice, "pairedDevices");
@@ -330,61 +303,41 @@ pub const BluetoothBridge = struct {
                     var first = true;
 
                     var i: usize = 0;
-                    while (i < count and i < 20) : (i += 1) { // Limit to 20 devices
+                    while (i < count and i < 20) : (i += 1) {
                         const device = macos.msgSend1(paired_devices, "objectAtIndex:", i);
                         if (device != null) {
-                            if (!first) {
-                                result_buf[result_pos] = ',';
-                                result_pos += 1;
-                            }
+                            if (!first) try js.append(self.allocator, ',');
                             first = false;
 
                             const name_obj = macos.msgSend0(device, "name");
                             var name: []const u8 = "Unknown";
                             if (name_obj != null) {
                                 const name_cstr: [*c]const u8 = @ptrCast(macos.msgSend0(name_obj, "UTF8String"));
-                                if (name_cstr != null) {
-                                    name = std.mem.span(name_cstr);
-                                }
+                                if (name_cstr != null) name = std.mem.span(name_cstr);
                             }
 
                             const addr_obj = macos.msgSend0(device, "addressString");
                             var addr: []const u8 = "";
                             if (addr_obj != null) {
                                 const addr_cstr: [*c]const u8 = @ptrCast(macos.msgSend0(addr_obj, "UTF8String"));
-                                if (addr_cstr != null) {
-                                    addr = std.mem.span(addr_cstr);
-                                }
+                                if (addr_cstr != null) addr = std.mem.span(addr_cstr);
                             }
 
                             const is_connected = macos.msgSendBool(device, "isConnected");
 
-                            // Escape attacker-controlled BT device strings
-                            // before embedding in JSON, same as the
-                            // connected-devices path.
-                            var name_esc_buf: [512]u8 = undefined;
-                            var addr_esc_buf: [128]u8 = undefined;
-                            const name_esc = bridge_error.escapeJsonString(&name_esc_buf, name) catch break;
-                            const addr_esc = bridge_error.escapeJsonString(&addr_esc_buf, addr) catch break;
-
-                            const entry = std.fmt.bufPrint(result_buf[result_pos..], "{{\"name\":\"{s}\",\"address\":\"{s}\",\"connected\":{}}}", .{ name_esc, addr_esc, is_connected }) catch break;
-                            result_pos += entry.len;
+                            try js.appendSlice(self.allocator, "{\"name\":\"");
+                            try bridge_error.appendJsonEscaped(self.allocator, &js, name);
+                            try js.appendSlice(self.allocator, "\",\"address\":\"");
+                            try bridge_error.appendJsonEscaped(self.allocator, &js, addr);
+                            try js.appendSlice(self.allocator, if (is_connected) "\",\"connected\":true}" else "\",\"connected\":false}");
                         }
                     }
                 }
             }
 
-            result_buf[result_pos] = ']';
-            result_pos += 1;
-
-            var cb_esc_buf: [128]u8 = undefined;
-            const cb_esc = bridge_error.escapeJsSingleQuoted(&cb_esc_buf, callback_id) catch return;
-
-            var buf: [4500]u8 = undefined;
-            const js = std.fmt.bufPrint(&buf, "if(window.__craftBluetoothCallback)window.__craftBluetoothCallback('{s}','getPairedDevices',{s});", .{ cb_esc, result_buf[0..result_pos] }) catch return;
-
+            try js.appendSlice(self.allocator, "]);");
             const cross_bridge = @import("bridge.zig");
-            cross_bridge.evalJS(js) catch |err| {
+            cross_bridge.evalJS(js.items) catch |err| {
                 std.log.debug("JS eval failed for bluetooth getPairedDevices callback: {}", .{err});
             };
         }
@@ -483,7 +436,6 @@ pub const BluetoothBridge = struct {
     }
 
     fn connectDevice(self: *Self, data: []const u8) !void {
-        _ = self;
         const address = deviceAddress(data);
 
         if (address.len == 0) return BridgeError.MissingData;
@@ -491,15 +443,14 @@ pub const BluetoothBridge = struct {
         log.debug("connectDevice: {s}", .{address});
 
         if (builtin.os.tag == .macos) {
-            // Note: Connecting to arbitrary devices requires IOBluetoothDevice APIs
-            // This is a placeholder - full implementation would use:
-            // [IOBluetoothDevice deviceWithAddressString:] then openConnection
-
-            var buf: [256]u8 = undefined;
-            const js = std.fmt.bufPrint(&buf, "if(window.__craftBluetoothCallback)window.__craftBluetoothCallback('','connectDevice',{{address:'{s}',status:'pending'}});", .{address}) catch return;
+            var js: std.ArrayListUnmanaged(u8) = .empty;
+            defer js.deinit(self.allocator);
+            try js.appendSlice(self.allocator, "if(window.__craftBluetoothCallback)window.__craftBluetoothCallback('','connectDevice',{address:'");
+            try bridge_error.appendJsSingleQuoted(self.allocator, &js, address);
+            try js.appendSlice(self.allocator, "',status:'pending'});");
 
             const cross_bridge = @import("bridge.zig");
-            cross_bridge.evalJS(js) catch |err| {
+            cross_bridge.evalJS(js.items) catch |err| {
                 std.log.debug("JS eval failed for bluetooth connectDevice callback: {}", .{err});
             };
         }
@@ -508,7 +459,6 @@ pub const BluetoothBridge = struct {
     /// Disconnect from a Bluetooth device
     /// JSON: {"address": "XX:XX:XX:XX:XX:XX"}
     fn disconnectDevice(self: *Self, data: []const u8) !void {
-        _ = self;
         const address = deviceAddress(data);
 
         if (address.len == 0) return BridgeError.MissingData;
@@ -516,11 +466,14 @@ pub const BluetoothBridge = struct {
         log.debug("disconnectDevice: {s}", .{address});
 
         if (builtin.os.tag == .macos) {
-            var buf: [256]u8 = undefined;
-            const js = std.fmt.bufPrint(&buf, "if(window.__craftBluetoothCallback)window.__craftBluetoothCallback('','disconnectDevice',{{address:'{s}',status:'disconnected'}});", .{address}) catch return;
+            var js: std.ArrayListUnmanaged(u8) = .empty;
+            defer js.deinit(self.allocator);
+            try js.appendSlice(self.allocator, "if(window.__craftBluetoothCallback)window.__craftBluetoothCallback('','disconnectDevice',{address:'");
+            try bridge_error.appendJsSingleQuoted(self.allocator, &js, address);
+            try js.appendSlice(self.allocator, "',status:'disconnected'});");
 
             const cross_bridge = @import("bridge.zig");
-            cross_bridge.evalJS(js) catch |err| {
+            cross_bridge.evalJS(js.items) catch |err| {
                 std.log.debug("JS eval failed for bluetooth disconnectDevice callback: {}", .{err});
             };
         }

@@ -65,8 +65,24 @@ pub const PowerBridge = struct {
 
     /// Get battery level (0-100)
     /// JSON: {"callbackId": "cb1"}
+    fn sendPowerCallback(self: *Self, callback_id: []const u8, action: []const u8, raw_js: []const u8) void {
+        var js: std.ArrayListUnmanaged(u8) = .empty;
+        defer js.deinit(self.allocator);
+        js.appendSlice(self.allocator, "if(window.__craftPowerCallback)window.__craftPowerCallback('") catch return;
+        bridge_error.appendJsSingleQuoted(self.allocator, &js, callback_id) catch return;
+        js.appendSlice(self.allocator, "','") catch return;
+        bridge_error.appendJsSingleQuoted(self.allocator, &js, action) catch return;
+        js.appendSlice(self.allocator, "',") catch return;
+        js.appendSlice(self.allocator, raw_js) catch return;
+        js.appendSlice(self.allocator, ");") catch return;
+
+        const cross_bridge = @import("bridge.zig");
+        cross_bridge.evalJS(js.items) catch |err| {
+            std.log.debug("JS eval failed for {s} callback: {}", .{ action, err });
+        };
+    }
+
     fn getBatteryLevel(self: *Self, data: []const u8) !void {
-        _ = self;
         var callback_id: []const u8 = "";
 
         if (std.mem.indexOf(u8, data, "\"callbackId\":\"")) |idx| {
@@ -92,21 +108,15 @@ pub const PowerBridge = struct {
             // Simplified: return -1 for devices without battery
             // In a full implementation, use IOPSCopyPowerSourcesInfo
             const level: i32 = -1;
-
-            var buf: [256]u8 = undefined;
-            const js = std.fmt.bufPrint(&buf, "if(window.__craftPowerCallback)window.__craftPowerCallback('{s}','getBatteryLevel',{d});", .{ callback_id, level }) catch return;
-
-            const cross_bridge = @import("bridge.zig");
-            cross_bridge.evalJS(js) catch |err| {
-                std.log.debug("JS eval failed for getBatteryLevel callback: {}", .{err});
-            };
+            var val_buf: [32]u8 = undefined;
+            const val = std.fmt.bufPrint(&val_buf, "{d}", .{level}) catch return;
+            self.sendPowerCallback(callback_id, "getBatteryLevel", val);
         }
     }
 
     /// Check if device is charging
     /// JSON: {"callbackId": "cb1"}
     fn isCharging(self: *Self, data: []const u8) !void {
-        _ = self;
         var callback_id: []const u8 = "";
 
         if (std.mem.indexOf(u8, data, "\"callbackId\":\"")) |idx| {
@@ -119,24 +129,14 @@ pub const PowerBridge = struct {
         log.debug("isCharging", .{});
 
         if (builtin.os.tag == .macos) {
-            // Desktop Macs are always "charging" (plugged in)
-            // For MacBooks, would need IOPSCopyPowerSourcesInfo
             const charging = false;
-
-            var buf: [256]u8 = undefined;
-            const js = std.fmt.bufPrint(&buf, "if(window.__craftPowerCallback)window.__craftPowerCallback('{s}','isCharging',{});", .{ callback_id, charging }) catch return;
-
-            const cross_bridge = @import("bridge.zig");
-            cross_bridge.evalJS(js) catch |err| {
-                std.log.debug("JS eval failed for isCharging callback: {}", .{err});
-            };
+            self.sendPowerCallback(callback_id, "isCharging", if (charging) "true" else "false");
         }
     }
 
     /// Check if device is plugged in (on AC power)
     /// JSON: {"callbackId": "cb1"}
     fn isPluggedIn(self: *Self, data: []const u8) !void {
-        _ = self;
         var callback_id: []const u8 = "";
 
         if (std.mem.indexOf(u8, data, "\"callbackId\":\"")) |idx| {
@@ -149,24 +149,14 @@ pub const PowerBridge = struct {
         log.debug("isPluggedIn", .{});
 
         if (builtin.os.tag == .macos) {
-            // For desktop Macs, always true
-            // For MacBooks, would need IOPSCopyPowerSourcesInfo
             const plugged_in = true;
-
-            var buf: [256]u8 = undefined;
-            const js = std.fmt.bufPrint(&buf, "if(window.__craftPowerCallback)window.__craftPowerCallback('{s}','isPluggedIn',{});", .{ callback_id, plugged_in }) catch return;
-
-            const cross_bridge = @import("bridge.zig");
-            cross_bridge.evalJS(js) catch |err| {
-                std.log.debug("JS eval failed for isPluggedIn callback: {}", .{err});
-            };
+            self.sendPowerCallback(callback_id, "isPluggedIn", if (plugged_in) "true" else "false");
         }
     }
 
     /// Get battery state (unknown, unplugged, charging, charged, noBattery)
     /// JSON: {"callbackId": "cb1"}
     fn getBatteryState(self: *Self, data: []const u8) !void {
-        _ = self;
         var callback_id: []const u8 = "";
 
         if (std.mem.indexOf(u8, data, "\"callbackId\":\"")) |idx| {
@@ -179,24 +169,13 @@ pub const PowerBridge = struct {
         log.debug("getBatteryState", .{});
 
         if (builtin.os.tag == .macos) {
-            // Default to "noBattery" for desktop Macs
-            // Full implementation would use IOPSCopyPowerSourcesInfo
-            const state = "noBattery";
-
-            var buf: [256]u8 = undefined;
-            const js = std.fmt.bufPrint(&buf, "if(window.__craftPowerCallback)window.__craftPowerCallback('{s}','getBatteryState','{s}');", .{ callback_id, state }) catch return;
-
-            const cross_bridge = @import("bridge.zig");
-            cross_bridge.evalJS(js) catch |err| {
-                std.log.debug("JS eval failed for getBatteryState callback: {}", .{err});
-            };
+            self.sendPowerCallback(callback_id, "getBatteryState", "'noBattery'");
         }
     }
 
     /// Get time remaining on battery (minutes, -1 if calculating or N/A)
     /// JSON: {"callbackId": "cb1"}
     fn getTimeRemaining(self: *Self, data: []const u8) !void {
-        _ = self;
         var callback_id: []const u8 = "";
 
         if (std.mem.indexOf(u8, data, "\"callbackId\":\"")) |idx| {
@@ -209,16 +188,7 @@ pub const PowerBridge = struct {
         log.debug("getTimeRemaining", .{});
 
         if (builtin.os.tag == .macos) {
-            // Return -1 for desktop Macs or when not applicable
-            const remaining: i32 = -1;
-
-            var buf: [256]u8 = undefined;
-            const js = std.fmt.bufPrint(&buf, "if(window.__craftPowerCallback)window.__craftPowerCallback('{s}','getTimeRemaining',{d});", .{ callback_id, remaining }) catch return;
-
-            const cross_bridge = @import("bridge.zig");
-            cross_bridge.evalJS(js) catch |err| {
-                std.log.debug("JS eval failed for getTimeRemaining callback: {}", .{err});
-            };
+            self.sendPowerCallback(callback_id, "getTimeRemaining", "-1");
         }
     }
 
@@ -270,7 +240,6 @@ pub const PowerBridge = struct {
     /// Check if Low Power Mode is enabled
     /// JSON: {"callbackId": "cb1"}
     fn isLowPowerMode(self: *Self, data: []const u8) !void {
-        _ = self;
         var callback_id: []const u8 = "";
 
         if (std.mem.indexOf(u8, data, "\"callbackId\":\"")) |idx| {
@@ -288,21 +257,13 @@ pub const PowerBridge = struct {
             const NSProcessInfo = macos.getClass("NSProcessInfo");
             const process_info = macos.msgSend0(NSProcessInfo, "processInfo");
             const low_power = macos.msgSendBool(process_info, "isLowPowerModeEnabled");
-
-            var buf: [256]u8 = undefined;
-            const js = std.fmt.bufPrint(&buf, "if(window.__craftPowerCallback)window.__craftPowerCallback('{s}','isLowPowerMode',{});", .{ callback_id, low_power }) catch return;
-
-            const cross_bridge = @import("bridge.zig");
-            cross_bridge.evalJS(js) catch |err| {
-                std.log.debug("JS eval failed for isLowPowerMode callback: {}", .{err});
-            };
+            self.sendPowerCallback(callback_id, "isLowPowerMode", if (low_power) "true" else "false");
         }
     }
 
     /// Get thermal state (nominal, fair, serious, critical)
     /// JSON: {"callbackId": "cb1"}
     fn getThermalState(self: *Self, data: []const u8) !void {
-        _ = self;
         var callback_id: []const u8 = "";
 
         if (std.mem.indexOf(u8, data, "\"callbackId\":\"")) |idx| {
@@ -323,28 +284,20 @@ pub const PowerBridge = struct {
             // thermalState returns NSProcessInfoThermalState enum (0-3)
             const thermal_state: i64 = @intCast(@intFromPtr(macos.msgSend0(process_info, "thermalState")));
 
-            const state_str = switch (thermal_state) {
-                0 => "nominal",
-                1 => "fair",
-                2 => "serious",
-                3 => "critical",
-                else => "unknown",
+            const state_js = switch (thermal_state) {
+                0 => "'nominal'",
+                1 => "'fair'",
+                2 => "'serious'",
+                3 => "'critical'",
+                else => "'unknown'",
             };
-
-            var buf: [256]u8 = undefined;
-            const js = std.fmt.bufPrint(&buf, "if(window.__craftPowerCallback)window.__craftPowerCallback('{s}','getThermalState','{s}');", .{ callback_id, state_str }) catch return;
-
-            const cross_bridge = @import("bridge.zig");
-            cross_bridge.evalJS(js) catch |err| {
-                std.log.debug("JS eval failed for getThermalState callback: {}", .{err});
-            };
+            self.sendPowerCallback(callback_id, "getThermalState", state_js);
         }
     }
 
     /// Get system uptime in seconds
     /// JSON: {"callbackId": "cb1"}
     fn getUptimeSeconds(self: *Self, data: []const u8) !void {
-        _ = self;
         var callback_id: []const u8 = "";
 
         if (std.mem.indexOf(u8, data, "\"callbackId\":\"")) |idx| {
@@ -365,14 +318,9 @@ pub const PowerBridge = struct {
             // systemUptime returns NSTimeInterval (double)
             const uptime: f64 = macos.msgSend0Double(process_info, "systemUptime");
             const uptime_int: i64 = @intFromFloat(uptime);
-
-            var buf: [256]u8 = undefined;
-            const js = std.fmt.bufPrint(&buf, "if(window.__craftPowerCallback)window.__craftPowerCallback('{s}','getUptimeSeconds',{d});", .{ callback_id, uptime_int }) catch return;
-
-            const cross_bridge = @import("bridge.zig");
-            cross_bridge.evalJS(js) catch |err| {
-                std.log.debug("JS eval failed for getUptimeSeconds callback: {}", .{err});
-            };
+            var val_buf: [32]u8 = undefined;
+            const val = std.fmt.bufPrint(&val_buf, "{d}", .{uptime_int}) catch return;
+            self.sendPowerCallback(callback_id, "getUptimeSeconds", val);
         }
     }
 

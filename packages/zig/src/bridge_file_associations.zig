@@ -53,11 +53,12 @@ pub const FileAssociationsBridge = struct {
         if (@intFromPtr(handler) == 0) {
             try buf.appendSlice(self.allocator, "null}");
         } else {
+            defer macos.msgSendVoid0(@as(macos.objc.id, @ptrCast(@constCast(handler))), "release");
             try buf.append(self.allocator, '"');
             const utf8 = macos.msgSend0(@as(macos.objc.id, @ptrCast(@constCast(handler))), "UTF8String");
             if (@intFromPtr(utf8) != 0) {
                 const slice = std.mem.span(@as([*:0]const u8, @ptrCast(utf8)));
-                try buf.appendSlice(self.allocator, slice);
+                try bridge_error.appendJsonEscaped(self.allocator, &buf, slice);
             }
             try buf.appendSlice(self.allocator, "\"}");
         }

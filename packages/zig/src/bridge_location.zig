@@ -210,9 +210,12 @@ export fn didFailWithError(
     if (@intFromPtr(utf8) == 0) return;
     const msg = std.mem.span(@as([*:0]const u8, @ptrCast(utf8)));
 
-    var buf: [1024]u8 = undefined;
-    const detail = std.fmt.bufPrint(&buf, "{{\"message\":\"{s}\"}}", .{msg}) catch return;
-    fireEvent("craft:location:error", detail);
+    var detail: std.ArrayListUnmanaged(u8) = .empty;
+    defer detail.deinit(std.heap.c_allocator);
+    detail.appendSlice(std.heap.c_allocator, "{\"message\":\"") catch return;
+    bridge_error.appendJsonEscaped(std.heap.c_allocator, &detail, msg) catch return;
+    detail.appendSlice(std.heap.c_allocator, "\"}") catch return;
+    fireEvent("craft:location:error", detail.items);
 }
 
 export fn didChangeAuthorizationStatus(

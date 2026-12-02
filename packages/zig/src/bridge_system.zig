@@ -68,8 +68,41 @@ pub const SystemBridge = struct {
 
     /// Get current appearance (dark/light mode)
     /// JSON: {"callbackId": "cb1"}
+    fn sendStringCallback(self: *Self, callback_id: []const u8, action: []const u8, value: []const u8) void {
+        var js: std.ArrayListUnmanaged(u8) = .empty;
+        defer js.deinit(self.allocator);
+        js.appendSlice(self.allocator, "if(window.__craftSystemCallback)window.__craftSystemCallback('") catch return;
+        bridge_error.appendJsSingleQuoted(self.allocator, &js, callback_id) catch return;
+        js.appendSlice(self.allocator, "','") catch return;
+        bridge_error.appendJsSingleQuoted(self.allocator, &js, action) catch return;
+        js.appendSlice(self.allocator, "','") catch return;
+        bridge_error.appendJsSingleQuoted(self.allocator, &js, value) catch return;
+        js.appendSlice(self.allocator, "');") catch return;
+
+        const cross_bridge = @import("bridge.zig");
+        cross_bridge.evalJS(js.items) catch |err| {
+            std.log.debug("JS eval failed for {s} callback: {}", .{ action, err });
+        };
+    }
+
+    fn sendRawCallback(self: *Self, callback_id: []const u8, action: []const u8, raw_js: []const u8) void {
+        var js: std.ArrayListUnmanaged(u8) = .empty;
+        defer js.deinit(self.allocator);
+        js.appendSlice(self.allocator, "if(window.__craftSystemCallback)window.__craftSystemCallback('") catch return;
+        bridge_error.appendJsSingleQuoted(self.allocator, &js, callback_id) catch return;
+        js.appendSlice(self.allocator, "','") catch return;
+        bridge_error.appendJsSingleQuoted(self.allocator, &js, action) catch return;
+        js.appendSlice(self.allocator, "',") catch return;
+        js.appendSlice(self.allocator, raw_js) catch return;
+        js.appendSlice(self.allocator, ");") catch return;
+
+        const cross_bridge = @import("bridge.zig");
+        cross_bridge.evalJS(js.items) catch |err| {
+            std.log.debug("JS eval failed for {s} callback: {}", .{ action, err });
+        };
+    }
+
     fn getAppearance(self: *Self, data: []const u8) !void {
-        _ = self;
         var callback_id: []const u8 = "";
 
         if (std.mem.indexOf(u8, data, "\"callbackId\":\"")) |idx| {
@@ -97,21 +130,13 @@ pub const SystemBridge = struct {
             // Check if it contains "Dark"
             const is_dark = std.mem.indexOf(u8, name_str, "Dark") != null;
             const appearance_str = if (is_dark) "dark" else "light";
-
-            var buf: [256]u8 = undefined;
-            const js = std.fmt.bufPrint(&buf, "if(window.__craftSystemCallback)window.__craftSystemCallback('{s}','getAppearance','{s}');", .{ callback_id, appearance_str }) catch return;
-
-            const cross_bridge = @import("bridge.zig");
-            cross_bridge.evalJS(js) catch |err| {
-                std.log.debug("JS eval failed for getAppearance callback: {}", .{err});
-            };
+            self.sendStringCallback(callback_id, "getAppearance", appearance_str);
         }
     }
 
     /// Get system accent color
     /// JSON: {"callbackId": "cb1"}
     fn getAccentColor(self: *Self, data: []const u8) !void {
-        _ = self;
         var callback_id: []const u8 = "";
 
         if (std.mem.indexOf(u8, data, "\"callbackId\":\"")) |idx| {
@@ -138,20 +163,15 @@ pub const SystemBridge = struct {
             const g: f64 = macos.msgSend0Double(rgb_color, "greenComponent");
             const b: f64 = macos.msgSend0Double(rgb_color, "blueComponent");
 
-            var buf: [256]u8 = undefined;
-            const js = std.fmt.bufPrint(&buf, "if(window.__craftSystemCallback)window.__craftSystemCallback('{s}','getAccentColor',{{r:{d:.3},g:{d:.3},b:{d:.3}}});", .{ callback_id, r, g, b }) catch return;
-
-            const cross_bridge = @import("bridge.zig");
-            cross_bridge.evalJS(js) catch |err| {
-                std.log.debug("JS eval failed for getAccentColor callback: {}", .{err});
-            };
+            var val_buf: [128]u8 = undefined;
+            const val = std.fmt.bufPrint(&val_buf, "{{r:{d:.3},g:{d:.3},b:{d:.3}}}", .{ r, g, b }) catch return;
+            self.sendRawCallback(callback_id, "getAccentColor", val);
         }
     }
 
     /// Get highlight color
     /// JSON: {"callbackId": "cb1"}
     fn getHighlightColor(self: *Self, data: []const u8) !void {
-        _ = self;
         var callback_id: []const u8 = "";
 
         if (std.mem.indexOf(u8, data, "\"callbackId\":\"")) |idx| {
@@ -176,20 +196,15 @@ pub const SystemBridge = struct {
             const g: f64 = macos.msgSend0Double(rgb_color, "greenComponent");
             const b: f64 = macos.msgSend0Double(rgb_color, "blueComponent");
 
-            var buf: [256]u8 = undefined;
-            const js = std.fmt.bufPrint(&buf, "if(window.__craftSystemCallback)window.__craftSystemCallback('{s}','getHighlightColor',{{r:{d:.3},g:{d:.3},b:{d:.3}}});", .{ callback_id, r, g, b }) catch return;
-
-            const cross_bridge = @import("bridge.zig");
-            cross_bridge.evalJS(js) catch |err| {
-                std.log.debug("JS eval failed for getHighlightColor callback: {}", .{err});
-            };
+            var val_buf: [128]u8 = undefined;
+            const val = std.fmt.bufPrint(&val_buf, "{{r:{d:.3},g:{d:.3},b:{d:.3}}}", .{ r, g, b }) catch return;
+            self.sendRawCallback(callback_id, "getHighlightColor", val);
         }
     }
 
     /// Get preferred language
     /// JSON: {"callbackId": "cb1"}
     fn getLanguage(self: *Self, data: []const u8) !void {
-        _ = self;
         var callback_id: []const u8 = "";
 
         if (std.mem.indexOf(u8, data, "\"callbackId\":\"")) |idx| {
@@ -212,21 +227,13 @@ pub const SystemBridge = struct {
 
             const lang_cstr: [*c]const u8 = @ptrCast(macos.msgSend0(first_lang, "UTF8String"));
             const lang_str = std.mem.span(lang_cstr);
-
-            var buf: [256]u8 = undefined;
-            const js = std.fmt.bufPrint(&buf, "if(window.__craftSystemCallback)window.__craftSystemCallback('{s}','getLanguage','{s}');", .{ callback_id, lang_str }) catch return;
-
-            const cross_bridge = @import("bridge.zig");
-            cross_bridge.evalJS(js) catch |err| {
-                std.log.debug("JS eval failed for getLanguage callback: {}", .{err});
-            };
+            self.sendStringCallback(callback_id, "getLanguage", lang_str);
         }
     }
 
     /// Get current locale
     /// JSON: {"callbackId": "cb1"}
     fn getLocale(self: *Self, data: []const u8) !void {
-        _ = self;
         var callback_id: []const u8 = "";
 
         if (std.mem.indexOf(u8, data, "\"callbackId\":\"")) |idx| {
@@ -248,21 +255,13 @@ pub const SystemBridge = struct {
 
             const locale_cstr: [*c]const u8 = @ptrCast(macos.msgSend0(locale_id, "UTF8String"));
             const locale_str = std.mem.span(locale_cstr);
-
-            var buf: [256]u8 = undefined;
-            const js = std.fmt.bufPrint(&buf, "if(window.__craftSystemCallback)window.__craftSystemCallback('{s}','getLocale','{s}');", .{ callback_id, locale_str }) catch return;
-
-            const cross_bridge = @import("bridge.zig");
-            cross_bridge.evalJS(js) catch |err| {
-                std.log.debug("JS eval failed for getLocale callback: {}", .{err});
-            };
+            self.sendStringCallback(callback_id, "getLocale", locale_str);
         }
     }
 
     /// Get timezone
     /// JSON: {"callbackId": "cb1"}
     fn getTimezone(self: *Self, data: []const u8) !void {
-        _ = self;
         var callback_id: []const u8 = "";
 
         if (std.mem.indexOf(u8, data, "\"callbackId\":\"")) |idx| {
@@ -284,21 +283,13 @@ pub const SystemBridge = struct {
 
             const tz_cstr: [*c]const u8 = @ptrCast(macos.msgSend0(tz_name, "UTF8String"));
             const tz_str = std.mem.span(tz_cstr);
-
-            var buf: [256]u8 = undefined;
-            const js = std.fmt.bufPrint(&buf, "if(window.__craftSystemCallback)window.__craftSystemCallback('{s}','getTimezone','{s}');", .{ callback_id, tz_str }) catch return;
-
-            const cross_bridge = @import("bridge.zig");
-            cross_bridge.evalJS(js) catch |err| {
-                std.log.debug("JS eval failed for getTimezone callback: {}", .{err});
-            };
+            self.sendStringCallback(callback_id, "getTimezone", tz_str);
         }
     }
 
     /// Check if 24-hour time format
     /// JSON: {"callbackId": "cb1"}
     fn is24HourTime(self: *Self, data: []const u8) !void {
-        _ = self;
         var callback_id: []const u8 = "";
 
         if (std.mem.indexOf(u8, data, "\"callbackId\":\"")) |idx| {
@@ -316,8 +307,8 @@ pub const SystemBridge = struct {
 
             // Get date format from locale
             const NSDateFormatter = macos.getClass("NSDateFormatter");
-            const formatter = macos.msgSend0(NSDateFormatter, "alloc");
-            _ = macos.msgSend0(formatter, "init");
+            const formatter = macos.msgSend0(macos.msgSend0(NSDateFormatter, "alloc"), "init");
+            defer macos.msgSendVoid0(formatter, "release");
 
             _ = macos.msgSend1(formatter, "setDateStyle:", @as(usize, 0)); // NSDateFormatterNoStyle
             _ = macos.msgSend1(formatter, "setTimeStyle:", @as(usize, 1)); // NSDateFormatterShortStyle
@@ -328,21 +319,13 @@ pub const SystemBridge = struct {
 
             // Check if format contains 'a' (AM/PM indicator)
             const is_24h = std.mem.indexOf(u8, format_str, "a") == null;
-
-            var buf: [256]u8 = undefined;
-            const js = std.fmt.bufPrint(&buf, "if(window.__craftSystemCallback)window.__craftSystemCallback('{s}','is24HourTime',{});", .{ callback_id, is_24h }) catch return;
-
-            const cross_bridge = @import("bridge.zig");
-            cross_bridge.evalJS(js) catch |err| {
-                std.log.debug("JS eval failed for is24HourTime callback: {}", .{err});
-            };
+            self.sendRawCallback(callback_id, "is24HourTime", if (is_24h) "true" else "false");
         }
     }
 
     /// Get reduce motion accessibility setting
     /// JSON: {"callbackId": "cb1"}
     fn getReduceMotion(self: *Self, data: []const u8) !void {
-        _ = self;
         var callback_id: []const u8 = "";
 
         if (std.mem.indexOf(u8, data, "\"callbackId\":\"")) |idx| {
@@ -362,21 +345,13 @@ pub const SystemBridge = struct {
             const NSWorkspace = macos.getClass("NSWorkspace");
             const workspace = macos.msgSend0(NSWorkspace, "sharedWorkspace");
             const reduce_motion = macos.msgSendBool(workspace, "accessibilityDisplayShouldReduceMotion");
-
-            var buf: [256]u8 = undefined;
-            const js = std.fmt.bufPrint(&buf, "if(window.__craftSystemCallback)window.__craftSystemCallback('{s}','getReduceMotion',{});", .{ callback_id, reduce_motion }) catch return;
-
-            const cross_bridge = @import("bridge.zig");
-            cross_bridge.evalJS(js) catch |err| {
-                std.log.debug("JS eval failed for getReduceMotion callback: {}", .{err});
-            };
+            self.sendRawCallback(callback_id, "getReduceMotion", if (reduce_motion) "true" else "false");
         }
     }
 
     /// Get reduce transparency accessibility setting
     /// JSON: {"callbackId": "cb1"}
     fn getReduceTransparency(self: *Self, data: []const u8) !void {
-        _ = self;
         var callback_id: []const u8 = "";
 
         if (std.mem.indexOf(u8, data, "\"callbackId\":\"")) |idx| {
@@ -395,21 +370,13 @@ pub const SystemBridge = struct {
             const NSWorkspace = macos.getClass("NSWorkspace");
             const workspace = macos.msgSend0(NSWorkspace, "sharedWorkspace");
             const reduce_transparency = macos.msgSendBool(workspace, "accessibilityDisplayShouldReduceTransparency");
-
-            var buf: [256]u8 = undefined;
-            const js = std.fmt.bufPrint(&buf, "if(window.__craftSystemCallback)window.__craftSystemCallback('{s}','getReduceTransparency',{});", .{ callback_id, reduce_transparency }) catch return;
-
-            const cross_bridge = @import("bridge.zig");
-            cross_bridge.evalJS(js) catch |err| {
-                std.log.debug("JS eval failed for getReduceTransparency callback: {}", .{err});
-            };
+            self.sendRawCallback(callback_id, "getReduceTransparency", if (reduce_transparency) "true" else "false");
         }
     }
 
     /// Get increase contrast accessibility setting
     /// JSON: {"callbackId": "cb1"}
     fn getIncreaseContrast(self: *Self, data: []const u8) !void {
-        _ = self;
         var callback_id: []const u8 = "";
 
         if (std.mem.indexOf(u8, data, "\"callbackId\":\"")) |idx| {
@@ -428,14 +395,7 @@ pub const SystemBridge = struct {
             const NSWorkspace = macos.getClass("NSWorkspace");
             const workspace = macos.msgSend0(NSWorkspace, "sharedWorkspace");
             const increase_contrast = macos.msgSendBool(workspace, "accessibilityDisplayShouldIncreaseContrast");
-
-            var buf: [256]u8 = undefined;
-            const js = std.fmt.bufPrint(&buf, "if(window.__craftSystemCallback)window.__craftSystemCallback('{s}','getIncreaseContrast',{});", .{ callback_id, increase_contrast }) catch return;
-
-            const cross_bridge = @import("bridge.zig");
-            cross_bridge.evalJS(js) catch |err| {
-                std.log.debug("JS eval failed for getIncreaseContrast callback: {}", .{err});
-            };
+            self.sendRawCallback(callback_id, "getIncreaseContrast", if (increase_contrast) "true" else "false");
         }
     }
 
@@ -468,9 +428,8 @@ pub const SystemBridge = struct {
             const NSWorkspace = macos.getClass("NSWorkspace");
             const workspace = macos.msgSend0(NSWorkspace, "sharedWorkspace");
 
-            const NSString = macos.getClass("NSString");
-            const url_nsstr = macos.msgSend1(NSString, "stringWithUTF8String:", @as([*c]const u8, @ptrCast(url_str.ptr)));
-
+            // Use length-bounded `createNSString` (bufPrint is not NUL-terminated).
+            const url_nsstr = macos.createNSString(url_str);
             const NSURL = macos.getClass("NSURL");
             const nsurl = macos.msgSend1(NSURL, "URLWithString:", url_nsstr);
 
@@ -481,7 +440,6 @@ pub const SystemBridge = struct {
     /// Get macOS version
     /// JSON: {"callbackId": "cb1"}
     fn getSystemVersion(self: *Self, data: []const u8) !void {
-        _ = self;
         var callback_id: []const u8 = "";
 
         if (std.mem.indexOf(u8, data, "\"callbackId\":\"")) |idx| {
@@ -503,21 +461,13 @@ pub const SystemBridge = struct {
 
             const ver_cstr: [*c]const u8 = @ptrCast(macos.msgSend0(version_str, "UTF8String"));
             const ver_str = std.mem.span(ver_cstr);
-
-            var buf: [512]u8 = undefined;
-            const js = std.fmt.bufPrint(&buf, "if(window.__craftSystemCallback)window.__craftSystemCallback('{s}','getSystemVersion','{s}');", .{ callback_id, ver_str }) catch return;
-
-            const cross_bridge = @import("bridge.zig");
-            cross_bridge.evalJS(js) catch |err| {
-                std.log.debug("JS eval failed for getSystemVersion callback: {}", .{err});
-            };
+            self.sendStringCallback(callback_id, "getSystemVersion", ver_str);
         }
     }
 
     /// Get hostname
     /// JSON: {"callbackId": "cb1"}
     fn getHostname(self: *Self, data: []const u8) !void {
-        _ = self;
         var callback_id: []const u8 = "";
 
         if (std.mem.indexOf(u8, data, "\"callbackId\":\"")) |idx| {
@@ -539,21 +489,13 @@ pub const SystemBridge = struct {
 
             const host_cstr: [*c]const u8 = @ptrCast(macos.msgSend0(hostname, "UTF8String"));
             const host_str = std.mem.span(host_cstr);
-
-            var buf: [512]u8 = undefined;
-            const js = std.fmt.bufPrint(&buf, "if(window.__craftSystemCallback)window.__craftSystemCallback('{s}','getHostname','{s}');", .{ callback_id, host_str }) catch return;
-
-            const cross_bridge = @import("bridge.zig");
-            cross_bridge.evalJS(js) catch |err| {
-                std.log.debug("JS eval failed for getHostname callback: {}", .{err});
-            };
+            self.sendStringCallback(callback_id, "getHostname", host_str);
         }
     }
 
     /// Get current username
     /// JSON: {"callbackId": "cb1"}
     fn getUsername(self: *Self, data: []const u8) !void {
-        _ = self;
         var callback_id: []const u8 = "";
 
         if (std.mem.indexOf(u8, data, "\"callbackId\":\"")) |idx| {
@@ -575,14 +517,7 @@ pub const SystemBridge = struct {
 
             const user_cstr: [*c]const u8 = @ptrCast(macos.msgSend0(username, "UTF8String"));
             const user_str = std.mem.span(user_cstr);
-
-            var buf: [256]u8 = undefined;
-            const js = std.fmt.bufPrint(&buf, "if(window.__craftSystemCallback)window.__craftSystemCallback('{s}','getUsername','{s}');", .{ callback_id, user_str }) catch return;
-
-            const cross_bridge = @import("bridge.zig");
-            cross_bridge.evalJS(js) catch |err| {
-                std.log.debug("JS eval failed for getUsername callback: {}", .{err});
-            };
+            self.sendStringCallback(callback_id, "getUsername", user_str);
         }
     }
 

@@ -110,6 +110,10 @@ pub const UpdaterBridge = struct {
         //      the freed buffer. Dupe first, then free the old pointer.
         if (params.feedURL.len > 0) {
             const url = params.feedURL;
+            if (!std.ascii.startsWithIgnoreCase(url, "https://")) {
+                log.warn("Refusing non-HTTPS updater feed URL: {s}", .{url});
+                return BridgeError.UrlSchemeNotAllowed;
+            }
             const new_feed = try self.allocator.dupe(u8, url);
             if (self.feed_url) |old_url| self.allocator.free(old_url);
             self.feed_url = new_feed;
@@ -292,6 +296,10 @@ pub const UpdaterBridge = struct {
 
         // Same dupeZ + dupe-before-free pattern as `configure`.
         if (url.len > 0) {
+            if (!std.ascii.startsWithIgnoreCase(url, "https://")) {
+                log.warn("Refusing non-HTTPS updater feed URL: {s}", .{url});
+                return BridgeError.UrlSchemeNotAllowed;
+            }
             const new_feed = try self.allocator.dupe(u8, url);
             if (self.feed_url) |old_url| self.allocator.free(old_url);
             self.feed_url = new_feed;
