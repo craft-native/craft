@@ -67,6 +67,25 @@ export function encodeRequestBody(body: unknown): EncodedBody {
   return { kind: 'json', value: JSON.stringify(body) }
 }
 
+const MAX_RETRY_BACKOFF_MS = 2_147_483_647
+
+function computeBackoffMs(baseDelay: number, attempt: number): number {
+  if (baseDelay <= 0) return 0
+  return Math.min(MAX_RETRY_BACKOFF_MS, baseDelay * (2 ** Math.min(30, Math.max(0, attempt - 1))))
+}
+
+function isNonReplayableBody(body: unknown): boolean {
+  if (body === null || body === undefined) return false
+  if (typeof ReadableStream !== 'undefined' && body instanceof ReadableStream) return true
+  if (
+    typeof body === 'object'
+    && typeof (body as { [Symbol.asyncIterator]?: unknown })[Symbol.asyncIterator] === 'function'
+  ) {
+    return true
+  }
+  return false
+}
+
 /**
  * Case-insensitive lookup against an HTTP header object. Returns true when
  * any key with the same lowercased name is present. Does NOT use the
@@ -262,7 +281,9 @@ export class HttpClient {
       context.headers['Content-Type'] = 'application/json'
     }
 
-    const maxRetries = Math.max(0, options.retries ?? this.defaultRetries)
+    const maxRetries = isNonReplayableBody(context.body)
+      ? 0
+      : Math.max(0, options.retries ?? this.defaultRetries)
     const baseDelay = Math.max(0, options.retryDelay ?? this.defaultRetryDelay)
     const retryOn = options.retryOn ?? this.defaultRetryOn
 
@@ -305,7 +326,7 @@ export class HttpClient {
         if (attempt < maxRetries && retryOn.includes(response.status) && !context.signal?.aborted) {
           await response.body?.cancel?.().catch(() => {})
           attempt++
-          await this.sleepWithSignal(baseDelay * (2 ** (attempt - 1)), context.signal)
+          await this.sleepWithSignal(computeBackoffMs(baseDelay, attempt), context.signal)
           continue
         }
 
@@ -362,14 +383,14 @@ export class HttpClient {
           }
           if (attempt < maxRetries && !context.signal?.aborted) {
             attempt++
-            await this.sleepWithSignal(baseDelay * (2 ** (attempt - 1)), context.signal)
+            await this.sleepWithSignal(computeBackoffMs(baseDelay, attempt), context.signal)
             continue
           }
           throw new HttpError('Request timeout', 0, 'TIMEOUT')
         }
         if (attempt < maxRetries && !context.signal?.aborted) {
           attempt++
-          await this.sleepWithSignal(baseDelay * (2 ** (attempt - 1)), context.signal)
+          await this.sleepWithSignal(computeBackoffMs(baseDelay, attempt), context.signal)
           continue
         }
         throw error
@@ -532,6 +553,7 @@ export class WebSocketClient {
   private reconnectDelay: number
   private handlers: Map<string, Set<(data: unknown) => void>> = new Map()
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  private pendingConnectReject: ((error: Error) => void) | null = null
 
   constructor(url: string, options: WebSocketOptions = {}) {
     this.url = url
@@ -545,6 +567,11 @@ export class WebSocketClient {
    */
   connect(): Promise<void> {
     this.cancelReconnect()
+    const previousReject = this.pendingConnectReject
+    this.pendingConnectReject = null
+    if (previousReject) {
+      previousReject(new Error('WebSocket connection superseded'))
+    }
     const previous = this.ws
     this.ws = null
     if (previous) {
@@ -552,21 +579,39 @@ export class WebSocketClient {
       catch { /* best effort closing superseded socket */ }
     }
     return new Promise((resolve, reject) => {
+      let settled = false
+      const settleResolve = () => {
+        if (settled) return
+        settled = true
+        if (this.pendingConnectReject === settleReject) this.pendingConnectReject = null
+        resolve()
+      }
+      const settleReject = (err: Error) => {
+        if (settled) return
+        settled = true
+        if (this.pendingConnectReject === settleReject) this.pendingConnectReject = null
+        reject(err)
+      }
+      this.pendingConnectReject = settleReject
+
       const socket = new WebSocket(this.url)
       this.ws = socket
 
       socket.onopen = () => {
         this.reconnectAttempts = 0
-        resolve()
+        settleResolve()
       }
 
       socket.onerror = (_event) => {
-        reject(new Error('WebSocket connection failed'))
+        settleReject(new Error('WebSocket connection failed'))
       }
 
       // Only the current socket's close is retried; one disconnect() closed,
       // or one a newer connect() replaced, is not.
       socket.onclose = () => {
+        if (!settled) {
+          settleReject(new Error('WebSocket closed before connection opened'))
+        }
         if (this.ws !== socket) return
         this.ws = null
         this.attemptReconnect()
@@ -615,8 +660,13 @@ export class WebSocketClient {
   disconnect(): void {
     this.cancelReconnect()
     this.reconnectAttempts = 0
+    const rejectPending = this.pendingConnectReject
+    this.pendingConnectReject = null
     const socket = this.ws
     this.ws = null
+    if (rejectPending) {
+      rejectPending(new Error('WebSocket disconnected before connection opened'))
+    }
     socket?.close()
   }
 
@@ -675,7 +725,7 @@ export class WebSocketClient {
     }
 
     this.reconnectAttempts++
-    const delay = this.reconnectDelay * Math.pow(2, this.reconnectAttempts - 1)
+    const delay = computeBackoffMs(this.reconnectDelay, this.reconnectAttempts)
 
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null

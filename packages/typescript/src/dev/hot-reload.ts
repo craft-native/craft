@@ -3,11 +3,13 @@
  * Hot module replacement and live reload for development
  */
 
-import { existsSync, readFileSync, watch, type FSWatcher } from 'fs'
-import { extname, join, relative, resolve } from 'path'
+import { existsSync, readFileSync, realpathSync, statSync, watch, type FSWatcher } from 'fs'
+import { extname, join, relative, resolve, sep } from 'path'
 import { EventEmitter } from 'events'
 import type { Server, ServerWebSocket } from 'bun'
 import { secureUUID } from '../bridge/ids.js'
+
+const MAX_STATE_SNAPSHOTS = 100
 
 /** Per-connection state carried on each Bun WebSocket (set at upgrade). */
 interface HmrSocketData {
@@ -126,6 +128,7 @@ export class HotReloadServer extends EventEmitter {
         },
         close: (ws) => {
           this.clients.delete(ws.data.id)
+          this.stateSnapshots.delete(ws.data.id)
           if (this.config.verbose)
             console.log(`[HMR] Client disconnected: ${ws.data.id}`)
         },
@@ -135,7 +138,7 @@ export class HotReloadServer extends EventEmitter {
     // Start file watcher
     this.startWatching()
 
-    console.log(`[HMR] Server running on ws://localhost:${this.config.port}`)
+    console.log(`[HMR] Server running on ws://localhost:${this.port}`)
   }
 
   /**
@@ -363,18 +366,34 @@ else {
       return null
     }
     if (decoded.includes('\0')) return null
-    // Reject `..` and absolute paths up front — even though `resolve` +
-    // containment check would catch them, failing early avoids touching
-    // the filesystem with attacker-controlled segments.
-    if (decoded.split(/[/\\]/).some(seg => seg === '..')) return null
+    // Reject `..`, dotfiles/hidden segments, and absolute paths up front.
+    const segments = decoded.split(/[/\\]/)
+    if (segments.some(seg => seg === '..' || seg.startsWith('.'))) return null
     if (decoded.startsWith('/') || /^[a-zA-Z]:[/\\]/.test(decoded)) return null
 
     const watchRoot = resolve(this.config.watchDir)
+    const rootPrefix = watchRoot.endsWith(sep) ? watchRoot : `${watchRoot}${sep}`
     const candidate = resolve(watchRoot, decoded)
-    // Require the resolved path to be either equal to, or directly under,
-    // the watch root.
-    if (candidate !== watchRoot && !candidate.startsWith(watchRoot + (process.platform === 'win32' ? '\\' : '/'))) {
+    if (!candidate.startsWith(rootPrefix)) {
       return null
+    }
+
+    if (existsSync(candidate)) {
+      try {
+        const realWatchRoot = realpathSync(watchRoot)
+        const realPrefix = realWatchRoot.endsWith(sep) ? realWatchRoot : `${realWatchRoot}${sep}`
+        const realCandidate = realpathSync(candidate)
+        if (!realCandidate.startsWith(realPrefix)) {
+          return null
+        }
+        if (!statSync(realCandidate).isFile()) {
+          return null
+        }
+        return realCandidate
+      }
+      catch {
+        return null
+      }
     }
     return candidate
   }
@@ -387,7 +406,13 @@ else {
       case 'state-snapshot':
         // Client sends state before update
         if (this.config.preserveState) {
+          this.stateSnapshots.delete(client.id)
           this.stateSnapshots.set(client.id, message.state)
+          while (this.stateSnapshots.size > MAX_STATE_SNAPSHOTS) {
+            const oldestKey = this.stateSnapshots.keys().next().value
+            if (oldestKey === undefined) break
+            this.stateSnapshots.delete(oldestKey)
+          }
         }
         break
 
@@ -416,7 +441,7 @@ else {
     return `
 // Craft HMR Runtime
 (function() {
-  const socket = new WebSocket('ws://localhost:${this.config.port}');
+  const socket = new WebSocket('ws://localhost:${this.port}');
   const modules = new Map();
   const hotState = new Map();
   let reloadTimer = null;
@@ -615,13 +640,16 @@ else if (pattern.test(filePath)) {
  * Create HMR client code for injection
  */
 export function createHmrClient(serverUrl: string): string {
-  // Sanitize URL to prevent script injection
-  const sanitized = serverUrl.replace(/['"<>&]/g, '')
+  const parsed = new URL(serverUrl)
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`Invalid HMR server URL protocol: ${parsed.protocol}`)
+  }
+  const serializedOrigin = JSON.stringify(parsed.origin)
   return `
 <script>
   (function() {
     const script = document.createElement('script');
-    script.src = '${sanitized}/hmr-runtime.js';
+    script.src = ${serializedOrigin} + '/hmr-runtime.js';
     document.head.appendChild(script);
   })();
 </script>

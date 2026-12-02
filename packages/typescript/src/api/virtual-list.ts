@@ -90,8 +90,10 @@ export function createVirtualList(options: VirtualListOptions): VirtualList {
   let columns = Math.max(1, Math.trunc(options.columns ?? 1))
   const gap = Math.max(0, options.gap ?? 0)
 
-  // Map from row index -> measured height (only allocated when variable heights are measured)
+  // Map from row index -> effective max measured height across columns in that row
   const measuredRows = new Map<number, number>()
+  // Map from row index -> (column -> measured item height) for multi-column max tracking
+  const measuredItemsByRow = new Map<number, Map<number, number>>()
   // Cached prefix sums of row start offsets (`rowOffsets[r]` = top of row `r`, length = rowCount + 1)
   let rowOffsets: Float64Array | null = null
   let offsetsDirty = true
@@ -215,14 +217,28 @@ export function createVirtualList(options: VirtualListOptions): VirtualList {
         return false
       }
       const row = Math.floor(index / columns)
-      const prev = measuredRows.get(row)
-      if (prev === height) return false
-      measuredRows.set(row, height)
+      const col = index % columns
+      let rowItems = measuredItemsByRow.get(row)
+      if (!rowItems) {
+        rowItems = new Map()
+        measuredItemsByRow.set(row, rowItems)
+      }
+      if (rowItems.get(col) === height) return false
+      rowItems.set(col, height)
+
+      let maxRowHeight = 0
+      for (const h of rowItems.values()) {
+        if (h > maxRowHeight) maxRowHeight = h
+      }
+      const prevRowHeight = measuredRows.get(row)
+      if (prevRowHeight === maxRowHeight) return false
+      measuredRows.set(row, maxRowHeight)
       offsetsDirty = true
       return true
     },
     resetMeasurements(): void {
       measuredRows.clear()
+      measuredItemsByRow.clear()
       rowOffsets = null
       offsetsDirty = true
     },
@@ -230,6 +246,41 @@ export function createVirtualList(options: VirtualListOptions): VirtualList {
       const normalized = Math.max(0, Math.trunc(nextCount))
       if (normalized === totalCount) return
       totalCount = normalized
+      const nextRows = rowCount()
+      for (const row of measuredRows.keys()) {
+        if (row >= nextRows) {
+          measuredRows.delete(row)
+          measuredItemsByRow.delete(row)
+        }
+      }
+      // Prune stale columns on the partial last row when shrinking
+      if (nextRows > 0) {
+        const lastRow = nextRows - 1
+        const lastRowItems = measuredItemsByRow.get(lastRow)
+        if (lastRowItems) {
+          const validCols = totalCount - lastRow * columns
+          let changed = false
+          for (const col of lastRowItems.keys()) {
+            if (col >= validCols) {
+              lastRowItems.delete(col)
+              changed = true
+            }
+          }
+          if (changed) {
+            if (lastRowItems.size === 0) {
+              measuredItemsByRow.delete(lastRow)
+              measuredRows.delete(lastRow)
+            }
+            else {
+              let maxH = 0
+              for (const h of lastRowItems.values()) {
+                if (h > maxH) maxH = h
+              }
+              measuredRows.set(lastRow, maxH)
+            }
+          }
+        }
+      }
       offsetsDirty = true
     },
     setColumns(nextColumns: number): void {
@@ -237,6 +288,7 @@ export function createVirtualList(options: VirtualListOptions): VirtualList {
       if (normalized === columns) return
       columns = normalized
       measuredRows.clear()
+      measuredItemsByRow.clear()
       offsetsDirty = true
     },
     getTotalHeight,

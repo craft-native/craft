@@ -127,6 +127,7 @@ export function createOfflineQueue<TPayload = unknown>(
 
   let items: QueuedAction<TPayload>[] = []
   let hydrated = false
+  let hydrationPromise: Promise<QueuedAction<TPayload>[]> | null = null
   let flushing = false
   let paused = false
   let destroyed = false
@@ -134,6 +135,15 @@ export function createOfflineQueue<TPayload = unknown>(
   let lastError: string | null = null
   let retryTimer: ReturnType<typeof setTimeout> | null = null
   const listeners = new Set<(status: OfflineQueueStatus) => void>()
+
+  const MAX_BACKOFF_DELAY_MS = 2_147_483_647
+
+  function removeItemById(id: string): boolean {
+    const idx = items.findIndex(item => item.id === id)
+    if (idx === -1) return false
+    items.splice(idx, 1)
+    return true
+  }
 
   function getStatus(): OfflineQueueStatus {
     return {
@@ -168,26 +178,31 @@ export function createOfflineQueue<TPayload = unknown>(
 
   async function hydrate(): Promise<QueuedAction<TPayload>[]> {
     if (hydrated) return [...items]
-    hydrated = true
-    try {
-      const raw = await storage.getItem(storageKey)
-      if (raw) {
-        const parsed = JSON.parse(raw)
-        if (Array.isArray(parsed)) {
-          // Merge persisted items ahead of any items enqueued before hydrate completed
-          const existingIds = new Set(items.map(i => i.id))
-          const restored = (parsed as QueuedAction<TPayload>[]).filter(
-            i => i && typeof i.id === 'string' && typeof i.type === 'string' && !existingIds.has(i.id),
-          )
-          items = [...restored, ...items]
+    if (!hydrationPromise) {
+      hydrationPromise = (async () => {
+        try {
+          const raw = await storage.getItem(storageKey)
+          if (raw) {
+            const parsed = JSON.parse(raw)
+            if (Array.isArray(parsed)) {
+              // Merge persisted items ahead of any items enqueued before hydrate completed
+              const existingIds = new Set(items.map(i => i.id))
+              const restored = (parsed as QueuedAction<TPayload>[]).filter(
+                i => i && typeof i.id === 'string' && typeof i.type === 'string' && !existingIds.has(i.id),
+              )
+              items = [...restored, ...items]
+            }
+          }
         }
-      }
+        catch {
+          // Ignore corrupt storage payload
+        }
+        hydrated = true
+        emitStatus()
+        return [...items]
+      })()
     }
-    catch {
-      // Ignore corrupt storage payload
-    }
-    emitStatus()
-    return [...items]
+    return hydrationPromise
   }
 
   async function flush(): Promise<{ succeeded: number; failed: number; remaining: number }> {
@@ -216,7 +231,7 @@ export function createOfflineQueue<TPayload = unknown>(
         const current = items[0]
         try {
           await options.executor(current)
-          items.shift()
+          removeItemById(current.id)
           succeeded++
           lastFlushedAt = Date.now()
           await persist()
@@ -230,7 +245,7 @@ export function createOfflineQueue<TPayload = unknown>(
           failed++
 
           if (current.attempts >= maxRetries) {
-            items.shift()
+            removeItemById(current.id)
             await persist()
             options.onDeadLetter?.(current, err)
             emitStatus()
@@ -238,9 +253,9 @@ export function createOfflineQueue<TPayload = unknown>(
           }
 
           await persist()
-          // Schedule exponential backoff retry and yield FIFO head until connectivity/retry succeeds
+          // Schedule exponential backoff retry (capped to 32-bit timer max) and yield FIFO head until retry succeeds
           if (!destroyed && !paused && baseDelayMs > 0) {
-            const delay = baseDelayMs * (2 ** (current.attempts - 1))
+            const delay = Math.min(MAX_BACKOFF_DELAY_MS, baseDelayMs * (2 ** Math.min(30, current.attempts - 1)))
             retryTimer = setTimeout(() => {
               retryTimer = null
               void flush()
@@ -319,8 +334,12 @@ export function createOfflineQueue<TPayload = unknown>(
         clearTimeout(retryTimer)
         retryTimer = null
       }
-      await storage.removeItem?.(storageKey)
-      await persist()
+      if (typeof storage.removeItem === 'function') {
+        await storage.removeItem(storageKey)
+      }
+      else {
+        await persist()
+      }
       emitStatus()
     },
     onStatusChange(callback: (status: OfflineQueueStatus) => void): () => void {

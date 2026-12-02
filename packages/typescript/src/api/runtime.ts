@@ -144,8 +144,13 @@ export function supports(path: string): boolean {
  */
 export function onReady(callback: () => void): () => void {
   if (isCraft()) {
-    queueMicrotask(callback)
-    return () => {}
+    let cancelled = false
+    queueMicrotask(() => {
+      if (!cancelled) callback()
+    })
+    return () => {
+      cancelled = true
+    }
   }
   if (typeof window === 'undefined') {
     return () => {}

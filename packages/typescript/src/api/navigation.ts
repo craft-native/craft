@@ -118,8 +118,15 @@ export function createNavigationStack(options: NavigationStackOptions = {}): Nav
   }
 
   let entries: NavigationEntry[] = [rootEntry]
+  let transitionChain: Promise<unknown> = Promise.resolve()
   const listeners = new Set<(event: NavigationEvent) => void>()
   const guards = new Set<BeforePopGuard>()
+
+  function runSerializedTransition(task: () => Promise<boolean>): Promise<boolean> {
+    const next = transitionChain.then(task, task)
+    transitionChain = next.then(() => undefined, () => undefined)
+    return next
+  }
 
   function emit(action: NavigationEvent['action'], previous: NavigationEntry | null): void {
     const event: NavigationEvent = {
@@ -147,21 +154,27 @@ export function createNavigationStack(options: NavigationStackOptions = {}): Nav
     return true
   }
 
-  async function pop(): Promise<boolean> {
-    if (entries.length <= 1) return false
-    if (!(await canLeaveCurrent())) return false
-    const previous = entries.pop()!
-    emit('pop', previous)
-    return true
+  function pop(): Promise<boolean> {
+    return runSerializedTransition(async () => {
+      if (entries.length <= 1) return false
+      if (!(await canLeaveCurrent())) return false
+      if (entries.length <= 1) return false
+      const previous = entries.pop()!
+      emit('pop', previous)
+      return true
+    })
   }
 
-  async function popToRoot(): Promise<boolean> {
-    if (entries.length <= 1) return false
-    if (!(await canLeaveCurrent())) return false
-    const previous = entries[entries.length - 1]
-    entries = [entries[0]]
-    emit('popToRoot', previous)
-    return true
+  function popToRoot(): Promise<boolean> {
+    return runSerializedTransition(async () => {
+      if (entries.length <= 1) return false
+      if (!(await canLeaveCurrent())) return false
+      if (entries.length <= 1) return false
+      const previous = entries[entries.length - 1]
+      entries = [entries[0]]
+      emit('popToRoot', previous)
+      return true
+    })
   }
 
   // Bind Android hardware back button / native navigation back events cleanly

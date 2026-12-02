@@ -56,6 +56,8 @@ export interface MemoryInfo {
   timestamp: number
 }
 
+const MAX_NETWORK_REQUESTS = 1000
+
 // DevTools Server
 export class DevToolsServer extends EventEmitter {
   private config: DevToolsConfig
@@ -82,6 +84,13 @@ export class DevToolsServer extends EventEmitter {
   }
 
   /**
+   * The concrete port the server is bound to (resolves OS-assigned port when `port: 0`).
+   */
+  get port(): number {
+    return this.server?.port ?? this.config.port ?? 0
+  }
+
+  /**
    * Start the DevTools server
    */
   start(): void {
@@ -91,6 +100,10 @@ export class DevToolsServer extends EventEmitter {
       hostname: '127.0.0.1',
       port: this.config.port,
       fetch: (req, server) => {
+        const host = req.headers.get('host') || ''
+        if (!this.isAllowedHost(host)) {
+          return new Response('Forbidden Host header', { status: 403 })
+        }
         if (req.headers.get('upgrade')?.toLowerCase() === 'websocket') {
           const origin = req.headers.get('origin') || ''
           if (!this.isAllowedOrigin(origin))
@@ -123,8 +136,8 @@ export class DevToolsServer extends EventEmitter {
       },
     })
 
-    console.log(`[DevTools] Server running on http://localhost:${this.config.port}`)
-    console.log(`[DevTools] Open chrome://inspect or devtools://devtools/bundled/inspector.html?ws=localhost:${this.config.port}`)
+    console.log(`[DevTools] Server running on http://localhost:${this.port}`)
+    console.log(`[DevTools] Open chrome://inspect or devtools://devtools/bundled/inspector.html?ws=localhost:${this.port}`)
   }
 
   /**
@@ -169,12 +182,12 @@ export class DevToolsServer extends EventEmitter {
       return json(200, [
         {
           description: 'Craft DevTools',
-          devtoolsFrontendUrl: `devtools://devtools/bundled/inspector.html?ws=localhost:${this.config.port}`,
+          devtoolsFrontendUrl: `devtools://devtools/bundled/inspector.html?ws=localhost:${this.port}`,
           id: 'craft-devtools',
           title: 'Craft App',
           type: 'page',
           url: 'craft://app',
-          webSocketDebuggerUrl: `ws://localhost:${this.config.port}`,
+          webSocketDebuggerUrl: `ws://localhost:${this.port}`,
         },
       ])
     }
@@ -198,6 +211,10 @@ export class DevToolsServer extends EventEmitter {
     if (pathname === '/api/memory')
       return json(200, this.memorySnapshots)
     return new Response('Not found', { status: 404, headers })
+  }
+
+  private isAllowedHost(host: string): boolean {
+    return /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(host)
   }
 
   private isAllowedOrigin(origin: string): boolean {
@@ -382,7 +399,13 @@ export class DevToolsServer extends EventEmitter {
   logNetworkRequest(request: NetworkRequest): void {
     if (!this.config.enableNetwork) return
 
+    this.networkRequests.delete(request.id)
     this.networkRequests.set(request.id, request)
+    while (this.networkRequests.size > MAX_NETWORK_REQUESTS) {
+      const oldestId = this.networkRequests.keys().next().value
+      if (oldestId === undefined) break
+      this.networkRequests.delete(oldestId)
+    }
 
     this.broadcast({
       method: 'Network.requestWillBeSent',
@@ -526,7 +549,7 @@ export class DevToolsServer extends EventEmitter {
   </div>
   <div class="content" id="content"></div>
   <script>
-    const ws = new WebSocket('ws://localhost:${this.config.port}');
+    const ws = new WebSocket('ws://localhost:${this.port}');
     const logs = [];
     const requests = [];
     let activeTab = 'console';

@@ -286,7 +286,7 @@ function generateOverlayHtml(error: ErrorInfo, config: ErrorOverlayConfig): stri
 
     <!-- Actions -->
     <div style='padding: 12px 16px; background: #252526; display: flex; gap: 8px;'>
-      <button onclick='location.reload()' style='
+      <button id='craft-error-reload' type='button' style='
         background: #0e639c;
         color: white;
         border: none;
@@ -295,7 +295,7 @@ function generateOverlayHtml(error: ErrorInfo, config: ErrorOverlayConfig): stri
         cursor: pointer;
         font-size: 14px;
       '>🔄 Reload Page</button>
-      <button id='craft-error-copy' style='
+      <button id='craft-error-copy' type='button' style='
         background: #3c3c3c;
         color: white;
         border: none;
@@ -307,32 +307,7 @@ function generateOverlayHtml(error: ErrorInfo, config: ErrorOverlayConfig): stri
     </div>
   </div>
 </div>
-<script>
-  document.getElementById('craft-error-close').onclick = function() {
-    document.getElementById('craft-error-overlay').remove();
-  };
-  document.getElementById('craft-error-copy').onclick = function() {
-    navigator.clipboard.writeText(${safeJsonForScript(`${error.message}\n\n${error.stack || ''}`)});
-    this.textContent = '✓ Copied!';
-    setTimeout(() => this.textContent = '📋 Copy Error', 2000);
-  };
-  ${config.dismissOnClick ? `document.getElementById('craft-error-overlay').onclick = function(e) { if (e.target === this) this.remove(); };` : ''}
-</script>
 `
-}
-
-/**
- * Stringify a value for safe embedding inside an inline `<script>` block.
- * Plain `JSON.stringify` produces valid JSON but not script-safe HTML — a
- * `</script>` substring inside the value closes the surrounding element and
- * lets the rest of the message execute as HTML.
- */
-function safeJsonForScript(value: unknown): string {
-  return JSON.stringify(value)
-    .replace(/<\/(script)/gi, '<\\/$1')
-    .replace(/<!--/g, '<\\!--')
-    .replace(/\u2028/g, '\\u2028')
-    .replace(/\u2029/g, '\\u2029')
 }
 
 function escapeHtml(str: string): string {
@@ -407,11 +382,49 @@ export class ErrorOverlay {
     if (this.config.enableOverlay && typeof document !== 'undefined') {
       // Remove existing overlay
       this.hide()
+      this.currentError = errorInfo
+      this.lastRawError = error
 
-      // Insert new overlay
+      // Insert new overlay and wire interactive buttons in TS (browsers do not
+      // execute <script> tags injected via innerHTML).
       const container = document.createElement('div')
       container.innerHTML = generateOverlayHtml(errorInfo, this.config)
-      document.body.appendChild(container.firstElementChild!)
+      const overlayEl = container.firstElementChild as HTMLElement | null
+      if (overlayEl) {
+        const closeBtn = overlayEl.querySelector('#craft-error-close')
+        closeBtn?.addEventListener('click', () => {
+          this.hide()
+        })
+
+        const reloadBtn = overlayEl.querySelector('#craft-error-reload')
+        reloadBtn?.addEventListener('click', () => {
+          if (typeof location !== 'undefined' && typeof location.reload === 'function') {
+            location.reload()
+          }
+        })
+
+        const copyBtn = overlayEl.querySelector('#craft-error-copy') as HTMLElement | null
+        copyBtn?.addEventListener('click', () => {
+          const text = `${errorInfo.message}\n\n${errorInfo.stack || ''}`
+          if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+            void navigator.clipboard.writeText(text).catch(() => {})
+          }
+          copyBtn.textContent = '✓ Copied!'
+          setTimeout(() => {
+            copyBtn.textContent = '📋 Copy Error'
+          }, 2000)
+        })
+
+        if (this.config.dismissOnClick) {
+          overlayEl.addEventListener('click', (event) => {
+            if (event.target === overlayEl) {
+              this.hide()
+            }
+          })
+        }
+
+        document.body.appendChild(overlayEl)
+      }
     }
   }
 
@@ -426,6 +439,7 @@ export class ErrorOverlay {
       }
     }
     this.currentError = null
+    this.lastRawError = null
   }
 
   /**
