@@ -1,10 +1,14 @@
 # Preserve the JavaScript bridge contract and its annotated methods when R8
-# optimizes release builds. These classes are reached from WebView by name.
+# optimizes release builds. Keep only the WebView-reachable entry points so R8
+# can shrink and inline unused private helpers.
 -keepattributes RuntimeVisibleAnnotations,RuntimeInvisibleAnnotations
 -keepclassmembers class * {
     @android.webkit.JavascriptInterface <methods>;
 }
--keep class {{PACKAGE_NAME}}.CraftBridge { *; }
+-keepclassmembers class {{PACKAGE_NAME}}.CraftBridge {
+    @android.webkit.JavascriptInterface <methods>;
+    public void handleTrustedWebMessage(java.lang.String);
+}
 -keep class {{PACKAGE_NAME}}.CraftHealthConnect { *; }
 # libcraft.so finds this exact class and registers its private external methods
 # by their source names during JNI_OnLoad.

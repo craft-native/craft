@@ -60,11 +60,54 @@ describe('Android security hardening', () => {
     expect(bridge).toContain('!candidate.path.startsWith(root.path + File.separator) || candidate.parentFile != root')
     expect(bridge).toContain('Unsupported download URL scheme')
 
-    // EncryptedSharedPreferences + strict group validation for sharedKeychain
+    // Native Android Keystore AES-256-GCM preferences + strict group validation for sharedKeychain
     expect(bridge).toContain('private val validSharedGroupPattern = Regex("^[A-Za-z0-9._-]{1,64}$")')
     expect(bridge).toContain('private fun encryptedSharedPrefs(group: String): android.content.SharedPreferences?')
-    expect(bridge).toContain('EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM')
+    expect(bridge).toContain('CraftSecurePreferences.create(activity, name)')
     expect(bridge).not.toContain('activity.getSharedPreferences(prefsName, Context.MODE_PRIVATE)')
+    expect(bridge).not.toContain('androidx.security.crypto')
+
+    const securePrefs = readFileSync(join(output, 'app/src/main/java/dev/craft/storeapp/CraftSecurePreferences.kt'), 'utf8')
+    expect(securePrefs).toContain('AndroidKeyStore')
+    expect(securePrefs).toContain('AES/GCM/NoPadding')
+    expect(securePrefs).toContain('setKeySize(256)')
+  })
+
+  it('scopes HTTP devServerURL via network_security_config.xml, emits data extraction rules, caches configJson, and throttles motion sensors', async () => {
+    const output = createTempDir('craft-android-sec-manifest-')
+    await init({
+      name: 'DevSecApp',
+      packageName: 'dev.craft.devsec',
+      output,
+      runtimeDir: null,
+      config: { devServerURL: 'http://10.0.2.2:3000' },
+    })
+
+    const manifest = readFileSync(join(output, 'app/src/main/AndroidManifest.xml'), 'utf8')
+    const dataRules = readFileSync(join(output, 'app/src/main/res/xml/data_extraction_rules.xml'), 'utf8')
+    const backupRules = readFileSync(join(output, 'app/src/main/res/xml/backup_rules.xml'), 'utf8')
+    const netSec = readFileSync(join(output, 'app/src/main/res/xml/network_security_config.xml'), 'utf8')
+    const activity = readFileSync(join(output, 'app/src/main/java/dev/craft/devsec/MainActivity.kt'), 'utf8')
+    const bridge = readFileSync(join(output, 'app/src/main/java/dev/craft/devsec/CraftBridge.kt'), 'utf8')
+    const craftNative = readFileSync(join(output, 'app/src/main/java/com/craft/runtime/CraftNative.kt'), 'utf8')
+    const proguard = readFileSync(join(output, 'app/proguard-rules.pro'), 'utf8')
+
+    // Global cleartext stays false even with http:// devServerURL; cleartext is scoped strictly to dev host
+    expect(manifest).toContain('android:usesCleartextTraffic="false"')
+    expect(manifest).toContain('android:networkSecurityConfig="@xml/network_security_config"')
+    expect(manifest).toContain('android:dataExtractionRules="@xml/data_extraction_rules"')
+    expect(manifest).toContain('android:fullBackupContent="@xml/backup_rules"')
+    expect(netSec).toContain('<base-config cleartextTrafficPermitted="false" />')
+    expect(netSec).toContain('<domain includeSubdomains="false">10.0.2.2</domain>')
+    expect(dataRules).toContain('craft_secure_prefs.xml')
+    expect(backupRules).toContain('domain="sharedpref"')
+
+    // Cached configJson, throttled sensors, and narrow ProGuard rules
+    expect(activity).toContain('private val cachedConfigJson: JSONObject? by lazy')
+    expect(bridge).toContain('android.os.SystemClock.elapsedRealtime()')
+    expect(craftNative).toContain('android.os.SystemClock.elapsedRealtime()')
+    expect(proguard).not.toContain('-keep class dev.craft.devsec.CraftBridge { *; }')
+    expect(proguard).toContain('-keepclassmembers class dev.craft.devsec.CraftBridge')
   })
 })
 
@@ -238,12 +281,35 @@ describe('Android minimalism', () => {
     expect(webManifest).not.toContain('android.hardware.location.gps')
     expect(webManifest).not.toContain('CraftCrashReporterInit')
 
-    // Native minimal app also omits androidx.webkit, CraftBluetooth, CraftNativeMotion, CraftNativeSounds
+    // [C2] Zero dangling imports/references to pruned Gradle SDKs in minimal WebView and Native Kotlin files
+    expect(webGradle).not.toContain('androidx.security:security-crypto')
+    const webBridge = readFileSync(join(webJava, 'CraftBridge.kt'), 'utf8')
+    const webCraftNative = readFileSync(join(webDir, 'app/src/main/java/com/craft/runtime/CraftNative.kt'), 'utf8')
+    for (const forbidden of [
+      'androidx.biometric.',
+      'com.google.android.gms.location.',
+      'com.google.android.gms.common.',
+      'com.google.android.play.core.review.',
+      'com.android.billingclient.',
+      'com.google.mlkit.',
+      'androidx.security.crypto.',
+      'CraftBiometricVault',
+    ]) {
+      expect(webBridge).not.toContain(forbidden)
+      expect(webCraftNative).not.toContain(forbidden)
+    }
+
+    // Native minimal app also omits androidx.webkit, CraftBluetooth, CraftNativeMotion, CraftNativeSounds, and pruned SDK imports
     const nativeDir = createTempDir('craft-android-min-native-')
     await init({ name: 'LeanNative', packageName: 'dev.craft.leannative', output: nativeDir, runtimeDir: null, config: { renderer: 'native' } })
     const nativeGradle = readFileSync(join(nativeDir, 'app/build.gradle.kts'), 'utf8')
     const nativeJava = join(nativeDir, 'app/src/main/java/dev/craft/leannative')
+    const nativeCaps = readFileSync(join(nativeJava, 'CraftNativeCapabilities.kt'), 'utf8')
     expect(nativeGradle).not.toContain('androidx.webkit:webkit')
+    expect(nativeGradle).not.toContain('androidx.security:security-crypto')
+    expect(nativeCaps).not.toContain('androidx.biometric.')
+    expect(nativeCaps).not.toContain('CraftBiometricVault')
+    expect(nativeCaps).not.toContain('androidx.security.crypto.')
     expect(existsSync(join(nativeJava, 'CraftBluetooth.kt'))).toBe(false)
     expect(existsSync(join(nativeJava, 'CraftNativeMotion.kt'))).toBe(false)
     expect(existsSync(join(nativeJava, 'CraftNativeSounds.kt'))).toBe(false)
@@ -285,5 +351,11 @@ describe('Android minimalism', () => {
     expect(existsSync(join(java, 'CraftHeartRateCore.kt'))).toBe(true)
     expect(existsSync(join(java, 'CraftCrashReporter.kt'))).toBe(true)
     expect(existsSync(join(fullDir, 'app/src/main/java/com/craft/runtime/LocationRecordingService.kt'))).toBe(true)
+    const fullBridge = readFileSync(join(java, 'CraftBridge.kt'), 'utf8')
+    expect(fullBridge).toContain('import androidx.biometric.BiometricPrompt')
+    expect(fullBridge).toContain('import com.google.android.gms.location.LocationServices')
+    expect(fullBridge).toContain('import com.google.android.play.core.review.ReviewManagerFactory')
+    expect(fullBridge).toContain('import com.android.billingclient.api.*')
+    expect(fullBridge).toContain('import com.google.mlkit.vision.label.ImageLabeling')
   })
 })

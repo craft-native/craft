@@ -405,13 +405,15 @@ class MainActivity : AppCompatActivity() {
         source?.getStringExtra(SHORTCUT_TYPE_EXTRA)?.let(craftBridge::dispatchShortcut)
     }
 
-    private fun configJson(): JSONObject? {
-        return try {
+    private val cachedConfigJson: JSONObject? by lazy(LazyThreadSafetyMode.NONE) {
+        try {
             assets.open("craft.config.json").bufferedReader().use { JSONObject(it.readText()) }
         } catch (_: Exception) {
             null
         }
     }
+
+    private fun configJson(): JSONObject? = cachedConfigJson
 
     private fun loadDevServerUrl(): String? {
         return try {

@@ -8,12 +8,14 @@
 
     <application
         android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
         android:icon="@drawable/craft_app_icon"
         android:label="@string/app_name"
         android:roundIcon="@drawable/craft_app_icon"
         android:supportsRtl="true"
         android:theme="@style/Theme.CraftApp"
-        android:usesCleartextTraffic="{{USES_CLEARTEXT}}"
+        android:usesCleartextTraffic="{{USES_CLEARTEXT}}"{{NETWORK_SECURITY_CONFIG}}
         android:hardwareAccelerated="true"
         tools:targetApi="34">
 

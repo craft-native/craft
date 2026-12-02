@@ -243,9 +243,9 @@ describe('Craft Android builder', () => {
       expect(nativeCapabilities).not.toContain('private fun files(requestToken: String, method: String, args: JSONArray): CraftNativeCapabilityResult = when')
       expect(nativeCapabilities).toContain('"SecureStorage" -> {')
       expect(nativeCapabilities).toContain('"Biometrics" -> biometrics(requestToken, method, args, completion)')
-      expect(nativeCapabilities).toContain('EncryptedSharedPreferences.create(')
+      expect(nativeCapabilities).toContain('CraftSecurePreferences.create(context, "craft_secure_prefs")')
       expect(nativeCapabilities).toContain('private val encryptedSecureStorage by lazy')
-      expect(nativeCapabilities).toContain('BiometricPrompt.AuthenticationCallback()')
+      expect(nativeCapabilities).not.toContain('BiometricPrompt.AuthenticationCallback()')
       expect(nativeCapabilities).toContain('val key = validKey(args.opt(0)) ?: return failure')
       expect(nativeCapabilities).not.toContain('CraftNative.secure')
       expect(nativeCapabilities).toContain('alarm.setAndAllowWhileIdle(')
@@ -2277,7 +2277,7 @@ describe('Craft Android builder', () => {
 
   it('keeps every location watch addressable by its returned id', async () => {
     const output = createTempDir('craft-android-location-watch-')
-    await init({ name: 'WildLoop', packageName: 'org.wildloop.app', output })
+    await init({ name: 'WildLoop', packageName: 'org.wildloop.app', output, config: { enableGeolocation: true } })
 
     const bridge = readFileSync(join(output, 'app/src/main/java/org/wildloop/app/CraftBridge.kt'), 'utf8')
 
@@ -2291,7 +2291,7 @@ describe('Craft Android builder', () => {
 
   it('settles location calls when Play Services is unavailable or silent', async () => {
     const output = createTempDir('craft-android-location-failure-')
-    await init({ name: 'WildLoop', packageName: 'org.wildloop.app', output })
+    await init({ name: 'WildLoop', packageName: 'org.wildloop.app', output, config: { enableGeolocation: true } })
 
     const appSource = join(output, 'app/src/main/java')
     const bridge = readFileSync(join(appSource, 'org/wildloop/app/CraftBridge.kt'), 'utf8')
@@ -2476,7 +2476,12 @@ describe('Craft Android builder', () => {
 
   it('releases long-lived bridge and native-holder resources on destroy', async () => {
     const output = createTempDir('craft-android-close-')
-    await init({ name: 'WildLoop', packageName: 'org.wildloop.app', output })
+    await init({
+      name: 'WildLoop',
+      packageName: 'org.wildloop.app',
+      output,
+      config: { enableBiometric: true, enableGeolocation: true, enableInAppPurchase: true },
+    })
 
     const sourceRoot = join(output, 'app/src/main/java')
     const bridge = readFileSync(join(sourceRoot, 'org/wildloop/app/CraftBridge.kt'), 'utf8')
@@ -2532,7 +2537,12 @@ describe('Craft Android builder', () => {
 
   it('settles review and biometric callbacks once across activity teardown', async () => {
     const output = createTempDir('craft-android-interactive-callbacks-')
-    await init({ name: 'WildLoop', packageName: 'org.wildloop.app', output })
+    await init({
+      name: 'WildLoop',
+      packageName: 'org.wildloop.app',
+      output,
+      config: { enableAppReview: true, enableBiometric: true },
+    })
 
     const sourceRoot = join(output, 'app/src/main/java')
     const bridge = readFileSync(join(sourceRoot, 'org/wildloop/app/CraftBridge.kt'), 'utf8')
@@ -2643,7 +2653,12 @@ describe('Craft Android builder', () => {
 
   it('connects Play Billing for restores and settles failure paths', async () => {
     const output = createTempDir('craft-android-billing-errors-')
-    await init({ name: 'WildLoop', packageName: 'org.wildloop.app', output })
+    await init({
+      name: 'WildLoop',
+      packageName: 'org.wildloop.app',
+      output,
+      config: { enableInAppPurchase: true },
+    })
 
     const sourceRoot = join(output, 'app/src/main/java')
     const bridge = readFileSync(join(sourceRoot, 'org/wildloop/app/CraftBridge.kt'), 'utf8')
