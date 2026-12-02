@@ -1,5 +1,15 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.562...v0.0.563)
+
+## 🐛 Bug Fixes
+
+- **android**: clamp lineHeight before TextView.setLineHeight to avoid API 34/35 TypedValue overflow ([9cb9dac](https://github.com/craft-native/craft/commit/9cb9dac)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.561...v0.0.562)
 
 ## 🐛 Bug Fixes
