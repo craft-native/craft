@@ -1258,12 +1258,38 @@ object CraftNative {
     }
 
     // CRAFT_WEB_ML_START
+    private const val ML_MAX_BASE64_CHARS = 16 * 1024 * 1024
+    private const val ML_MAX_IMAGE_BYTES = 12 * 1024 * 1024
+    private const val ML_MAX_IMAGE_DIM = 2048
+
+    private fun decodeBoundedMlBitmap(imageBase64: String): Bitmap {
+        val raw = if (imageBase64.startsWith("data:")) imageBase64.substringAfter(",") else imageBase64
+        if (raw.length > ML_MAX_BASE64_CHARS) {
+            throw IllegalArgumentException("Image payload exceeds maximum allowed size")
+        }
+        val imageBytes = Base64.decode(raw, Base64.DEFAULT)
+        if (imageBytes.size > ML_MAX_IMAGE_BYTES) {
+            throw IllegalArgumentException("Decoded image exceeds maximum allowed size")
+        }
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            throw IllegalArgumentException("Invalid image data")
+        }
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= ML_MAX_IMAGE_DIM || bounds.outHeight / (sample * 2) >= ML_MAX_IMAGE_DIM) {
+            sample *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+        return BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, decodeOpts)
+            ?: throw IllegalArgumentException("Could not decode image")
+    }
+
     @JvmStatic
     fun runImageClassification(imageBase64: String) {
         val (resolve, reject) = createMlSettlement()
         try {
-            val imageBytes = Base64.decode(imageBase64, Base64.DEFAULT)
-            val bitmap = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size)
+            val bitmap = decodeBoundedMlBitmap(imageBase64)
             val inputImage = InputImage.fromBitmap(bitmap, 0)
             val labeler = ImageLabeling.getClient(ImageLabelerOptions.DEFAULT_OPTIONS)
             labeler.process(inputImage)
@@ -1283,7 +1309,10 @@ object CraftNative {
                     }
                 }
                 .addOnFailureListener { error -> reject(error.message ?: "Image classification failed") }
-                .addOnCompleteListener { labeler.close() }
+                .addOnCompleteListener {
+                    labeler.close()
+                    runCatching { bitmap.recycle() }
+                }
         } catch (e: Exception) {
             reject(e.message ?: "Image classification failed")
         }
@@ -1293,8 +1322,7 @@ object CraftNative {
     fun runObjectDetection(imageBase64: String) {
         val (resolve, reject) = createMlSettlement()
         try {
-            val imageBytes = Base64.decode(imageBase64, Base64.DEFAULT)
-            val bitmap = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size)
+            val bitmap = decodeBoundedMlBitmap(imageBase64)
             val inputImage = InputImage.fromBitmap(bitmap, 0)
             val options = ObjectDetectorOptions.Builder()
                 .setDetectorMode(ObjectDetectorOptions.SINGLE_IMAGE_MODE)
@@ -1333,7 +1361,10 @@ object CraftNative {
                     }
                 }
                 .addOnFailureListener { error -> reject(error.message ?: "Object detection failed") }
-                .addOnCompleteListener { detector.close() }
+                .addOnCompleteListener {
+                    detector.close()
+                    runCatching { bitmap.recycle() }
+                }
         } catch (e: Exception) {
             reject(e.message ?: "Object detection failed")
         }
@@ -1343,8 +1374,7 @@ object CraftNative {
     fun runTextRecognition(imageBase64: String) {
         val (resolve, reject) = createMlSettlement()
         try {
-            val imageBytes = Base64.decode(imageBase64, Base64.DEFAULT)
-            val bitmap = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size)
+            val bitmap = decodeBoundedMlBitmap(imageBase64)
             val inputImage = InputImage.fromBitmap(bitmap, 0)
             val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
             recognizer.process(inputImage)
@@ -1373,7 +1403,10 @@ object CraftNative {
                     }
                 }
                 .addOnFailureListener { error -> reject(error.message ?: "Text recognition failed") }
-                .addOnCompleteListener { recognizer.close() }
+                .addOnCompleteListener {
+                    recognizer.close()
+                    runCatching { bitmap.recycle() }
+                }
         } catch (e: Exception) {
             reject(e.message ?: "Text recognition failed")
         }

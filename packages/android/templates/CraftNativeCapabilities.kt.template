@@ -41,12 +41,19 @@ import java.net.URLDecoder
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 import kotlin.math.roundToInt
 
 private const val CRAFT_NATIVE_FETCH_MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+private const val CRAFT_NATIVE_DOWNLOAD_MAX_BYTES = 100L * 1024 * 1024
+private const val CRAFT_NATIVE_MAX_REDIRECTS = 5
 private const val CRAFT_NATIVE_FETCH_TIMEOUT_MS = 30_000
+private const val CRAFT_NATIVE_DB_MAX_ROWS = 10_000
+private const val CRAFT_NATIVE_DB_MAX_BYTES = 16 * 1024 * 1024
 private const val CRAFT_NATIVE_FILE_PICK_FIRST = 0x4000
 private const val CRAFT_NATIVE_FILE_PICK_LAST = 0xffff
 private const val CRAFT_NATIVE_FILE_PICK_STATE = "craft.filePicker.nextCode"
@@ -159,7 +166,13 @@ internal class CraftNativeCapabilities(
     }
     private val notificationStorage = context.getSharedPreferences("craft-native-notifications", Context.MODE_PRIVATE)
     private val databaseExecutor = Executors.newSingleThreadExecutor()
-    private val networkExecutor = Executors.newCachedThreadPool()
+    private val networkExecutor = ThreadPoolExecutor(
+        2,
+        16,
+        60L,
+        TimeUnit.SECONDS,
+        LinkedBlockingQueue(256),
+    ).apply { allowCoreThreadTimeOut(true) }
     private val cancelled = ConcurrentHashMap.newKeySet<String>()
     private val closed = AtomicBoolean(false)
     private val fetchConnections = ConcurrentHashMap<String, HttpURLConnection>()
@@ -453,6 +466,38 @@ internal class CraftNativeCapabilities(
         }
     }
 
+    private fun validateHttpHeader(name: String, value: String): String? {
+        if (name.isBlank() || name.any { it.code <= 0x20 || it.code >= 0x7f || it == ':' }) {
+            return "Invalid HTTP header name"
+        }
+        if (value.any { it == '\r' || it == '\n' || it == '\u0000' }) {
+            return "Invalid HTTP header value"
+        }
+        return null
+    }
+
+    private fun sameOrigin(a: URL, b: URL): Boolean {
+        val portA = if (a.port != -1) a.port else a.defaultPort
+        val portB = if (b.port != -1) b.port else b.defaultPort
+        return a.protocol.equals(b.protocol, ignoreCase = true)
+            && a.host.equals(b.host, ignoreCase = true)
+            && portA == portB
+    }
+
+    private fun isSensitiveRedirectHeader(name: String): Boolean =
+        name.equals("Authorization", ignoreCase = true)
+            || name.equals("Cookie", ignoreCase = true)
+            || name.equals("Proxy-Authorization", ignoreCase = true)
+
+    private fun resolveRedirectUrl(current: URL, location: String?): URL? {
+        val target = location?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val resolved = runCatching { URL(current, target) }.getOrNull() ?: return null
+        val scheme = resolved.protocol.lowercase()
+        if (scheme !in setOf("http", "https") || resolved.host.isNullOrBlank()) return null
+        if (current.protocol.equals("https", ignoreCase = true) && scheme == "http") return null
+        return resolved
+    }
+
     /** The same bounded text-only fetch contract as the maintained iOS host. */
     private fun fetch(requestToken: String, args: JSONArray, onUploadProgress: ((JSONObject) -> Unit)?): CraftNativeCapabilityResult {
         val options = args.optJSONObject(0)
@@ -478,65 +523,102 @@ internal class CraftNativeCapabilities(
         if ((body != null || form != null) && method in setOf("GET", "HEAD"))
             return failure("INVALID_ARGUMENT", "A GET or HEAD request cannot have a body")
 
+        val requestHeaders = mutableListOf<Pair<String, String>>()
+        options.optJSONObject("headers")?.let { headers ->
+            for (name in headers.keys()) {
+                val value = headers.opt(name)
+                if (value !is String) return failure("INVALID_ARGUMENT", "fetch header values must be strings")
+                validateHttpHeader(name, value)?.let { return failure("INVALID_ARGUMENT", it) }
+                requestHeaders.add(name to value)
+            }
+        }
+
         val multipart = form?.let { multipart(it) }
         if (multipart is FileResult.Failure) return failure(multipart.code, multipart.message)
 
-        val connection = try {
-            (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = method
-                connectTimeout = CRAFT_NATIVE_FETCH_TIMEOUT_MS
-                readTimeout = CRAFT_NATIVE_FETCH_TIMEOUT_MS
-                instanceFollowRedirects = true
-                options.optJSONObject("headers")?.let { headers ->
-                    for (name in headers.keys()) {
-                        val value = headers.opt(name)
-                        if (value !is String) throw IllegalArgumentException("fetch header values must be strings")
-                        setRequestProperty(name, value)
-                    }
-                }
-                if (body != null || multipart is FileResult.Multipart) doOutput = true
-                if (multipart is FileResult.Multipart) {
-                    setRequestProperty("Content-Type", "multipart/form-data; boundary=${multipart.boundary}")
-                    setFixedLengthStreamingMode(multipart.body.length())
-                    readTimeout = 600_000
-                }
-            }
-        } catch (error: IllegalArgumentException) {
-            if (multipart is FileResult.Multipart) multipart.body.parentFile?.deleteRecursively()
-            return failure("INVALID_ARGUMENT", error.message ?: "fetch request is invalid")
-        } catch (error: Exception) {
-            if (multipart is FileResult.Multipart) multipart.body.parentFile?.deleteRecursively()
-            return failure("NETWORK_ERROR", error.message ?: "Network request failed")
-        }
-        fetchConnections[requestToken] = connection
-        if (cancelled.contains(requestToken)) {
-            fetchConnections.remove(requestToken)?.disconnect()
-            if (multipart is FileResult.Multipart) multipart.body.parentFile?.deleteRecursively()
-            return failure("CANCELLED", "Network request was cancelled")
-        }
+        var currentUrl = url
+        var currentMethod = method
+        var activeBody = body
+        var activeMultipart = multipart as? FileResult.Multipart
+        var activeHeaders = requestHeaders.toList()
+        var redirected = false
+        var activeConnection: HttpURLConnection? = null
+
         return try {
-            if (body != null) connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-            if (multipart is FileResult.Multipart) connection.outputStream.use { output -> multipart.body.inputStream().use { input ->
-                val id = options.optString("uploadProgressId")
-                val total = multipart.body.length()
-                var loaded = 0L
-                var lastSent = 0L
-                val buffer = ByteArray(64 * 1024)
-                while (true) {
-                    if (cancelled.contains(requestToken) || closed.get()) throw java.io.IOException("Upload cancelled")
-                    val count = input.read(buffer)
-                    if (count < 0) break
-                    output.write(buffer, 0, count)
-                    loaded += count
-                    val now = System.nanoTime()
-                    if (id.isNotEmpty() && (loaded == total || now - lastSent >= 100_000_000)) {
-                        lastSent = now
-                        onUploadProgress?.invoke(JSONObject().put("id", id).put("loaded", loaded).put("total", total))
+            var finalConnection: HttpURLConnection? = null
+            var finalStatus = 0
+            for (hop in 0..CRAFT_NATIVE_MAX_REDIRECTS) {
+                if (cancelled.contains(requestToken)) {
+                    return failure("CANCELLED", "Network request was cancelled")
+                }
+                val connection = (currentUrl.openConnection() as HttpURLConnection).apply {
+                    requestMethod = currentMethod
+                    connectTimeout = CRAFT_NATIVE_FETCH_TIMEOUT_MS
+                    readTimeout = CRAFT_NATIVE_FETCH_TIMEOUT_MS
+                    instanceFollowRedirects = false
+                    activeHeaders.forEach { (name, value) -> setRequestProperty(name, value) }
+                    if (activeBody != null || activeMultipart != null) doOutput = true
+                    if (activeMultipart != null) {
+                        setRequestProperty("Content-Type", "multipart/form-data; boundary=${activeMultipart.boundary}")
+                        setFixedLengthStreamingMode(activeMultipart.body.length())
+                        readTimeout = 600_000
                     }
                 }
-            } }
-            val status = connection.responseCode
-            val input = if (status >= 400) connection.errorStream else connection.inputStream
+                activeConnection = connection
+                fetchConnections[requestToken] = connection
+                if (cancelled.contains(requestToken)) {
+                    fetchConnections.remove(requestToken)?.disconnect()
+                    return failure("CANCELLED", "Network request was cancelled")
+                }
+                if (activeBody != null) connection.outputStream.use { it.write(activeBody.toByteArray(Charsets.UTF_8)) }
+                if (activeMultipart != null) connection.outputStream.use { output -> activeMultipart.body.inputStream().use { input ->
+                    val id = options.optString("uploadProgressId")
+                    val total = activeMultipart.body.length()
+                    var loaded = 0L
+                    var lastSent = 0L
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        if (cancelled.contains(requestToken) || closed.get()) throw java.io.IOException("Upload cancelled")
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        output.write(buffer, 0, count)
+                        loaded += count
+                        val now = System.nanoTime()
+                        if (id.isNotEmpty() && (loaded == total || now - lastSent >= 100_000_000)) {
+                            lastSent = now
+                            onUploadProgress?.invoke(JSONObject().put("id", id).put("loaded", loaded).put("total", total))
+                        }
+                    }
+                } }
+                val status = connection.responseCode
+                if (status in setOf(301, 302, 303, 307, 308)) {
+                    val location = connection.getHeaderField("Location")
+                    fetchConnections.remove(requestToken)
+                    connection.disconnect()
+                    activeConnection = null
+                    if (hop == CRAFT_NATIVE_MAX_REDIRECTS) {
+                        return failure("NETWORK_ERROR", "Too many redirects")
+                    }
+                    val nextUrl = resolveRedirectUrl(currentUrl, location)
+                        ?: return failure("NETWORK_ERROR", "Blocked or invalid redirect target")
+                    if (!sameOrigin(currentUrl, nextUrl)) {
+                        activeHeaders = activeHeaders.filterNot { (name, _) -> isSensitiveRedirectHeader(name) }
+                    }
+                    if (status == 303 || ((status == 301 || status == 302) && currentMethod == "POST")) {
+                        currentMethod = "GET"
+                        activeBody = null
+                        activeMultipart = null
+                    }
+                    currentUrl = nextUrl
+                    redirected = true
+                    continue
+                }
+                finalConnection = connection
+                finalStatus = status
+                break
+            }
+            val connection = finalConnection ?: return failure("NETWORK_ERROR", "Too many redirects")
+            val input = if (finalStatus >= 400) connection.errorStream else connection.inputStream
             val output = ByteArrayOutputStream()
             input?.use { stream ->
                 val chunk = ByteArray(8192)
@@ -554,10 +636,10 @@ internal class CraftNativeCapabilities(
             }
             success(JSONObject()
                 .put("url", connection.url.toString())
-                .put("status", status)
+                .put("status", finalStatus)
                 .put("statusText", connection.responseMessage ?: "")
                 .put("headers", headers)
-                .put("redirected", connection.url != url)
+                .put("redirected", redirected || connection.url != url)
                 .put("body", output.toString(Charsets.UTF_8.name())))
         } catch (error: SocketTimeoutException) {
             failure("TIMEOUT", error.message ?: "Network request timed out")
@@ -565,6 +647,7 @@ internal class CraftNativeCapabilities(
             failure("NETWORK_ERROR", error.message ?: "Network request failed")
         } finally {
             fetchConnections.remove(requestToken)?.disconnect()
+            runCatching { activeConnection?.disconnect() }
             if (multipart is FileResult.Multipart) multipart.body.parentFile?.deleteRecursively()
         }
     }
@@ -676,32 +759,70 @@ internal class CraftNativeCapabilities(
         val address = args.optString(0).trim()
         val url = validURL(address) ?: return failure("INVALID_ARGUMENT", "files.download needs an absolute http or https URL")
         val options = args.optJSONObject(1) ?: JSONObject()
-        val connection = try {
-            (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = CRAFT_NATIVE_FETCH_TIMEOUT_MS
-                readTimeout = CRAFT_NATIVE_FETCH_TIMEOUT_MS
-                options.optJSONObject("headers")?.let { headers ->
-                    for (name in headers.keys()) {
-                        val value = headers.opt(name)
-                        if (value !is String) throw IllegalArgumentException("files.download header values must be strings")
-                        setRequestProperty(name, value)
-                    }
-                }
+        val maxBytes = if (options.has("maxBytes") && !options.isNull("maxBytes")) {
+            val requested = options.optLong("maxBytes", -1L)
+            if (requested <= 0L) return failure("INVALID_ARGUMENT", "files.download maxBytes must be a positive integer")
+            minOf(requested, CRAFT_NATIVE_DOWNLOAD_MAX_BYTES)
+        } else {
+            CRAFT_NATIVE_DOWNLOAD_MAX_BYTES
+        }
+        val requestHeaders = mutableListOf<Pair<String, String>>()
+        options.optJSONObject("headers")?.let { headers ->
+            for (name in headers.keys()) {
+                val value = headers.opt(name)
+                if (value !is String) return failure("INVALID_ARGUMENT", "files.download header values must be strings")
+                validateHttpHeader(name, value)?.let { return failure("INVALID_ARGUMENT", it) }
+                requestHeaders.add(name to value)
             }
-        } catch (error: IllegalArgumentException) {
-            return failure("INVALID_ARGUMENT", error.message ?: "files.download request is invalid")
-        } catch (error: Exception) {
-            return failure("NETWORK_ERROR", error.message ?: "File download failed")
         }
-        fetchConnections[requestToken] = connection
-        if (cancelled.contains(requestToken)) {
-            fetchConnections.remove(requestToken)?.disconnect()
-            return failure("CANCELLED", "File download was cancelled")
-        }
+        var currentUrl = url
+        var activeHeaders = requestHeaders.toList()
+        var activeConnection: HttpURLConnection? = null
         return try {
-            val status = connection.responseCode
+            var finalConnection: HttpURLConnection? = null
+            var status = 0
+            for (hop in 0..CRAFT_NATIVE_MAX_REDIRECTS) {
+                if (cancelled.contains(requestToken)) return failure("CANCELLED", "File download was cancelled")
+                val connection = (currentUrl.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = CRAFT_NATIVE_FETCH_TIMEOUT_MS
+                    readTimeout = CRAFT_NATIVE_FETCH_TIMEOUT_MS
+                    instanceFollowRedirects = false
+                    activeHeaders.forEach { (name, value) -> setRequestProperty(name, value) }
+                }
+                activeConnection = connection
+                fetchConnections[requestToken] = connection
+                if (cancelled.contains(requestToken)) {
+                    fetchConnections.remove(requestToken)?.disconnect()
+                    return failure("CANCELLED", "File download was cancelled")
+                }
+                val code = connection.responseCode
+                if (code in setOf(301, 302, 303, 307, 308)) {
+                    val location = connection.getHeaderField("Location")
+                    fetchConnections.remove(requestToken)
+                    connection.disconnect()
+                    activeConnection = null
+                    if (hop == CRAFT_NATIVE_MAX_REDIRECTS) {
+                        return failure("NETWORK_ERROR", "Too many redirects")
+                    }
+                    val nextUrl = resolveRedirectUrl(currentUrl, location)
+                        ?: return failure("NETWORK_ERROR", "Blocked or invalid redirect target")
+                    if (!sameOrigin(currentUrl, nextUrl)) {
+                        activeHeaders = activeHeaders.filterNot { (name, _) -> isSensitiveRedirectHeader(name) }
+                    }
+                    currentUrl = nextUrl
+                    continue
+                }
+                finalConnection = connection
+                status = code
+                break
+            }
+            val connection = finalConnection ?: return failure("NETWORK_ERROR", "Too many redirects")
             if (status !in 200..299) return refusedDownload(connection, status, requestToken)
+            val declared = connection.getHeaderField("Content-Length")?.trim()?.toLongOrNull()
+            if (declared != null && declared > maxBytes) {
+                return failure("RESPONSE_TOO_LARGE", "File downloads are limited to $maxBytes bytes")
+            }
             // The name the screen asked for, else the server's, else the
             // address's: the order UIKit's download keeps a file under.
             val name = options.optString("name").ifBlank { downloadName(connection.getHeaderField("Content-Disposition"), connection.url.path) }
@@ -718,6 +839,9 @@ internal class CraftNativeCapabilities(
                         if (cancelled.contains(requestToken)) return failure("CANCELLED", "File download was cancelled")
                         val count = input.read(buffer)
                         if (count < 0) break
+                        if (written + count > maxBytes) {
+                            return failure("RESPONSE_TOO_LARGE", "File downloads are limited to $maxBytes bytes")
+                        }
                         // A full disk is not the network's failure.
                         try { output.write(buffer, 0, count) } catch (error: IOException) {
                             return failure("WRITE_ERROR", error.message ?: "File could not be written")
@@ -730,7 +854,6 @@ internal class CraftNativeCapabilities(
                 // other implementations simply stop, so the length is checked
                 // here and the answer is this function's own. (When the
                 // connection decompressed the body it reports no length.)
-                val declared = connection.getHeaderField("Content-Length")?.trim()?.toLongOrNull()
                 if (declared != null && written != declared) {
                     // A cancel can end the read early rather than fail it.
                     return if (cancelled.contains(requestToken)) failure("CANCELLED", "File download was cancelled")
@@ -750,7 +873,7 @@ internal class CraftNativeCapabilities(
             else failure("NETWORK_ERROR", error.message ?: "File download failed")
         } finally {
             fetchConnections.remove(requestToken)?.disconnect()
-            connection.disconnect()
+            runCatching { activeConnection?.disconnect() }
         }
     }
 
@@ -1538,7 +1661,10 @@ internal class CraftNativeCapabilities(
 
     private fun databaseCall(method: String, args: JSONArray): CraftNativeCapabilityResult {
         val db = database ?: runCatching {
-            context.openOrCreateDatabase("craft-native.sqlite", Context.MODE_PRIVATE, null)
+            context.openOrCreateDatabase("craft-native.sqlite", Context.MODE_PRIVATE, null).apply {
+                enableWriteAheadLogging()
+                rawQuery("PRAGMA busy_timeout = 5000", null).close()
+            }
         }.getOrElse { return failure("DATABASE_ERROR", it.message ?: "Could not open the local database") }
             .also { database = it }
         return try {
@@ -1575,7 +1701,73 @@ internal class CraftNativeCapabilities(
         }
     }
 
+    /** Rejects dangerous SQLite directives (ATTACH/DETACH/PRAGMA/VACUUM INTO) and stacked statements. */
+    private fun validateSqlStatement(sql: String): String? {
+        var i = 0
+        val n = sql.length
+        var sawSemicolon = false
+        val keywords = mutableListOf<String>()
+        while (i < n) {
+            val ch = sql[i]
+            when {
+                ch.isWhitespace() -> i++
+                ch == '-' && i + 1 < n && sql[i + 1] == '-' -> {
+                    i += 2
+                    while (i < n && sql[i] != '\n') i++
+                }
+                ch == '/' && i + 1 < n && sql[i + 1] == '*' -> {
+                    i += 2
+                    while (i + 1 < n && !(sql[i] == '*' && sql[i + 1] == '/')) i++
+                    i = if (i + 1 < n) i + 2 else n
+                }
+                ch == '\'' || ch == '"' || ch == '`' -> {
+                    if (sawSemicolon) return "Stacked SQL statements are not allowed"
+                    val quote = ch
+                    i++
+                    while (i < n) {
+                        if (sql[i] == quote) {
+                            if (i + 1 < n && sql[i + 1] == quote) { i += 2; continue }
+                            i++
+                            break
+                        }
+                        i++
+                    }
+                }
+                ch == '[' -> {
+                    if (sawSemicolon) return "Stacked SQL statements are not allowed"
+                    i++
+                    while (i < n && sql[i] != ']') i++
+                    if (i < n) i++
+                }
+                ch == ';' -> {
+                    if (sawSemicolon) return "Stacked SQL statements are not allowed"
+                    sawSemicolon = true
+                    i++
+                }
+                ch.isLetter() || ch == '_' -> {
+                    if (sawSemicolon) return "Stacked SQL statements are not allowed"
+                    val start = i
+                    while (i < n && (sql[i].isLetterOrDigit() || sql[i] == '_')) i++
+                    keywords.add(sql.substring(start, i).uppercase())
+                }
+                else -> {
+                    if (sawSemicolon) return "Stacked SQL statements are not allowed"
+                    i++
+                }
+            }
+        }
+        val first = keywords.firstOrNull() ?: return "SQL statement is empty"
+        if (first in setOf("ATTACH", "DETACH", "PRAGMA")) {
+            return "SQL statement $first is not allowed"
+        }
+        if (first == "VACUUM" && keywords.contains("INTO")) {
+            return "SQL statement VACUUM INTO is not allowed"
+        }
+        return null
+    }
+
     private fun execute(db: SQLiteDatabase, sql: String, params: JSONArray): CraftNativeCapabilityResult {
+        validateSqlStatement(sql)?.let { return failure("INVALID_ARGUMENT", it) }
         val statement = db.compileStatement(sql)
         statement.use {
             if (!bind(it, params)) return failure("INVALID_ARGUMENT", "Database parameters must be strings, numbers, booleans, or null")
@@ -1592,22 +1784,35 @@ internal class CraftNativeCapabilities(
     }
 
     private fun query(db: SQLiteDatabase, sql: String, params: JSONArray): CraftNativeCapabilityResult {
+        validateSqlStatement(sql)?.let { return failure("INVALID_ARGUMENT", it) }
         val cursor = db.rawQueryWithFactory({ _, driver, editTable, query ->
             if (!bind(query, params)) throw IllegalArgumentException("Unsupported database parameter")
             SQLiteCursor(driver, editTable, query)
         }, sql, emptyArray<String>(), "")
         cursor.use {
             val rows = JSONArray()
+            var rowCount = 0
+            var totalBytes = 2
             while (it.moveToNext()) {
+                rowCount += 1
+                if (rowCount > CRAFT_NATIVE_DB_MAX_ROWS) {
+                    return failure("DATABASE_ERROR", "Database query exceeded maximum of $CRAFT_NATIVE_DB_MAX_ROWS rows")
+                }
                 val row = JSONObject()
                 for (column in 0 until it.columnCount) {
-                    row.put(it.getColumnName(column), when (it.getType(column)) {
+                    val colName = it.getColumnName(column)
+                    val value: Any = when (it.getType(column)) {
                         Cursor.FIELD_TYPE_NULL -> JSONObject.NULL
                         Cursor.FIELD_TYPE_INTEGER -> it.getLong(column)
                         Cursor.FIELD_TYPE_FLOAT -> it.getDouble(column)
                         Cursor.FIELD_TYPE_BLOB -> Base64.encodeToString(it.getBlob(column), Base64.NO_WRAP)
                         else -> it.getString(column)
-                    })
+                    }
+                    row.put(colName, value)
+                }
+                totalBytes += row.toString().toByteArray(Charsets.UTF_8).size + 1
+                if (totalBytes > CRAFT_NATIVE_DB_MAX_BYTES) {
+                    return failure("DATABASE_ERROR", "Database query result exceeded maximum of $CRAFT_NATIVE_DB_MAX_BYTES bytes")
                 }
                 rows.put(row)
             }
@@ -1838,7 +2043,12 @@ internal class CraftNativeEventStreams {
         if (method.isBlank() || method.any { !it.isLetter() || it.code > 127 }) return refuse("fetch method must be an HTTP token")
         val headers = linkedMapOf<String, String>()
         options.optJSONObject("headers")?.let { given ->
-            for (name in given.keys()) headers[name] = given.opt(name) as? String ?: return refuse("fetch header values must be strings")
+            for (name in given.keys()) {
+                val value = given.opt(name) as? String ?: return refuse("fetch header values must be strings")
+                if (name.isBlank() || name.any { it.code <= 0x20 || it.code >= 0x7f || it == ':' }) return refuse("Invalid HTTP header name")
+                if (value.any { it == '\r' || it == '\n' || it == '\u0000' }) return refuse("Invalid HTTP header value")
+                headers[name] = value
+            }
         }
         val body = when (val value = options.opt("body")) {
             null, JSONObject.NULL -> null
@@ -1889,38 +2099,87 @@ internal class CraftNativeEventStreams {
         return true
     }
 
+    private fun streamSameOrigin(a: URL, b: URL): Boolean {
+        val portA = if (a.port != -1) a.port else a.defaultPort
+        val portB = if (b.port != -1) b.port else b.defaultPort
+        return a.protocol.equals(b.protocol, ignoreCase = true)
+            && a.host.equals(b.host, ignoreCase = true)
+            && portA == portB
+    }
+
     private fun read(stream: Stream, url: URL, method: String, headers: Map<String, String>, body: String?) {
         var connection: HttpURLConnection? = null
         try {
-            connection = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = method
-                connectTimeout = CRAFT_NATIVE_FETCH_TIMEOUT_MS
-                // A quiet stream is still open: the idle limit is iOS's.
-                readTimeout = 300_000
-                instanceFollowRedirects = true
-                useCaches = false
-                headers.forEach { (name, value) -> setRequestProperty(name, value) }
-                // A compressed body is held back until a whole block arrives,
-                // so a piece would not reach the screen when it was sent.
-                if (headers.keys.none { it.equals("Accept-Encoding", ignoreCase = true) }) setRequestProperty("Accept-Encoding", "identity")
-                if (body != null) doOutput = true
+            var currentUrl = url
+            var currentMethod = method
+            var activeHeaders = headers.toMap()
+            var activeBody = body
+            var redirected = false
+            var status = 0
+            for (hop in 0..CRAFT_NATIVE_MAX_REDIRECTS) {
+                if (stream.cancelled) return
+                val hopConnection = (currentUrl.openConnection() as HttpURLConnection).apply {
+                    requestMethod = currentMethod
+                    connectTimeout = CRAFT_NATIVE_FETCH_TIMEOUT_MS
+                    // A quiet stream is still open: the idle limit is iOS's.
+                    readTimeout = 300_000
+                    instanceFollowRedirects = false
+                    useCaches = false
+                    activeHeaders.forEach { (name, value) -> setRequestProperty(name, value) }
+                    // A compressed body is held back until a whole block arrives,
+                    // so a piece would not reach the screen when it was sent.
+                    if (activeHeaders.keys.none { it.equals("Accept-Encoding", ignoreCase = true) }) setRequestProperty("Accept-Encoding", "identity")
+                    if (activeBody != null) doOutput = true
+                }
+                connection = hopConnection
+                stream.connection = hopConnection
+                if (stream.cancelled) return
+                if (activeBody != null) hopConnection.outputStream.use { it.write(activeBody.toByteArray(Charsets.UTF_8)) }
+                val code = hopConnection.responseCode
+                if (code in setOf(301, 302, 303, 307, 308)) {
+                    val location = hopConnection.getHeaderField("Location")?.trim()
+                    hopConnection.disconnect()
+                    connection = null
+                    stream.connection = null
+                    if (hop == CRAFT_NATIVE_MAX_REDIRECTS) throw IOException("Too many redirects")
+                    val nextUrl = location?.takeIf { it.isNotEmpty() }?.let { runCatching { URL(currentUrl, it) }.getOrNull() }
+                        ?: throw IOException("Blocked or invalid redirect target")
+                    val scheme = nextUrl.protocol.lowercase()
+                    if (scheme !in setOf("http", "https") || nextUrl.host.isNullOrBlank()
+                        || (currentUrl.protocol.equals("https", ignoreCase = true) && scheme == "http")) {
+                        throw IOException("Blocked or invalid redirect target")
+                    }
+                    if (!streamSameOrigin(currentUrl, nextUrl)) {
+                        activeHeaders = activeHeaders.filterKeys {
+                            !it.equals("Authorization", ignoreCase = true)
+                                && !it.equals("Cookie", ignoreCase = true)
+                                && !it.equals("Proxy-Authorization", ignoreCase = true)
+                        }
+                    }
+                    if (code == 303 || ((code == 301 || code == 302) && currentMethod == "POST")) {
+                        currentMethod = "GET"
+                        activeBody = null
+                    }
+                    currentUrl = nextUrl
+                    redirected = true
+                    continue
+                }
+                status = code
+                break
             }
-            stream.connection = connection
-            if (stream.cancelled) return
-            if (body != null) connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-            val status = connection.responseCode
+            val finalConnection = connection ?: throw IOException("Too many redirects")
             val responseHeaders = JSONObject()
-            connection.headerFields.forEach { (name, values) ->
+            finalConnection.headerFields.forEach { (name, values) ->
                 if (name != null && !values.isNullOrEmpty()) responseHeaders.put(name.lowercase(), values.joinToString(", "))
             }
             val head = JSONObject()
-                .put("url", connection.url.toString())
+                .put("url", finalConnection.url.toString())
                 .put("status", status)
-                .put("statusText", connection.responseMessage ?: "")
+                .put("statusText", finalConnection.responseMessage ?: "")
                 .put("headers", responseHeaders)
-                .put("redirected", connection.url.toString() != url.toString())
+                .put("redirected", redirected || finalConnection.url.toString() != url.toString())
             if (!settle(stream, CraftNativeCapabilityResult(data = head))) return
-            val input = (if (status >= 400) connection.errorStream else connection.inputStream)
+            val input = (if (status >= 400) finalConnection.errorStream else finalConnection.inputStream)
             if (input != null) input.use { source ->
                 val buffer = ByteArray(16 * 1024)
                 var carry = ByteArray(0)

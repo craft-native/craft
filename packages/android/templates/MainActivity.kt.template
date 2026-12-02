@@ -14,6 +14,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Process
 import android.util.Log
+import android.view.ViewTreeObserver
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceError
 import android.webkit.WebResourceResponse
@@ -54,6 +55,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private lateinit var craftBridge: CraftBridge
     private val navigationBarProtection = CraftNavigationBarProtection()
+    private var decorGlobalLayoutListener: ViewTreeObserver.OnGlobalLayoutListener? = null
     private data class WebUpload(val page: String, val multiple: Boolean, val callback: ValueCallback<Array<Uri>>)
     private var webUpload: WebUpload? = null
     private val webUploadPicker = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -115,12 +117,14 @@ class MainActivity : AppCompatActivity() {
         decor.overlay.add(navigationBarProtection)
         // Let CoordinatorLayout keep its own inset listener and content
         // geometry. The overlay lives in the window's full view coordinates.
-        decor.viewTreeObserver.addOnGlobalLayoutListener {
+        val layoutListener = ViewTreeObserver.OnGlobalLayoutListener {
             navigationBarProtection.setBounds(0, 0, decor.width, decor.height)
             val buttons = ViewCompat.getRootWindowInsets(decor)
                 ?.getInsets(WindowInsetsCompat.Type.tappableElement()) ?: Insets.NONE
             applySystemBarAppearance(buttons)
         }
+        decorGlobalLayoutListener = layoutListener
+        decor.viewTreeObserver.addOnGlobalLayoutListener(layoutListener)
 
         webView = findViewById(R.id.webview)
         craftBridge = CraftBridge(
@@ -502,6 +506,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         cancelWebUpload()
+        decorGlobalLayoutListener?.let { listener ->
+            window.decorView.viewTreeObserver.takeIf { it.isAlive }?.removeOnGlobalLayoutListener(listener)
+        }
+        decorGlobalLayoutListener = null
         if (networkMonitoringRegistered) {
             connectivityManager.unregisterNetworkCallback(networkCallback)
             networkMonitoringRegistered = false

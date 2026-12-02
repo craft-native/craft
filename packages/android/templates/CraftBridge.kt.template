@@ -143,6 +143,14 @@ class CraftBridge(
     private var speechRecognizer: SpeechRecognizer? = null
     // CRAFT_BIOMETRIC_FIELDS_START
     private var biometricPrompt: BiometricPrompt? = null
+    private val vaultExecutorLock = Any()
+    @Volatile
+    private var vaultExecutor: java.util.concurrent.ExecutorService? = null
+
+    private fun sharedVaultExecutor(): java.util.concurrent.ExecutorService =
+        vaultExecutor ?: synchronized(vaultExecutorLock) {
+            vaultExecutor ?: java.util.concurrent.Executors.newSingleThreadExecutor().also { vaultExecutor = it }
+        }
     // CRAFT_BIOMETRIC_FIELDS_END
     private var isListening = false
     private val mainExecutor: Executor = ContextCompat.getMainExecutor(activity)
@@ -202,6 +210,56 @@ class CraftBridge(
             "saveFile" -> saveFile(msg.optString("data"), msg.optString("filename"))
             "dbExecute" -> dbExecute(msg.optString("sql"), msg.optString("params", "[]"))
             "dbQuery" -> dbQuery(msg.optString("sql"), msg.optString("params", "[]"))
+            "authenticate" -> authenticate(msg.optString("reason"))
+            "biometricCredential" -> biometricCredential(
+                msg.optInt("id"),
+                msg.optString("method"),
+                msg.optString("key"),
+                if (msg.isNull("value")) null else msg.optString("value"),
+                if (msg.isNull("reason")) null else msg.optString("reason"),
+            )
+            "clipboardWrite" -> clipboardWrite(msg.optString("text"))
+            "share" -> share(msg.optString("text"), msg.optString("title"))
+            "openCamera" -> openCamera()
+            "pickImage" -> pickImage()
+            "pickFile" -> pickFile(msg.optString("types", "[]"))
+            "getContacts" -> getContacts()
+            "addContact" -> addContact(msg.optString("contact", "{}"))
+            "pickContact" -> pickContact(msg.optBoolean("multiple", false))
+            "getCalendarEvents" -> getCalendarEvents(msg.optLong("startDateMs"), msg.optLong("endDateMs"))
+            "createCalendarEvent" -> createCalendarEvent(msg.optString("event", "{}"))
+            "deleteCalendarEvent" -> deleteCalendarEvent(msg.optString("eventId"))
+            "getCurrentPosition" -> getCurrentPosition(msg.optString("options", "{}"))
+            "startLocationRecording" -> startLocationRecording(msg.optString("options", "{}"))
+            "recordingAction" -> recordingAction(msg.optString("method"), msg.optString("options", "{}"))
+            "startAudioRecording" -> startAudioRecording()
+            "stopAudioRecording" -> stopAudioRecording()
+            "startVideoRecording" -> startVideoRecording()
+            "takeScreenshot" -> takeScreenshot()
+            "startBluetoothScan" -> startBluetoothScan()
+            "stopBluetoothScan" -> stopBluetoothScan()
+            "requestFitnessAuthorization" -> requestFitnessAuthorization(msg.optString("types", "[]"))
+            "getFitnessData" -> getFitnessData(msg.optString("type"), msg.optLong("startDate"), msg.optLong("endDate"))
+            "saveHealthWorkout" -> saveHealthWorkout(msg.optString("workout", "{}"))
+            "purchase" -> purchase(msg.optString("productId"))
+            "getProducts" -> getProducts(msg.optString("productIds", "[]"))
+            "restorePurchases" -> restorePurchases()
+            "setAuthPersistence" -> setAuthPersistence(msg.optBoolean("enabled"), msg.optLong("duration"))
+            "checkAuthPersistence" -> checkAuthPersistence()
+            "clearAuthPersistence" -> clearAuthPersistence()
+            "openPDF" -> openPDF(msg.optString("source"), msg.optInt("page", 0))
+            "getInitialURL" -> getInitialURL()
+            "classifyImage" -> classifyImage(msg.optString("imageBase64"))
+            "detectObjects" -> detectObjects(msg.optString("imageBase64"))
+            "recognizeText" -> recognizeText(msg.optString("imageBase64"))
+            "requestReview" -> requestReview()
+            "setFlashlight" -> setFlashlight(msg.optBoolean("on"))
+            "startMotionUpdates" -> startMotionUpdates(msg.optInt("intervalMs", 100))
+            "stopMotionUpdates" -> stopMotionUpdates()
+            "scheduleNotification" -> scheduleNotification(msg.optString("notification", "{}"))
+            "cancelNotification" -> cancelNotification(msg.optString("id"))
+            "cancelAllNotifications" -> cancelAllNotifications()
+            "registerPush" -> registerPush()
         }
     }
 
@@ -2101,6 +2159,7 @@ class CraftBridge(
      */
     @JavascriptInterface
     fun startListening(): Boolean {
+        if (!requireTrustedPage("startListening")) return false
         if (!speechEnabled && disabled("speechRecognition", "startListening")) return false
         if (CraftNative.startListening(activity)) return true
 
@@ -2190,6 +2249,7 @@ class CraftBridge(
      */
     @JavascriptInterface
     fun stopListening(): Boolean {
+        if (!requireTrustedPage("stopListening")) return false
         if (CraftNative.stopListening(activity)) return true
 
         activity.runOnUiThread {
@@ -2228,6 +2288,10 @@ class CraftBridge(
 
     @JavascriptInterface
     fun share(text: String, title: String) {
+        if (!requireTrustedPage("share")) {
+            rejectShare("Untrusted origin")
+            return
+        }
         if (!shareEnabled) {
             rejectShare("share is disabled: this app was built without it")
             disabled("share", "share")
@@ -2309,6 +2373,10 @@ class CraftBridge(
 
     @JavascriptInterface
     fun openCamera() {
+        if (!requireTrustedPage("openCamera")) {
+            rejectMediaPromise("_craftCamera", "Untrusted origin")
+            return
+        }
         if (ContextCompat.checkSelfPermission(activity, Manifest.permission.CAMERA)
             != PackageManager.PERMISSION_GRANTED) {
             rejectMediaPromise("_craftCamera", "Camera permission is required; retry after granting it")
@@ -2330,6 +2398,10 @@ class CraftBridge(
 
     @JavascriptInterface
     fun pickImage() {
+        if (!requireTrustedPage("pickImage")) {
+            rejectMediaPromise("_craftGallery", "Untrusted origin")
+            return
+        }
         if (CraftNative.pickImage(activity)) return
 
         try {
@@ -2474,6 +2546,10 @@ class CraftBridge(
 
     @JavascriptInterface
     fun authenticate(reason: String) {
+        if (!requireTrustedPage("authenticate")) {
+            evaluatePromiseJavascript("window._craftBiometricReject && window._craftBiometricReject(${jsQuote("Untrusted origin")})")
+            return
+        }
         // The prompt and its Java callback live in CraftNative; every result
         // comes back through Zig, which settles the existing page promise.
         if (CraftNative.authenticate(activity, reason)) return
@@ -2549,15 +2625,14 @@ class CraftBridge(
             evaluatePromiseJavascript("window.__craftCredentialResult && window.__craftCredentialResult($id, $result)")
         }
         fun refuse(code: String, message: String) = answer(JSONObject().put("code", code).put("message", message))
+        if (!requireTrustedPage("biometricCredential")) { refuse("UNTRUSTED_ORIGIN", "Untrusted origin"); return }
         if (!{{ENABLE_BIOMETRIC}}) { refuse("CAPABILITY_DISABLED", "Biometric authentication is disabled"); return }
         val name = CraftBiometricVault.validKey(key) ?: run { refuse("INVALID_ARGUMENT", "A biometric credential needs a non-empty key"); return }
-        fun vault(work: () -> Any?) = java.util.concurrent.Executors.newSingleThreadExecutor().let { executor ->
-            executor.execute {
-                try { answer(JSONObject().put("value", work() ?: JSONObject.NULL)) }
-                catch (error: CraftBiometricVault.Failure) { refuse(error.code, error.message ?: error.code) }
-                catch (error: Exception) { refuse("STORAGE_FAILED", error.message ?: "The biometric credential could not be used") }
-                finally { executor.shutdown() }
-            }
+        fun vault(work: () -> Any?) = sharedVaultExecutor().execute {
+            if (closed) return@execute
+            try { answer(JSONObject().put("value", work() ?: JSONObject.NULL)) }
+            catch (error: CraftBiometricVault.Failure) { refuse(error.code, error.message ?: error.code) }
+            catch (error: Exception) { refuse("STORAGE_FAILED", error.message ?: "The biometric credential could not be used") }
         }
         when (method) {
             "hasCredential" -> vault { CraftBiometricVault.has(activity, name) }
@@ -2589,6 +2664,10 @@ class CraftBridge(
 
     @JavascriptInterface
     fun registerPush() {
+        if (!requireTrustedPage("registerPush")) {
+            evaluatePromiseJavascript("window._craftPushReject && window._craftPushReject(${jsQuote("Untrusted origin")})")
+            return
+        }
         {{REGISTER_PUSH_IMPLEMENTATION}}
     }
 
@@ -2732,6 +2811,10 @@ class CraftBridge(
 
     @JavascriptInterface
     fun requestPermission(permission: String, callbackId: Int) {
+        if (!requireTrustedPage("requestPermission")) {
+            deliverPermissionResult(callbackId, "denied")
+            return
+        }
         activity.runOnUiThread {
             if (closed) return@runOnUiThread
             val status = nativePermissionStatus(permission)
@@ -2743,6 +2826,7 @@ class CraftBridge(
 
     @JavascriptInterface
     fun openPermissionSettings() {
+        if (!requireTrustedPage("openPermissionSettings")) return
         activity.runOnUiThread {
             val intent = Intent(
                 Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
@@ -2798,6 +2882,10 @@ class CraftBridge(
     // CRAFT_LOCATION_METHODS_START
     @JavascriptInterface
     fun getCurrentPosition(optionsJson: String) {
+        if (!requireTrustedPage("getCurrentPosition")) {
+            evaluatePromiseJavascript("window._craftLocationReject && window._craftLocationReject({code: 1, message: ${jsQuote("Untrusted origin")}})")
+            return
+        }
         // The task listeners and the fresh-location callback are
         // CraftNative's, because they are Java interfaces. fusedLocationClient
         // below is independent from the callbacks owned by watchPosition, so
@@ -2940,6 +3028,7 @@ class CraftBridge(
 
     @JavascriptInterface
     fun watchPosition(optionsJson: String): Int {
+        if (!requireTrustedPage("watchPosition")) return -1
         if (!hasForegroundLocationPermission()) {
             return -1
         }
@@ -2989,6 +3078,7 @@ class CraftBridge(
 
     @JavascriptInterface
     fun recordingAction(method: String, optionsJson: String): String {
+        if (!requireTrustedPage("recordingAction")) return JSONObject().put("ok", false).put("code", "UNTRUSTED_ORIGIN").put("message", "Untrusted origin").toString()
         if (!{{ENABLE_GEOLOCATION}}) return JSONObject().put("ok", false).put("code", "CAPABILITY_DISABLED").put("message", "Geolocation is disabled").toString()
         val result = CraftNative.recordingAction(activity, method, optionsJson)
             ?: CraftLocationRecordingStore.perform(activity, method, optionsJson)
@@ -3012,31 +3102,37 @@ class CraftBridge(
 
     @JavascriptInterface
     fun startLocationRecording(optionsJson: String): String {
+        if (!requireTrustedPage("startLocationRecording")) return JSONObject().put("ok", false).put("code", "UNTRUSTED_ORIGIN").put("message", "Untrusted origin").toString()
         return legacyRecordingAction("startRecording", optionsJson)
     }
 
     @JavascriptInterface
     fun pauseLocationRecording(): String {
+        if (!requireTrustedPage("pauseLocationRecording")) return JSONObject().put("ok", false).put("code", "UNTRUSTED_ORIGIN").put("message", "Untrusted origin").toString()
         return legacyRecordingAction("pauseRecording")
     }
 
     @JavascriptInterface
     fun resumeLocationRecording(): String {
+        if (!requireTrustedPage("resumeLocationRecording")) return JSONObject().put("ok", false).put("code", "UNTRUSTED_ORIGIN").put("message", "Untrusted origin").toString()
         return legacyRecordingAction("resumeRecording")
     }
 
     @JavascriptInterface
     fun stopLocationRecording(): String {
+        if (!requireTrustedPage("stopLocationRecording")) return JSONObject().put("ok", false).put("code", "UNTRUSTED_ORIGIN").put("message", "Untrusted origin").toString()
         return legacyRecordingAction("stopRecording")
     }
 
     @JavascriptInterface
     fun getLocationRecordingState(): String {
+        if (!requireTrustedPage("getLocationRecordingState")) return JSONObject().put("ok", false).put("code", "UNTRUSTED_ORIGIN").put("message", "Untrusted origin").toString()
         return legacyRecordingAction("getRecordingState")
     }
 
     @JavascriptInterface
     fun readLocationRecording(): String {
+        if (!requireTrustedPage("readLocationRecording")) return JSONObject().put("ok", false).put("code", "UNTRUSTED_ORIGIN").put("message", "Untrusted origin").toString()
         return legacyRecordingAction("readRecording")
     }
 
@@ -3060,6 +3156,10 @@ class CraftBridge(
      */
     @JavascriptInterface
     fun heartRate(method: String, optionsJson: String, callbackId: Int) {
+        if (!requireTrustedPage("heartRate")) {
+            rejectHeartRate(callbackId, navigationGeneration, "Untrusted origin", "UNTRUSTED_ORIGIN")
+            return
+        }
         activity.runOnUiThread {
             if (closed) return@runOnUiThread
             if (!heartRateEnabled) return@runOnUiThread rejectHeartRate(callbackId, navigationGeneration, "Heart rate is disabled", "CAPABILITY_DISABLED")
@@ -3092,6 +3192,7 @@ class CraftBridge(
 
     @JavascriptInterface
     fun clipboardRead(): String {
+        if (!requireTrustedPage("clipboardRead")) return ""
         // Null is "Zig declined", not "empty" — an empty clipboard comes back
         // as "" and returns here rather than falling through to be read twice.
         CraftNative.clipboardRead(activity)?.let { return it }
@@ -3107,6 +3208,7 @@ class CraftBridge(
 
     @JavascriptInterface
     fun clipboardWrite(text: String): Boolean {
+        if (!requireTrustedPage("clipboardWrite")) return false
         if (CraftNative.clipboardWrite(activity, text)) return true
 
         return try {
@@ -3286,6 +3388,10 @@ class CraftBridge(
     // CRAFT_REVIEW_METHODS_START
     @JavascriptInterface
     fun requestReview() {
+        if (!requireTrustedPage("requestReview")) {
+            evaluatePromiseJavascript("window._craftReviewReject && window._craftReviewReject(${jsQuote("Untrusted origin")})")
+            return
+        }
         if (CraftNative.requestReview(activity)) return
 
         val settled = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -3332,6 +3438,7 @@ class CraftBridge(
 
     @JavascriptInterface
     fun setFlashlight(on: Boolean): Boolean {
+        if (!requireTrustedPage("setFlashlight")) return false
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 val cameraManager = activity.getSystemService(Context.CAMERA_SERVICE) as CameraManager
@@ -3358,6 +3465,7 @@ class CraftBridge(
 
     @JavascriptInterface
     fun toggleFlashlight(): Boolean {
+        if (!requireTrustedPage("toggleFlashlight")) return false
         isFlashlightOn = !isFlashlightOn
         return setFlashlight(isFlashlightOn)
     }
@@ -3467,6 +3575,10 @@ class CraftBridge(
 
     @JavascriptInterface
     fun getContacts() {
+        if (!requireTrustedPage("getContacts")) {
+            evaluatePromiseJavascript("window._craftContactsReject && window._craftContactsReject(${jsQuote("Untrusted origin")})")
+            return
+        }
         // Zig answers through the reply channel, so returning here is what
         // stops the promise being settled twice.
         if (CraftNative.getContacts(activity)) return
@@ -3552,6 +3664,10 @@ class CraftBridge(
 
     @JavascriptInterface
     fun addContact(contactJson: String) {
+        if (!requireTrustedPage("addContact")) {
+            evaluatePromiseJavascript("window._craftAddContactReject && window._craftAddContactReject(${jsQuote("Untrusted origin")})")
+            return
+        }
         // Zig answers through the reply channel, so returning here is what
         // stops the promise being settled twice.
         if (CraftNative.addContact(activity, contactJson)) return
@@ -3621,6 +3737,10 @@ class CraftBridge(
 
     @JavascriptInterface
     fun getCalendarEvents(startDateMs: Long, endDateMs: Long) {
+        if (!requireTrustedPage("getCalendarEvents")) {
+            evaluatePromiseJavascript("window._craftCalendarReject && window._craftCalendarReject(${jsQuote("Untrusted origin")})")
+            return
+        }
         // Zig answers through the reply channel, so returning here is what
         // stops the promise being settled twice.
         if (CraftNative.getCalendarEvents(activity, startDateMs, endDateMs)) return
@@ -3680,6 +3800,10 @@ class CraftBridge(
 
     @JavascriptInterface
     fun createCalendarEvent(eventJson: String) {
+        if (!requireTrustedPage("createCalendarEvent")) {
+            evaluatePromiseJavascript("window._craftCreateEventReject && window._craftCreateEventReject(${jsQuote("Untrusted origin")})")
+            return
+        }
         // Zig answers through the reply channel, so returning here is what
         // stops the promise being settled twice.
         if (CraftNative.createCalendarEvent(activity, eventJson)) return
@@ -3719,6 +3843,10 @@ class CraftBridge(
 
     @JavascriptInterface
     fun deleteCalendarEvent(eventId: String) {
+        if (!requireTrustedPage("deleteCalendarEvent")) {
+            evaluatePromiseJavascript("window._craftDeleteEventReject && window._craftDeleteEventReject(${jsQuote("Untrusted origin")})")
+            return
+        }
         // Zig answers through the reply channel, so returning here is what
         // stops the promise being settled twice.
         if (CraftNative.deleteCalendarEvent(activity, eventId)) return
@@ -3736,8 +3864,13 @@ class CraftBridge(
 
     // ==================== Local Notifications ====================
 
+    // CRAFT_LOCAL_NOTIFICATIONS_START
     @JavascriptInterface
     fun scheduleNotification(notificationJson: String) {
+        if (!requireTrustedPage("scheduleNotification")) {
+            evaluatePromiseJavascript("window._craftNotifReject && window._craftNotifReject(${jsQuote("Untrusted origin")})")
+            return
+        }
         try {
             check(localNotificationsEnabled) { "Local notifications are disabled" }
             check(nativePermissionStatus("notifications") == "granted") { "Notification permission is required" }
@@ -3757,11 +3890,13 @@ class CraftBridge(
 
     @JavascriptInterface
     fun cancelNotification(id: String) {
+        if (!requireTrustedPage("cancelNotification")) return
         if (localNotificationsEnabled) CraftNativeNotifications.cancelLocal(activity, id)
     }
 
     @JavascriptInterface
     fun cancelAllNotifications() {
+        if (!requireTrustedPage("cancelAllNotifications")) return
         if (localNotificationsEnabled) CraftNativeNotifications.cancelAllLocal(activity)
     }
 
@@ -3774,6 +3909,7 @@ class CraftBridge(
             pendingNotificationTaps.add(data)
         }
     }
+    // CRAFT_LOCAL_NOTIFICATIONS_END
 
     fun saveNotificationTaps(outState: Bundle) {
         outState.putString("craft.pendingNotificationTaps", JSONArray(pendingNotificationTaps).toString())
@@ -3793,6 +3929,10 @@ class CraftBridge(
     // CRAFT_BILLING_METHODS_START
     @JavascriptInterface
     fun getProducts(productIdsJson: String) {
+        if (!requireTrustedPage("getProducts")) {
+            evaluatePromiseJavascript("window._craftProductsReject && window._craftProductsReject(${jsQuote("Untrusted origin")})")
+            return
+        }
         if (CraftNative.getProducts(activity, productIdsJson)) return
 
         val settled = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -3876,6 +4016,10 @@ class CraftBridge(
 
     @JavascriptInterface
     fun purchase(productId: String) {
+        if (!requireTrustedPage("purchase")) {
+            evaluatePromiseJavascript("window._craftPurchaseReject && window._craftPurchaseReject(${jsQuote("Untrusted origin")})")
+            return
+        }
         // Simplified - real implementation would query product details first
         evaluatePromiseJavascript(
             "window._craftPurchaseReject && window._craftPurchaseReject('Purchase flow not fully implemented')"
@@ -3884,6 +4028,10 @@ class CraftBridge(
 
     @JavascriptInterface
     fun restorePurchases() {
+        if (!requireTrustedPage("restorePurchases")) {
+            rejectRestore("Untrusted origin")
+            return
+        }
         if (CraftNative.restorePurchases(activity)) return
 
         val settled = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -4254,6 +4402,10 @@ class CraftBridge(
 
     @JavascriptInterface
     fun pickFile(typesJson: String) {
+        if (!requireTrustedPage("pickFile")) {
+            rejectFilePicker("Untrusted origin")
+            return
+        }
         val requestedTypes = try {
             val values = JSONArray(typesJson)
             (0 until values.length()).map { index -> values.getString(index) }.also { types ->
@@ -4400,6 +4552,10 @@ class CraftBridge(
 
     @JavascriptInterface
     fun startAudioRecording() {
+        if (!requireTrustedPage("startAudioRecording")) {
+            evaluatePromiseJavascript("window._craftAudioReject && window._craftAudioReject(${jsQuote("Untrusted origin")})")
+            return
+        }
         if (CraftNative.startAudioRecording(activity)) return
 
         if (ContextCompat.checkSelfPermission(activity, Manifest.permission.RECORD_AUDIO)
@@ -4439,6 +4595,10 @@ class CraftBridge(
 
     @JavascriptInterface
     fun stopAudioRecording() {
+        if (!requireTrustedPage("stopAudioRecording")) {
+            evaluatePromiseJavascript("window._craftAudioStopReject && window._craftAudioStopReject(${jsQuote("Untrusted origin")})")
+            return
+        }
         if (CraftNative.stopAudioRecording(activity)) return
 
         try {
@@ -4468,6 +4628,10 @@ class CraftBridge(
 
     @JavascriptInterface
     fun startVideoRecording() {
+        if (!requireTrustedPage("startVideoRecording")) {
+            rejectMediaPromise("_craftVideo", "Untrusted origin")
+            return
+        }
         if (CraftNative.startVideoRecording(activity)) return
 
         try {
@@ -4486,6 +4650,7 @@ class CraftBridge(
 
     @JavascriptInterface
     fun startMotionUpdates(intervalMs: Int): Boolean {
+        if (!requireTrustedPage("startMotionUpdates")) return false
         // The SensorEventListener object is CraftNative's, and so is the
         // last-value bookkeeping — which is why stopMotionUpdates has to reach
         // the same way, or its own fields stay null and nothing unregisters.
@@ -4546,6 +4711,90 @@ class CraftBridge(
 
     // ==================== Local Database ====================
 
+    private val databaseExecutorLock = Any()
+    @Volatile
+    private var databaseExecutor: java.util.concurrent.ExecutorService? = null
+
+    private fun sharedDatabaseExecutor(): java.util.concurrent.ExecutorService =
+        databaseExecutor ?: synchronized(databaseExecutorLock) {
+            databaseExecutor ?: java.util.concurrent.Executors.newSingleThreadExecutor().also { databaseExecutor = it }
+        }
+
+    private fun openBridgeDatabase(): SQLiteDatabase {
+        database?.let { return it }
+        val opened = activity.openOrCreateDatabase("craft.db", Context.MODE_PRIVATE, null).apply {
+            enableWriteAheadLogging()
+            rawQuery("PRAGMA busy_timeout = 5000", null).close()
+        }
+        database = opened
+        return opened
+    }
+
+    /** Rejects dangerous SQLite directives (ATTACH/DETACH/PRAGMA/VACUUM INTO) and stacked statements. */
+    private fun validateSqlStatement(sql: String): String? {
+        var i = 0
+        val n = sql.length
+        var sawSemicolon = false
+        val keywords = mutableListOf<String>()
+        while (i < n) {
+            val ch = sql[i]
+            when {
+                ch.isWhitespace() -> i++
+                ch == '-' && i + 1 < n && sql[i + 1] == '-' -> {
+                    i += 2
+                    while (i < n && sql[i] != '\n') i++
+                }
+                ch == '/' && i + 1 < n && sql[i + 1] == '*' -> {
+                    i += 2
+                    while (i + 1 < n && !(sql[i] == '*' && sql[i + 1] == '/')) i++
+                    i = if (i + 1 < n) i + 2 else n
+                }
+                ch == '\'' || ch == '"' || ch == '`' -> {
+                    if (sawSemicolon) return "Stacked SQL statements are not allowed"
+                    val quote = ch
+                    i++
+                    while (i < n) {
+                        if (sql[i] == quote) {
+                            if (i + 1 < n && sql[i + 1] == quote) { i += 2; continue }
+                            i++
+                            break
+                        }
+                        i++
+                    }
+                }
+                ch == '[' -> {
+                    if (sawSemicolon) return "Stacked SQL statements are not allowed"
+                    i++
+                    while (i < n && sql[i] != ']') i++
+                    if (i < n) i++
+                }
+                ch == ';' -> {
+                    if (sawSemicolon) return "Stacked SQL statements are not allowed"
+                    sawSemicolon = true
+                    i++
+                }
+                ch.isLetter() || ch == '_' -> {
+                    if (sawSemicolon) return "Stacked SQL statements are not allowed"
+                    val start = i
+                    while (i < n && (sql[i].isLetterOrDigit() || sql[i] == '_')) i++
+                    keywords.add(sql.substring(start, i).uppercase())
+                }
+                else -> {
+                    if (sawSemicolon) return "Stacked SQL statements are not allowed"
+                    i++
+                }
+            }
+        }
+        val first = keywords.firstOrNull() ?: return "SQL statement is empty"
+        if (first in setOf("ATTACH", "DETACH", "PRAGMA")) {
+            return "SQL statement $first is not allowed"
+        }
+        if (first == "VACUUM" && keywords.contains("INTO")) {
+            return "SQL statement VACUUM INTO is not allowed"
+        }
+        return null
+    }
+
     @JavascriptInterface
     fun dbExecute(sql: String, paramsJson: String) {
         if (!requireTrustedPage("dbExecute")) {
@@ -4560,34 +4809,41 @@ class CraftBridge(
             )
             return
         }
-        try {
-            if (database == null) {
-                database = activity.openOrCreateDatabase("craft.db", Context.MODE_PRIVATE, null)
-            }
+        validateSqlStatement(sql)?.let { reason ->
+            evaluatePromiseJavascript(
+                "window._craftDbExecReject && window._craftDbExecReject(${jsQuote(reason)})"
+            )
+            return
+        }
+        sharedDatabaseExecutor().execute {
+            if (closed) return@execute
+            try {
+                openBridgeDatabase()
 
-            // After the open, so Zig borrows this connection rather than
-            // starting a second one against the same file. Zig answers through
-            // the reply channel, so returning is what stops the promise being
-            // settled twice.
-            database?.let { if (CraftNative.dbExecute(it, sql, paramsJson)) return }
+                // After the open, so Zig borrows this connection rather than
+                // starting a second one against the same file. Zig answers through
+                // the reply channel, so returning is what stops the promise being
+                // settled twice.
+                database?.let { if (CraftNative.dbExecute(it, sql, paramsJson)) return@execute }
 
-            val params = JSONArray(paramsJson)
-            val args = Array(params.length()) { params.getString(it) }
+                val params = JSONArray(paramsJson)
+                val args = Array(params.length()) { params.getString(it) }
 
-            val rowsAffected = database!!.compileStatement(sql).use { statement ->
-                args.forEachIndexed { index, value ->
-                    statement.bindString(index + 1, value)
+                val rowsAffected = database!!.compileStatement(sql).use { statement ->
+                    args.forEachIndexed { index, value ->
+                        statement.bindString(index + 1, value)
+                    }
+                    statement.executeUpdateDelete()
                 }
-                statement.executeUpdateDelete()
-            }
 
-            evaluatePromiseJavascript(
-                "window._craftDbExecResolve && window._craftDbExecResolve({rowsAffected: $rowsAffected})"
-            )
-        } catch (e: Exception) {
-            evaluatePromiseJavascript(
-                "window._craftDbExecReject && window._craftDbExecReject(${jsQuote(e.message ?: "Database execution failed")})"
-            )
+                evaluatePromiseJavascript(
+                    "window._craftDbExecResolve && window._craftDbExecResolve({rowsAffected: $rowsAffected})"
+                )
+            } catch (e: Exception) {
+                evaluatePromiseJavascript(
+                    "window._craftDbExecReject && window._craftDbExecReject(${jsQuote(e.message ?: "Database execution failed")})"
+                )
+            }
         }
     }
 
@@ -4605,35 +4861,65 @@ class CraftBridge(
             )
             return
         }
-        try {
-            if (database == null) {
-                database = activity.openOrCreateDatabase("craft.db", Context.MODE_PRIVATE, null)
-            }
-
-            database?.let { if (CraftNative.dbQuery(it, sql, paramsJson)) return }
-
-            val params = JSONArray(paramsJson)
-            val args = Array(params.length()) { params.getString(it) }
-
-            val cursor = database?.rawQuery(sql, args)
-            val results = JSONArray()
-
-            cursor?.use {
-                val columns = it.columnNames
-                while (it.moveToNext()) {
-                    val row = JSONObject()
-                    columns.forEachIndexed { index, col ->
-                        row.put(col, it.getString(index))
-                    }
-                    results.put(row)
-                }
-            }
-
-            evaluatePromiseJavascript("window._craftDbQueryResolve && window._craftDbQueryResolve($results)")
-        } catch (e: Exception) {
+        validateSqlStatement(sql)?.let { reason ->
             evaluatePromiseJavascript(
-                "window._craftDbQueryReject && window._craftDbQueryReject(${jsQuote(e.message ?: "Database query failed")})"
+                "window._craftDbQueryReject && window._craftDbQueryReject(${jsQuote(reason)})"
             )
+            return
+        }
+        sharedDatabaseExecutor().execute {
+            if (closed) return@execute
+            try {
+                openBridgeDatabase()
+
+                database?.let { if (CraftNative.dbQuery(it, sql, paramsJson)) return@execute }
+
+                val params = JSONArray(paramsJson)
+                val args = Array(params.length()) { params.getString(it) }
+
+                val cursor = database?.rawQuery(sql, args)
+                val results = JSONArray()
+                var rowCount = 0
+                var totalBytes = 2
+
+                cursor?.use {
+                    val columns = it.columnNames
+                    while (it.moveToNext()) {
+                        rowCount += 1
+                        if (rowCount > DB_MAX_ROWS) {
+                            evaluatePromiseJavascript(
+                                "window._craftDbQueryReject && window._craftDbQueryReject(${jsQuote("Database query exceeded maximum of $DB_MAX_ROWS rows")})"
+                            )
+                            return@execute
+                        }
+                        val row = JSONObject()
+                        columns.forEachIndexed { index, col ->
+                            val value: Any = when (it.getType(index)) {
+                                android.database.Cursor.FIELD_TYPE_NULL -> JSONObject.NULL
+                                android.database.Cursor.FIELD_TYPE_INTEGER -> it.getLong(index)
+                                android.database.Cursor.FIELD_TYPE_FLOAT -> it.getDouble(index)
+                                android.database.Cursor.FIELD_TYPE_BLOB -> Base64.encodeToString(it.getBlob(index), Base64.NO_WRAP)
+                                else -> it.getString(index)
+                            }
+                            row.put(col, value)
+                        }
+                        totalBytes += row.toString().toByteArray(Charsets.UTF_8).size + 1
+                        if (totalBytes > DB_MAX_BYTES) {
+                            evaluatePromiseJavascript(
+                                "window._craftDbQueryReject && window._craftDbQueryReject(${jsQuote("Database query result exceeded maximum of $DB_MAX_BYTES bytes")})"
+                            )
+                            return@execute
+                        }
+                        results.put(row)
+                    }
+                }
+
+                evaluatePromiseJavascript("window._craftDbQueryResolve && window._craftDbQueryResolve($results)")
+            } catch (e: Exception) {
+                evaluatePromiseJavascript(
+                    "window._craftDbQueryReject && window._craftDbQueryReject(${jsQuote(e.message ?: "Database query failed")})"
+                )
+            }
         }
     }
 
@@ -4641,6 +4927,10 @@ class CraftBridge(
 
     @JavascriptInterface
     fun startBluetoothScan() {
+        if (!requireTrustedPage("startBluetoothScan")) {
+            rejectBluetoothScan("Untrusted origin")
+            return
+        }
         // The ScanCallback object is CraftNative's, and so are the scanner and
         // callback fields — which is why stopBluetoothScan has to reach the
         // same way, or its own fields stay null and stopScan is never called.
@@ -4749,16 +5039,28 @@ class CraftBridge(
 
     @JavascriptInterface
     fun requestFitnessAuthorization(typesJson: String) {
+        if (!requireTrustedPage("requestFitnessAuthorization")) {
+            evaluatePromiseJavascript("window._craftFitnessAuthReject && window._craftFitnessAuthReject(${jsQuote("Untrusted origin")})")
+            return
+        }
         healthConnect.requestAuthorization(typesJson)
     }
 
     @JavascriptInterface
     fun getFitnessData(type: String, startDate: Long, endDate: Long) {
+        if (!requireTrustedPage("getFitnessData")) {
+            evaluatePromiseJavascript("window._craftFitnessDataReject && window._craftFitnessDataReject(${jsQuote("Untrusted origin")})")
+            return
+        }
         healthConnect.getData(type, startDate, endDate)
     }
 
     @JavascriptInterface
     fun saveHealthWorkout(workoutJson: String) {
+        if (!requireTrustedPage("saveHealthWorkout")) {
+            evaluatePromiseJavascript("window._craftFitnessSaveReject && window._craftFitnessSaveReject(${jsQuote("Untrusted origin")})")
+            return
+        }
         healthConnect.saveWorkout(workoutJson)
     }
 
@@ -4823,6 +5125,10 @@ class CraftBridge(
         // CRAFT_BIOMETRIC_CLOSE_START
         runCatching { biometricPrompt?.cancelAuthentication() }
         biometricPrompt = null
+        synchronized(vaultExecutorLock) {
+            runCatching { vaultExecutor?.shutdownNow() }
+            vaultExecutor = null
+        }
         // CRAFT_BIOMETRIC_CLOSE_END
 
         mediaRecorder?.let { recorder ->
@@ -4874,8 +5180,22 @@ class CraftBridge(
         runCatching { restoreBillingClient?.endConnection() }
         restoreBillingClient = null
         // CRAFT_BILLING_CLOSE_END
-        runCatching { database?.close() }
-        database = null
+        synchronized(databaseExecutorLock) {
+            val exec = databaseExecutor
+            databaseExecutor = null
+            if (exec != null) {
+                runCatching {
+                    exec.execute {
+                        runCatching { database?.close() }
+                        database = null
+                    }
+                    exec.shutdown()
+                }
+            } else {
+                runCatching { database?.close() }
+                database = null
+            }
+        }
 
         // The page's calls were rejected above; this only silences the
         // engine and gives the music back its volume.
@@ -4899,6 +5219,10 @@ class CraftBridge(
 
     @JavascriptInterface
     fun takeScreenshot() {
+        if (!requireTrustedPage("takeScreenshot")) {
+            evaluatePromiseJavascript("window._craftScreenshotReject && window._craftScreenshotReject(${jsQuote("Untrusted origin")})")
+            return
+        }
         if (CraftNative.takeScreenshot(activity, webView)) return
 
         activity.runOnUiThread {
@@ -4966,6 +5290,10 @@ class CraftBridge(
 
     @JavascriptInterface
     fun openPDF(source: String, page: Int) {
+        if (!requireTrustedPage("openPDF")) {
+            evaluatePromiseJavascript("window._craftPDFReject && window._craftPDFReject(${jsQuote("Untrusted origin")})")
+            return
+        }
         if (CraftNative.openPDF(activity, source, page)) return
 
         activity.runOnUiThread {
@@ -5010,6 +5338,10 @@ class CraftBridge(
 
     @JavascriptInterface
     fun pickContact(multiple: Boolean) {
+        if (!requireTrustedPage("pickContact")) {
+            rejectContactPicker("Untrusted origin")
+            return
+        }
         // `multiple` is ignored by both implementations: Android still opens
         // the platform's single-contact ACTION_PICK surface.
         if (ContextCompat.checkSelfPermission(activity, Manifest.permission.READ_CONTACTS)
@@ -5126,6 +5458,10 @@ class CraftBridge(
 
     @JavascriptInterface
     fun setShortcuts(shortcutsJson: String) {
+        if (!requireTrustedPage("setShortcuts")) {
+            evaluatePromiseJavascript("window._craftShortcutsReject && window._craftShortcutsReject(${jsQuote("Untrusted origin")})")
+            return
+        }
         // Zig answers through the reply channel, so returning here is what
         // stops the promise being settled twice.
         if (CraftNative.setShortcuts(activity, shortcutsJson)) return
@@ -5312,6 +5648,10 @@ class CraftBridge(
 
     @JavascriptInterface
     fun setAuthPersistence(enabled: Boolean, duration: Long) {
+        if (!requireTrustedPage("setAuthPersistence")) {
+            evaluatePromiseJavascript("window._craftAuthPersistReject && window._craftAuthPersistReject(${jsQuote("Untrusted origin")})")
+            return
+        }
         try {
             if (enabled) {
                 val expiresAt = System.currentTimeMillis() + (duration * 1000)
@@ -5334,6 +5674,10 @@ class CraftBridge(
 
     @JavascriptInterface
     fun checkAuthPersistence() {
+        if (!requireTrustedPage("checkAuthPersistence")) {
+            evaluatePromiseJavascript("window._craftAuthPersistReject && window._craftAuthPersistReject(${jsQuote("Untrusted origin")})")
+            return
+        }
         try {
             val now = System.currentTimeMillis()
             val authSessionExpiry = securePrefs.getLong(authSessionExpiryKey, 0L)
@@ -5353,6 +5697,10 @@ class CraftBridge(
 
     @JavascriptInterface
     fun clearAuthPersistence() {
+        if (!requireTrustedPage("clearAuthPersistence")) {
+            evaluatePromiseJavascript("window._craftAuthPersistReject && window._craftAuthPersistReject(${jsQuote("Untrusted origin")})")
+            return
+        }
         try {
             securePrefs.edit().remove(authSessionExpiryKey).apply()
             evaluatePromiseJavascript(
@@ -5421,15 +5769,42 @@ class CraftBridge(
     }
 
     // CRAFT_WEB_ML_START
+    private fun decodeBoundedMlBitmap(imageBase64: String): Bitmap {
+        val raw = if (imageBase64.startsWith("data:")) imageBase64.substringAfter(",") else imageBase64
+        if (raw.length > ML_MAX_BASE64_CHARS) {
+            throw IllegalArgumentException("Image payload exceeds maximum allowed size")
+        }
+        val imageBytes = Base64.decode(raw, Base64.DEFAULT)
+        if (imageBytes.size > ML_MAX_IMAGE_BYTES) {
+            throw IllegalArgumentException("Decoded image exceeds maximum allowed size")
+        }
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            throw IllegalArgumentException("Invalid image data")
+        }
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= ML_MAX_IMAGE_DIM || bounds.outHeight / (sample * 2) >= ML_MAX_IMAGE_DIM) {
+            sample *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+        return BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, decodeOpts)
+            ?: throw IllegalArgumentException("Could not decode image")
+    }
+
     @JavascriptInterface
     fun classifyImage(imageBase64: String) {
+        if (!requireTrustedPage("classifyImage")) {
+            val (_, reject) = createMlSettlement()
+            reject("Untrusted origin")
+            return
+        }
         if (CraftNative.classifyImage(imageBase64)) return
 
         val (resolve, reject) = createMlSettlement()
 
         try {
-            val imageBytes = Base64.decode(imageBase64, Base64.DEFAULT)
-            val bitmap = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size)
+            val bitmap = decodeBoundedMlBitmap(imageBase64)
             val inputImage = InputImage.fromBitmap(bitmap, 0)
 
             val labeler = ImageLabeling.getClient(ImageLabelerOptions.DEFAULT_OPTIONS)
@@ -5450,7 +5825,10 @@ class CraftBridge(
                     }
                 }
                 .addOnFailureListener { error -> reject(error.message ?: "Image classification failed") }
-                .addOnCompleteListener { labeler.close() }
+                .addOnCompleteListener {
+                    labeler.close()
+                    runCatching { bitmap.recycle() }
+                }
         } catch (e: Exception) {
             reject(e.message ?: "Image classification failed")
         }
@@ -5458,13 +5836,17 @@ class CraftBridge(
 
     @JavascriptInterface
     fun detectObjects(imageBase64: String) {
+        if (!requireTrustedPage("detectObjects")) {
+            val (_, reject) = createMlSettlement()
+            reject("Untrusted origin")
+            return
+        }
         if (CraftNative.detectObjects(imageBase64)) return
 
         val (resolve, reject) = createMlSettlement()
 
         try {
-            val imageBytes = Base64.decode(imageBase64, Base64.DEFAULT)
-            val bitmap = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size)
+            val bitmap = decodeBoundedMlBitmap(imageBase64)
             val inputImage = InputImage.fromBitmap(bitmap, 0)
 
             val options = ObjectDetectorOptions.Builder()
@@ -5509,7 +5891,10 @@ class CraftBridge(
                     }
                 }
                 .addOnFailureListener { error -> reject(error.message ?: "Object detection failed") }
-                .addOnCompleteListener { objectDetector.close() }
+                .addOnCompleteListener {
+                    objectDetector.close()
+                    runCatching { bitmap.recycle() }
+                }
         } catch (e: Exception) {
             reject(e.message ?: "Object detection failed")
         }
@@ -5517,13 +5902,17 @@ class CraftBridge(
 
     @JavascriptInterface
     fun recognizeText(imageBase64: String) {
+        if (!requireTrustedPage("recognizeText")) {
+            val (_, reject) = createMlSettlement()
+            reject("Untrusted origin")
+            return
+        }
         if (CraftNative.recognizeText(imageBase64)) return
 
         val (resolve, reject) = createMlSettlement()
 
         try {
-            val imageBytes = Base64.decode(imageBase64, Base64.DEFAULT)
-            val bitmap = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size)
+            val bitmap = decodeBoundedMlBitmap(imageBase64)
             val inputImage = InputImage.fromBitmap(bitmap, 0)
 
             val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
@@ -5556,7 +5945,10 @@ class CraftBridge(
                     }
                 }
                 .addOnFailureListener { error -> reject(error.message ?: "Text recognition failed") }
-                .addOnCompleteListener { recognizer.close() }
+                .addOnCompleteListener {
+                    recognizer.close()
+                    runCatching { bitmap.recycle() }
+                }
         } catch (e: Exception) {
             reject(e.message ?: "Text recognition failed")
         }
@@ -5571,6 +5963,10 @@ class CraftBridge(
 
     @JavascriptInterface
     fun updateWidget(dataJson: String) {
+        if (!requireTrustedPage("updateWidget")) {
+            evaluatePromiseJavascript("window._craftWidgetReject && window._craftWidgetReject(${jsQuote("Untrusted origin")})")
+            return
+        }
         // Zig answers through the reply channel, so returning here is what
         // stops the promise being settled twice. The action is passed across
         // rather than rebuilt there — see CraftNative.updateWidget.
@@ -5612,6 +6008,10 @@ class CraftBridge(
 
     @JavascriptInterface
     fun reloadWidgets() {
+        if (!requireTrustedPage("reloadWidgets")) {
+            evaluatePromiseJavascript("window._craftWidgetReject && window._craftWidgetReject(${jsQuote("Untrusted origin")})")
+            return
+        }
         if (CraftNative.reloadWidgets(activity, "{{PACKAGE_NAME}}.WIDGET_UPDATE")) return
 
         try {
@@ -5681,6 +6081,10 @@ class CraftBridge(
 
     @JavascriptInterface
     fun getInitialURL() {
+        if (!requireTrustedPage("getInitialURL")) {
+            evaluatePromiseJavascript("window._craftDeepLinkResolve && window._craftDeepLinkResolve(null)")
+            return
+        }
         if (nativeDeepLinks && CraftNative.getInitialURL()) return
 
         activity.runOnUiThread {
@@ -5826,5 +6230,10 @@ class CraftBridge(
         private const val PERMISSION_REQUEST_START = 2000
         private const val PERMISSION_REQUEST_END = 2999
         private const val LOCATION_REQUEST_TIMEOUT_MS = 15_000L
+        private const val DB_MAX_ROWS = 10_000
+        private const val DB_MAX_BYTES = 16 * 1024 * 1024
+        private const val ML_MAX_BASE64_CHARS = 16 * 1024 * 1024
+        private const val ML_MAX_IMAGE_BYTES = 12 * 1024 * 1024
+        private const val ML_MAX_IMAGE_DIM = 2048
     }
 }
