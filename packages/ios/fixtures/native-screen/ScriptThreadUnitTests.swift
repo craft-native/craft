@@ -399,9 +399,19 @@ final class ScriptThreadUnitTests: XCTestCase {
         XCTAssertEqual(field.text, "Ada")
 
         let toggle = try XCTUnwrap(find(UISwitch.self, key: "native-switch", below: controller.view))
-        toggle.setOn(true, animated: false)
-        toggle.sendActions(for: .valueChanged)
-        until("the switch") { find(UILabel.self, key: "switch-result", below: controller.view)?.text == "Switch on" }
+        var expectedEvents: [String] = []
+        for value in [true, false, true, false] {
+            toggle.setOn(value, animated: false)
+            toggle.sendActions(for: .valueChanged)
+            expectedEvents.append("native-switch:\(value)")
+            until("the switch value and its event history") {
+                let status = find(UILabel.self, key: "switch-result", below: controller.view)
+                return status?.text == (value ? "Switch on" : "Switch off")
+                    && status?.accessibilityValue == expectedEvents.joined(separator: "|")
+            }
+            XCTAssertEqual(toggle.isOn, value)
+            XCTAssertTrue(toggle === find(UISwitch.self, key: "native-switch", below: controller.view))
+        }
     }
 
     func testTimersFireOnTheScriptThread() throws {

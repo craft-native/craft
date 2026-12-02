@@ -831,26 +831,34 @@ final class NativeRenderUITests: XCTestCase {
         let toggle = app.switches["native-switch"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 15))
         XCTAssertEqual(toggle.value as? String, "0")
-        toggle.tap()
-        // UIKit's accessibility snapshot and the script-thread echo settle
-        // independently. One tap must reach both states, without retrying it.
-        let nativeChanged = waitForValue(toggle, "1")
-        let modelChanged = waitForLabel(app.staticTexts["switch-result"], "Switch on")
-        if !nativeChanged || !modelChanged {
-            XCTContext.runActivity(named: "Switch state after one tap") { context in
+        let status = app.staticTexts["switch-result"]
+        var expectedEvents: [String] = []
+        // Repeat both directions, with one physical tap per transition. The
+        // event history catches duplicate delivery as well as a lost change.
+        for (index, enabled) in [true, false, true, false, true, false].enumerated() {
+            let before = "value=\(String(describing: toggle.value)); frame=\(toggle.frame); hittable=\(toggle.isHittable)"
+            toggle.tap()
+            expectedEvents.append("native-switch:\(enabled)")
+            // UIKit's snapshot and the script echo settle independently.
+            let nativeChanged = waitForValue(toggle, enabled ? "1" : "0")
+            let modelChanged = waitForLabel(status, enabled ? "Switch on" : "Switch off")
+            let eventsChanged = waitForValue(status, expectedEvents.joined(separator: "|"))
+            if nativeChanged && modelChanged && eventsChanged { continue }
+            XCTContext.runActivity(named: "Switch state after tap \(index + 1), expected \(enabled)") { context in
                 let screenshot = XCTAttachment(screenshot: app.screenshot())
                 screenshot.lifetime = .keepAlways
                 context.add(screenshot)
                 let hierarchy = XCTAttachment(string: app.debugDescription)
                 hierarchy.lifetime = .keepAlways
                 context.add(hierarchy)
+                let state = XCTAttachment(string: "Before: \(before)\nAfter: value=\(String(describing: toggle.value)); label=\(status.label); events=\(String(describing: status.value))")
+                state.lifetime = .keepAlways
+                context.add(state)
             }
+            // A missed first tap used to cascade into an apparent failure to
+            // turn off, even though the second tap correctly turned it on.
+            return
         }
-        // A controlled echo must leave the same control able to toggle back;
-        // verify both directions rather than just the first settled frame.
-        toggle.tap()
-        waitForValue(toggle, "0")
-        waitForLabel(app.staticTexts["switch-result"], "Switch off")
     }
 
     func testSwitchInsideScrollViewTakesOneTap() throws {

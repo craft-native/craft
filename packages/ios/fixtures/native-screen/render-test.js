@@ -6,6 +6,7 @@
   let name = ''
   let notes = ''
   let switchResult = 'Switch off'
+  const switchEvents = []
   let scrollPresses = 0
   let nextMessage = 0
   let revision = 0
@@ -312,7 +313,7 @@
             { id: 'notes-input', type: 'TextInput', props: { key: 'notes-input', multiline: true, placeholder: 'Notes' }, style: { height: 80 }, events: { onChange: 'changeNotes' } },
             { id: 'notes', type: 'Text', props: { key: 'notes' }, children: [`Notes: ${notes}`] },
             { id: 'native-switch', type: 'Switch', props: { key: 'native-switch', value: false }, events: { onValueChange: 'changeSwitch' } },
-            { id: 'switch-result', type: 'Text', props: { key: 'switch-result' }, children: [switchResult] },
+            { id: 'switch-result', type: 'Text', props: { key: 'switch-result', accessibilityValue: switchEvents.join('|') }, children: [switchResult] },
             { id: 'open-pager', type: 'Button', props: { key: 'open-pager' }, events: { onPress: 'openPager' }, children: ['Open pager'] },
             { type: 'View', style: { flexDirection: 'row' }, children: [{ type: 'Button', props: { key: 'open-overflow' }, events: { onPress: 'openOverflow' }, children: ['Floating recovery action'] }, { type: 'Button', props: { key: 'open-chart' }, events: { onPress: 'openChart' }, children: ['Chart'] }] },
             { type: 'View', style: { flexDirection: 'row' }, children: [
@@ -510,11 +511,14 @@
       const value = message.payload.nativeEvent.value
       const id = message.payload.handlerName === 'changeSwitch' ? 'native-switch' : 'scroll-switch'
       switchResult = value ? 'Switch on' : 'Switch off'
+      // Expose every delivered value without moving the control's tap target.
+      // A final label alone cannot distinguish a missing event from duplicates.
+      switchEvents.push(`${id}:${value}`)
       // Echo the controlled value through the same mutation as a bound signal,
       // while UIKit is still animating the physical tap.
       mutate([
         { op: 'updateNode', id, patch: { props: { value } } },
-        { op: 'updateNode', id: 'switch-result', patch: { children: [switchResult] } },
+        { op: 'updateNode', id: 'switch-result', patch: { props: { accessibilityValue: switchEvents.join('|') }, children: [switchResult] } },
       ])
     }
   })
