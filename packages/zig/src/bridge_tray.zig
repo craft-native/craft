@@ -426,16 +426,8 @@ pub const TrayBridge = struct {
 
             // Try to load SF Symbol
             const NSImage = macos.getClass("NSImage");
-
-            // Use resolved SF Symbol name. Allocate through the bridge's own
-            // allocator rather than `std.heap.c_allocator` so lifecycle and
-            // failure paths match the rest of the bridges.
-            const icon_cstr = try @import("memory.zig").dupeZ(self.allocator, u8, resolved_name);
-            defer self.allocator.free(icon_cstr);
-
             const NSString = macos.getClass("NSString");
-            const str_alloc = macos.msgSend0(NSString, "alloc");
-            const ns_name = macos.msgSend1(str_alloc, "initWithUTF8String:", icon_cstr.ptr);
+            const ns_name = macos.createNSString(resolved_name);
 
             // A path loads that file as the icon; anything else is an SF Symbol
             // name. Apps whose mark is not in the system set — a particular cup,
@@ -446,7 +438,6 @@ pub const TrayBridge = struct {
             if (from_file) {
                 const desktop_capabilities = @import("desktop_capabilities.zig");
                 desktop_capabilities.checkFsPathAllowed(self.allocator, resolved_name) catch {
-                    _ = macos.msgSend0(ns_name, "release");
                     return BridgeError.PermissionDenied;
                 };
             }
@@ -464,7 +455,6 @@ pub const TrayBridge = struct {
             else
                 macos.msgSend2(NSImage, "imageWithSystemSymbolName:accessibilityDescription:", ns_name, @as(?*anyopaque, null));
 
-            defer _ = macos.msgSend0(ns_name, "release");
             defer if ((from_file or from_data) and image != null) {
                 _ = macos.msgSend0(image, "release");
             };

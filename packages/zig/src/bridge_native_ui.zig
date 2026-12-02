@@ -805,11 +805,10 @@ pub const NativeUIBridge = struct {
             const content_view = macos.msgSend0(window, "contentView");
             const browser_view = browser.getView();
 
-            // Get window frame
-            const frame = macos.msgSend0(window, "frame");
-            const frame_ptr: [*]const f64 = @ptrCast(@alignCast(&frame));
-            const window_width = frame_ptr[2];
-            const window_height = frame_ptr[3];
+            // Get window frame using typed NSRect ABI (avoiding stack OOB read)
+            const frame = macos.msgSendRect(window, "frame");
+            const window_width = frame.size.width;
+            const window_height = frame.size.height;
 
             browser.setFrame(240, 0, window_width - 240, window_height);
             browser.setAutoresizingMask(18); // Width + Height resizable
@@ -918,11 +917,10 @@ pub const NativeUIBridge = struct {
             const content_view = macos.msgSend0(window, "contentView");
             const split_view_obj = split_view.getView();
 
-            // Get window frame
-            const frame = macos.msgSend0(window, "frame");
-            const frame_ptr: [*]const f64 = @ptrCast(@alignCast(&frame));
-            const window_width = frame_ptr[2];
-            const window_height = frame_ptr[3];
+            // Get window frame using typed NSRect ABI (avoiding stack OOB read)
+            const frame = macos.msgSendRect(window, "frame");
+            const window_width = frame.size.width;
+            const window_height = frame.size.height;
 
             split_view.setFrame(0, 0, window_width, window_height);
             split_view.setAutoresizingMask(18); // Width + Height resizable

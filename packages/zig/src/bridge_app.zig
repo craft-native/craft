@@ -292,12 +292,7 @@ pub const AppBridge = struct {
             };
 
             if (label) |l| {
-                const cstr = try @import("memory.zig").dupeZ(std.heap.c_allocator, u8, l);
-                defer std.heap.c_allocator.free(cstr);
-                const NSString = macos.getClass("NSString");
-                const str_alloc = macos.msgSend0(NSString, "alloc");
-                const ns = macos.msgSend1(str_alloc, "initWithUTF8String:", cstr.ptr);
-                _ = macos.msgSend1(dock_tile, "setBadgeLabel:", ns);
+                _ = macos.msgSend1(dock_tile, "setBadgeLabel:", macos.createNSString(l));
             } else {
                 _ = macos.msgSend1(dock_tile, "setBadgeLabel:", @as(?*anyopaque, null));
             }

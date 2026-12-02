@@ -61,7 +61,14 @@ pub const ServiceMenuBridge = struct {
         // delegate class, which has the NSPboard-typed methods AppKit
         // routes the service to. That's a separate ObjC-runtime class
         // build; not yet wired.
+        if (!self.handlers.contains(parsed.value.name) and self.handlers.count() >= 128) {
+            return BridgeError.Busy;
+        }
         const owned = try self.allocator.dupe(u8, parsed.value.name);
+        errdefer self.allocator.free(owned);
+        if (self.handlers.fetchRemove(parsed.value.name)) |old| {
+            self.allocator.free(old.key);
+        }
         try self.handlers.put(self.allocator, owned, {});
         bridge_error.sendResultToJS(self.allocator, "register", "{\"ok\":true,\"reason\":\"servicesProvider wiring pending\"}");
     }

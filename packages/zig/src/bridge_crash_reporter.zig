@@ -117,12 +117,21 @@ pub const CrashReporterBridge = struct {
             oldest.deinit(self.allocator);
         }
 
+        const severity = try self.allocator.dupe(u8, parsed.value.severity);
+        errdefer self.allocator.free(severity);
+        const message = try self.allocator.dupe(u8, parsed.value.message);
+        errdefer self.allocator.free(message);
+        const source = try self.allocator.dupe(u8, parsed.value.source);
+        errdefer self.allocator.free(source);
+        const stack = try self.allocator.dupe(u8, parsed.value.stack);
+        errdefer self.allocator.free(stack);
+
         const entry = CrashEntry{
             .timestamp = nowMillis(),
-            .severity = try self.allocator.dupe(u8, parsed.value.severity),
-            .message = try self.allocator.dupe(u8, parsed.value.message),
-            .source = try self.allocator.dupe(u8, parsed.value.source),
-            .stack = try self.allocator.dupe(u8, parsed.value.stack),
+            .severity = severity,
+            .message = message,
+            .source = source,
+            .stack = stack,
         };
         try self.queue.append(self.allocator, entry);
 
@@ -177,11 +186,12 @@ pub const CrashReporterBridge = struct {
             .allocate = .alloc_always,
         }) catch return BridgeError.InvalidJSON;
         defer parsed.deinit();
-        if (self.user_id) |old| self.allocator.free(old);
-        self.user_id = if (parsed.value.id.len > 0)
+        const next_id = if (parsed.value.id.len > 0)
             try self.allocator.dupe(u8, parsed.value.id)
         else
             null;
+        if (self.user_id) |old| self.allocator.free(old);
+        self.user_id = next_id;
         bridge_error.sendResultToJS(self.allocator, "setUser", "{\"ok\":true}");
     }
 
@@ -192,11 +202,12 @@ pub const CrashReporterBridge = struct {
             .allocate = .alloc_always,
         }) catch return BridgeError.InvalidJSON;
         defer parsed.deinit();
-        if (self.app_version) |old| self.allocator.free(old);
-        self.app_version = if (parsed.value.version.len > 0)
+        const next_version = if (parsed.value.version.len > 0)
             try self.allocator.dupe(u8, parsed.value.version)
         else
             null;
+        if (self.app_version) |old| self.allocator.free(old);
+        self.app_version = next_version;
         bridge_error.sendResultToJS(self.allocator, "setAppVersion", "{\"ok\":true}");
     }
 };

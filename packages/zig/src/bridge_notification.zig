@@ -301,21 +301,14 @@ pub const NotificationBridge = struct {
         // Create content
         const UNMutableNotificationContent = macos.getClass("UNMutableNotificationContent");
         const content = macos.msgSend0(macos.msgSend0(UNMutableNotificationContent, "alloc"), "init");
+        defer macos.msgSendVoid0(content, "release");
 
         if (title.len > 0) {
-            const title_cstr = try @import("memory.zig").dupeZ(self.allocator, u8, title);
-            defer self.allocator.free(title_cstr);
-            const NSString = macos.getClass("NSString");
-            const ns_title = macos.msgSend1(macos.msgSend0(NSString, "alloc"), "initWithUTF8String:", title_cstr.ptr);
-            _ = macos.msgSend1(content, "setTitle:", ns_title);
+            _ = macos.msgSend1(content, "setTitle:", macos.createNSString(title));
         }
 
         if (body.len > 0) {
-            const body_cstr = try @import("memory.zig").dupeZ(self.allocator, u8, body);
-            defer self.allocator.free(body_cstr);
-            const NSString = macos.getClass("NSString");
-            const ns_body = macos.msgSend1(macos.msgSend0(NSString, "alloc"), "initWithUTF8String:", body_cstr.ptr);
-            _ = macos.msgSend1(content, "setBody:", ns_body);
+            _ = macos.msgSend1(content, "setBody:", macos.createNSString(body));
         }
 
         if (!params.silent) {
@@ -341,10 +334,7 @@ pub const NotificationBridge = struct {
         } else null;
 
         // Create request
-        const id_cstr = try @import("memory.zig").dupeZ(self.allocator, u8, id);
-        defer self.allocator.free(id_cstr);
-        const NSString = macos.getClass("NSString");
-        const ns_id = macos.msgSend1(macos.msgSend0(NSString, "alloc"), "initWithUTF8String:", id_cstr.ptr);
+        const ns_id = macos.createNSString(id);
 
         const UNNotificationRequest = macos.getClass("UNNotificationRequest");
         const request = macos.msgSend3(UNNotificationRequest, "requestWithIdentifier:content:trigger:", ns_id, content, trigger);
@@ -383,11 +373,7 @@ pub const NotificationBridge = struct {
 
         log.debug("cancel: {s}", .{id});
 
-        const id_cstr = try @import("memory.zig").dupeZ(self.allocator, u8, id);
-        defer self.allocator.free(id_cstr);
-
-        const NSString = macos.getClass("NSString");
-        const ns_id = macos.msgSend1(macos.msgSend0(NSString, "alloc"), "initWithUTF8String:", id_cstr.ptr);
+        const ns_id = macos.createNSString(id);
 
         const NSArray = macos.getClass("NSArray");
         const ids_array = macos.msgSend1(NSArray, "arrayWithObject:", ns_id);
@@ -445,17 +431,9 @@ pub const NotificationBridge = struct {
         const dock_tile = macos.msgSend0(app, "dockTile");
 
         if (count > 0) {
-            // Use bufPrintZ to produce a guaranteed null-terminated slice.
-            // The previous version cast a non-null-terminated bufPrint slice
-            // to `[*:0]const u8`, which is undefined behavior — the ObjC
-            // `initWithUTF8String:` implementation reads until it finds a
-            // zero byte, potentially overrunning into adjacent stack.
             var buf: [32]u8 = undefined;
-            const count_str = @import("memory.zig").bufPrintZ(&buf, "{}", .{count}) catch "0";
-
-            const NSString = macos.getClass("NSString");
-            const ns_count = macos.msgSend1(macos.msgSend0(NSString, "alloc"), "initWithUTF8String:", count_str.ptr);
-            _ = macos.msgSend1(dock_tile, "setBadgeLabel:", ns_count);
+            const count_str = std.fmt.bufPrint(&buf, "{}", .{count}) catch "0";
+            _ = macos.msgSend1(dock_tile, "setBadgeLabel:", macos.createNSString(count_str));
         } else {
             _ = macos.msgSend1(dock_tile, "setBadgeLabel:", @as(?*anyopaque, null));
         }

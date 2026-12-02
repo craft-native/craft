@@ -137,9 +137,9 @@ fn ensureManager() void {
     if (cls == null) {
         cls = objc.objc_allocateClassPair(NSObject, class_name, 0);
         if (cls == null) return;
-        addMethod(cls, "locationManager:didUpdateLocations:", &didUpdateLocations);
-        addMethod(cls, "locationManager:didFailWithError:", &didFailWithError);
-        addMethod(cls, "locationManager:didChangeAuthorizationStatus:", &didChangeAuthorizationStatus);
+        addMethod(cls, "locationManager:didUpdateLocations:", &didUpdateLocations, "v@:@@");
+        addMethod(cls, "locationManager:didFailWithError:", &didFailWithError, "v@:@@");
+        addMethod(cls, "locationManager:didChangeAuthorizationStatus:", &didChangeAuthorizationStatus, "v@:@i");
         objc.objc_registerClassPair(cls);
     }
     delegate_instance = macos.msgSend0(macos.msgSend0(cls, "alloc"), "init");
@@ -152,9 +152,9 @@ fn ensureManager() void {
     manager_installed = true;
 }
 
-fn addMethod(cls: @import("macos.zig").objc.Class, sel_name: [*:0]const u8, imp: *const anyopaque) void {
+fn addMethod(cls: @import("macos.zig").objc.Class, sel_name: [*:0]const u8, imp: *const anyopaque, types: [*:0]const u8) void {
     const macos = @import("macos.zig");
-    _ = macos.objc.class_addMethod(cls, macos.sel(sel_name), @ptrCast(@constCast(imp)), "v@:@@");
+    _ = macos.objc.class_addMethod(cls, macos.sel(sel_name), @ptrCast(@constCast(imp)), types);
 }
 
 export fn didUpdateLocations(
@@ -222,7 +222,7 @@ export fn didChangeAuthorizationStatus(
     _: @import("macos.zig").objc.id,
     _: @import("macos.zig").objc.SEL,
     _: @import("macos.zig").objc.id,
-    status: c_long,
+    status: i32,
 ) callconv(.c) void {
     const status_str = mapAuthStatus(status);
     var buf: [128]u8 = undefined;
@@ -234,13 +234,13 @@ fn currentAuthorizationString() []const u8 {
     if (builtin.target.os.tag != .macos) return "not-supported";
     const macos = @import("macos.zig");
     const CLLocationManager = macos.getClass("CLLocationManager");
-    const Fn = *const fn (macos.objc.id, macos.objc.SEL) callconv(.c) c_long;
+    const Fn = *const fn (macos.objc.id, macos.objc.SEL) callconv(.c) i32;
     const f: Fn = @ptrCast(&macos.objc.objc_msgSend);
     const status = f(CLLocationManager, macos.sel("authorizationStatus"));
     return mapAuthStatus(status);
 }
 
-fn mapAuthStatus(status: c_long) []const u8 {
+fn mapAuthStatus(status: i32) []const u8 {
     return switch (status) {
         0 => "undetermined",
         1, 2 => "restricted-or-denied", // restricted=1, denied=2

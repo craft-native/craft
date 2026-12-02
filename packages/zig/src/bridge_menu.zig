@@ -295,15 +295,13 @@ pub const MenuBridge = struct {
     ///   AppKit auto-disabled the entire menu — `craft.menu.set()` produced
     ///   grey text.
     fn createMenuItemFull(self: *Self, id: []const u8, label: []const u8, shortcut: []const u8, icon_name: ?[]const u8, role: ?[]const u8) !?*anyopaque {
+        _ = self;
         if (comptime builtin.os.tag != .macos) return null;
 
         const macos = @import("macos.zig");
 
-        // Create label NSString
-        const label_cstr = try @import("memory.zig").dupeZ(self.allocator, u8, label);
-        defer self.allocator.free(label_cstr);
-        const NSString = macos.getClass("NSString");
-        const ns_label = macos.msgSend1(macos.msgSend0(NSString, "alloc"), "initWithUTF8String:", label_cstr.ptr);
+        // Create label NSString (autoreleased)
+        const ns_label = macos.createNSString(label);
 
         // Parse shortcut by splitting on `+` and matching each token exactly.
         // Using `indexOf(shortcut, "cmd")` instead would accept spurious
@@ -333,10 +331,8 @@ pub const MenuBridge = struct {
             }
         }
 
-        // Create key equivalent string
-        const key_cstr = if (key_equiv.len > 0) try @import("memory.zig").dupeZ(self.allocator, u8, key_equiv) else try @import("memory.zig").dupeZ(self.allocator, u8, "");
-        defer self.allocator.free(key_cstr);
-        const ns_key = macos.msgSend1(macos.msgSend0(NSString, "alloc"), "initWithUTF8String:", key_cstr.ptr);
+        // Create key equivalent string (autoreleased)
+        const ns_key = macos.createNSString(key_equiv);
 
         // "settings" is craft's own role, not an AppKit one. `menu_roles.zig`
         // can only hold real action selectors and AppKit publishes none for the
@@ -380,10 +376,7 @@ pub const MenuBridge = struct {
         }
 
         // Store item ID as represented object
-        const id_cstr = try @import("memory.zig").dupeZ(self.allocator, u8, id);
-        defer self.allocator.free(id_cstr);
-        const ns_id = macos.msgSend1(macos.msgSend0(NSString, "alloc"), "initWithUTF8String:", id_cstr.ptr);
-        _ = macos.msgSend1(item, "setRepresentedObject:", ns_id);
+        _ = macos.msgSend1(item, "setRepresentedObject:", macos.createNSString(id));
 
         // Apply icon if specified
         if (icon_name) |name| {
@@ -397,9 +390,7 @@ pub const MenuBridge = struct {
             } else name;
 
             const NSImage = macos.getClass("NSImage");
-            const icon_cstr = try @import("memory.zig").dupeZ(self.allocator, u8, resolved_name);
-            defer self.allocator.free(icon_cstr);
-            const ns_icon_name = macos.msgSend1(macos.msgSend0(NSString, "alloc"), "initWithUTF8String:", icon_cstr.ptr);
+            const ns_icon_name = macos.createNSString(resolved_name);
             const image = macos.msgSend2(NSImage, "imageWithSystemSymbolName:accessibilityDescription:", ns_icon_name, @as(?*anyopaque, null));
 
             if (image != null) {
@@ -539,6 +530,7 @@ pub const MenuBridge = struct {
 
     /// Update menu item label
     fn setMenuItemLabel(self: *Self, data: []const u8) !void {
+        _ = self;
         if (comptime builtin.os.tag != .macos) {
             log.debug("menu: not supported on this platform", .{});
             return;
@@ -565,11 +557,7 @@ pub const MenuBridge = struct {
 
         if (findMenuItemById(item_id)) |item| {
             const macos = @import("macos.zig");
-            const label_cstr = try @import("memory.zig").dupeZ(self.allocator, u8, new_label);
-            defer self.allocator.free(label_cstr);
-            const NSString = macos.getClass("NSString");
-            const ns_label = macos.msgSend1(macos.msgSend0(NSString, "alloc"), "initWithUTF8String:", label_cstr.ptr);
-            _ = macos.msgSend1(item, "setTitle:", ns_label);
+            _ = macos.msgSend1(item, "setTitle:", macos.createNSString(new_label));
         }
     }
 

@@ -136,11 +136,8 @@ pub const NativeSplitView = struct {
         const first_view = macos.msgSend1(subviews, "objectAtIndex:", @as(c_long, 0));
         if (first_view == @as(macos.objc.id, null)) return 240.0;
 
-        const frame = macos.msgSend0(first_view, "frame");
-
-        // Extract width from frame (assuming NSRect layout)
-        const frame_ptr: [*]const f64 = @ptrCast(@alignCast(&frame));
-        return frame_ptr[2]; // width is at offset 2 in NSRect
+        const frame = macos.msgSendRect(first_view, "frame");
+        return frame.size.width;
     }
 
     /// Enable/disable divider dragging

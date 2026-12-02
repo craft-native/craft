@@ -60,25 +60,18 @@ fn freeDialogOptions(allocator: std.mem.Allocator, opts: *DialogOptions) void {
 fn applyPanelOptions(panel: anytype, opts: DialogOptions) void {
     if (builtin.os.tag != .macos) return;
     const macos = @import("macos.zig");
-    const NSString = macos.getClass("NSString");
 
     if (opts.title.len > 0) {
-        const cstr = @import("memory.zig").dupeZ(std.heap.c_allocator, u8, opts.title) catch return;
-        defer std.heap.c_allocator.free(cstr);
-        const ns = macos.msgSend1(macos.msgSend0(NSString, "alloc"), "initWithUTF8String:", cstr.ptr);
+        const ns = macos.createNSString(opts.title);
         _ = macos.msgSend1(panel, "setTitle:", ns);
     }
     if (opts.buttonLabel.len > 0) {
-        const cstr = @import("memory.zig").dupeZ(std.heap.c_allocator, u8, opts.buttonLabel) catch return;
-        defer std.heap.c_allocator.free(cstr);
-        const ns = macos.msgSend1(macos.msgSend0(NSString, "alloc"), "initWithUTF8String:", cstr.ptr);
+        const ns = macos.createNSString(opts.buttonLabel);
         _ = macos.msgSend1(panel, "setPrompt:", ns);
     }
     if (opts.defaultPath.len > 0) {
-        const cstr = @import("memory.zig").dupeZ(std.heap.c_allocator, u8, opts.defaultPath) catch return;
-        defer std.heap.c_allocator.free(cstr);
         const NSURL = macos.getClass("NSURL");
-        const ns_path = macos.msgSend1(macos.msgSend0(NSString, "alloc"), "initWithUTF8String:", cstr.ptr);
+        const ns_path = macos.createNSString(opts.defaultPath);
         const url = macos.msgSend1(NSURL, "fileURLWithPath:", ns_path);
         _ = macos.msgSend1(panel, "setDirectoryURL:", url);
     }
@@ -124,32 +117,23 @@ fn freeSaveDialogOptions(allocator: std.mem.Allocator, opts: *SaveDialogOptions)
 fn applySavePanelOptions(panel: anytype, opts: SaveDialogOptions) void {
     if (builtin.os.tag != .macos) return;
     const macos = @import("macos.zig");
-    const NSString = macos.getClass("NSString");
 
     if (opts.title.len > 0) {
-        const cstr = @import("memory.zig").dupeZ(std.heap.c_allocator, u8, opts.title) catch return;
-        defer std.heap.c_allocator.free(cstr);
-        const ns = macos.msgSend1(macos.msgSend0(NSString, "alloc"), "initWithUTF8String:", cstr.ptr);
+        const ns = macos.createNSString(opts.title);
         _ = macos.msgSend1(panel, "setTitle:", ns);
     }
     if (opts.buttonLabel.len > 0) {
-        const cstr = @import("memory.zig").dupeZ(std.heap.c_allocator, u8, opts.buttonLabel) catch return;
-        defer std.heap.c_allocator.free(cstr);
-        const ns = macos.msgSend1(macos.msgSend0(NSString, "alloc"), "initWithUTF8String:", cstr.ptr);
+        const ns = macos.createNSString(opts.buttonLabel);
         _ = macos.msgSend1(panel, "setPrompt:", ns);
     }
     if (opts.defaultPath.len > 0) {
-        const cstr = @import("memory.zig").dupeZ(std.heap.c_allocator, u8, opts.defaultPath) catch return;
-        defer std.heap.c_allocator.free(cstr);
         const NSURL = macos.getClass("NSURL");
-        const ns_path = macos.msgSend1(macos.msgSend0(NSString, "alloc"), "initWithUTF8String:", cstr.ptr);
+        const ns_path = macos.createNSString(opts.defaultPath);
         const url = macos.msgSend1(NSURL, "fileURLWithPath:", ns_path);
         _ = macos.msgSend1(panel, "setDirectoryURL:", url);
     }
     if (opts.defaultName.len > 0) {
-        const cstr = @import("memory.zig").dupeZ(std.heap.c_allocator, u8, opts.defaultName) catch return;
-        defer std.heap.c_allocator.free(cstr);
-        const ns = macos.msgSend1(macos.msgSend0(NSString, "alloc"), "initWithUTF8String:", cstr.ptr);
+        const ns = macos.createNSString(opts.defaultName);
         _ = macos.msgSend1(panel, "setNameFieldStringValue:", ns);
     }
     _ = macos.msgSend1(panel, "setShowsHiddenFiles:", @as(c_int, if (opts.showHiddenFiles) 1 else 0));
@@ -208,18 +192,13 @@ fn freeAlertDialogOptions(allocator: std.mem.Allocator, opts: *AlertDialogOption
 fn applyAlertOptions(alert: anytype, opts: AlertDialogOptions, default_buttons: []const []const u8) void {
     if (builtin.os.tag != .macos) return;
     const macos = @import("macos.zig");
-    const NSString = macos.getClass("NSString");
 
     if (opts.title.len > 0) {
-        const cstr = @import("memory.zig").dupeZ(std.heap.c_allocator, u8, opts.title) catch return;
-        defer std.heap.c_allocator.free(cstr);
-        const ns = macos.msgSend1(macos.msgSend0(NSString, "alloc"), "initWithUTF8String:", cstr.ptr);
+        const ns = macos.createNSString(opts.title);
         _ = macos.msgSend1(alert, "setMessageText:", ns);
     }
     if (opts.message.len > 0) {
-        const cstr = @import("memory.zig").dupeZ(std.heap.c_allocator, u8, opts.message) catch return;
-        defer std.heap.c_allocator.free(cstr);
-        const ns = macos.msgSend1(macos.msgSend0(NSString, "alloc"), "initWithUTF8String:", cstr.ptr);
+        const ns = macos.createNSString(opts.message);
         _ = macos.msgSend1(alert, "setInformativeText:", ns);
     }
 
@@ -232,9 +211,7 @@ fn applyAlertOptions(alert: anytype, opts: AlertDialogOptions, default_buttons: 
     // index in our list directly maps to result_int - 1000.
     const labels: []const []const u8 = if (opts.buttons) |b| b else default_buttons;
     for (labels) |label| {
-        const cstr = @import("memory.zig").dupeZ(std.heap.c_allocator, u8, label) catch continue;
-        defer std.heap.c_allocator.free(cstr);
-        const ns = macos.msgSend1(macos.msgSend0(NSString, "alloc"), "initWithUTF8String:", cstr.ptr);
+        const ns = macos.createNSString(label);
         _ = macos.msgSend1(alert, "addButtonWithTitle:", ns);
     }
 }
@@ -878,16 +855,16 @@ pub const DialogBridge = struct {
             try args.append("--separator=\n");
         }
 
-        // Parse title from data
+        // Parse title from JSON data without freeing before child.spawn()
+        var title_arg_owned: ?[]u8 = null;
+        defer if (title_arg_owned) |a| self.allocator.free(a);
         if (data) |json_data| {
-            if (std.mem.indexOf(u8, json_data, "\"title\":\"")) |idx| {
-                const start = idx + 9;
-                if (std.mem.indexOfPos(u8, json_data, start, "\"")) |end| {
-                    const title = json_data[start..end];
-                    const title_arg = try std.fmt.allocPrint(self.allocator, "--title={s}", .{title});
-                    defer self.allocator.free(title_arg);
-                    try args.append(title_arg);
-                }
+            const opts = parseDialogOptions(self.allocator, json_data);
+            var mutable_opts = opts;
+            defer freeDialogOptions(self.allocator, &mutable_opts);
+            if (mutable_opts.title.len > 0 and std.mem.indexOfScalar(u8, mutable_opts.title, 0) == null) {
+                title_arg_owned = try std.fmt.allocPrint(self.allocator, "--title={s}", .{mutable_opts.title});
+                try args.append(title_arg_owned.?);
             }
         }
 
