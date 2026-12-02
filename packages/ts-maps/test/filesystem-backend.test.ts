@@ -6,7 +6,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { TileCache } from 'ts-maps'
@@ -110,6 +110,29 @@ describe('createFilesystemBackend', () => {
     })
     await backend.clear()
     expect(await backend.all()).toEqual([])
+  })
+
+  test('rejects corrupt truncated tile headers safely and handles concurrent puts', async () => {
+    const nestedDir = join(baseDir, 'deep', 'nested')
+    const backend = createFilesystemBackend({ baseDir: nestedDir })
+    await Promise.all([
+      backend.put({ key: 'tile-a', data: new Uint8Array([1]), mime: 'image/png', addedAt: 1, bytes: 1 }),
+      backend.put({ key: 'tile-b', data: new Uint8Array([2]), mime: 'image/png', addedAt: 2, bytes: 1 }),
+    ])
+    const files = readdirSync(nestedDir).filter(f => f.endsWith('.tsm'))
+    expect(files.length).toBe(2)
+    // Hash filenames are padded and underscore-delimited
+    for (const file of files) {
+      expect(file).toMatch(/^[0-9a-z]{7}_[0-9a-z]{7}\.tsm$/)
+    }
+
+    // Overwrite one tile with an out-of-bounds keyLen uint32 to verify bounds checking
+    const corrupt = new Uint8Array(40)
+    corrupt.set([0x54, 0x53, 0x4D, 0x54, 0x01], 0)
+    new DataView(corrupt.buffer).setUint32(5, 0xFFFFFF00, true)
+    writeFileSync(join(nestedDir, files[0]!), corrupt)
+    const remaining = await backend.all()
+    expect(remaining.length).toBe(1)
   })
 })
 

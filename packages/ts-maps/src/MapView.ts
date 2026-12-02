@@ -6,12 +6,8 @@
  * @module @craft-native/ts-maps/MapView
  */
 
-// Import the bridge directly from its source module rather than the craft
-// package root, so we don't pull the entire `craft-native` surface
-// (including unrelated stx-templated sidebar files) through the type
-// checker. The public API of the bridge is stable, so this is fine.
-import type { NativeBridge } from '../../typescript/src/bridge/core.js'
-import { getBridge } from '../../typescript/src/bridge/core.js'
+import type { NativeBridge } from 'craft-native/bridge'
+import { getBridge } from 'craft-native/bridge'
 import type { TsMap } from 'ts-maps'
 import { createMap, tileLayer } from 'ts-maps'
 import {
@@ -258,14 +254,29 @@ export function createMapView(props: MapViewProps = {}): MapViewInstance {
   ;(map as any).on?.('moveend', handleMoveEnd)
 
   // Marker click delegation — attach a listener when adding, unwire on remove.
-  const wireMarker = (m: ReturnType<typeof craftMarkerToMarker>): void => {
-    ;(m as any).on?.('click', () => {
+  const markerListeners = new Map<number, () => void>()
+  const wireMarker = (markerId: number, m: ReturnType<typeof craftMarkerToMarker>): void => {
+    const onClick = (): void => {
       const ll = (m as any).getLatLng?.()
       const coord = ll ? latLngToCraftCoord(ll) : { latitude: 0, longitude: 0 }
-      const markerId = (m as any).__craftMarkerId as number
-      props.onMarkerTap?.(markerId, coord)
-      emitBridge({ type: 'markerTap', markerId, coordinate: coord })
+      const idVal = (m as any).__craftMarkerId as number
+      props.onMarkerTap?.(idVal, coord)
+      emitBridge({ type: 'markerTap', markerId: idVal, coordinate: coord })
+    }
+    ;(m as any).on?.('click', onClick)
+    markerListeners.set(markerId, () => {
+      ;(m as any).off?.('click', onClick)
     })
+  }
+
+  const disposeMarker = (markerId: number): void => {
+    const existing = markers.get(markerId)
+    markerListeners.get(markerId)?.()
+    markerListeners.delete(markerId)
+    if (existing) {
+      ;(existing as any).remove?.()
+      markers.delete(markerId)
+    }
   }
 
   // Imperative API ------------------------------------------------------------
@@ -289,23 +300,26 @@ export function createMapView(props: MapViewProps = {}): MapViewInstance {
     },
 
     addMarker(marker) {
+      if (markers.has(marker.id))
+        disposeMarker(marker.id)
       const tsMarker = craftMarkerToMarker(marker)
       ;(tsMarker as any).addTo?.(map)
-      wireMarker(tsMarker)
+      wireMarker(marker.id, tsMarker)
       markers.set(marker.id, tsMarker)
       return marker.id
     },
 
     removeMarker(markerId) {
-      const existing = markers.get(markerId)
-      if (!existing)
+      if (!markers.has(markerId))
         return false
-      ;(existing as any).remove?.()
-      markers.delete(markerId)
+      disposeMarker(markerId)
       return true
     },
 
     addPolyline(polyline) {
+      const existing = polylines.get(polyline.id)
+      if (existing)
+        (existing as any).remove?.()
       const tsLine = craftPolylineToPolyline(polyline)
       ;(tsLine as any).addTo?.(map)
       polylines.set(polyline.id, tsLine)
@@ -313,6 +327,9 @@ export function createMapView(props: MapViewProps = {}): MapViewInstance {
     },
 
     addPolygon(polygon) {
+      const existing = polygons.get(polygon.id)
+      if (existing)
+        (existing as any).remove?.()
       const tsPolygon = craftPolygonToPolygon(polygon)
       ;(tsPolygon as any).addTo?.(map)
       polygons.set(polygon.id, tsPolygon)
@@ -320,6 +337,9 @@ export function createMapView(props: MapViewProps = {}): MapViewInstance {
     },
 
     addCircle(circle) {
+      const existing = circles.get(circle.id)
+      if (existing)
+        (existing as any).remove?.()
       const tsCircle = craftCircleToCircle(circle)
       ;(tsCircle as any).addTo?.(map)
       circles.set(circle.id, tsCircle)
@@ -383,6 +403,15 @@ export function createMapView(props: MapViewProps = {}): MapViewInstance {
     },
 
     destroy() {
+      for (const idKey of [...markers.keys()]) disposeMarker(idKey)
+      for (const pl of polylines.values()) (pl as any).remove?.()
+      for (const pg of polygons.values()) (pg as any).remove?.()
+      for (const c of circles.values()) (c as any).remove?.()
+      markers.clear()
+      markerListeners.clear()
+      polylines.clear()
+      polygons.clear()
+      circles.clear()
       ;(map as any).off?.('click', handleTap)
       ;(map as any).off?.('moveend', handleMoveEnd)
       ;(map as any).remove?.()
@@ -420,6 +449,7 @@ export function createMapView(props: MapViewProps = {}): MapViewInstance {
     const originalDestroy = instance.destroy
     instance.destroy = () => {
       for (const fn of unbind) fn()
+      unbind.length = 0
       originalDestroy()
     }
   }

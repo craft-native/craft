@@ -30,10 +30,7 @@
  */
 
 import type { Tile, TileCacheBackend } from 'ts-maps'
-// Import the fs helpers directly from their source module rather than from
-// the `craft-native` package root, matching how `MapView` talks to
-// the bridge — keeps the type graph narrow.
-import { fs, readBinaryFile, writeBinaryFile } from '../../typescript/src/api/fs.js'
+import { fs, readBinaryFile, writeBinaryFile } from 'craft-native/fs'
 
 export interface FilesystemBackendOptions {
   /**
@@ -57,13 +54,21 @@ const FILE_SUFFIX = '.tsm'
 export function createFilesystemBackend(opts: FilesystemBackendOptions): TileCacheBackend {
   const baseDir = stripTrailingSlash(opts.baseDir)
   let ensured = false
+  let ensurePromise: Promise<void> | null = null
 
   async function ensureDir(): Promise<void> {
     if (ensured)
       return
-    if (!(await fs.exists(baseDir)))
-      await fs.mkdir(baseDir)
-    ensured = true
+    if (!ensurePromise) {
+      ensurePromise = (async () => {
+        if (!(await fs.exists(baseDir)))
+          await fs.mkdir(baseDir, { recursive: true })
+        ensured = true
+      })().finally(() => {
+        ensurePromise = null
+      })
+    }
+    return ensurePromise
   }
 
   function filePath(key: string): string {
@@ -204,11 +209,22 @@ function decodeTile(bytes: Uint8Array): Tile {
   o += 8
   const dataLen = view.getUint32(o, true); o += 4
 
+  if (keyLen > bytes.length - o)
+    throw new Error('truncated tile key')
+  const keyEnd = o + keyLen
+  if (mimeLen > bytes.length - keyEnd)
+    throw new Error('truncated tile mime')
+  const mimeEnd = keyEnd + mimeLen
+  if (reservedLen > bytes.length - mimeEnd)
+    throw new Error('truncated tile reserved section')
+  const reservedEnd = mimeEnd + reservedLen
+  if (dataLen > bytes.length - reservedEnd)
+    throw new Error('truncated tile payload')
+
   const dec = new TextDecoder()
-  const key = dec.decode(bytes.subarray(o, o + keyLen)); o += keyLen
-  const mime = dec.decode(bytes.subarray(o, o + mimeLen)); o += mimeLen
-  o += reservedLen
-  const data = bytes.subarray(o, o + dataLen).slice()
+  const key = dec.decode(bytes.subarray(o, keyEnd))
+  const mime = dec.decode(bytes.subarray(keyEnd, mimeEnd))
+  const data = bytes.subarray(reservedEnd, reservedEnd + dataLen).slice()
 
   return {
     key,
@@ -235,7 +251,7 @@ function hashKey(key: string): string {
     b ^= c
     b = Math.imul(b, 0x00000105) >>> 0
   }
-  return `${a.toString(36)}${b.toString(36)}`
+  return `${a.toString(36).padStart(7, '0')}_${b.toString(36).padStart(7, '0')}`
 }
 
 function stripTrailingSlash(path: string): string {

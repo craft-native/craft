@@ -56,14 +56,18 @@ export function probeCapabilities(): MapRendererCapabilities {
   let webgl2 = false
   let webgl1 = false
   try {
-    const gl2 = canvas.getContext('webgl2')
+    const gl2 = canvas.getContext('webgl2') as WebGL2RenderingContext | null
     webgl2 = gl2 !== null && gl2 !== undefined
+    if (gl2)
+      gl2.getExtension('WEBGL_lose_context')?.loseContext()
   }
   catch { /* webgl2 unavailable */ }
   if (!webgl2) {
     try {
-      const gl1 = canvas.getContext('webgl') ?? canvas.getContext('experimental-webgl')
+      const gl1 = (canvas.getContext('webgl') ?? canvas.getContext('experimental-webgl')) as WebGLRenderingContext | null
       webgl1 = gl1 !== null && gl1 !== undefined
+      if (gl1)
+        gl1.getExtension('WEBGL_lose_context')?.loseContext()
     }
     catch { /* webgl1 unavailable */ }
   }

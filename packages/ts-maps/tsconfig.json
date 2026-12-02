@@ -5,10 +5,7 @@
     "noEmit": true,
     "isolatedDeclarations": false,
     "skipLibCheck": true,
-    "types": ["bun"],
-    "paths": {
-      "craft-native": ["../typescript/src/bridge/core.ts"]
-    }
+    "types": ["bun"]
   },
   "include": [
     "src",

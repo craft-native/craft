@@ -5,7 +5,7 @@
     "declaration": true,
     "emitDeclarationOnly": true,
     "declarationMap": true,
-    "rootDir": "..",
+    "rootDir": "src",
     "outDir": "dist"
   },
   "include": [

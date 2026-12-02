@@ -3,6 +3,7 @@
   "version": "0.0.565",
   "private": false,
   "type": "module",
+  "sideEffects": false,
   "description": "Craft SDK bindings for the ts-maps interactive map runtime. Provides a cross-platform MapView component backed by the MapProvider.ts_maps variant in the Zig core.",
   "author": "Chris Breuer <chris@stacksjs.org>",
   "license": "MIT",
@@ -42,11 +43,10 @@
   "types": "./dist/index.d.ts",
   "files": [
     "dist",
-    "src",
     "README.md"
   ],
   "scripts": {
-    "build": "bun -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && bun build src/index.ts src/adapters.ts src/types.ts src/bridge-protocol.ts --outdir dist --format esm --target browser && bun run build:types",
+    "build": "bun -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && bun build src/index.ts src/adapters.ts src/types.ts src/bridge-protocol.ts --outdir dist --format esm --target browser --external ts-maps --external craft-native --minify --splitting && bun run build:types",
     "build:types": "bun --bun tsc -p tsconfig.build.json && bun scripts/finalize-types.ts",
     "lint": "bunx --bun pickier lint . --config ../../pickier.config.ts --max-warnings 9999",
     "lint:fix": "bunx --bun pickier lint . --fix --config ../../pickier.config.ts --max-warnings 9999",
@@ -55,6 +55,15 @@
   },
   "dependencies": {
     "ts-maps": "^0.3.9"
+  },
+  "peerDependencies": {
+    "craft-native": ">=0.0.1",
+    "ts-maps": "^0.3.9"
+  },
+  "peerDependenciesMeta": {
+    "craft-native": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@types/bun": "^1.2.0",
