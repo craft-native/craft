@@ -46,8 +46,9 @@ final class CraftMacRuntime {
         renderer.root.frame = CGRect(x: 0, y: 0, width: 400, height: 400)
         svgChecks(renderer, runtime)
         formChecks(renderer, runtime)
+        tableChecks(renderer, runtime, window)
         require(runtime.errors.isEmpty, "The renderer reported an unsupported control: \(runtime.errors)")
-        print("PASS native drawings, segmented controls, sliders and date pickers")
+        print("PASS native drawings, segmented controls, sliders and date pickers, tables")
     }
 
     // MARK: Svg (#618)
@@ -192,5 +193,90 @@ final class CraftMacRuntime {
         require(CraftMacDates.event(picker.dateValue, mode: "datetime")["value"] as? String == "2026-03-04T07:30", "A datetime value was not read")
         // The controls take keyboard focus (full keyboard access drives them with the arrow keys).
         require(segments.acceptsFirstResponder && slider.acceptsFirstResponder && picker.acceptsFirstResponder, "A form control cannot be reached from the keyboard")
+    }
+
+    // MARK: Table-backed lists (#624)
+
+    static func key(_ code: UInt16, _ characters: String) -> NSEvent {
+        NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)!
+    }
+
+    static func tableChecks(_ renderer: CraftMacRenderer, _ runtime: CraftMacRuntime, _ window: NSWindow) {
+        func list(_ keys: [Int], selected: [String]? = nil, columns: Bool = false, mode: String = "multiple") -> [String: Any] {
+            let rows: [[String: Any]] = keys.map { index in
+                columns
+                    ? node("row\(index)", "View", ["flexDirection": "row"], [node("name\(index)", "Text", [:], props: ["text": "Key \(index)", "column": "name"]), node("used\(index)", "Text", [:], props: ["text": "\(index * 3)", "column": "used"])], props: ["key": "k\(index)"])
+                    : node("row\(index)", "Text", ["height": 24], props: ["text": "Key \(index)", "key": "k\(index)"])
+            }
+            var props: [String: Any] = ["selectionMode": mode, "rowHeight": 24]
+            if let selected { props["selectedKeys"] = selected }
+            if columns { props["columns"] = [["key": "name", "title": "Name", "width": 200, "sortable": true], ["key": "used", "title": "Requests", "width": 100, "minWidth": 60, "sortable": true]] }
+            return node("root", "View", ["flexGrow": 1], [node("keys", "FlatList", ["flexGrow": 1], rows, props: props, events: ["onSelectionChange": "select", "onRowActivate": "activate", "onSortChange": "sort", "onRowContextMenu": "menu"])])
+        }
+        renderer.render(list(Array(0..<10_000)))
+        window.layoutIfNeeded(); renderer.root.layoutSubtreeIfNeeded()
+        let box = renderer.boxes["keys"]!
+        let table = box.control as! CraftMacTable
+        table.table.layoutSubtreeIfNeeded(); table.table.displayIfNeeded()
+        require(table.table.numberOfRows == 10_000, "The table did not take its rows")
+        require(table.live.count > 0 && table.live.count < 40 && renderer.boxes.count < 60, "A 10,000 row table made \(table.live.count) row views and \(renderer.boxes.count) boxes")
+        // Scrolling far down shows rows from there, made then, and drops the ones scrolled away.
+        table.table.scrollRowToVisible(9_000); table.table.layoutSubtreeIfNeeded(); table.table.displayIfNeeded()
+        require(table.live["row9000"] != nil && table.live["row0"] == nil && renderer.boxes["row0"] == nil && table.live.count < 60, "Scrolling did not reuse row views: \(table.live.count)")
+        table.table.scrollRowToVisible(0); table.table.layoutSubtreeIfNeeded()
+
+        // Arrow keys move the selection and report it; Return activates the selected row.
+        runtime.events.removeAll()
+        window.makeFirstResponder(table.table)
+        table.applySelection(["k0"])
+        table.table.keyDown(with: key(125, String(UnicodeScalar(NSDownArrowFunctionKey)!)))
+        require(table.selectedKeys() == ["k1"], "The down arrow did not move the selection: \(table.selectedKeys())")
+        let selection = runtime.events.last { $0.0 == "select" }?.1["selectedKeys"] as? [String]
+        require(selection == ["k1"], "Moving the selection did not fire onSelectionChange: \(String(describing: selection))")
+        table.table.keyDown(with: key(36, "\r"))
+        require(runtime.events.last?.0 == "activate" && runtime.events.last?.1["key"] as? String == "k1" && runtime.events.last?.1["index"] as? Int == 1, "Return did not fire onRowActivate")
+        table.table.selectAll(nil)
+        require(table.selectedKeys().count == 10_000, "Command-A did not select every row in multiple mode")
+
+        // The screen's selection is applied without being reported back, and survives rows inserted and removed.
+        runtime.events.removeAll()
+        renderer.render(list(Array(0..<20), selected: ["k5", "k7"]))
+        require(table === renderer.boxes["keys"]!.control && table.selectedKeys() == ["k5", "k7"], "The controlled selection was not applied")
+        require(!runtime.events.contains { $0.0 == "select" }, "Applying the screen's selection reported it back")
+        renderer.render(list([0, 1, 2, 3, 5, 7, 8, 30, 31], selected: ["k5", "k7"]))
+        require(table.selectedKeys() == ["k5", "k7"] && table.table.selectedRowIndexes == IndexSet([4, 5]), "Inserting and removing rows lost the selection's keys")
+        renderer.render(list([31, 0, 7, 5]))
+        require(table.selectedKeys().sorted() == ["k5", "k7"], "Reordering the rows lost the selection's keys")
+        // An in-place update of a row on screen redraws it.
+        renderer.render(list([0, 1, 2]))
+        table.table.layoutSubtreeIfNeeded(); table.table.displayIfNeeded()
+        var tree: [String: [String: Any]] = [:]; var parents: [String: String] = [:]
+        func index(_ node: [String: Any], parent: String?) {
+            let id = node["id"] as! String; tree[id] = node; parents[id] = parent
+            for case let child as [String: Any] in node["children"] as? [Any] ?? [] { index(child, parent: id) }
+        }
+        var changed = list([0, 1, 2])
+        var children = ((changed["children"] as! [[String: Any]])[0]["children"] as! [[String: Any]])
+        children[1]["props"] = ["text": "Renamed", "key": "k1"]
+        var listNode = (changed["children"] as! [[String: Any]])[0]; listNode["children"] = children; changed["children"] = [listNode]
+        index(changed, parent: nil)
+        require(renderer.update(["row1"], parentOf: { parents[$0] }, node: { tree[$0] }), "A row's change could not be drawn in place")
+        require((renderer.boxes["row1"]?.control as? NSTextField)?.stringValue == "Renamed", "An in-place update did not reach the row on screen")
+
+        // Columns: headers and widths, cells by column, and a header click reports the sort.
+        renderer.render(list(Array(0..<5), columns: true, mode: "single"))
+        let columned = renderer.boxes["keys"]!.control as! CraftMacTable
+        columned.table.layoutSubtreeIfNeeded(); columned.table.displayIfNeeded()
+        require(columned.table.headerView != nil && columned.table.tableColumns.map(\.title) == ["Name", "Requests"] && columned.table.tableColumns[1].minWidth == 60, "Columns were not built")
+        require(!columned.table.allowsMultipleSelection, "Single selection allowed several rows")
+        require((columned.live["used2"]?.control as? NSTextField)?.stringValue == "6", "A cell was not drawn in its column")
+        columned.table.sortDescriptors = [NSSortDescriptor(key: "used", ascending: false)]
+        require(runtime.events.last?.0 == "sort" && runtime.events.last?.1["key"] as? String == "used" && runtime.events.last?.1["ascending"] as? Bool == false, "A header click did not fire onSortChange")
+        columned.contextMenu(row: 3, at: .zero)
+        require(runtime.events.last?.0 == "menu" && runtime.events.last?.1["key"] as? String == "k3", "A row's context menu did not reach the screen")
+
+        // A list that asks for no table keeps the stack of rows.
+        renderer.render(node("root", "View", ["flexGrow": 1], [node("plain", "FlatList", ["flexGrow": 1], [node("p1", "View", ["height": 20])])]))
+        require(renderer.boxes["plain"]!.control is NSScrollView && !(renderer.boxes["plain"]!.control is CraftMacTable) && renderer.boxes["p1"]!.superview === renderer.boxes["plain"]!.flow, "A plain list stopped being a column of rows")
     }
 }

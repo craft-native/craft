@@ -461,13 +461,22 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
     }
     override var isFlipped: Bool { true }
 
-    init(id: String, kind: String, renderer: CraftMacRenderer) {
+    /// A list drawn on a table rather than as a column of rows (CraftMacTable): decided by its props when the
+    /// box is made, and a box is made again when the decision changes.
+    static func wantsTable(_ kind: String, _ props: [String: Any]) -> Bool {
+        guard kind == "FlatList" || kind == "SectionList", props["table"] as? Bool != false else { return false }
+        return props["table"] as? Bool == true || props["selectionMode"] != nil || props["columns"] != nil || props["selectedKeys"] != nil
+    }
+    let isTable: Bool
+    init(id: String, kind: String, renderer: CraftMacRenderer, props: [String: Any] = [:]) {
         self.id = id; self.kind = kind; self.renderer = renderer
+        isTable = Self.wantsTable(kind, props)
         super.init(frame: .zero)
         wantsLayer = true
         clipsToBounds = true
         setAccessibilityElement(false)
-        switch kind {
+        switch isTable ? "Table" : kind {
+        case "Table": control = CraftMacTable(box: self)
         case "Text":
             let text = NSTextField(wrappingLabelWithString: "")
             text.isSelectable = true; text.maximumNumberOfLines = 0
@@ -995,7 +1004,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             if lines > 0 { size.height = min(size.height, cap) }
             if lines == 1 { size.height = max(18, (text.font?.pointSize ?? 13) + 5) }
             size.height += textPadding.top + textPadding.bottom
-        } else if kind == "ScrollView" || kind == "FlatList" || kind == "Sidebar" { size = CGSize(width: limit, height: 100) }
+        } else if kind == "ScrollView" || kind == "FlatList" || kind == "SectionList" || kind == "Sidebar" { size = CGSize(width: limit, height: 100) }
         else if kind == "WebView" { size = CGSize(width: limit, height: 300) }
         // A drawing's height follows its viewBox's proportions when no style gives one, as on iOS.
         else if let drawing = control as? CraftMacSvgView { size = CGSize(width: limit, height: drawing.viewBox.map { limit * $0.height / $0.width } ?? 0) }
@@ -1380,6 +1389,214 @@ final class CraftMacSidebar: NSScrollView, NSOutlineViewDataSource, NSOutlineVie
     override func layout() { super.layout(); outline.frame.size.width = contentSize.width }
 }
 
+/// The table under a list: Return and Enter activate the selected row, and a right click asks the screen
+/// for the row's menu, through the existing context-menu flow (`onRowContextMenu`).
+final class CraftMacTableView: NSTableView {
+    weak var table: CraftMacTable?
+    override func keyDown(with event: NSEvent) {
+        if [36, 76].contains(event.keyCode), selectedRow >= 0 { table?.activate(row: selectedRow); return }
+        super.keyDown(with: event)
+    }
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let row = self.row(at: convert(event.locationInWindow, from: nil))
+        if row >= 0, let table { table.contextMenu(row: row, at: event.locationInWindow) }
+        return nil
+    }
+}
+
+/// `FlatList` and `SectionList` on a table (#624), when the list asks for a desktop table: `selectionMode`,
+/// `columns`, `onRowActivate` or `table`. Rows are the list's child nodes, keyed by their authored key (the
+/// compiler's `keyExtractor` result) or their id. Only rows on screen have boxes: a row's box is made when the
+/// table shows it and released when the table drops it, so ten thousand rows cost the dozen on screen.
+/// Every row is `rowHeight` tall (default: the first row's measured height). With `columns`
+/// (`{ key, title, width, minWidth, sortable }`) a row's children are its cells, matched by a `column` prop or
+/// by position. A row with `sectionHeader` is a group row (a SectionList's header) and is not selectable.
+final class CraftMacTable: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
+    weak var box: CraftMacBox?
+    let table = CraftMacTableView()
+    private(set) var rows: [[String: Any]] = []
+    private(set) var keys: [String] = []
+    private var columnKeys: [String] = []
+    private var columnsFingerprint = ""
+    private var uniformHeight: CGFloat = 28
+    /// The boxes on screen, by the node id of the row (or cell) they draw.
+    private(set) var live: [String: CraftMacBox] = [:]
+    /// Applying the screen's selection must not report it back as the person's.
+    private var applyingSelection = false
+    private var reportedSelection: [String] = []
+
+    init(box: CraftMacBox) {
+        self.box = box
+        super.init(frame: .zero)
+        hasVerticalScroller = true; drawsBackground = false; borderType = .noBorder
+        table.table = self
+        table.dataSource = self; table.delegate = self
+        table.style = .inset; table.backgroundColor = .clear
+        table.usesAlternatingRowBackgroundColors = false
+        table.target = self; table.doubleAction = #selector(doubleClicked)
+        table.allowsTypeSelect = true
+        documentView = table
+    }
+    required init?(coder: NSCoder) { fatalError("Native tables are created from STX") }
+
+    static func key(_ node: [String: Any]) -> String {
+        let props = node["props"] as? [String: Any] ?? [:]
+        for candidate in [node["key"], props["key"]] { if let key = candidate as? String, !key.isEmpty { return key } }
+        if let children = node["children"] as? [Any], children.count == 1, let only = children.first as? [String: Any], (only["props"] as? [String: Any])?["key"] is String { return key(only) }
+        return node["id"] as? String ?? ""
+    }
+    static func isHeader(_ node: [String: Any]) -> Bool { (node["props"] as? [String: Any])?["sectionHeader"] as? Bool == true }
+
+    /// The list's props and rows, from a render or an update. Rows on screen are reconciled again (into
+    /// `retained`, so the renderer keeps their boxes); rows that went away release theirs.
+    func configure(props: [String: Any], rows nodes: [[String: Any]], renderer: CraftMacRenderer, retained: inout Set<String>) {
+        configureColumns(props)
+        switch props["selectionMode"] as? String {
+        case "multiple": table.allowsMultipleSelection = true; table.allowsEmptySelection = true
+        case "none": table.allowsMultipleSelection = false; table.allowsEmptySelection = true
+        default: table.allowsMultipleSelection = false; table.allowsEmptySelection = true
+        }
+        let selectable = props["selectionMode"] as? String != "none"
+        table.selectionHighlightStyle = selectable ? .regular : .none
+        let previousKeys = keys
+        let selectedBefore = selectedKeys()
+        rows = nodes; keys = nodes.map(Self.key)
+        // Boxes on screen are drawn again from their new nodes; boxes whose rows went are released.
+        var wanted: [String: [String: Any]] = [:]
+        for row in nodes { for cell in cells(of: row) { if let id = cell["id"] as? String { wanted[id] = cell } } }
+        for (id, cell) in live {
+            if let node = wanted[id] { _ = renderer.reconcile(node, retained: &retained) } else { renderer.release(cell); live.removeValue(forKey: id) }
+        }
+        uniformHeight = number(props["rowHeight"]) ?? (props["rowHeight"] as? String).flatMap(Double.init).map { CGFloat($0) } ?? measuredHeight(renderer)
+        table.rowHeight = max(8, uniformHeight)
+        // Rows keep their place: the same keys in the same order insert and remove in place, which keeps the
+        // scroll position; anything else reloads. Either way the selection follows its keys.
+        // Changing the rows moves AppKit's selection; that is not the person's choice and is not reported.
+        applyingSelection = true
+        if previousKeys != keys {
+            let common = previousKeys.filter { keys.contains($0) }
+            if common == keys.filter({ previousKeys.contains($0) }), !previousKeys.isEmpty {
+                let removed = IndexSet(previousKeys.indices.filter { !keys.contains(previousKeys[$0]) })
+                let inserted = IndexSet(keys.indices.filter { !previousKeys.contains(keys[$0]) })
+                table.beginUpdates()
+                table.removeRows(at: removed, withAnimation: [])
+                table.insertRows(at: inserted, withAnimation: [])
+                table.endUpdates()
+            } else { table.reloadData() }
+        }
+        applyingSelection = false
+        let controlled = (props["selectedKeys"] as? [Any])?.compactMap { $0 as? String ?? ($0 as? NSNumber)?.stringValue }
+        applySelection(controlled ?? selectedBefore)
+    }
+
+    private func configureColumns(_ props: [String: Any]) {
+        let raw = props["columns"] as? [[String: Any]] ?? []
+        let fingerprint = (try? JSONSerialization.data(withJSONObject: raw, options: .sortedKeys)).map { String(decoding: $0, as: UTF8.self) } ?? ""
+        guard fingerprint != columnsFingerprint || table.tableColumns.isEmpty else { return }
+        columnsFingerprint = fingerprint
+        table.tableColumns.forEach(table.removeTableColumn)
+        columnKeys = raw.isEmpty ? ["row"] : raw.map { $0["key"] as? String ?? "" }
+        for (index, key) in columnKeys.enumerated() {
+            let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(key))
+            let spec = raw.isEmpty ? [:] : raw[index]
+            column.title = spec["title"] as? String ?? ""
+            if let width = number(spec["width"]) { column.width = width }
+            if let minimum = number(spec["minWidth"]) { column.minWidth = minimum }
+            column.resizingMask = raw.isEmpty ? .autoresizingMask : .userResizingMask
+            if spec["sortable"] as? Bool == true { column.sortDescriptorPrototype = NSSortDescriptor(key: key, ascending: true) }
+            table.addTableColumn(column)
+        }
+        table.headerView = raw.isEmpty ? nil : NSTableHeaderView()
+        table.columnAutoresizingStyle = raw.isEmpty ? .uniformColumnAutoresizingStyle : .lastColumnOnlyAutoresizingStyle
+        table.reloadData()
+    }
+
+    /// A row's cells: the row itself without columns, else its children by `column` prop or position.
+    func cells(of row: [String: Any]) -> [[String: Any]] {
+        guard columnKeys != ["row"], !Self.isHeader(row) else { return [row] }
+        return (row["children"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }
+    }
+    private func cell(of row: [String: Any], column: String) -> [String: Any]? {
+        guard columnKeys != ["row"], !Self.isHeader(row) else { return column == columnKeys.first ? row : nil }
+        let children = cells(of: row)
+        if let named = children.first(where: { ($0["props"] as? [String: Any])?["column"] as? String == column }) { return named }
+        guard let index = columnKeys.firstIndex(of: column), children.indices.contains(index) else { return nil }
+        return children[index]
+    }
+
+    private func measuredHeight(_ renderer: CraftMacRenderer) -> CGFloat {
+        guard let first = rows.first(where: { !Self.isHeader($0) }), let cell = cells(of: first).first else { return 28 }
+        let width = max(100, contentSize.width)
+        if let id = cell["id"] as? String, let shown = live[id] { return max(18, shown.measure(width: width).height) }
+        // Measured from a box made for it and released at once: the first row's own layout, not a guess.
+        var ignored = Set<String>()
+        let probe = renderer.reconcile(cell, retained: &ignored)
+        let height = probe.measure(width: width).height
+        renderer.release(probe)
+        return max(18, height)
+    }
+
+    func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
+    func tableView(_ tableView: NSTableView, isGroupRow row: Int) -> Bool { Self.isHeader(rows[row]) }
+    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { !Self.isHeader(rows[row]) && box?.props["selectionMode"] as? String != "none" }
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard rows.indices.contains(row), let renderer = box?.renderer else { return nil }
+        let column = tableColumn?.identifier.rawValue ?? columnKeys.first ?? "row"
+        guard let node = cell(of: rows[row], column: column), let id = node["id"] as? String else { return nil }
+        if let shown = live[id] { return shown }
+        var retained = Set<String>()
+        let made = renderer.reconcile(node, retained: &retained)
+        made.removeFromSuperview()
+        live[id] = made
+        return made
+    }
+    func tableView(_ tableView: NSTableView, didRemove rowView: NSTableRowView, forRow row: Int) {
+        // A row the table dropped (scrolled away or removed) gives up its boxes.
+        for index in 0..<rowView.numberOfColumns {
+            guard let shown = rowView.view(atColumn: index) as? CraftMacBox, live[shown.id] === shown else { continue }
+            live.removeValue(forKey: shown.id); box?.renderer?.release(shown)
+        }
+    }
+    func tableView(_ tableView: NSTableView, typeSelectStringFor tableColumn: NSTableColumn?, row: Int) -> String? {
+        let props = rows[row]["props"] as? [String: Any] ?? [:]
+        return props["typeSelectText"] as? String ?? props["title"] as? String ?? nativeText(rows[row])
+    }
+    func tableView(_ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {
+        guard let sort = tableView.sortDescriptors.first, let key = sort.key else { return }
+        box?.fire("onSortChange", ["key": key, "ascending": sort.ascending, "direction": sort.ascending ? "ascending" : "descending", "nativeEvent": ["key": key, "ascending": sort.ascending]])
+    }
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        guard !applyingSelection else { return }
+        let selected = selectedKeys()
+        guard selected != reportedSelection else { return }
+        reportedSelection = selected
+        box?.fire("onSelectionChange", ["selectedKeys": selected, "nativeEvent": ["selectedKeys": selected]])
+    }
+
+    func selectedKeys() -> [String] { table.selectedRowIndexes.compactMap { keys.indices.contains($0) ? keys[$0] : nil } }
+    func applySelection(_ wanted: [String]) {
+        let indexes = IndexSet(wanted.compactMap { keys.firstIndex(of: $0) })
+        guard indexes != table.selectedRowIndexes else { reportedSelection = selectedKeys(); return }
+        applyingSelection = true
+        table.selectRowIndexes(indexes, byExtendingSelection: false)
+        applyingSelection = false
+        reportedSelection = selectedKeys()
+    }
+    func activate(row: Int) {
+        guard keys.indices.contains(row) else { return }
+        box?.fire("onRowActivate", ["key": keys[row], "index": row, "nativeEvent": ["key": keys[row], "index": row]])
+    }
+    @objc private func doubleClicked() { if table.clickedRow >= 0 { activate(row: table.clickedRow) } }
+    func contextMenu(row: Int, at point: NSPoint) {
+        guard keys.indices.contains(row) else { return }
+        box?.fire("onRowContextMenu", ["key": keys[row], "index": row, "x": point.x, "y": point.y, "nativeEvent": ["key": keys[row], "index": row]])
+    }
+    override func layout() {
+        super.layout()
+        if columnKeys == ["row"] { table.tableColumns.first?.width = contentSize.width }
+    }
+}
+
 /// An `Svg` node and the shapes under it (stx svg.ts), drawn as the iOS host's CraftNativeSvgView draws
 /// them. The compiler reduces every shape (path data, line, rect, circle, ellipse, polyline, polygon) to one
 /// flat list of absolute commands in viewBox units, its `geometry`: 0 move, 1 line, 2 cubic, 3 quadratic, 4 close.
@@ -1638,7 +1855,10 @@ final class CraftMacRenderer {
     private func configured(_ node: [String: Any], retained: inout Set<String>) -> CraftMacBox {
         let id = node["id"] as? String ?? "root", kind = node["type"] as? String ?? "View"
         retained.insert(id)
-        let box = boxes[id] ?? CraftMacBox(id: id, kind: kind, renderer: self)
+        let props = node["props"] as? [String: Any] ?? [:]
+        var box = boxes[id] ?? CraftMacBox(id: id, kind: kind, renderer: self, props: props)
+        // A list that starts or stops asking for a table is drawn by a new box of the other kind.
+        if box.isTable != CraftMacBox.wantsTable(kind, props) { release(box); discard(box); box = CraftMacBox(id: id, kind: kind, renderer: self, props: props) }
         boxes[id] = box; box.configure(node)
         return box
     }
@@ -1647,6 +1867,10 @@ final class CraftMacRenderer {
     /// made, so views join the window one at a time: AppKit takes about twice as long over a whole new
     /// subtree joining at once.
     private func reconcileChildren(of box: CraftMacBox, _ node: [String: Any], retained: inout Set<String>) {
+        if let table = box.control as? CraftMacTable {
+            table.configure(props: box.props, rows: (node["children"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }, renderer: self, retained: &retained)
+            return
+        }
         guard let flow = box.flow, box.kind != "Button" else { return }
         let nodes = (node["children"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }
         let children = nodes.map { configured($0, retained: &retained) }
@@ -1717,6 +1941,18 @@ final class CraftMacRenderer {
         root.layoutSubtreeIfNeeded()
         synchronizeSheets(modals)
         return true
+    }
+
+    /// A box and everything under it forgotten at once: a table row the table dropped, or a box replaced.
+    /// The caller owns taking the view out of its parent.
+    func release(_ box: CraftMacBox) {
+        var ids = Set<String>()
+        collectIds(box, into: &ids)
+        for id in ids {
+            guard let gone = boxes.removeValue(forKey: id) else { continue }
+            gone.imageTask?.cancel()
+            if let table = gone.control as? CraftMacTable { table.live.values.forEach(release) }
+        }
     }
 
     private func collectIds(_ box: CraftMacBox, into ids: inout Set<String>) {
