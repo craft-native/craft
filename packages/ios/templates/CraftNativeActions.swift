@@ -12,6 +12,7 @@ import LocalAuthentication
 import PassKit
 #endif
 #if CRAFT_FEATURE_DATABASE
+import Darwin
 import SQLite3
 #endif
 import Security
@@ -106,6 +107,151 @@ struct CraftNativeActionError: Error {
     let message: String
 }
 
+/// Incremental bounded data delegate for native `fetch`, `upload`, and `Wallet.add`.
+/// Cancels oversized responses before OOMing, enforces max redirects, blocks non-HTTP
+/// or HTTPS->HTTP downgrades, and strips Authorization/Cookie headers cross-origin.
+private final class CraftNativeFetchDelegate: NSObject, URLSessionDataDelegate {
+    private final class TaskState {
+        let maxBytes: Int
+        var buffer = Data()
+        var response: URLResponse?
+        var tooLarge = false
+        var redirectBlocked = false
+        var tooManyRedirects = false
+        let completion: (Data?, URLResponse?, Error?, Bool, Bool, Bool) -> Void
+
+        init(maxBytes: Int, completion: @escaping (Data?, URLResponse?, Error?, Bool, Bool, Bool) -> Void) {
+            self.maxBytes = maxBytes
+            self.completion = completion
+        }
+    }
+
+    private static let maxRedirects = 5
+    private let lock = NSLock()
+    private var states = [Int: TaskState]()
+    private var redirectCounts = [Int: Int]()
+
+    func register(
+        task: URLSessionTask,
+        maxBytes: Int = craftNativeFetchMaxResponseBytes,
+        completion: @escaping (Data?, URLResponse?, Error?, Bool, Bool, Bool) -> Void
+    ) {
+        lock.lock()
+        states[task.taskIdentifier] = TaskState(maxBytes: maxBytes, completion: completion)
+        lock.unlock()
+    }
+
+    func unregister(task: URLSessionTask) {
+        lock.lock()
+        states.removeValue(forKey: task.taskIdentifier)
+        redirectCounts.removeValue(forKey: task.taskIdentifier)
+        lock.unlock()
+    }
+
+    private static func sameOrigin(_ a: URL?, _ b: URL?) -> Bool {
+        guard let a, let b,
+              let schemeA = a.scheme?.lowercased(), let schemeB = b.scheme?.lowercased(),
+              let hostA = a.host?.lowercased(), let hostB = b.host?.lowercased() else { return false }
+        let portA = a.port ?? (schemeA == "https" ? 443 : 80)
+        let portB = b.port ?? (schemeB == "https" ? 443 : 80)
+        return schemeA == schemeB && hostA == hostB && portA == portB
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        lock.lock()
+        let count = (redirectCounts[task.taskIdentifier] ?? 0) + 1
+        redirectCounts[task.taskIdentifier] = count
+        let state = states[task.taskIdentifier]
+        lock.unlock()
+
+        if count > Self.maxRedirects {
+            state?.tooManyRedirects = true
+            task.cancel()
+            completionHandler(nil)
+            return
+        }
+
+        guard let targetURL = request.url,
+              let targetScheme = targetURL.scheme?.lowercased(),
+              (targetScheme == "http" || targetScheme == "https"),
+              targetURL.host?.isEmpty == false else {
+            state?.redirectBlocked = true
+            task.cancel()
+            completionHandler(nil)
+            return
+        }
+
+        let sourceURL = response.url ?? task.currentRequest?.url ?? task.originalRequest?.url
+        if sourceURL?.scheme?.lowercased() == "https", targetScheme == "http" {
+            state?.redirectBlocked = true
+            task.cancel()
+            completionHandler(nil)
+            return
+        }
+
+        var forwarded = request
+        if !Self.sameOrigin(sourceURL, targetURL), let fields = forwarded.allHTTPHeaderFields {
+            for key in fields.keys {
+                let lower = key.lowercased()
+                if lower == "authorization" || lower == "cookie" || lower == "proxy-authorization" {
+                    forwarded.setValue(nil, forHTTPHeaderField: key)
+                }
+            }
+        }
+        completionHandler(forwarded)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        lock.lock()
+        let state = states[dataTask.taskIdentifier]
+        lock.unlock()
+        guard let state else {
+            completionHandler(.allow)
+            return
+        }
+        state.response = response
+        if response.expectedContentLength > Int64(state.maxBytes) {
+            state.tooLarge = true
+            completionHandler(.cancel)
+            return
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        lock.lock()
+        let state = states[dataTask.taskIdentifier]
+        lock.unlock()
+        guard let state else { return }
+        if state.buffer.count + data.count > state.maxBytes {
+            state.tooLarge = true
+            dataTask.cancel()
+            return
+        }
+        state.buffer.append(data)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        lock.lock()
+        let state = states.removeValue(forKey: task.taskIdentifier)
+        redirectCounts.removeValue(forKey: task.taskIdentifier)
+        lock.unlock()
+        guard let state else { return }
+        state.completion(state.buffer, state.response ?? task.response, error, state.tooLarge, state.redirectBlocked, state.tooManyRedirects)
+    }
+}
+
 /// Process-wide capability services used by every retained native route.
 /// Database work is serialized so transactions cannot be interleaved by two
 /// JavaScript contexts, while completions return to JavaScriptCore on main.
@@ -120,11 +266,12 @@ enum CraftNativeActions {
     private static var fetchTasks = [String: URLSessionTask]()
     private static var videoExports = [String: CraftVideoExport]()
     private static var fetchProgress = [String: NSKeyValueObservation]()
+    private static let fetchDelegate = CraftNativeFetchDelegate()
     private static let fetchSession: URLSession = {
         let configuration = URLSessionConfiguration.default
         configuration.timeoutIntervalForRequest = craftNativeFetchTimeoutSeconds
         configuration.timeoutIntervalForResource = 600
-        return URLSession(configuration: configuration)
+        return URLSession(configuration: configuration, delegate: fetchDelegate, delegateQueue: nil)
     }()
     /// FormData uploads: the same foreground session, with an upload's idle
     /// and whole-transfer limits rather than a text request's.
@@ -132,13 +279,18 @@ enum CraftNativeActions {
         let configuration = URLSessionConfiguration.default
         configuration.timeoutIntervalForRequest = craftNativeUploadIdleTimeoutSeconds
         configuration.timeoutIntervalForResource = craftNativeUploadResourceTimeoutSeconds
-        return URLSession(configuration: configuration)
+        return URLSession(configuration: configuration, delegate: fetchDelegate, delegateQueue: nil)
     }()
+    private static let walletPassMaxBytes = 10 * 1024 * 1024
     private static var initialDeepLinkClaimed = false
     private static var appInitialDeepLinkClaimed = false
     #if CRAFT_FEATURE_DATABASE
     private static var database: OpaquePointer?
     private static let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+    private static let sqliteDefensiveConfig: (@convention(c) (OpaquePointer?, Int32, Int32, UnsafeMutablePointer<Int32>?) -> Int32)? = {
+        guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "sqlite3_db_config") else { return nil }
+        return unsafeBitCast(sym, to: (@convention(c) (OpaquePointer?, Int32, Int32, UnsafeMutablePointer<Int32>?) -> Int32).self)
+    }()
     #endif
 
     static func capabilities(config: CraftConfig) -> [String] {
@@ -669,24 +821,37 @@ enum CraftNativeActions {
             #if CRAFT_FEATURE_WALLET
             let options = args.first as? [String: Any] ?? [:]
             if let encoded = options["data"] as? String {
-                guard let data = Data(base64Encoded: encoded), let pass = try? PKPass(data: data) else {
+                guard encoded.utf8.count <= walletPassMaxBytes * 2,
+                      let data = Data(base64Encoded: encoded),
+                      data.count <= walletPassMaxBytes,
+                      let pass = try? PKPass(data: data) else {
                     complete(requestToken, failure("INVALID_ARGUMENT", "Wallet.add needs a valid base64 pkpass"), completion)
                     return
                 }
                 presentWalletPass(pass, requestToken: requestToken, completion: completion)
                 return
             }
-            guard let address = options["url"] as? String, let url = URL(string: address), url.scheme == "https" else {
+            guard let address = options["url"] as? String,
+                  let url = URL(string: address),
+                  url.scheme?.lowercased() == "https",
+                  url.host?.isEmpty == false else {
                 complete(requestToken, failure("INVALID_ARGUMENT", "Wallet.add needs base64 data or an https URL"), completion)
                 return
             }
-            URLSession.shared.dataTask(with: url) { data, _, error in
-                guard let data, error == nil, let pass = try? PKPass(data: data) else {
+            let walletRequest = URLRequest(url: url, timeoutInterval: 15)
+            let walletTask = fetchSession.dataTask(with: walletRequest)
+            fetchDelegate.register(task: walletTask, maxBytes: walletPassMaxBytes) { data, response, error, tooLarge, redirectBlocked, tooManyRedirects in
+                guard !tooLarge, !redirectBlocked, !tooManyRedirects,
+                      error == nil,
+                      let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                      let data, data.count <= walletPassMaxBytes,
+                      let pass = try? PKPass(data: data) else {
                     complete(requestToken, failure("WALLET_PASS_INVALID", "The Wallet pass could not be downloaded or parsed"), completion)
                     return
                 }
                 DispatchQueue.main.async { self.presentWalletPass(pass, requestToken: requestToken, completion: completion) }
-            }.resume()
+            }
+            walletTask.resume()
             #else
             complete(requestToken, failure("CAPABILITY_DISABLED", "Wallet is disabled"), completion)
             #endif
@@ -800,9 +965,13 @@ enum CraftNativeActions {
                 complete(requestToken, failure("CAPABILITY_DISABLED", "Scheduled workouts are disabled"), completion)
                 return
             }
+            #if CRAFT_FEATURE_SCHEDULED_WORKOUTS
             CraftScheduledWorkouts.shared.perform(method: method, args: args) { result in
                 complete(requestToken, result.mapError { CraftNativeActionError(code: $0.code, message: $0.message) }, completion)
             }
+            #else
+            complete(requestToken, failure("CAPABILITY_DISABLED", "Scheduled workouts are disabled"), completion)
+            #endif
             return
         case ("Linking", "openURL"), ("Linking", "canOpenURL"):
             // Another app or the system: `webcal:` subscriptions, `mailto:`,
@@ -1034,6 +1203,16 @@ enum CraftNativeActions {
     /// `fetch` for native screens: one URLSession data task per request, keyed
     /// by the request token so the bridge deadline, `API_CANCEL` and route
     /// teardown all cancel the transfer. Bodies are UTF-8 text both ways.
+    private static func validateHTTPHeader(name: String, value: String) -> String? {
+        if name.isEmpty || name.utf8.contains(where: { $0 <= 0x20 || $0 >= 0x7f || $0 == 0x3a }) {
+            return "Invalid HTTP header name"
+        }
+        if value.utf8.contains(where: { $0 == 0x0d || $0 == 0x0a || $0 == 0x00 }) {
+            return "Invalid HTTP header value"
+        }
+        return nil
+    }
+
     private static func fetch(
         requestToken: String,
         args: [Any],
@@ -1063,6 +1242,10 @@ enum CraftNativeActions {
             for (name, value) in headers {
                 guard let value = value as? String else {
                     complete(requestToken, failure("INVALID_ARGUMENT", "fetch header values must be strings"), completion)
+                    return
+                }
+                if let problem = validateHTTPHeader(name: name, value: value) {
+                    complete(requestToken, failure("INVALID_ARGUMENT", problem), completion)
                     return
                 }
                 request.setValue(value, forHTTPHeaderField: name)
@@ -1096,13 +1279,25 @@ enum CraftNativeActions {
         }
 
         let backgroundTime = uploadFile.map { _ in CraftUploadBackgroundTime(name: "craft.upload") }
-        let responseHandler: (Data?, URLResponse?, Error?) -> Void = { data, response, error in
+        let responseHandler: (Data?, URLResponse?, Error?, Bool, Bool, Bool) -> Void = { data, response, error, tooLarge, redirectBlocked, tooManyRedirects in
             backgroundTime?.finish()
             if let uploadFile { CraftNativeFiles.remove(uploadFile.path) }
             cancellationLock.lock()
             fetchTasks.removeValue(forKey: requestToken)
             fetchProgress.removeValue(forKey: requestToken)
             cancellationLock.unlock()
+            if tooLarge {
+                complete(requestToken, failure("RESPONSE_TOO_LARGE", "fetch responses are limited to \(craftNativeFetchMaxResponseBytes) bytes"), completion)
+                return
+            }
+            if tooManyRedirects {
+                complete(requestToken, failure("NETWORK_ERROR", "Too many redirects"), completion)
+                return
+            }
+            if redirectBlocked {
+                complete(requestToken, failure("NETWORK_ERROR", "Blocked or invalid redirect target"), completion)
+                return
+            }
             if let error = error {
                 if backgroundTime?.expired == true {
                     complete(requestToken, failure("BACKGROUND_EXPIRED", "iOS suspended the app before the upload finished"), completion)
@@ -1144,8 +1339,9 @@ enum CraftNativeActions {
                 "body": String(decoding: body, as: UTF8.self),
             ]), completion)
         }
-        let task: URLSessionTask = uploadFile.map { uploadSession.uploadTask(with: request, fromFile: $0, completionHandler: responseHandler) }
-            ?? fetchSession.dataTask(with: request, completionHandler: responseHandler)
+        let task: URLSessionTask = uploadFile.map { uploadSession.uploadTask(with: request, fromFile: $0) }
+            ?? fetchSession.dataTask(with: request)
+        fetchDelegate.register(task: task, maxBytes: craftNativeFetchMaxResponseBytes, completion: responseHandler)
         backgroundTime?.watch(task)
         let uploadID = options["uploadProgressId"] as? String ?? ""
         let expectedBytes = uploadFile.flatMap { try? $0.resourceValues(forKeys: [.fileSizeKey]).fileSize }.map { Int64($0) } ?? Int64(request.httpBody?.count ?? 0)
@@ -1160,6 +1356,7 @@ enum CraftNativeActions {
         cancellationLock.unlock()
         if !alreadyCancelled { task.resume() }
         else {
+            fetchDelegate.unregister(task: task)
             backgroundTime?.finish()
             if let uploadFile { CraftNativeFiles.remove(uploadFile.path) }
             complete(requestToken, failure("CANCELLED", "Upload cancelled"), completion)
@@ -1191,6 +1388,10 @@ enum CraftNativeActions {
                     complete(requestToken, failure("INVALID_ARGUMENT", "files.download header values must be strings"), completion)
                     return
                 }
+                if let problem = validateHTTPHeader(name: name, value: value) {
+                    complete(requestToken, failure("INVALID_ARGUMENT", problem), completion)
+                    return
+                }
                 request.setValue(value, forHTTPHeaderField: name)
             }
         }
@@ -1220,6 +1421,7 @@ enum CraftNativeActions {
         if !alreadyCancelled { fetchTasks[requestToken] = task }
         cancellationLock.unlock()
         if !alreadyCancelled { task.resume() }
+        else { complete(requestToken, failure("CANCELLED", "Download cancelled"), completion) }
     }
 
     /// `craft.media.keep`: the file at an address kept on the phone for
@@ -1410,13 +1612,23 @@ enum CraftNativeActions {
         catch { return failure("STORAGE_ERROR", "Storage could not persist or read its value") }
     }
 
+    private static var secureStorageService: String {
+        "\(Bundle.main.bundleIdentifier ?? "dev.craft.native").native.secure"
+    }
+    private static let legacySecureStorageService = "dev.craft.native.secure"
+
     private static func secureStorage(method: String, args: [Any]) -> Result<Any, CraftNativeActionError> {
-        let service = "dev.craft.native.secure"
+        let service = secureStorageService
+        let legacyService = legacySecureStorageService
         if method == "clear" {
-            let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service]
-            let status = SecItemDelete(query as CFDictionary)
+            let scopedStatus = SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service] as CFDictionary)
+            let legacyStatus = service == legacyService
+                ? errSecItemNotFound
+                : SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: legacyService] as CFDictionary)
             CraftKeychain.forget(account: nil)
-            guard status == errSecSuccess || status == errSecItemNotFound else {
+            let scopedOk = scopedStatus == errSecSuccess || scopedStatus == errSecItemNotFound
+            let legacyOk = legacyStatus == errSecSuccess || legacyStatus == errSecItemNotFound
+            guard scopedOk && legacyOk else {
                 return failure("SECURE_STORAGE_ERROR", "Secure storage could not be cleared")
             }
             return .success(true)
@@ -1425,6 +1637,11 @@ enum CraftNativeActions {
         let base: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
+            kSecAttrAccount as String: key,
+        ]
+        let legacyBase: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: legacyService,
             kSecAttrAccount as String: key,
         ]
         switch method {
@@ -1436,6 +1653,7 @@ enum CraftNativeActions {
             query[kSecValueData as String] = Data(value.utf8)
             query[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
             let removed = SecItemDelete(base as CFDictionary)
+            if service != legacyService { _ = SecItemDelete(legacyBase as CFDictionary) }
             CraftKeychain.forget(account: key)
             guard removed == errSecSuccess || removed == errSecItemNotFound else {
                 return failure("SECURE_STORAGE_ERROR", "Secure storage could not be replaced (\(removed))")
@@ -1452,6 +1670,13 @@ enum CraftNativeActions {
             guard args.count == 2, let value = args[1] as? String else {
                 return failure("INVALID_ARGUMENT", "SecureStorage.setIfAbsent needs a key and string value")
             }
+            if service != legacyService {
+                var legacyCheck = legacyBase
+                legacyCheck[kSecMatchLimit as String] = kSecMatchLimitOne
+                if SecItemCopyMatching(legacyCheck as CFDictionary, nil) == errSecSuccess {
+                    return .success(false)
+                }
+            }
             var query = base
             query[kSecValueData as String] = Data(value.utf8)
             query[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
@@ -1464,17 +1689,20 @@ enum CraftNativeActions {
             // and the next read asks the Keychain again.
             var failed = false
             let value = CraftKeychain.value(account: key, service: service) { () -> String? in
-                var query = base
-                query[kSecReturnData as String] = true
-                query[kSecMatchLimit as String] = kSecMatchLimitOne
-                var result: AnyObject?
-                let status = SecItemCopyMatching(query as CFDictionary, &result)
-                if status == errSecItemNotFound { return nil }
-                guard status == errSecSuccess, let data = result as? Data else {
-                    failed = true
-                    return nil
+                for candidate in (service == legacyService ? [base] : [base, legacyBase]) {
+                    var query = candidate
+                    query[kSecReturnData as String] = true
+                    query[kSecMatchLimit as String] = kSecMatchLimitOne
+                    var result: AnyObject?
+                    let status = SecItemCopyMatching(query as CFDictionary, &result)
+                    if status == errSecItemNotFound { continue }
+                    guard status == errSecSuccess, let data = result as? Data else {
+                        failed = true
+                        return nil
+                    }
+                    return String(decoding: data, as: UTF8.self)
                 }
-                return String(decoding: data, as: UTF8.self)
+                return nil
             }
             if failed {
                 CraftKeychain.forget(account: key)
@@ -1483,8 +1711,11 @@ enum CraftNativeActions {
             return .success(value.map { $0 as Any } ?? NSNull())
         case "remove":
             let status = SecItemDelete(base as CFDictionary)
+            let legacyStatus = service == legacyService ? errSecItemNotFound : SecItemDelete(legacyBase as CFDictionary)
             CraftKeychain.forget(account: key)
-            return status == errSecSuccess || status == errSecItemNotFound ? .success(true) : failure("SECURE_STORAGE_ERROR", "Secure storage could not be removed")
+            let ok = (status == errSecSuccess || status == errSecItemNotFound)
+                && (legacyStatus == errSecSuccess || legacyStatus == errSecItemNotFound)
+            return ok ? .success(true) : failure("SECURE_STORAGE_ERROR", "Secure storage could not be removed")
         default:
             return failure("UNKNOWN_ACTION", "Unsupported SecureStorage method")
         }
@@ -1675,13 +1906,29 @@ enum CraftNativeActions {
         if database != nil { return true }
         guard let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return false }
         do { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true) } catch { return false }
-        let path = directory.appendingPathComponent("craft-native.sqlite").path
-        if sqlite3_open(path, &database) != SQLITE_OK {
-            if database != nil { sqlite3_close(database) }
+        var dbURL = directory.appendingPathComponent("craft-native.sqlite")
+        let path = dbURL.path
+        var handle: OpaquePointer?
+        if sqlite3_open_v2(path, &handle, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nil) != SQLITE_OK || handle == nil {
+            if let handle { sqlite3_close_v2(handle) }
             database = nil
             return false
         }
-        sqlite3_busy_timeout(database, 5_000)
+        guard let handle else { return false }
+        var resourceValues = URLResourceValues()
+        resourceValues.isExcludedFromBackup = true
+        try? dbURL.setResourceValues(resourceValues)
+        try? FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: path)
+        sqlite3_exec(handle, "PRAGMA journal_mode=WAL;", nil, nil, nil)
+        sqlite3_busy_timeout(handle, 5_000)
+        _ = sqliteDefensiveConfig?(handle, SQLITE_DBCONFIG_DEFENSIVE, 1, nil)
+        sqlite3_limit(handle, SQLITE_LIMIT_ATTACHED, 0)
+        sqlite3_limit(handle, SQLITE_LIMIT_LENGTH, 16 * 1024 * 1024)
+        sqlite3_limit(handle, SQLITE_LIMIT_EXPR_DEPTH, 128)
+        sqlite3_set_authorizer(handle, { _, actionCode, _, _, _, _ in
+            (actionCode == SQLITE_ATTACH || actionCode == SQLITE_DETACH) ? SQLITE_DENY : SQLITE_OK
+        }, nil)
+        database = handle
         return true
     }
 
@@ -1717,27 +1964,50 @@ enum CraftNativeActions {
     }
 
     private static func query(sql: String, params: [Any]) -> Result<Any, CraftNativeActionError> {
+        let maxQueryRows = 10_000
+        let maxQueryBytes = 16 * 1024 * 1024
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK else { return databaseFailure() }
         defer { sqlite3_finalize(statement) }
         guard bind(params, to: statement) else { return failure("INVALID_ARGUMENT", "Database parameters must be strings, numbers, booleans, or null") }
         var rows: [[String: Any]] = []
+        var totalBytes = 2
         while true {
             let step = sqlite3_step(statement)
             if step == SQLITE_DONE { return .success(rows) }
             guard step == SQLITE_ROW else { return databaseFailure() }
+            if rows.count >= maxQueryRows {
+                return failure("DATABASE_ERROR", "Database query exceeded maximum of \(maxQueryRows) rows")
+            }
             var row: [String: Any] = [:]
+            var rowBytes = 2
             for column in 0..<sqlite3_column_count(statement) {
                 let name = String(cString: sqlite3_column_name(statement, column))
+                rowBytes += name.utf8.count + 4
                 switch sqlite3_column_type(statement, column) {
-                case SQLITE_INTEGER: row[name] = Int(sqlite3_column_int64(statement, column))
-                case SQLITE_FLOAT: row[name] = sqlite3_column_double(statement, column)
-                case SQLITE_TEXT: row[name] = sqlite3_column_text(statement, column).map { String(cString: $0) } ?? ""
+                case SQLITE_INTEGER:
+                    row[name] = Int(sqlite3_column_int64(statement, column))
+                    rowBytes += 20
+                case SQLITE_FLOAT:
+                    row[name] = sqlite3_column_double(statement, column)
+                    rowBytes += 24
+                case SQLITE_TEXT:
+                    let text = sqlite3_column_text(statement, column).map { String(cString: $0) } ?? ""
+                    row[name] = text
+                    rowBytes += text.utf8.count + 2
                 case SQLITE_BLOB:
                     let length = Int(sqlite3_column_bytes(statement, column))
-                    row[name] = sqlite3_column_blob(statement, column).map { Data(bytes: $0, count: length).base64EncodedString() } ?? ""
-                default: row[name] = NSNull()
+                    let encoded = sqlite3_column_blob(statement, column).map { Data(bytes: $0, count: length).base64EncodedString() } ?? ""
+                    row[name] = encoded
+                    rowBytes += encoded.utf8.count + 2
+                default:
+                    row[name] = NSNull()
+                    rowBytes += 4
                 }
+            }
+            totalBytes += rowBytes + 1
+            if totalBytes > maxQueryBytes {
+                return failure("DATABASE_ERROR", "Database query result exceeded maximum of \(maxQueryBytes) bytes")
             }
             rows.append(row)
         }
@@ -2190,9 +2460,11 @@ extension CraftNativeActions {
     /// `secureStore` writes it. Nil when there is none.
     static func webSecureValue(forKey key: String) -> String? {
         guard let key = validKey(key) else { return nil }
-        return CraftKeychain.value(account: key, service: nil) {
+        let webService = "\(Bundle.main.bundleIdentifier ?? "craft").secure"
+        return CraftKeychain.value(account: key, service: webService) {
             let query: [String: Any] = [
                 kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: webService,
                 kSecAttrAccount as String: key,
                 kSecReturnData as String: true,
                 kSecMatchLimit as String: kSecMatchLimitOne,
@@ -2226,7 +2498,7 @@ enum CraftKeychain {
     private static var values: [String: String?] = [:]
     /// Moves on every forget, so a read that raced a write is not kept.
     private static var generation = 0
-    private static var observing: NSObjectProtocol?
+    private static var observers: [NSObjectProtocol] = []
 
     private static func cacheKey(_ account: String, _ service: String?) -> String {
         "\(service ?? "*")\u{1F}\(account)"
@@ -2237,7 +2509,7 @@ enum CraftKeychain {
     static func value(account: String, service: String?, read: () -> String?) -> String? {
         let key = cacheKey(account, service)
         lock.lock()
-        if observing == nil { observeForeground() }
+        if observers.isEmpty { observeLifecycle() }
         if let known = values[key] {
             lock.unlock()
             return known
@@ -2264,10 +2536,18 @@ enum CraftKeychain {
         lock.unlock()
     }
 
-    /// Called with `lock` held.
-    private static func observeForeground() {
-        observing = NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: nil) { _ in
-            forget(account: nil)
+    /// Called with `lock` held. Clears cached secrets on background, device lock, and foreground return.
+    private static func observeLifecycle() {
+        let center = NotificationCenter.default
+        let names: [Notification.Name] = [
+            UIApplication.willEnterForegroundNotification,
+            UIApplication.didEnterBackgroundNotification,
+            UIApplication.protectedDataWillBecomeUnavailableNotification,
+        ]
+        observers = names.map { name in
+            center.addObserver(forName: name, object: nil, queue: nil) { _ in
+                forget(account: nil)
+            }
         }
     }
 }
@@ -2698,7 +2978,10 @@ final class CraftNativeBarometer {
 /// app asks for the password again. Its own service keeps it apart from
 /// `secureStorage`'s items and from `clear`. Internal for XCTest.
 enum CraftBiometricVault {
-    static let service = "dev.craft.native.biometric"
+    static var service: String {
+        "\(Bundle.main.bundleIdentifier ?? "dev.craft.native").biometric"
+    }
+    private static let legacyService = "dev.craft.native.biometric"
     /// Reads wait on a person; one at a time, never on the main thread.
     static let queue = DispatchQueue(label: "dev.craft.native.biometric-vault")
 
@@ -2731,7 +3014,7 @@ enum CraftBiometricVault {
         }
     }
 
-    private static func base(_ key: String) -> [String: Any] {
+    private static func base(_ key: String, service: String = CraftBiometricVault.service) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
          kSecAttrService as String: service,
          kSecAttrAccount as String: key]
@@ -2746,6 +3029,7 @@ enum CraftBiometricVault {
             return .failure(.unavailable)
         }
         let removed = SecItemDelete(base(key) as CFDictionary)
+        if service != legacyService { _ = SecItemDelete(base(key, service: legacyService) as CFDictionary) }
         guard removed == errSecSuccess || removed == errSecItemNotFound else { return .failure(.storage(removed)) }
         var query = base(key)
         query[kSecValueData as String] = Data(value.utf8)
@@ -2764,47 +3048,58 @@ enum CraftBiometricVault {
     /// by a change of the enrolled faces or fingers. Blocks while the prompt
     /// is up: call it on `queue`.
     static func read(key: String, context: LAContext) -> Result<String?, Failure> {
-        var query = base(key)
-        query[kSecReturnData as String] = true
-        query[kSecMatchLimit as String] = kSecMatchLimitOne
-        query[kSecUseAuthenticationContext as String] = context
-        var result: AnyObject?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        switch status {
-        case errSecSuccess:
-            guard let data = result as? Data else { return .failure(.storage(status)) }
-            return .success(String(decoding: data, as: UTF8.self))
-        case errSecItemNotFound: return .success(nil)
-        case errSecUserCanceled: return .failure(.cancelled)
-        case errSecAuthFailed: return .failure(.failed)
-        case errSecInteractionNotAllowed: return .failure(.needsAuthentication)
-        default: return .failure(.storage(status))
+        let services = service == legacyService ? [service] : [service, legacyService]
+        for svc in services {
+            var query = base(key, service: svc)
+            query[kSecReturnData as String] = true
+            query[kSecMatchLimit as String] = kSecMatchLimitOne
+            query[kSecUseAuthenticationContext as String] = context
+            var result: AnyObject?
+            let status = SecItemCopyMatching(query as CFDictionary, &result)
+            switch status {
+            case errSecSuccess:
+                guard let data = result as? Data else { return .failure(.storage(status)) }
+                return .success(String(decoding: data, as: UTF8.self))
+            case errSecItemNotFound: continue
+            case errSecUserCanceled: return .failure(.cancelled)
+            case errSecAuthFailed: return .failure(.failed)
+            case errSecInteractionNotAllowed: return .failure(.needsAuthentication)
+            default: return .failure(.storage(status))
+            }
         }
+        return .success(nil)
     }
     #endif
 
     /// Whether there is one, asked without any prompt: a sign-in screen
     /// decides from this whether to offer Face ID.
     static func has(key: String) -> Result<Bool, Failure> {
-        var query = base(key)
-        query[kSecReturnAttributes as String] = true
-        query[kSecMatchLimit as String] = kSecMatchLimitOne
-        #if CRAFT_PERMISSION_BIOMETRIC
-        let context = LAContext()
-        context.interactionNotAllowed = true
-        query[kSecUseAuthenticationContext as String] = context
-        #endif
-        var result: AnyObject?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        switch status {
-        case errSecSuccess, errSecInteractionNotAllowed: return .success(true)
-        case errSecItemNotFound: return .success(false)
-        default: return .failure(.storage(status))
+        let services = service == legacyService ? [service] : [service, legacyService]
+        for svc in services {
+            var query = base(key, service: svc)
+            query[kSecReturnAttributes as String] = true
+            query[kSecMatchLimit as String] = kSecMatchLimitOne
+            #if CRAFT_PERMISSION_BIOMETRIC
+            let context = LAContext()
+            context.interactionNotAllowed = true
+            query[kSecUseAuthenticationContext as String] = context
+            #endif
+            var result: AnyObject?
+            let status = SecItemCopyMatching(query as CFDictionary, &result)
+            switch status {
+            case errSecSuccess, errSecInteractionNotAllowed: return .success(true)
+            case errSecItemNotFound: continue
+            default: return .failure(.storage(status))
+            }
         }
+        return .success(false)
     }
 
     static func delete(key: String) -> Result<Bool, Failure> {
         let status = SecItemDelete(base(key) as CFDictionary)
-        return status == errSecSuccess || status == errSecItemNotFound ? .success(true) : .failure(.storage(status))
+        let legacyStatus = service == legacyService ? errSecItemNotFound : SecItemDelete(base(key, service: legacyService) as CFDictionary)
+        let ok = (status == errSecSuccess || status == errSecItemNotFound)
+            && (legacyStatus == errSecSuccess || legacyStatus == errSecItemNotFound)
+        return ok ? .success(true) : .failure(.storage(status != errSecSuccess && status != errSecItemNotFound ? status : legacyStatus))
     }
 }

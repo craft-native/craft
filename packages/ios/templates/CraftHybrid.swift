@@ -290,22 +290,31 @@ enum CraftHybridMessage: Equatable {
 /// service), which `craft.secureStorage.getSync` reads, and under the native
 /// screens' own service, which their async `craft.secureStorage.get` reads.
 enum CraftHybridKeychain {
-    static let nativeService = "dev.craft.native.secure"
+    static var webService: String { "\(Bundle.main.bundleIdentifier ?? "craft").secure" }
+    static var nativeService: String { "\(Bundle.main.bundleIdentifier ?? "craft").native.secure" }
+    private static let legacyNativeService = "dev.craft.native.secure"
 
     static func set(_ key: String, value: String?) {
         defer { CraftKeychain.forget(account: key) }
-        // Every item for the account, whatever its service.
-        SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrAccount as String: key] as CFDictionary)
+        // Always scope deletes by kSecAttrService so unrelated app/third-party Keychain items are never touched.
+        let deleteServices = Array(Set([webService, nativeService, legacyNativeService]))
+        for service in deleteServices {
+            SecItemDelete([
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: service,
+                kSecAttrAccount as String: key,
+            ] as CFDictionary)
+        }
         CraftKeychain.forget(account: key)
         guard let value else { return }
-        for service in [nil, nativeService] {
-            var add: [String: Any] = [
+        for service in [webService, nativeService] {
+            let add: [String: Any] = [
                 kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: service,
                 kSecAttrAccount as String: key,
                 kSecValueData as String: Data(value.utf8),
                 kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
             ]
-            if let service { add[kSecAttrService as String] = service }
             let status = SecItemAdd(add as CFDictionary, nil)
             if status != errSecSuccess { NSLog("[craft hybrid] could not share %@ with native screens (%d)", key, status) }
         }
@@ -3395,6 +3404,7 @@ struct CraftHybridRoot: View {
 /// `[craft frames]` line, which simulator and device runs read back with
 /// `log show`. The Animation Hitches instrument does not run in the
 /// simulator; this does.
+#if CRAFT_FEATURE_NATIVE_SCREENS
 final class CraftFramePacing: NSObject {
     static let shared = CraftFramePacing()
 
@@ -3510,3 +3520,4 @@ final class CraftFramePacing: NSObject {
         }
     }
 }
+#endif

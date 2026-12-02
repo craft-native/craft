@@ -3026,11 +3026,16 @@ struct CraftWebView: UIViewRepresentable {
 
         private func setupDatabase() {
             let documentsPath = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            let dbPath = documentsPath.appendingPathComponent("craft.db").path
+            var dbURL = documentsPath.appendingPathComponent("craft.db")
+            let dbPath = dbURL.path
             dbQueue.async { [weak self] in
                 guard let self else { return }
                 var handle: OpaquePointer?
                 if sqlite3_open_v2(dbPath, &handle, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK, let handle {
+                    var resourceValues = URLResourceValues()
+                    resourceValues.isExcludedFromBackup = true
+                    try? dbURL.setResourceValues(resourceValues)
+                    try? FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: dbPath)
                     sqlite3_busy_timeout(handle, 5000)
                     sqlite3_exec(handle, "PRAGMA journal_mode=WAL;", nil, nil, nil)
                     _ = Self.sqliteDefensiveConfig?(handle, SQLITE_DBCONFIG_DEFENSIVE, 1, nil)
@@ -3605,21 +3610,33 @@ struct CraftWebView: UIViewRepresentable {
             // the person anything; the rest answer from what is allowed.
             case "musicGetAuthorization":
                 if config.enableAppleMusic {
+                    #if CRAFT_APPLE_MUSIC
                     DispatchQueue.main.async { self.resolveCallback(callbackId, result: CraftMusic.shared.authorization) }
+                    #else
+                    rejectCallback(callbackId, error: "Apple Music was not enabled when this app was built", code: "CAPABILITY_DISABLED")
+                    #endif
                 } else {
                     rejectCallback(callbackId, error: "Apple Music is disabled", code: "CAPABILITY_DISABLED")
                 }
             case "musicRequestAuthorization":
                 if config.enableAppleMusic {
+                    #if CRAFT_APPLE_MUSIC
                     DispatchQueue.main.async {
                         CraftMusic.shared.requestAuthorization { [weak self] status in self?.resolveCallback(callbackId, result: status) }
                     }
+                    #else
+                    rejectCallback(callbackId, error: "Apple Music was not enabled when this app was built", code: "CAPABILITY_DISABLED")
+                    #endif
                 } else {
                     rejectCallback(callbackId, error: "Apple Music is disabled", code: "CAPABILITY_DISABLED")
                 }
             case "musicGetNowPlaying":
                 if config.enableAppleMusic {
+                    #if CRAFT_APPLE_MUSIC
                     DispatchQueue.main.async { self.resolveCallback(callbackId, result: CraftMusic.shared.snapshot()) }
+                    #else
+                    rejectCallback(callbackId, error: "Apple Music was not enabled when this app was built", code: "CAPABILITY_DISABLED")
+                    #endif
                 } else {
                     rejectCallback(callbackId, error: "Apple Music is disabled", code: "CAPABILITY_DISABLED")
                 }
@@ -3665,6 +3682,7 @@ struct CraftWebView: UIViewRepresentable {
                 if !config.enableScheduledWorkouts {
                     rejectCallback(callbackId, error: "Scheduled workouts are disabled", code: "CAPABILITY_DISABLED")
                 } else {
+                    #if CRAFT_FEATURE_SCHEDULED_WORKOUTS
                     let method = action == "scheduledWorkouts" ? body["method"] as? String ?? "" : "requestAuthorization"
                     CraftScheduledWorkouts.shared.perform(method: method, args: [body["options"] as? [String: Any] ?? [:]]) { [weak self] result in
                         switch result {
@@ -3672,6 +3690,9 @@ struct CraftWebView: UIViewRepresentable {
                         case .failure(let failure): self?.rejectCallback(callbackId, error: failure.message, code: failure.code)
                         }
                     }
+                    #else
+                    rejectCallback(callbackId, error: "Scheduled workouts were not enabled when this app was built", code: "CAPABILITY_DISABLED")
+                    #endif
                 }
             // MARK: - Orientation Lock
             case "lockOrientation":
@@ -7992,8 +8013,10 @@ struct CraftWebView: UIViewRepresentable {
         }
 
         private func persistLocationRecordingState() throws {
+            #if CRAFT_PERMISSION_LOCATION
             let state: [String: Any] = ["active": isRecordingLocation, "paused": isLocationRecordingPaused, "id": locationRecordingId ?? NSNull(), "startedAt": locationRecordingStartedAt ?? NSNull(), "powerMode": locationRecordingPowerMode]
             try CraftRecordingArchive.writeAtomically(JSONSerialization.data(withJSONObject: state), locationRecordingStateURL)
+            #endif
         }
 
         private func restoreLocationRecordingState() throws {
@@ -8056,6 +8079,7 @@ struct CraftWebView: UIViewRepresentable {
         }
 
         private func archivedLocationAction(_ action: String, body: [String: Any], callbackId: String?) -> Bool {
+            #if CRAFT_PERMISSION_LOCATION
             guard body.keys.contains("expectedId") else {
                 if action == "acknowledgeLocationRecording" {
                     rejectCallback(callbackId, error: "Acknowledgement needs expectedId", code: "INVALID_ARGUMENT")
@@ -8102,6 +8126,9 @@ struct CraftWebView: UIViewRepresentable {
                 rejectCallback(callbackId, error: error.message, code: error.code)
             } catch { rejectCallback(callbackId, error: "Unable to persist the recording", code: "RECORDING_STORAGE_ERROR") }
             return true
+            #else
+            return false
+            #endif
         }
 
         private func startLocationRecording(body: [String: Any], callbackId: String?) {
@@ -9730,6 +9757,7 @@ struct CraftWebView: UIViewRepresentable {
         // MARK: - Apple Music
         // The player itself is CraftMusic.swift.
         private func musicControl(_ command: String, restartAfter: Double?, callbackId: String?) {
+            #if CRAFT_APPLE_MUSIC
             DispatchQueue.main.async {
                 CraftMusic.shared.control(command, restartAfter: restartAfter) { [weak self] result in
                     switch result {
@@ -9738,16 +9766,23 @@ struct CraftWebView: UIViewRepresentable {
                     }
                 }
             }
+            #else
+            rejectCallback(callbackId, error: "Apple Music was not enabled when this app was built", code: "CAPABILITY_DISABLED")
+            #endif
         }
 
         /// Every change of song or playback state reaches the page as
         /// `craftMusicChange`, carrying the same snapshot musicGetNowPlaying
         /// answers with.
         private func musicObserve(_ enabled: Bool, callbackId: String?) {
+            #if CRAFT_APPLE_MUSIC
             DispatchQueue.main.async {
                 CraftMusic.shared.observe(enabled ? { [weak self] snapshot in self?.sendToWeb("craftMusicChange", data: snapshot) } : nil)
                 self.resolveCallback(callbackId, result: enabled)
             }
+            #else
+            rejectCallback(callbackId, error: "Apple Music was not enabled when this app was built", code: "CAPABILITY_DISABLED")
+            #endif
         }
 
         // MARK: - Live Activities

@@ -884,6 +884,49 @@ final class CraftShareLink: NSObject, UIActivityItemSource {
 /// that is shared as the picture rather than as its address. Answers true
 /// once something was shared, false when the sheet was dismissed.
 enum CraftNativeShare {
+    private static let maxImageBytes = 16 * 1024 * 1024
+    private static let imageSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 15
+        config.timeoutIntervalForResource = 15
+        return URLSession(configuration: config)
+    }()
+
+    /// Only files owned by CraftNativeFiles or explicitly staged inside Caches/tmp share directories may be shared.
+    private static func allowedShareFile(_ raw: String) -> URL? {
+        let path: String
+        if let parsed = URL(string: raw), parsed.isFileURL {
+            path = parsed.path
+        } else {
+            path = raw
+        }
+        if let owned = CraftNativeFiles.owned(path) {
+            return owned
+        }
+        let resolved = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath()
+        let lowerPath = resolved.path.lowercased()
+        if lowerPath.hasSuffix(".sqlite") || lowerPath.hasSuffix(".sqlite-wal") || lowerPath.hasSuffix(".sqlite-shm")
+            || lowerPath.hasSuffix(".db") || lowerPath.contains("/library/preferences/") || lowerPath.contains("/application support/") {
+            return nil
+        }
+        var allowedRoots: [URL] = [
+            FileManager.default.temporaryDirectory.appendingPathComponent("craft-share", isDirectory: true),
+        ]
+        if let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first {
+            allowedRoots.append(caches.appendingPathComponent("craft-share", isDirectory: true))
+        }
+        let inStaging = allowedRoots.contains { root in
+            let prefix = root.standardizedFileURL.resolvingSymlinksInPath().path + "/"
+            return resolved.path.hasPrefix(prefix)
+        }
+        guard inStaging else { return nil }
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: resolved.path, isDirectory: &isDirectory), !isDirectory.boolValue else {
+            return nil
+        }
+        return resolved
+    }
+
     static func share(_ options: [String: Any], done: @escaping (Result<Any, CraftNativeActionError>) -> Void) {
         var items: [Any] = []
         let title = options["title"] as? String ?? ""
@@ -891,13 +934,14 @@ enum CraftNativeShare {
         if let address = options["url"] as? String, let url = URL(string: address) {
             items.append(CraftShareLink(url: url, title: title))
         } else if !title.isEmpty { items.append(title) }
-        // A path or file URL, or a file craft.files made (`{ path, name }`).
+        // A path or file URL owned by craft.files or the share staging directory.
         let files = (options["files"] as? [Any] ?? []).compactMap { item -> String? in
             item as? String ?? (item as? [String: Any])?["path"] as? String
         }
         for file in files {
-            if let url = URL(string: file), url.isFileURL { items.append(url) }
-            else if FileManager.default.fileExists(atPath: file) { items.append(URL(fileURLWithPath: file)) }
+            if let safeURL = allowedShareFile(file) {
+                items.append(safeURL)
+            }
         }
         let present: ([Any]) -> Void = { items in
             guard !items.isEmpty else {
@@ -920,7 +964,7 @@ enum CraftNativeShare {
         // The picture itself, so Messages and Photos get an image.
         let load: (Data?) -> Void = { data in
             DispatchQueue.main.async {
-                guard let data, let image = UIImage(data: data) else {
+                guard let data, data.count <= maxImageBytes, let image = UIImage(data: data) else {
                     done(.failure(CraftNativeActionError(code: "INVALID_ARGUMENT", message: "The image to share could not be loaded")))
                     return
                 }
@@ -928,11 +972,41 @@ enum CraftNativeShare {
             }
         }
         if address.hasPrefix("data:image/"), let comma = address.firstIndex(of: ",") {
-            load(Data(base64Encoded: String(address[address.index(after: comma)...])))
+            let encoded = String(address[address.index(after: comma)...])
+            guard encoded.utf8.count <= maxImageBytes * 2 else { load(nil); return }
+            load(Data(base64Encoded: encoded))
         } else if url.isFileURL {
-            load(try? Data(contentsOf: url))
+            guard let safeURL = allowedShareFile(url.path) else {
+                load(nil)
+                return
+            }
+            DispatchQueue.global(qos: .userInitiated).async {
+                guard let attrs = try? FileManager.default.attributesOfItem(atPath: safeURL.path),
+                      let size = attrs[.size] as? NSNumber,
+                      size.intValue > 0, size.intValue <= maxImageBytes else {
+                    load(nil)
+                    return
+                }
+                load(try? Data(contentsOf: safeURL))
+            }
         } else {
-            URLSession.shared.dataTask(with: url) { data, _, _ in load(data) }.resume()
+            guard let scheme = url.scheme?.lowercased(), (scheme == "http" || scheme == "https"),
+                  url.host?.isEmpty == false else {
+                load(nil)
+                return
+            }
+            var request = URLRequest(url: url, timeoutInterval: 15)
+            request.httpMethod = "GET"
+            imageSession.dataTask(with: request) { data, response, error in
+                guard error == nil,
+                      let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                      http.expectedContentLength <= Int64(maxImageBytes),
+                      let data, data.count <= maxImageBytes else {
+                    load(nil)
+                    return
+                }
+                load(data)
+            }.resume()
         }
     }
 }
