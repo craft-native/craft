@@ -405,6 +405,22 @@ pub const WindowBridge = struct {
             if (builtin.os.tag == .macos and !@import("macos.zig").namedDataStoresAvailable())
                 return BridgeError.PlatformNotSupported;
         }
+        if (url) |u| {
+            const parsed_url = @import("bridge_origin.zig").parseURL(u) orelse return BridgeError.UrlSchemeNotAllowed;
+            const is_http = (std.ascii.eqlIgnoreCase(parsed_url.scheme, "https") or
+                std.ascii.eqlIgnoreCase(parsed_url.scheme, "http")) and parsed_url.host.len > 0;
+            if (!is_http) return BridgeError.UrlSchemeNotAllowed;
+            if (!untrusted_content and builtin.os.tag == .macos) {
+                if (window_context.currentWebView()) |caller_wv_ptr| {
+                    if (caller_wv_ptr != 0) {
+                        const caller_wv: *anyopaque = @ptrFromInt(caller_wv_ptr);
+                        if (!@import("macos.zig").isTrustedOriginForWebView(caller_wv, u)) {
+                            return BridgeError.PermissionDenied;
+                        }
+                    }
+                }
+            }
+        }
         if (untrusted_content and (data_store == null or url == null or html != null))
             return BridgeError.InvalidParameter;
 
@@ -797,12 +813,7 @@ pub const WindowBridge = struct {
 
         if (builtin.os.tag == .macos) {
             const macos = @import("macos.zig");
-            const title_cstr = try @import("memory.zig").dupeZ(self.allocator, u8, title);
-            defer self.allocator.free(title_cstr);
-
-            const NSString = macos.getClass("NSString");
-            const str_alloc = macos.msgSend0(NSString, "alloc");
-            const ns_title = macos.msgSend1(str_alloc, "initWithUTF8String:", title_cstr.ptr);
+            const ns_title = macos.createNSString(title);
             _ = macos.msgSend1(handle, "setTitle:", ns_title);
         }
     }
@@ -1028,7 +1039,13 @@ pub const WindowBridge = struct {
         if (decoded.len == 0) return BridgeError.InvalidParameter;
 
         if (builtin.os.tag != .macos) return BridgeError.PlatformNotSupported;
-        try @import("macos.zig").loadURLInWebView(webview, decoded);
+        const parsed_url = @import("bridge_origin.zig").parseURL(decoded) orelse return BridgeError.UrlSchemeNotAllowed;
+        const is_http = (std.ascii.eqlIgnoreCase(parsed_url.scheme, "https") or
+            std.ascii.eqlIgnoreCase(parsed_url.scheme, "http")) and parsed_url.host.len > 0;
+        if (!is_http) return BridgeError.UrlSchemeNotAllowed;
+        const macos = @import("macos.zig");
+        if (!macos.isTrustedOriginForWebView(webview, decoded)) return BridgeError.PermissionDenied;
+        try macos.loadURLInWebView(webview, decoded);
     }
 
     /// Pin this window to light or dark, or hand it back to the system.

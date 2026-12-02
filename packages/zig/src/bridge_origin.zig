@@ -16,6 +16,61 @@ pub const URL = struct {
     }
 };
 
+pub fn parseURL(raw: []const u8) ?URL {
+    const trimmed = std.mem.trim(u8, raw, " \t\r\n");
+    if (trimmed.len == 0) return null;
+
+    const colon = std.mem.indexOfScalar(u8, trimmed, ':') orelse return null;
+    if (colon == 0) return null;
+    const scheme = trimmed[0..colon];
+    const rest = trimmed[colon + 1 ..];
+
+    // Strip query and fragment from the remainder before parsing authority/path.
+    const no_frag = if (std.mem.indexOfScalar(u8, rest, '#')) |i| rest[0..i] else rest;
+    const no_query = if (std.mem.indexOfScalar(u8, no_frag, '?')) |i| no_frag[0..i] else no_frag;
+
+    if (!std.mem.startsWith(u8, no_query, "//")) {
+        return .{
+            .scheme = scheme,
+            .host = "",
+            .port = 0,
+            .path = no_query,
+        };
+    }
+
+    const after_slashes = no_query[2..];
+    const path_start = std.mem.indexOfScalar(u8, after_slashes, '/');
+    const authority = if (path_start) |i| after_slashes[0..i] else after_slashes;
+    const path = if (path_start) |i| after_slashes[i..] else "/";
+
+    // Strip userinfo if present (user:pass@host)
+    const hostport = if (std.mem.lastIndexOfScalar(u8, authority, '@')) |at| authority[at + 1 ..] else authority;
+
+    // Handle IPv6 bracketed host: [::1]:8080
+    if (hostport.len > 0 and hostport[0] == '[') {
+        const close_bracket = std.mem.indexOfScalar(u8, hostport, ']') orelse return null;
+        const host = hostport[0 .. close_bracket + 1];
+        const after_bracket = hostport[close_bracket + 1 ..];
+        var port: u64 = 0;
+        if (after_bracket.len > 0) {
+            if (after_bracket[0] != ':') return null;
+            port = std.fmt.parseInt(u64, after_bracket[1..], 10) catch return null;
+            if (port == 0 or port > 65535) return null;
+        }
+        return .{ .scheme = scheme, .host = host, .port = port, .path = path };
+    }
+
+    if (std.mem.lastIndexOfScalar(u8, hostport, ':')) |pcolon| {
+        const host = hostport[0..pcolon];
+        const port_str = hostport[pcolon + 1 ..];
+        const port = std.fmt.parseInt(u64, port_str, 10) catch return null;
+        if (port == 0 or port > 65535) return null;
+        return .{ .scheme = scheme, .host = host, .port = port, .path = path };
+    }
+
+    return .{ .scheme = scheme, .host = hostport, .port = 0, .path = path };
+}
+
 pub fn sameOrigin(trusted: URL, candidate: URL) bool {
     return std.ascii.eqlIgnoreCase(trusted.scheme, candidate.scheme) and
         std.ascii.eqlIgnoreCase(trusted.host, candidate.host) and
@@ -59,4 +114,21 @@ test "inline HTML and file documents cannot navigate into other privileged docum
     try std.testing.expect(allowsBridge(html, html, .{ .scheme = "about", .host = "", .path = "blank" }, true, true));
     try std.testing.expect(!allowsBridge(html, html, .{ .scheme = "http", .host = "localhost", .path = "/evil" }, true, true));
     try std.testing.expect(!allowsBridge(html, html, .{ .scheme = "data", .host = "", .path = "x" }, true, true));
+}
+
+test "parseURL extracts scheme, host, port, and path" {
+    const url1 = parseURL("https://app.example:8443/dash?x=1#top").?;
+    try std.testing.expectEqualStrings("https", url1.scheme);
+    try std.testing.expectEqualStrings("app.example", url1.host);
+    try std.testing.expectEqual(@as(u64, 8443), url1.port);
+    try std.testing.expectEqualStrings("/dash", url1.path);
+
+    const url2 = parseURL("file:///app/index.html").?;
+    try std.testing.expectEqualStrings("file", url2.scheme);
+    try std.testing.expectEqualStrings("", url2.host);
+    try std.testing.expectEqualStrings("/app/index.html", url2.path);
+
+    const url3 = parseURL("about:blank").?;
+    try std.testing.expectEqualStrings("about", url3.scheme);
+    try std.testing.expectEqualStrings("blank", url3.path);
 }

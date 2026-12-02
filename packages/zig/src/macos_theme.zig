@@ -50,10 +50,9 @@ pub fn install() void {
     const app = macos.msgSend0(NSApplication, "sharedApplication");
     if (@intFromPtr(app) != 0) {
         const key = macos.createNSString("effectiveAppearance");
-        // NSKeyValueObservingOptionNew (1) | NSKeyValueObservingOptionInitial (4) = 5
-        // Initial fires once immediately so the JS-side cached value is
-        // populated without waiting for the user to toggle their Mac.
-        const opts: c_ulong = 1 | 4;
+        // NSKeyValueObservingOptionNew (1) only — avoid firing synchronous
+        // evalJS during window creation before the page has loaded.
+        const opts: c_ulong = 1;
         const Fn = *const fn (objc.id, objc.SEL, objc.id, objc.id, c_ulong, ?*anyopaque) callconv(.c) void;
         const f: Fn = @ptrCast(&objc.objc_msgSend);
         f(app, macos.sel("addObserver:forKeyPath:options:context:"), instance, key, opts, null);

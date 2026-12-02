@@ -6,6 +6,7 @@ const local_tls = @import("local_tls.zig");
 const menu_roles = @import("menu_roles.zig");
 const external_link = @import("external_link.zig");
 const bridge_origin = @import("bridge_origin.zig");
+const desktop_capabilities = @import("desktop_capabilities.zig");
 const bridge_error = @import("bridge_error.zig");
 const webview_recovery = @import("webview_recovery.zig");
 const window_registry = @import("window_registry.zig");
@@ -210,7 +211,7 @@ pub const WindowStyle = struct {
     titlebar_hidden: bool = false, // Hide titlebar (content extends into titlebar area)
     system_tray: bool = false, // Show in system tray (menubar)
     system_tray_title: ?[]const u8 = null, // Initial title for system tray
-    dev_tools: bool = true, // Enable WebKit DevTools (inspector)
+    dev_tools: bool = (builtin.mode == .debug), // Enable WebKit DevTools (inspector)
     native_sidebar: bool = false, // Enable native sidebar (injects sidebar UI script)
     web_sidebar_material: bool = false, // Draw a native sidebar material behind web-rendered sidebars
     /// Draw that same material behind the *whole* web view rather than a
@@ -1298,6 +1299,22 @@ pub fn createWindowWithStyle(title: []const u8, width: u32, height: u32, html: ?
     //
     // The bridge is unaffected: user scripts live on the content controller
     // inside `config`, which was built before the webview existed.
+    // Install delegates before starting any navigation so policy, redirect,
+    // auth, and renderer-termination callbacks can never race the first load.
+    if (!style.benchmark) {
+        if (install_bridge) {
+            setupUIDelegate(webview) catch |err| {
+                if (comptime std.ascii.eqlIgnoreCase(@tagName(builtin.mode), "debug"))
+                    std.debug.print("[Media] Failed to setup UI delegate: {}\n", .{err});
+            };
+        }
+
+        setupNavigationDelegate(webview) catch |err| {
+            if (comptime std.ascii.eqlIgnoreCase(@tagName(builtin.mode), "debug"))
+                std.debug.print("[Nav] Failed to setup navigation delegate: {}\n", .{err});
+        };
+    }
+
     // Load content - either URL or HTML
     if (url) |u| {
         // Load URL directly (no iframe!)
@@ -1306,10 +1323,7 @@ pub fn createWindowWithStyle(title: []const u8, width: u32, height: u32, html: ?
     } else if (html) |h| {
         if (style.benchmark) {
             // Benchmark mode: load raw HTML directly without bridge injection or ArrayList
-            const html_cstr = try @import("memory.zig").dupeZ(std.heap.c_allocator, u8, h);
-            defer std.heap.c_allocator.free(html_cstr);
-            const html_str = msgSend1(msgSend0(NSString, "alloc"), "initWithUTF8String:", html_cstr.ptr);
-            defer msgSendVoid0(html_str, "release");
+            const html_str = createNSString(h);
             _ = msgSend2(webview, "loadHTMLString:baseURL:", html_str, @as(?*anyopaque, null));
         } else {
             // The bridge is already installed on the content controller as a
@@ -1328,37 +1342,6 @@ pub fn createWindowWithStyle(title: []const u8, width: u32, height: u32, html: ?
     // No-op in benchmark mode (no JS bridge to deliver to anyway).
     if (install_bridge) {
         @import("macos_file_drop.zig").install();
-    }
-
-    // Both delegates, in every non-benchmark window.
-    //
-    // The UI delegate used to be installed only with `--dev-tools`, which is
-    // not a condition any of its callbacks have anything to do with: a
-    // packaged app calling `getUserMedia()` got no delegate and so was denied
-    // the camera outright, and `window.open()` had nowhere to be handled. The
-    // navigation delegate used to install only under `CRAFT_ALLOW_LOCAL_TLS`,
-    // which left every shipped window without the callback that notices the
-    // content process has died.
-    //
-    // Skipped in benchmark mode alongside the file-drop hook and the bridge,
-    // so the startup numbers keep measuring the same window they always did.
-    //
-    // After the load, not before, and that is safe: `loadRequest:` only
-    // schedules the fetch, and every delegate callback arrives through the run
-    // loop, which is not entered until much later. (The note that used to be
-    // here said "before the load below" — the load moved above it.)
-    if (!style.benchmark) {
-        if (install_bridge) {
-            setupUIDelegate(webview) catch |err| {
-                if (comptime std.ascii.eqlIgnoreCase(@tagName(builtin.mode), "debug"))
-                    std.debug.print("[Media] Failed to setup UI delegate: {}\n", .{err});
-            };
-        }
-
-        setupNavigationDelegate(webview) catch |err| {
-            if (comptime std.ascii.eqlIgnoreCase(@tagName(builtin.mode), "debug"))
-                std.debug.print("[Nav] Failed to setup navigation delegate: {}\n", .{err});
-        };
     }
 
     if (style.benchmark) {
@@ -4076,15 +4059,24 @@ pub fn msgSend1Rect(target: anytype, selector: [*:0]const u8, rect: NSRect) objc
     return msg(target, sel(selector), rect);
 }
 
-// Helper to create NSString
+// Helper to create an autoreleased NSString directly from UTF-8 bytes without
+// an intermediate NUL-terminated heap copy.
 pub fn createNSString(str: []const u8) objc.id {
     const NSString = getClass("NSString");
-    const cstr = @import("memory.zig").dupeZ(std.heap.c_allocator, u8, str) catch |err| {
-        std.log.warn("createNSString: failed to allocate null-terminated string: {}", .{err});
+    if (str.len == 0) {
         return msgSend1(NSString, "stringWithUTF8String:", @as([*:0]const u8, ""));
-    };
-    defer std.heap.c_allocator.free(cstr);
-    return msgSend1(NSString, "stringWithUTF8String:", cstr.ptr);
+    }
+    const NSUTF8StringEncoding: c_ulong = 4;
+    const allocated = msgSend0(NSString, "alloc");
+    const init_fn = @as(
+        *const fn (objc.id, objc.SEL, [*]const u8, usize, c_ulong) callconv(.c) objc.id,
+        @ptrCast(&objc.objc_msgSend),
+    );
+    const initialized = init_fn(allocated, sel("initWithBytes:length:encoding:"), str.ptr, str.len, NSUTF8StringEncoding);
+    if (initialized == null) {
+        return msgSend1(NSString, "stringWithUTF8String:", @as([*:0]const u8, ""));
+    }
+    return msgSend0(initialized, "autorelease");
 }
 
 // Clipboard functions
@@ -4670,16 +4662,14 @@ test "a page-driven native operation uses the sending webview" {
 // ============================================================================
 
 /// Embedded JS bridge — see `js/craft-bridge.js` for the full source.
-/// Both minimal and full builds use the same JS file; the only delta is
-/// whether tray/menubar polling is enabled, gated by a flag we prepend.
+/// Single `.rodata` copy shared across minimal and full modes; tray-flush mode
+/// injects a 1-line preamble user script rather than duplicating 110 KB in ROM.
 fn getCraftBridgeScriptMinimal() []const u8 {
     return @embedFile("js/craft-bridge.js");
 }
 
 fn getCraftBridgeScriptFull() []const u8 {
-    // Set the polling flag *before* the bridge IIFE runs so that the
-    // setInterval calls at the bottom of craft-bridge.js know to start.
-    return "window.__craftEnableTrayPolling = true;\n" ++ @embedFile("js/craft-bridge.js");
+    return @embedFile("js/craft-bridge.js");
 }
 
 fn getNativeUIScript() []const u8 {
@@ -5278,10 +5268,10 @@ fn addUserScriptSource(userContentController: objc.id, source: []const u8) void 
 /// native UI surface was defined, so anything reacting to the event saw a
 /// half-built `window.craft`.
 pub fn injectCraftScripts(userContentController: objc.id, scripts: CraftScripts) void {
-    addUserScriptSource(userContentController, if (scripts.full_bridge)
-        getCraftBridgeScriptFull()
-    else
-        getCraftBridgeScriptMinimal());
+    if (scripts.full_bridge) {
+        addUserScriptSource(userContentController, "window.__craftEnableTrayPolling = true;");
+    }
+    addUserScriptSource(userContentController, getCraftBridgeScriptMinimal());
 
     // Before anything that might render: a page that knows the platform drew
     // the window buttons does not draw its own, and one that knows where they
@@ -5403,270 +5393,11 @@ pub fn setupBridgeHandlers(allocator: std.mem.Allocator, tray_handle: ?*anyopaqu
         global_native_ui_bridge.?.* = @import("bridge_native_ui.zig").NativeUIBridge.init(allocator);
     }
 
-    if (global_notification_bridge == null) {
-        const NotificationBridge = @import("bridge_notification.zig").NotificationBridge;
-        global_notification_bridge = try allocator.create(NotificationBridge);
-        global_notification_bridge.?.* = NotificationBridge.init(allocator);
-    }
-
-    if (global_shortcuts_bridge == null) {
-        const ShortcutsBridge = @import("bridge_shortcuts.zig").ShortcutsBridge;
-        global_shortcuts_bridge = try allocator.create(ShortcutsBridge);
-        global_shortcuts_bridge.?.* = ShortcutsBridge.init(allocator);
-    }
-
-    if (global_menu_bridge == null) {
-        const MenuBridge = @import("bridge_menu.zig").MenuBridge;
-        global_menu_bridge = try allocator.create(MenuBridge);
-        global_menu_bridge.?.* = MenuBridge.init(allocator);
-    }
-
-    if (global_updater_bridge == null) {
-        const UpdaterBridge = @import("bridge_updater.zig").UpdaterBridge;
-        global_updater_bridge = try allocator.create(UpdaterBridge);
-        global_updater_bridge.?.* = UpdaterBridge.init(allocator);
-    }
-
-    if (global_touchbar_bridge == null) {
-        const TouchBarBridge = @import("bridge_touchbar.zig").TouchBarBridge;
-        global_touchbar_bridge = try allocator.create(TouchBarBridge);
-        global_touchbar_bridge.?.* = TouchBarBridge.init(allocator);
-    }
-
-    if (global_fs_bridge == null) {
-        const FSBridge = @import("bridge_fs.zig").FSBridge;
-        global_fs_bridge = try allocator.create(FSBridge);
-        global_fs_bridge.?.* = FSBridge.init(allocator);
-        // `craft.fs.watch` streams changes through FSEvents (`fs_watch.zig`).
+    // All remaining desktop bridges are lazily initialized on first dispatch in
+    // `handleBridgeMessageJSON`, avoiding ~48 upfront heap allocations on cold
+    // startup. Still advertise `.fs_change` when `fs` is permitted.
+    if (desktop_capabilities.allowsNamespace("fs")) {
         _ = @import("capabilities.zig").registerEmitter(.fs_change);
-    }
-
-    if (global_shell_bridge == null) {
-        const ShellBridge = @import("bridge_shell.zig").ShellBridge;
-        global_shell_bridge = try allocator.create(ShellBridge);
-        global_shell_bridge.?.* = ShellBridge.init(allocator);
-    }
-
-    if (global_dialog_bridge == null) {
-        const DialogBridge = @import("bridge_dialog.zig").DialogBridge;
-        global_dialog_bridge = try allocator.create(DialogBridge);
-        global_dialog_bridge.?.* = DialogBridge.init(allocator);
-    }
-
-    if (global_clipboard_bridge == null) {
-        const ClipboardBridge = @import("bridge_clipboard.zig").ClipboardBridge;
-        global_clipboard_bridge = try allocator.create(ClipboardBridge);
-        global_clipboard_bridge.?.* = ClipboardBridge.init(allocator);
-    }
-
-    if (global_menubar_collapse_bridge == null) {
-        const MenubarCollapseBridge = @import("bridge_menubar.zig").MenubarCollapseBridge;
-        global_menubar_collapse_bridge = try allocator.create(MenubarCollapseBridge);
-        global_menubar_collapse_bridge.?.* = MenubarCollapseBridge.init(allocator);
-    }
-
-    if (global_power_bridge == null) {
-        const PowerBridge = @import("bridge_power.zig").PowerBridge;
-        global_power_bridge = try allocator.create(PowerBridge);
-        global_power_bridge.?.* = PowerBridge.init(allocator);
-    }
-
-    if (global_network_bridge == null) {
-        const NetworkBridge = @import("bridge_network.zig").NetworkBridge;
-        global_network_bridge = try allocator.create(NetworkBridge);
-        global_network_bridge.?.* = NetworkBridge.init(allocator);
-    }
-
-    if (global_system_bridge == null) {
-        const SystemBridge = @import("bridge_system.zig").SystemBridge;
-        global_system_bridge = try allocator.create(SystemBridge);
-        global_system_bridge.?.* = SystemBridge.init(allocator);
-    }
-
-    if (global_bluetooth_bridge == null) {
-        const BluetoothBridge = @import("bridge_bluetooth.zig").BluetoothBridge;
-        global_bluetooth_bridge = try allocator.create(BluetoothBridge);
-        global_bluetooth_bridge.?.* = BluetoothBridge.init(allocator);
-    }
-
-    if (global_keychain_bridge == null) {
-        const KeychainBridge = @import("bridge_keychain.zig").KeychainBridge;
-        global_keychain_bridge = try allocator.create(KeychainBridge);
-        global_keychain_bridge.?.* = KeychainBridge.init(allocator);
-    }
-
-    if (global_screen_bridge == null) {
-        const ScreenBridge = @import("bridge_screen.zig").ScreenBridge;
-        global_screen_bridge = try allocator.create(ScreenBridge);
-        global_screen_bridge.?.* = ScreenBridge.init(allocator);
-    }
-
-    if (global_autolaunch_bridge == null) {
-        const AutoLaunchBridge = @import("bridge_autolaunch.zig").AutoLaunchBridge;
-        global_autolaunch_bridge = try allocator.create(AutoLaunchBridge);
-        global_autolaunch_bridge.?.* = AutoLaunchBridge.init(allocator);
-    }
-
-    if (global_permissions_bridge == null) {
-        const PermissionsBridge = @import("bridge_permissions.zig").PermissionsBridge;
-        global_permissions_bridge = try allocator.create(PermissionsBridge);
-        global_permissions_bridge.?.* = PermissionsBridge.init(allocator);
-    }
-
-    if (global_printing_bridge == null) {
-        const PrintingBridge = @import("bridge_printing.zig").PrintingBridge;
-        global_printing_bridge = try allocator.create(PrintingBridge);
-        global_printing_bridge.?.* = PrintingBridge.init(allocator);
-    }
-
-    if (global_speech_bridge == null) {
-        const SpeechBridge = @import("bridge_speech.zig").SpeechBridge;
-        global_speech_bridge = try allocator.create(SpeechBridge);
-        global_speech_bridge.?.* = SpeechBridge.init(allocator);
-    }
-
-    if (global_crash_reporter_bridge == null) {
-        const CrashReporterBridge = @import("bridge_crash_reporter.zig").CrashReporterBridge;
-        global_crash_reporter_bridge = try allocator.create(CrashReporterBridge);
-        global_crash_reporter_bridge.?.* = CrashReporterBridge.init(allocator);
-    }
-
-    if (global_iap_bridge == null) {
-        const IAPBridge = @import("bridge_iap.zig").IAPBridge;
-        global_iap_bridge = try allocator.create(IAPBridge);
-        global_iap_bridge.?.* = IAPBridge.init(allocator);
-    }
-
-    if (global_handoff_bridge == null) {
-        const HandoffBridge = @import("bridge_handoff.zig").HandoffBridge;
-        global_handoff_bridge = try allocator.create(HandoffBridge);
-        global_handoff_bridge.?.* = HandoffBridge.init(allocator);
-    }
-
-    if (global_location_bridge == null) {
-        const LocationBridge = @import("bridge_location.zig").LocationBridge;
-        global_location_bridge = try allocator.create(LocationBridge);
-        global_location_bridge.?.* = LocationBridge.init(allocator);
-    }
-
-    if (global_screen_capture_bridge == null) {
-        const ScreenCaptureBridge = @import("bridge_screen_capture.zig").ScreenCaptureBridge;
-        global_screen_capture_bridge = try allocator.create(ScreenCaptureBridge);
-        global_screen_capture_bridge.?.* = ScreenCaptureBridge.init(allocator);
-    }
-
-    if (global_local_server_bridge == null) {
-        const LocalServerBridge = @import("bridge_local_server.zig").LocalServerBridge;
-        global_local_server_bridge = try allocator.create(LocalServerBridge);
-        global_local_server_bridge.?.* = LocalServerBridge.init(allocator);
-    }
-
-    if (global_biometric_bridge == null) {
-        const BiometricBridge = @import("bridge_biometric.zig").BiometricBridge;
-        global_biometric_bridge = try allocator.create(BiometricBridge);
-        global_biometric_bridge.?.* = BiometricBridge.init(allocator);
-    }
-
-    if (global_audio_bridge == null) {
-        const AudioBridge = @import("bridge_audio.zig").AudioBridge;
-        global_audio_bridge = try allocator.create(AudioBridge);
-        global_audio_bridge.?.* = AudioBridge.init(allocator);
-    }
-
-    if (global_apple_script_bridge == null) {
-        const T = @import("bridge_apple_script.zig").AppleScriptBridge;
-        global_apple_script_bridge = try allocator.create(T);
-        global_apple_script_bridge.?.* = T.init(allocator);
-    }
-    if (global_file_associations_bridge == null) {
-        const T = @import("bridge_file_associations.zig").FileAssociationsBridge;
-        global_file_associations_bridge = try allocator.create(T);
-        global_file_associations_bridge.?.* = T.init(allocator);
-    }
-    if (global_tags_bridge == null) {
-        const T = @import("bridge_tags.zig").TagsBridge;
-        global_tags_bridge = try allocator.create(T);
-        global_tags_bridge.?.* = T.init(allocator);
-    }
-    if (global_pdf_bridge == null) {
-        const T = @import("bridge_pdf.zig").PDFBridge;
-        global_pdf_bridge = try allocator.create(T);
-        global_pdf_bridge.?.* = T.init(allocator);
-    }
-    if (global_log_bridge == null) {
-        const T = @import("bridge_log.zig").LogBridge;
-        global_log_bridge = try allocator.create(T);
-        global_log_bridge.?.* = T.init(allocator);
-    }
-    if (global_bonjour_bridge == null) {
-        const T = @import("bridge_bonjour.zig").BonjourBridge;
-        global_bonjour_bridge = try allocator.create(T);
-        global_bonjour_bridge.?.* = T.init(allocator);
-    }
-    if (global_spotlight_bridge == null) {
-        const T = @import("bridge_spotlight.zig").SpotlightBridge;
-        global_spotlight_bridge = try allocator.create(T);
-        global_spotlight_bridge.?.* = T.init(allocator);
-    }
-    if (global_speech_recognition_bridge == null) {
-        const T = @import("bridge_speech_recognition.zig").SpeechRecognitionBridge;
-        global_speech_recognition_bridge = try allocator.create(T);
-        global_speech_recognition_bridge.?.* = T.init(allocator);
-    }
-    if (global_vision_bridge == null) {
-        const T = @import("bridge_vision.zig").VisionBridge;
-        global_vision_bridge = try allocator.create(T);
-        global_vision_bridge.?.* = T.init(allocator);
-    }
-    if (global_midi_bridge == null) {
-        const T = @import("bridge_midi.zig").MIDIBridge;
-        global_midi_bridge = try allocator.create(T);
-        global_midi_bridge.?.* = T.init(allocator);
-    }
-    if (global_coreml_bridge == null) {
-        const T = @import("bridge_coreml.zig").CoreMLBridge;
-        global_coreml_bridge = try allocator.create(T);
-        global_coreml_bridge.?.* = T.init(allocator);
-    }
-    if (global_continuity_camera_bridge == null) {
-        const T = @import("bridge_continuity_camera.zig").ContinuityCameraBridge;
-        global_continuity_camera_bridge = try allocator.create(T);
-        global_continuity_camera_bridge.?.* = T.init(allocator);
-    }
-    if (global_service_menu_bridge == null) {
-        const T = @import("bridge_service_menu.zig").ServiceMenuBridge;
-        global_service_menu_bridge = try allocator.create(T);
-        global_service_menu_bridge.?.* = T.init(allocator);
-    }
-    if (global_serial_bridge == null) {
-        const T = @import("bridge_serial.zig").SerialBridge;
-        global_serial_bridge = try allocator.create(T);
-        global_serial_bridge.?.* = T.init(allocator);
-    }
-    if (global_focus_bridge == null) {
-        const T = @import("bridge_focus.zig").FocusBridge;
-        global_focus_bridge = try allocator.create(T);
-        global_focus_bridge.?.* = T.init(allocator);
-    }
-    if (global_screen_sharing_bridge == null) {
-        const T = @import("bridge_screen_sharing.zig").ScreenSharingBridge;
-        global_screen_sharing_bridge = try allocator.create(T);
-        global_screen_sharing_bridge.?.* = T.init(allocator);
-    }
-    if (global_prefs_bridge == null) {
-        const T = @import("bridge_prefs.zig").PrefsBridge;
-        global_prefs_bridge = try allocator.create(T);
-        global_prefs_bridge.?.* = T.init(allocator);
-    }
-    if (global_capabilities_bridge == null) {
-        const T = @import("bridge_capabilities.zig").CapabilitiesBridge;
-        global_capabilities_bridge = try allocator.create(T);
-        global_capabilities_bridge.?.* = T.init(allocator);
-    }
-    if (global_haptics_bridge == null) {
-        const T = @import("bridge_haptics.zig").HapticsBridge;
-        global_haptics_bridge = try allocator.create(T);
-        global_haptics_bridge.?.* = T.init(allocator);
     }
 
     // theme + dragOut + deepLink: native modules with their own state, no
@@ -5912,12 +5643,15 @@ fn appendJsonString(allocator: std.mem.Allocator, buf: *std.ArrayListUnmanaged(u
     try buf.append(allocator, '"');
 }
 
-/// Handle incoming messages from JavaScript bridge
-/// Convert a JSON Value to string
-fn jsonValueToString(allocator: std.mem.Allocator, value: std.json.Value) ![]const u8 {
-    var buf: std.ArrayListUnmanaged(u8) = .empty;
-    errdefer buf.deinit(allocator);
+fn ensureBridge(comptime T: type, slot: *?*T, allocator: std.mem.Allocator) !*T {
+    if (slot.*) |existing| return existing;
+    const ptr = try allocator.create(T);
+    ptr.* = T.init(allocator);
+    slot.* = ptr;
+    return ptr;
+}
 
+fn appendJsonValue(allocator: std.mem.Allocator, buf: *std.ArrayListUnmanaged(u8), value: std.json.Value) !void {
     switch (value) {
         .null => try buf.appendSlice(allocator, "null"),
         .bool => |b| try buf.appendSlice(allocator, if (b) "true" else "false"),
@@ -5932,14 +5666,12 @@ fn jsonValueToString(allocator: std.mem.Allocator, value: std.json.Value) ![]con
             try buf.appendSlice(allocator, num_str);
         },
         .number_string => |s| try buf.appendSlice(allocator, s),
-        .string => |s| try appendJsonString(allocator, &buf, s),
+        .string => |s| try appendJsonString(allocator, buf, s),
         .array => |arr| {
             try buf.append(allocator, '[');
             for (arr.items, 0..) |item, i| {
                 if (i > 0) try buf.append(allocator, ',');
-                const item_str = try jsonValueToString(allocator, item);
-                defer allocator.free(item_str);
-                try buf.appendSlice(allocator, item_str);
+                try appendJsonValue(allocator, buf, item);
             }
             try buf.append(allocator, ']');
         },
@@ -5950,18 +5682,20 @@ fn jsonValueToString(allocator: std.mem.Allocator, value: std.json.Value) ![]con
             while (it.next()) |entry| {
                 if (!first) try buf.append(allocator, ',');
                 first = false;
-                try appendJsonString(allocator, &buf, entry.key_ptr.*);
+                try appendJsonString(allocator, buf, entry.key_ptr.*);
                 try buf.append(allocator, ':');
-                const val_str = try jsonValueToString(allocator, entry.value_ptr.*);
-                defer allocator.free(val_str);
-                try buf.appendSlice(allocator, val_str);
+                try appendJsonValue(allocator, buf, entry.value_ptr.*);
             }
             try buf.append(allocator, '}');
         },
     }
+}
 
-    // Handed over, not duplicated: a `dupe` here left `buf` itself allocated
-    // on every structured payload.
+/// Convert a JSON Value to string into one buffer (zero per-element allocations).
+fn jsonValueToString(allocator: std.mem.Allocator, value: std.json.Value) ![]const u8 {
+    var buf: std.ArrayListUnmanaged(u8) = .empty;
+    errdefer buf.deinit(allocator);
+    try appendJsonValue(allocator, &buf, value);
     return buf.toOwnedSlice(allocator);
 }
 
@@ -6066,185 +5800,171 @@ pub fn handleBridgeMessageJSON(json_str: []const u8) !void {
     // reports the wrong cause.
     const data_opt: ?[]const u8 = if (data_json_str.len > 0) data_json_str else null;
 
-    // Route to appropriate bridge
+    // Enforce desktop capability policy centrally before dispatching any bridge.
+    if (!desktop_capabilities.allowsNamespace(msg_type)) {
+        bridge_error.sendErrorToJS(allocator, action, bridge_error.BridgeError.CapabilityDisabled);
+        return;
+    }
+
+    // Route to appropriate bridge (lazily initializing non-core bridges on first use)
     if (std.mem.eql(u8, msg_type, "tray")) {
-        if (global_tray_bridge) |bridge| {
-            try bridge.handleMessage(action, data_json_str);
-        }
+        const bridge = try ensureBridge(@import("bridge_tray.zig").TrayBridge, &global_tray_bridge, allocator);
+        try bridge.handleMessage(action, data_json_str);
     } else if (std.mem.eql(u8, msg_type, "window")) {
-        if (global_window_bridge) |bridge| {
-            // `handleMessage` discards the payload — it exists for the actions
-            // that take none. Routing every window message through it meant
-            // every action that *does* take one (setSize, setTitle,
-            // setWebSidebarCollapsed, and 15 more) received null and answered
-            // MISSING_DATA, no matter what the page sent.
-            bridge.handleMessageWithDataReporting(action, data_opt);
-        }
+        const bridge = try ensureBridge(@import("bridge_window.zig").WindowBridge, &global_window_bridge, allocator);
+        bridge.handleMessageWithDataReporting(action, data_opt);
     } else if (std.mem.eql(u8, msg_type, "app")) {
-        if (global_app_bridge) |bridge| {
-            // Same bug, same shape: notify and setBadge could never see their
-            // arguments.
-            try bridge.handleMessageWithData(action, data_opt);
-        }
+        const bridge = try ensureBridge(@import("bridge_app.zig").AppBridge, &global_app_bridge, allocator);
+        try bridge.handleMessageWithData(action, data_opt);
     } else if (std.mem.eql(u8, msg_type, "nativeUI")) {
-        if (global_native_ui_bridge) |bridge| {
-            try bridge.handleMessage(action, data_json_str);
-        }
+        const bridge = try ensureBridge(@import("bridge_native_ui.zig").NativeUIBridge, &global_native_ui_bridge, allocator);
+        try bridge.handleMessage(action, data_json_str);
     } else if (std.mem.eql(u8, msg_type, "notification")) {
-        if (global_notification_bridge) |bridge| {
-            try bridge.handleMessage(action, data_json_str);
-        }
+        const bridge = try ensureBridge(@import("bridge_notification.zig").NotificationBridge, &global_notification_bridge, allocator);
+        try bridge.handleMessage(action, data_json_str);
     } else if (std.mem.eql(u8, msg_type, "shortcuts")) {
-        if (global_shortcuts_bridge) |bridge| {
-            try bridge.handleMessage(action, data_json_str);
-        }
+        const bridge = try ensureBridge(@import("bridge_shortcuts.zig").ShortcutsBridge, &global_shortcuts_bridge, allocator);
+        try bridge.handleMessage(action, data_json_str);
     } else if (std.mem.eql(u8, msg_type, "menu")) {
-        if (global_menu_bridge) |bridge| {
-            try bridge.handleMessage(action, data_json_str);
-        }
+        const bridge = try ensureBridge(@import("bridge_menu.zig").MenuBridge, &global_menu_bridge, allocator);
+        try bridge.handleMessage(action, data_json_str);
     } else if (std.mem.eql(u8, msg_type, "updater")) {
-        if (global_updater_bridge) |bridge| {
-            try bridge.handleMessage(action, data_json_str);
-        }
+        const bridge = try ensureBridge(@import("bridge_updater.zig").UpdaterBridge, &global_updater_bridge, allocator);
+        try bridge.handleMessage(action, data_json_str);
     } else if (std.mem.eql(u8, msg_type, "touchbar")) {
-        if (global_touchbar_bridge) |bridge| {
-            try bridge.handleMessage(action, data_json_str);
-        }
+        const bridge = try ensureBridge(@import("bridge_touchbar.zig").TouchBarBridge, &global_touchbar_bridge, allocator);
+        try bridge.handleMessage(action, data_json_str);
     } else if (std.mem.eql(u8, msg_type, "fs")) {
-        if (global_fs_bridge) |bridge| {
-            try bridge.handleMessage(action, data_json_str);
-        }
+        const bridge = try ensureBridge(@import("bridge_fs.zig").FSBridge, &global_fs_bridge, allocator);
+        try bridge.handleMessage(action, data_json_str);
     } else if (std.mem.eql(u8, msg_type, "shell")) {
-        if (global_shell_bridge) |bridge| {
-            try bridge.handleMessage(action, data_json_str);
-        }
+        const bridge = try ensureBridge(@import("bridge_shell.zig").ShellBridge, &global_shell_bridge, allocator);
+        try bridge.handleMessage(action, data_json_str);
     } else if (std.mem.eql(u8, msg_type, "dialog")) {
-        if (global_dialog_bridge) |bridge| {
-            try bridge.handleMessageWithData(action, data_opt);
-        }
+        const bridge = try ensureBridge(@import("bridge_dialog.zig").DialogBridge, &global_dialog_bridge, allocator);
+        try bridge.handleMessageWithData(action, data_opt);
     } else if (std.mem.eql(u8, msg_type, "clipboard")) {
-        if (global_clipboard_bridge) |bridge| {
-            try bridge.handleMessageWithData(action, data_opt);
-        }
+        const bridge = try ensureBridge(@import("bridge_clipboard.zig").ClipboardBridge, &global_clipboard_bridge, allocator);
+        try bridge.handleMessageWithData(action, data_opt);
     } else if (std.mem.eql(u8, msg_type, "menubarCollapse")) {
-        if (global_menubar_collapse_bridge) |bridge| {
-            try bridge.handleMessage(action, data_json_str);
-        }
+        const bridge = try ensureBridge(@import("bridge_menubar.zig").MenubarCollapseBridge, &global_menubar_collapse_bridge, allocator);
+        try bridge.handleMessage(action, data_json_str);
     } else if (std.mem.eql(u8, msg_type, "power")) {
-        if (global_power_bridge) |bridge| {
-            try bridge.handleMessage(action, data_json_str);
-        }
+        const bridge = try ensureBridge(@import("bridge_power.zig").PowerBridge, &global_power_bridge, allocator);
+        try bridge.handleMessage(action, data_json_str);
     } else if (std.mem.eql(u8, msg_type, "network")) {
-        if (global_network_bridge) |bridge| {
-            try bridge.handleMessage(action, data_json_str);
-        }
+        const bridge = try ensureBridge(@import("bridge_network.zig").NetworkBridge, &global_network_bridge, allocator);
+        try bridge.handleMessage(action, data_json_str);
     } else if (std.mem.eql(u8, msg_type, "dragOut")) {
         try @import("macos_drag_out.zig").handleMessage(action, data_json_str);
     } else if (std.mem.eql(u8, msg_type, "system")) {
-        if (global_system_bridge) |bridge| {
-            try bridge.handleMessage(action, data_json_str);
-        }
+        const bridge = try ensureBridge(@import("bridge_system.zig").SystemBridge, &global_system_bridge, allocator);
+        try bridge.handleMessage(action, data_json_str);
     } else if (std.mem.eql(u8, msg_type, "bluetooth")) {
-        if (global_bluetooth_bridge) |bridge| {
-            try bridge.handleMessage(action, data_json_str);
-        }
+        const bridge = try ensureBridge(@import("bridge_bluetooth.zig").BluetoothBridge, &global_bluetooth_bridge, allocator);
+        try bridge.handleMessage(action, data_json_str);
     } else if (std.mem.eql(u8, msg_type, "keychain")) {
-        if (global_keychain_bridge) |bridge| {
-            try bridge.handleMessage(action, data_json_str);
-        }
+        const bridge = try ensureBridge(@import("bridge_keychain.zig").KeychainBridge, &global_keychain_bridge, allocator);
+        try bridge.handleMessage(action, data_json_str);
     } else if (std.mem.eql(u8, msg_type, "screen")) {
-        if (global_screen_bridge) |bridge| {
-            try bridge.handleMessage(action, data_json_str);
-        }
+        const bridge = try ensureBridge(@import("bridge_screen.zig").ScreenBridge, &global_screen_bridge, allocator);
+        try bridge.handleMessage(action, data_json_str);
     } else if (std.mem.eql(u8, msg_type, "autoLaunch")) {
-        if (global_autolaunch_bridge) |bridge| {
-            try bridge.handleMessage(action, data_json_str);
-        }
+        const bridge = try ensureBridge(@import("bridge_autolaunch.zig").AutoLaunchBridge, &global_autolaunch_bridge, allocator);
+        try bridge.handleMessage(action, data_json_str);
     } else if (std.mem.eql(u8, msg_type, "permissions")) {
-        if (global_permissions_bridge) |bridge| {
-            try bridge.handleMessage(action, data_json_str);
-        }
+        const bridge = try ensureBridge(@import("bridge_permissions.zig").PermissionsBridge, &global_permissions_bridge, allocator);
+        try bridge.handleMessage(action, data_json_str);
     } else if (std.mem.eql(u8, msg_type, "printing")) {
-        if (global_printing_bridge) |bridge| {
-            try bridge.handleMessage(action, data_json_str);
-        }
+        const bridge = try ensureBridge(@import("bridge_printing.zig").PrintingBridge, &global_printing_bridge, allocator);
+        try bridge.handleMessage(action, data_json_str);
     } else if (std.mem.eql(u8, msg_type, "speech")) {
-        if (global_speech_bridge) |bridge| {
-            try bridge.handleMessage(action, data_json_str);
-        }
+        const bridge = try ensureBridge(@import("bridge_speech.zig").SpeechBridge, &global_speech_bridge, allocator);
+        try bridge.handleMessage(action, data_json_str);
     } else if (std.mem.eql(u8, msg_type, "crashReporter")) {
-        if (global_crash_reporter_bridge) |bridge| {
-            try bridge.handleMessage(action, data_json_str);
-        }
+        const bridge = try ensureBridge(@import("bridge_crash_reporter.zig").CrashReporterBridge, &global_crash_reporter_bridge, allocator);
+        try bridge.handleMessage(action, data_json_str);
     } else if (std.mem.eql(u8, msg_type, "iap")) {
-        if (global_iap_bridge) |bridge| {
-            try bridge.handleMessage(action, data_json_str);
-        }
+        const bridge = try ensureBridge(@import("bridge_iap.zig").IAPBridge, &global_iap_bridge, allocator);
+        try bridge.handleMessage(action, data_json_str);
     } else if (std.mem.eql(u8, msg_type, "handoff")) {
-        if (global_handoff_bridge) |bridge| {
-            try bridge.handleMessage(action, data_json_str);
-        }
+        const bridge = try ensureBridge(@import("bridge_handoff.zig").HandoffBridge, &global_handoff_bridge, allocator);
+        try bridge.handleMessage(action, data_json_str);
     } else if (std.mem.eql(u8, msg_type, "location")) {
-        if (global_location_bridge) |bridge| {
-            try bridge.handleMessage(action, data_json_str);
-        }
+        const bridge = try ensureBridge(@import("bridge_location.zig").LocationBridge, &global_location_bridge, allocator);
+        try bridge.handleMessage(action, data_json_str);
     } else if (std.mem.eql(u8, msg_type, "screenCapture")) {
-        if (global_screen_capture_bridge) |bridge| {
-            try bridge.handleMessage(action, data_json_str);
-        }
+        const bridge = try ensureBridge(@import("bridge_screen_capture.zig").ScreenCaptureBridge, &global_screen_capture_bridge, allocator);
+        try bridge.handleMessage(action, data_json_str);
     } else if (std.mem.eql(u8, msg_type, "localServer")) {
-        if (global_local_server_bridge) |bridge| {
-            try bridge.handleMessage(action, data_json_str);
-        }
+        const bridge = try ensureBridge(@import("bridge_local_server.zig").LocalServerBridge, &global_local_server_bridge, allocator);
+        try bridge.handleMessage(action, data_json_str);
     } else if (std.mem.eql(u8, msg_type, "biometric")) {
-        if (global_biometric_bridge) |bridge| {
-            try bridge.handleMessage(action, data_json_str);
-        }
+        const bridge = try ensureBridge(@import("bridge_biometric.zig").BiometricBridge, &global_biometric_bridge, allocator);
+        try bridge.handleMessage(action, data_json_str);
     } else if (std.mem.eql(u8, msg_type, "audio")) {
-        if (global_audio_bridge) |bridge| {
-            try bridge.handleMessage(action, data_json_str);
-        }
+        const bridge = try ensureBridge(@import("bridge_audio.zig").AudioBridge, &global_audio_bridge, allocator);
+        try bridge.handleMessage(action, data_json_str);
     } else if (std.mem.eql(u8, msg_type, "appleScript")) {
-        if (global_apple_script_bridge) |bridge| try bridge.handleMessage(action, data_json_str);
+        const bridge = try ensureBridge(@import("bridge_apple_script.zig").AppleScriptBridge, &global_apple_script_bridge, allocator);
+        try bridge.handleMessage(action, data_json_str);
     } else if (std.mem.eql(u8, msg_type, "fileAssociations")) {
-        if (global_file_associations_bridge) |bridge| try bridge.handleMessage(action, data_json_str);
+        const bridge = try ensureBridge(@import("bridge_file_associations.zig").FileAssociationsBridge, &global_file_associations_bridge, allocator);
+        try bridge.handleMessage(action, data_json_str);
     } else if (std.mem.eql(u8, msg_type, "tags")) {
-        if (global_tags_bridge) |bridge| try bridge.handleMessage(action, data_json_str);
+        const bridge = try ensureBridge(@import("bridge_tags.zig").TagsBridge, &global_tags_bridge, allocator);
+        try bridge.handleMessage(action, data_json_str);
     } else if (std.mem.eql(u8, msg_type, "pdf")) {
-        if (global_pdf_bridge) |bridge| try bridge.handleMessage(action, data_json_str);
+        const bridge = try ensureBridge(@import("bridge_pdf.zig").PDFBridge, &global_pdf_bridge, allocator);
+        try bridge.handleMessage(action, data_json_str);
     } else if (std.mem.eql(u8, msg_type, "log")) {
-        if (global_log_bridge) |bridge| try bridge.handleMessage(action, data_json_str);
+        const bridge = try ensureBridge(@import("bridge_log.zig").LogBridge, &global_log_bridge, allocator);
+        try bridge.handleMessage(action, data_json_str);
     } else if (std.mem.eql(u8, msg_type, "bonjour")) {
-        if (global_bonjour_bridge) |bridge| try bridge.handleMessage(action, data_json_str);
+        const bridge = try ensureBridge(@import("bridge_bonjour.zig").BonjourBridge, &global_bonjour_bridge, allocator);
+        try bridge.handleMessage(action, data_json_str);
     } else if (std.mem.eql(u8, msg_type, "spotlight")) {
-        if (global_spotlight_bridge) |bridge| try bridge.handleMessage(action, data_json_str);
+        const bridge = try ensureBridge(@import("bridge_spotlight.zig").SpotlightBridge, &global_spotlight_bridge, allocator);
+        try bridge.handleMessage(action, data_json_str);
     } else if (std.mem.eql(u8, msg_type, "speechRecognition")) {
-        if (global_speech_recognition_bridge) |bridge| try bridge.handleMessage(action, data_json_str);
+        const bridge = try ensureBridge(@import("bridge_speech_recognition.zig").SpeechRecognitionBridge, &global_speech_recognition_bridge, allocator);
+        try bridge.handleMessage(action, data_json_str);
     } else if (std.mem.eql(u8, msg_type, "vision")) {
-        if (global_vision_bridge) |bridge| try bridge.handleMessage(action, data_json_str);
+        const bridge = try ensureBridge(@import("bridge_vision.zig").VisionBridge, &global_vision_bridge, allocator);
+        try bridge.handleMessage(action, data_json_str);
     } else if (std.mem.eql(u8, msg_type, "midi")) {
-        if (global_midi_bridge) |bridge| try bridge.handleMessage(action, data_json_str);
+        const bridge = try ensureBridge(@import("bridge_midi.zig").MIDIBridge, &global_midi_bridge, allocator);
+        try bridge.handleMessage(action, data_json_str);
     } else if (std.mem.eql(u8, msg_type, "coreml")) {
-        if (global_coreml_bridge) |bridge| try bridge.handleMessage(action, data_json_str);
+        const bridge = try ensureBridge(@import("bridge_coreml.zig").CoreMLBridge, &global_coreml_bridge, allocator);
+        try bridge.handleMessage(action, data_json_str);
     } else if (std.mem.eql(u8, msg_type, "continuityCamera")) {
-        if (global_continuity_camera_bridge) |bridge| try bridge.handleMessage(action, data_json_str);
+        const bridge = try ensureBridge(@import("bridge_continuity_camera.zig").ContinuityCameraBridge, &global_continuity_camera_bridge, allocator);
+        try bridge.handleMessage(action, data_json_str);
     } else if (std.mem.eql(u8, msg_type, "serviceMenu")) {
-        if (global_service_menu_bridge) |bridge| try bridge.handleMessage(action, data_json_str);
+        const bridge = try ensureBridge(@import("bridge_service_menu.zig").ServiceMenuBridge, &global_service_menu_bridge, allocator);
+        try bridge.handleMessage(action, data_json_str);
     } else if (std.mem.eql(u8, msg_type, "serial")) {
-        if (global_serial_bridge) |bridge| try bridge.handleMessage(action, data_json_str);
+        const bridge = try ensureBridge(@import("bridge_serial.zig").SerialBridge, &global_serial_bridge, allocator);
+        try bridge.handleMessage(action, data_json_str);
     } else if (std.mem.eql(u8, msg_type, "focus")) {
-        if (global_focus_bridge) |bridge| try bridge.handleMessage(action, data_json_str);
+        const bridge = try ensureBridge(@import("bridge_focus.zig").FocusBridge, &global_focus_bridge, allocator);
+        try bridge.handleMessage(action, data_json_str);
     } else if (std.mem.eql(u8, msg_type, "screenSharing")) {
-        if (global_screen_sharing_bridge) |bridge| try bridge.handleMessage(action, data_json_str);
+        const bridge = try ensureBridge(@import("bridge_screen_sharing.zig").ScreenSharingBridge, &global_screen_sharing_bridge, allocator);
+        try bridge.handleMessage(action, data_json_str);
     } else if (std.mem.eql(u8, msg_type, "timers")) {
         @import("bridge_timers.zig").handleMessage(std.heap.c_allocator, action, data_json_str);
     } else if (std.mem.eql(u8, msg_type, "prefs")) {
-        if (global_prefs_bridge) |bridge| try bridge.handleMessage(action, data_json_str);
+        const bridge = try ensureBridge(@import("bridge_prefs.zig").PrefsBridge, &global_prefs_bridge, allocator);
+        try bridge.handleMessage(action, data_json_str);
     } else if (std.mem.eql(u8, msg_type, "capabilities")) {
-        if (global_capabilities_bridge) |bridge| try bridge.handleMessage(action, data_json_str);
+        const bridge = try ensureBridge(@import("bridge_capabilities.zig").CapabilitiesBridge, &global_capabilities_bridge, allocator);
+        try bridge.handleMessage(action, data_json_str);
     } else if (std.mem.eql(u8, msg_type, "haptics")) {
         // Reports its own failures, so there is nothing to `try`.
-        if (global_haptics_bridge) |bridge| bridge.handleMessage(action, data_json_str);
+        const bridge = try ensureBridge(@import("bridge_haptics.zig").HapticsBridge, &global_haptics_bridge, allocator);
+        bridge.handleMessage(action, data_json_str);
     } else if (std.mem.eql(u8, msg_type, "debug")) {
         // Handle debug messages
         if (comptime std.ascii.eqlIgnoreCase(@tagName(builtin.mode), "debug")) {
@@ -7257,6 +6977,19 @@ fn trustedDocument(webview: objc.id) ?struct { url: bridge_origin.URL, inline_ht
     };
 }
 
+/// Return true when `candidate_url` shares the same origin as `webview`'s
+/// app-directed trusted document, preventing privileged `window.loadURL` /
+/// `window.open` calls from promoting third-party origins into `trustedDocument`.
+pub fn isTrustedOriginForWebView(webview: objc.id, candidate_url: []const u8) bool {
+    if (webview == null) return false;
+    const candidate = bridge_origin.parseURL(candidate_url) orelse return false;
+    const is_http = (std.ascii.eqlIgnoreCase(candidate.scheme, "https") or
+        std.ascii.eqlIgnoreCase(candidate.scheme, "http")) and candidate.host.len > 0;
+    if (!is_http) return false;
+    const trusted = trustedDocument(webview) orelse return false;
+    return bridge_origin.sameOrigin(trusted.url, candidate);
+}
+
 fn bridgeFrameAllowed(webview: objc.id, frame: objc.id) bool {
     if (webview == null or frame == null) return false;
     const trusted = trustedDocument(webview) orelse return false;
@@ -7354,6 +7087,30 @@ fn decideNavigationResponse(_: objc.id, _: objc.SEL, webview: objc.id, response:
 /// shipped app ran without the crash notification. Everything not implemented
 /// here, such as provisional failures, keeps its AppKit default.
 var navigation_delegate_association_key: u8 = 0;
+var benchmark_load_exit: bool = false;
+
+pub fn setBenchmarkLoadExit(enabled: bool) void {
+    benchmark_load_exit = enabled;
+}
+
+fn handleDidFinishNavigation(
+    self: objc.id,
+    _cmd: objc.SEL,
+    webView: objc.id,
+    navigation: objc.id,
+) callconv(.c) void {
+    _ = self;
+    _ = _cmd;
+    _ = webView;
+    _ = navigation;
+    if (!benchmark_load_exit) return;
+    const msg = "ready\n";
+    const write_fn = struct {
+        extern "c" fn write(fd: c_int, buf: [*]const u8, count: usize) isize;
+    };
+    _ = write_fn.write(1, msg, msg.len);
+    std.process.exit(0);
+}
 
 pub fn setupNavigationDelegate(webview: objc.id) !void {
     const superclass = getClass("NSObject");
@@ -7387,6 +7144,15 @@ pub fn setupNavigationDelegate(webview: objc.id) !void {
             @ptrCast(@alignCast(delegateClass)),
             objc.sel_registerName("webView:didCommitNavigation:"),
             @as(objc.IMP, @ptrCast(@constCast(&handleDidCommitNavigation))),
+            "v@:@@",
+        ))
+            return error.MethodAdditionFailed;
+
+        // void; self, _cmd, webView, navigation
+        if (!objc.class_addMethod(
+            @ptrCast(@alignCast(delegateClass)),
+            objc.sel_registerName("webView:didFinishNavigation:"),
+            @as(objc.IMP, @ptrCast(@constCast(&handleDidFinishNavigation))),
             "v@:@@",
         ))
             return error.MethodAdditionFailed;
@@ -8507,6 +8273,7 @@ pub fn setApplicationIcon(path: []const u8) void {
         std.log.warn("setApplicationIcon: could not load image at '{s}'", .{path});
         return;
     }
+    defer msgSendVoid0(image, "release");
 
     const app = msgSend0(NSApplication, "sharedApplication");
     msgSendVoid1(app, "setApplicationIconImage:", image);
@@ -8754,6 +8521,7 @@ pub fn createApplicationMenu() void {
 
     const app = msgSend0(NSApplication, "sharedApplication");
     const main_menu = msgSend0(msgSend0(NSMenu, "alloc"), "init");
+    defer msgSendVoid0(main_menu, "release");
 
     var name_buf: [128]u8 = undefined;
     const app_name = appDisplayName(&name_buf);
@@ -8761,8 +8529,10 @@ pub fn createApplicationMenu() void {
     for (default_menus) |menu_def| {
         const menu_title = createNSString(if (menu_def.use_app_name) (app_name orelse menu_def.title) else menu_def.title);
         const menu_item = msgSend0(msgSend0(NSMenuItem, "alloc"), "init");
+        defer msgSendVoid0(menu_item, "release");
         msgSendVoid1(menu_item, "setTitle:", menu_title);
         const menu = msgSend1(msgSend0(NSMenu, "alloc"), "initWithTitle:", menu_title);
+        defer msgSendVoid0(menu, "release");
 
         for (menu_def.items) |item| {
             const selector = item.selector orelse {
@@ -8787,6 +8557,7 @@ pub fn createApplicationMenu() void {
                 sel(if (return_label != null) external_return_selector else selector),
                 createNSString(if (return_label != null) "" else item.key),
             );
+            defer msgSendVoid0(native_item, "release");
             if (item.craft_target) {
                 const target = ensureSettingsTarget() orelse {
                     // Without a target AppKit auto-disables the item, and a

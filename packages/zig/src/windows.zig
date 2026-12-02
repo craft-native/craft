@@ -1,5 +1,8 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const bridge_error = @import("bridge_error.zig");
+const bridge_origin = @import("bridge_origin.zig");
+const desktop_capabilities = @import("desktop_capabilities.zig");
 const desktop_bridge_envelope = @import("desktop_bridge_envelope.zig");
 const desktop_bridge_text = @import("desktop_bridge_text.zig");
 const desktop_window_controls = @import("desktop_window_controls.zig");
@@ -475,6 +478,77 @@ pub const COREWEBVIEW2_PERMISSION_STATE = enum(c_int) {
 //     results and signal completion
 // ============================================================================
 
+/// Permission policy for Windows WebView2 (secure by default: camera/mic/geo denied).
+pub const PermissionPolicy = struct {
+    allow_camera: bool = false,
+    allow_microphone: bool = false,
+    allow_geolocation: bool = false,
+    allow_notifications: bool = true,
+    allow_clipboard: bool = true,
+};
+
+const TrustedOriginSlot = struct {
+    window_id: u32 = 0,
+    url: ?[]u8 = null,
+    inline_html: bool = false,
+};
+
+var trusted_origin_slots: [32]TrustedOriginSlot = @splat(.{});
+
+fn rememberTrustedOrigin(window_id: u32, raw_url: []const u8, inline_html: bool) void {
+    const duped = std.heap.c_allocator.dupe(u8, raw_url) catch return;
+    for (&trusted_origin_slots) |*slot| {
+        if (slot.window_id == window_id) {
+            if (slot.url) |old| std.heap.c_allocator.free(old);
+            slot.url = duped;
+            slot.inline_html = inline_html;
+            return;
+        }
+    }
+    for (&trusted_origin_slots) |*slot| {
+        if (slot.window_id == 0) {
+            slot.* = .{ .window_id = window_id, .url = duped, .inline_html = inline_html };
+            return;
+        }
+    }
+    if (trusted_origin_slots[0].url) |old| std.heap.c_allocator.free(old);
+    trusted_origin_slots[0] = .{ .window_id = window_id, .url = duped, .inline_html = inline_html };
+}
+
+fn forgetTrustedOrigin(window_id: u32) void {
+    for (&trusted_origin_slots) |*slot| {
+        if (slot.window_id == window_id) {
+            if (slot.url) |old| std.heap.c_allocator.free(old);
+            slot.* = .{};
+        }
+    }
+}
+
+fn trustedOriginFor(window_id: u32) ?struct { url: bridge_origin.URL, inline_html: bool } {
+    for (&trusted_origin_slots) |slot| {
+        if (slot.window_id == window_id) {
+            const raw = slot.url orelse return null;
+            const parsed = bridge_origin.parseURL(raw) orelse return null;
+            return .{ .url = parsed, .inline_html = slot.inline_html };
+        }
+    }
+    return null;
+}
+
+const ICoreWebView2NavigationStartingEventArgs = extern struct {
+    lpVtbl: *const extern struct {
+        QueryInterface: *const fn (*ICoreWebView2NavigationStartingEventArgs, *const GUID, *?*anyopaque) callconv(.c) HRESULT,
+        AddRef: *const fn (*ICoreWebView2NavigationStartingEventArgs) callconv(.c) c_ulong,
+        Release: *const fn (*ICoreWebView2NavigationStartingEventArgs) callconv(.c) c_ulong,
+        get_Uri: *const fn (*ICoreWebView2NavigationStartingEventArgs, *?LPWSTR) callconv(.c) HRESULT,
+        get_IsUserInitiated: *const fn (*ICoreWebView2NavigationStartingEventArgs, *BOOL) callconv(.c) HRESULT,
+        get_IsRedirected: *const fn (*ICoreWebView2NavigationStartingEventArgs, *BOOL) callconv(.c) HRESULT,
+        get_RequestHeaders: *const fn (*ICoreWebView2NavigationStartingEventArgs, *?*anyopaque) callconv(.c) HRESULT,
+        get_Cancel: *const fn (*ICoreWebView2NavigationStartingEventArgs, *BOOL) callconv(.c) HRESULT,
+        put_Cancel: *const fn (*ICoreWebView2NavigationStartingEventArgs, BOOL) callconv(.c) HRESULT,
+    },
+};
+
 /// Shared mutable state used during async WebView2 initialization.
 const WebView2InitContext = struct {
     hwnd: HWND,
@@ -482,7 +556,8 @@ const WebView2InitContext = struct {
     webview: ?*ICoreWebView2 = null,
     init_done: bool = false,
     init_failed: bool = false,
-    dev_tools: bool = true,
+    dev_tools: bool = (builtin.mode == .debug),
+    permissions: PermissionPolicy = .{},
 };
 
 // -- Environment completed handler -------------------------------------------
@@ -644,7 +719,7 @@ const ControllerCompletedHandler = extern struct {
         _ = controller.lpVtbl.put_Bounds(controller, bounds);
         _ = controller.lpVtbl.put_IsVisible(controller, 1);
 
-        // Register permission handler for camera/microphone
+        // Register permission handler enforcing per-window PermissionPolicy
         const perm_handler = std.heap.c_allocator.create(PermissionRequestedHandler) catch {
             self.ctx.init_failed = true;
             return -1;
@@ -652,6 +727,7 @@ const ControllerCompletedHandler = extern struct {
         perm_handler.* = .{
             .lpVtbl = &PermissionRequestedHandler.vtbl_instance,
             .ref_count = 1,
+            .policy = self.ctx.permissions,
         };
         var perm_token: EventRegistrationToken = .{ .value = 0 };
         const perm_hr = webview.lpVtbl.add_PermissionRequested(webview, perm_handler, &perm_token);
@@ -682,6 +758,7 @@ pub const ICoreWebView2CreateCoreWebView2ControllerCompletedHandler = Controller
 const PermissionRequestedHandler = extern struct {
     lpVtbl: *const PermissionRequestedHandlerVtbl,
     ref_count: c_ulong,
+    policy: PermissionPolicy,
 
     const PermissionRequestedHandlerVtbl = extern struct {
         QueryInterface: *const fn (*PermissionRequestedHandler, *const GUID, *?*anyopaque) callconv(.c) HRESULT,
@@ -715,15 +792,39 @@ const PermissionRequestedHandler = extern struct {
         return remaining;
     }
 
-    fn permInvoke(_: *PermissionRequestedHandler, _: *ICoreWebView2, args: *ICoreWebView2PermissionRequestedEventArgs) callconv(.c) HRESULT {
+    fn permInvoke(self: *PermissionRequestedHandler, webview: *ICoreWebView2, args: *ICoreWebView2PermissionRequestedEventArgs) callconv(.c) HRESULT {
         var kind: COREWEBVIEW2_PERMISSION_KIND = .UNKNOWN_PERMISSION;
         _ = args.lpVtbl.get_PermissionKind(args, &kind);
 
-        // Auto-allow camera and microphone access
-        if (kind == .CAMERA or kind == .MICROPHONE) {
-            _ = args.lpVtbl.put_State(args, .ALLOW);
-            std.debug.print("[Media] Auto-allowed permission: {}\n", .{kind});
+        // Verify the requesting URI matches the window's trusted origin before
+        // granting any sensitive permission.
+        var origin_trusted = true;
+        if (desktop_windows.byWebview(@intFromPtr(webview))) |entry| {
+            if (trustedOriginFor(entry.id)) |trusted| {
+                origin_trusted = false;
+                var uri_wide: LPWSTR = undefined;
+                if (succeeded(args.lpVtbl.get_Uri(args, &uri_wide))) {
+                    defer CoTaskMemFree(@ptrCast(uri_wide));
+                    if (desktop_bridge_text.fromUtf16(std.heap.c_allocator, std.mem.span(uri_wide))) |uri_utf8| {
+                        defer std.heap.c_allocator.free(uri_utf8);
+                        if (bridge_origin.parseURL(uri_utf8)) |candidate| {
+                            origin_trusted = bridge_origin.sameOrigin(trusted.url, candidate) or
+                                (trusted.inline_html and std.ascii.eqlIgnoreCase(candidate.scheme, "about") and std.mem.eql(u8, candidate.path, "blank"));
+                        }
+                    } else |_| {}
+                }
+            }
         }
+
+        const allowed = origin_trusted and switch (kind) {
+            .CAMERA => self.policy.allow_camera,
+            .MICROPHONE => self.policy.allow_microphone,
+            .GEOLOCATION => self.policy.allow_geolocation,
+            .NOTIFICATIONS => self.policy.allow_notifications,
+            .CLIPBOARD_READ => self.policy.allow_clipboard,
+            else => false,
+        };
+        _ = args.lpVtbl.put_State(args, if (allowed) .ALLOW else .DENY);
         return S_OK;
     }
 };
@@ -774,6 +875,23 @@ const WebMessageReceivedHandler = extern struct {
         // Bind its live registry id rather than comparing raw COM interface
         // pointers, which need not have the same address for one object.
         const entry = desktop_windows.byId(self.window_id) orelse return S_OK;
+        // Verify sender source URI matches the window's trusted origin.
+        if (trustedOriginFor(self.window_id)) |trusted| {
+            var source_wide: ?LPWSTR = null;
+            if (!succeeded(args.lpVtbl.get_Source(args, &source_wide))) return S_OK;
+            const sw = source_wide orelse return S_OK;
+            defer CoTaskMemFree(@ptrCast(sw));
+            const source_utf8 = desktop_bridge_text.fromUtf16(std.heap.c_allocator, std.mem.span(sw)) catch return S_OK;
+            defer std.heap.c_allocator.free(source_utf8);
+            const candidate = bridge_origin.parseURL(source_utf8) orelse return S_OK;
+            const frame_origin = if (trusted.inline_html and std.ascii.eqlIgnoreCase(candidate.scheme, "about") and std.mem.eql(u8, candidate.path, "blank"))
+                trusted.url
+            else
+                candidate;
+            if (!bridge_origin.allowsBridge(trusted.url, frame_origin, candidate, true, trusted.inline_html)) {
+                return S_OK;
+            }
+        }
         var message_wide: ?LPWSTR = null;
         if (!succeeded(args.lpVtbl.get_WebMessageAsJson(args, &message_wide))) return S_OK;
         const wide = message_wide orelse return S_OK;
@@ -788,6 +906,11 @@ const WebMessageReceivedHandler = extern struct {
         defer window_context.pop();
         request_context.push(envelope.request_id);
         defer request_context.pop();
+
+        if (!desktop_capabilities.allowsNamespace(envelope.kind)) {
+            bridge_error.sendErrorToJS(std.heap.c_allocator, envelope.action, bridge_error.BridgeError.CapabilityDisabled);
+            return S_OK;
+        }
 
         if (std.mem.eql(u8, envelope.kind, "clipboard")) {
             var clipboard = @import("bridge_clipboard.zig").ClipboardBridge.init(std.heap.c_allocator);
@@ -1065,8 +1188,33 @@ const NavigationStartingHandler = extern struct {
         return remaining;
     }
 
-    fn invoke(self: *NavigationStartingHandler, _: *ICoreWebView2, _: *anyopaque) callconv(.c) HRESULT {
+    fn invoke(self: *NavigationStartingHandler, _: *ICoreWebView2, raw_args: *anyopaque) callconv(.c) HRESULT {
         if (desktop_windows.byId(self.window_id) != null) invalidateEvaluations(self.window_id);
+        if (trustedOriginFor(self.window_id)) |trusted| {
+            const nav_args: *ICoreWebView2NavigationStartingEventArgs = @ptrCast(@alignCast(raw_args));
+            var uri_wide: ?LPWSTR = null;
+            if (succeeded(nav_args.lpVtbl.get_Uri(nav_args, &uri_wide))) {
+                if (uri_wide) |uw| {
+                    defer CoTaskMemFree(@ptrCast(uw));
+                    if (desktop_bridge_text.fromUtf16(std.heap.c_allocator, std.mem.span(uw))) |uri_utf8| {
+                        defer std.heap.c_allocator.free(uri_utf8);
+                        const allow = if (bridge_origin.parseURL(uri_utf8)) |candidate|
+                            (if (trusted.inline_html)
+                                (bridge_origin.sameOrigin(trusted.url, candidate) and std.mem.eql(u8, trusted.url.path, candidate.path)) or
+                                    (std.ascii.eqlIgnoreCase(candidate.scheme, "about") and std.mem.eql(u8, candidate.path, "blank"))
+                            else
+                                bridge_origin.allowsNavigation(trusted.url, candidate, false))
+                        else
+                            false;
+                        if (!allow) {
+                            _ = nav_args.lpVtbl.put_Cancel(nav_args, 1);
+                        }
+                    } else |_| {
+                        _ = nav_args.lpVtbl.put_Cancel(nav_args, 1);
+                    }
+                }
+            }
+        }
         return S_OK;
     }
 };
@@ -1891,7 +2039,7 @@ pub const WindowStyle = struct {
     y: ?i32 = null,
     dark_mode: ?bool = null,
     enable_hot_reload: bool = false,
-    dev_tools: bool = true,
+    dev_tools: bool = (builtin.mode == .debug),
     native_owner: ?HWND = null,
 };
 
@@ -1932,12 +2080,12 @@ pub const Window = struct {
             window_class_registered = true;
         }
 
-        // Determine window style
+        // Determine window style (leave hidden until content loads / `show()`
+        // to eliminate a blank white Win32 window flash on cold start).
         var style: DWORD = if (options.frameless) WS_POPUP | WS_THICKFRAME else WS_OVERLAPPEDWINDOW;
         if (!options.resizable) {
             style &= ~(WS_THICKFRAME | WS_MAXIMIZEBOX);
         }
-        style |= WS_VISIBLE;
 
         const ex_style: DWORD = if (options.always_on_top) WS_EX_TOPMOST else 0;
 
@@ -1988,6 +2136,13 @@ pub const Window = struct {
         var init_ctx = WebView2InitContext{
             .hwnd = hwnd,
             .dev_tools = options.dev_tools,
+            .permissions = .{
+                .allow_camera = options.allow_camera,
+                .allow_microphone = options.allow_microphone,
+                .allow_geolocation = options.allow_geolocation,
+                .allow_notifications = options.allow_notifications,
+                .allow_clipboard = options.allow_clipboard,
+            },
         };
 
         const env_handler = try std.heap.c_allocator.create(EnvironmentCompletedHandler);
@@ -2015,16 +2170,14 @@ pub const Window = struct {
             return error.WebView2InitFailed;
         }
 
-        // Pump messages until the async chain finishes
+        // Block on GetMessageW until the async WebView2 init finishes (avoids
+        // ~15.6 ms Sleep(1) timer ticks under Windows' default tick resolution).
         var msg: MSG = undefined;
         while (!init_ctx.init_done and !init_ctx.init_failed) {
-            if (PeekMessageW(&msg, null, 0, 0, PM_REMOVE) != 0) {
-                _ = TranslateMessage(&msg);
-                _ = DispatchMessageW(&msg);
-            } else {
-                // Yield CPU while waiting for the async callback
-                Sleep(1);
-            }
+            const gm = GetMessageW(&msg, null, 0, 0);
+            if (gm <= 0) break;
+            _ = TranslateMessage(&msg);
+            _ = DispatchMessageW(&msg);
         }
 
         if (init_ctx.init_failed) {
@@ -2032,7 +2185,15 @@ pub const Window = struct {
             return error.WebView2InitFailed;
         }
 
-        std.debug.print("[Media] Windows WebView2 configured for camera/microphone access\n", .{});
+        if (comptime builtin.mode == .debug) {
+            std.debug.print("[Permission] Windows WebView2 configured (camera={}, mic={}, geo={}, notify={}, clip={})\n", .{
+                options.allow_camera,
+                options.allow_microphone,
+                options.allow_geolocation,
+                options.allow_notifications,
+                options.allow_clipboard,
+            });
+        }
 
         const controller = init_ctx.controller orelse return error.WebView2InitFailed;
         const webview = init_ctx.webview orelse return error.WebView2InitFailed;
@@ -2090,13 +2251,28 @@ pub const Window = struct {
             .y = y,
         };
 
-        // Install before the first Navigate/NavigateToString so every page
-        // starts with the same bridge surface as a macOS Craft window.
-        try window.injectScript(@embedFile("js/craft-bridge.js"));
-        try window.injectScript(@embedFile("js/craft-desktop.js"));
-        if (try @import("desktop_deep_link.zig").initialScript(std.heap.c_allocator)) |script| {
-            defer std.heap.c_allocator.free(script);
-            try window.injectScript(script);
+        // Batch document-start scripts into a single COM IPC round-trip instead
+        // of serial AddScriptToExecuteOnDocumentCreated calls.
+        {
+            var combined: std.ArrayListUnmanaged(u8) = .empty;
+            defer combined.deinit(std.heap.c_allocator);
+            const bridge_js = @embedFile("js/craft-bridge.js");
+            const desktop_js = @embedFile("js/craft-desktop.js");
+            const deep_link_js = try @import("desktop_deep_link.zig").initialScript(std.heap.c_allocator);
+            defer if (deep_link_js) |s| std.heap.c_allocator.free(s);
+
+            try combined.ensureTotalCapacity(
+                std.heap.c_allocator,
+                bridge_js.len + desktop_js.len + (if (deep_link_js) |s| s.len else 0) + 4,
+            );
+            try combined.appendSlice(std.heap.c_allocator, bridge_js);
+            try combined.append(std.heap.c_allocator, '\n');
+            try combined.appendSlice(std.heap.c_allocator, desktop_js);
+            if (deep_link_js) |s| {
+                try combined.append(std.heap.c_allocator, '\n');
+                try combined.appendSlice(std.heap.c_allocator, s);
+            }
+            try window.injectScript(combined.items);
         }
         return window;
     }
@@ -2156,6 +2332,7 @@ pub const Window = struct {
         const webview: *ICoreWebView2 = @ptrFromInt(entry.webview);
         var url_wide = try utf8ToUtf16Z(4096, url);
         const url_ptr: LPCWSTR = @ptrCast(&url_wide);
+        rememberTrustedOrigin(self.id, url, false);
         const hr = webview.lpVtbl.Navigate(webview, url_ptr);
         if (!succeeded(hr)) {
             std.debug.print("[WebView2] Navigate failed: 0x{x}\n", .{@as(u32, @bitCast(hr))});
@@ -2167,15 +2344,15 @@ pub const Window = struct {
         const entry = self.liveEntry() orelse return error.NoWebView;
         const webview: *ICoreWebView2 = @ptrFromInt(entry.webview);
         // NavigateToString needs null-terminated UTF-16.
-        // For large HTML we allocate on the heap.
-        const wide_len = html.len + 1; // rough upper bound for ASCII-heavy content
-        const buf = try std.heap.page_allocator.alloc(u16, wide_len);
-        defer std.heap.page_allocator.free(buf);
+        const wide_len = html.len + 1;
+        const buf = try std.heap.c_allocator.alloc(u16, wide_len);
+        defer std.heap.c_allocator.free(buf);
 
         const encoded = std.unicode.utf8ToUtf16Le(buf, html) catch return error.EncodingFailed;
         buf[encoded] = 0;
         const html_ptr: LPCWSTR = @ptrCast(buf.ptr);
 
+        rememberTrustedOrigin(self.id, "about:blank", true);
         const hr = webview.lpVtbl.NavigateToString(webview, html_ptr);
         if (!succeeded(hr)) {
             std.debug.print("[WebView2] NavigateToString failed: 0x{x}\n", .{@as(u32, @bitCast(hr))});
@@ -2235,21 +2412,19 @@ pub const Window = struct {
             return error.ScriptInjectionFailed;
         }
 
-        // WebView2 installs this asynchronously. Navigate immediately after
-        // the API call and the first page can miss the bridge entirely.
+        // WebView2 installs this asynchronously. Block on GetMessageW rather
+        // than busy-waiting on Sleep(1) (~15.6 ms ticks).
         var msg: MSG = undefined;
         var quit_requested = false;
         while (!install.done) {
-            if (PeekMessageW(&msg, null, 0, 0, PM_REMOVE) != 0) {
-                if (msg.message == WM_QUIT) {
-                    quit_requested = true;
-                } else {
-                    _ = TranslateMessage(&msg);
-                    _ = DispatchMessageW(&msg);
-                }
-            } else {
-                Sleep(1);
+            const gm = GetMessageW(&msg, null, 0, 0);
+            if (gm == 0) {
+                quit_requested = true;
+                break;
             }
+            if (gm < 0) break;
+            _ = TranslateMessage(&msg);
+            _ = DispatchMessageW(&msg);
         }
         if (quit_requested) PostQuitMessage(0);
         if (!succeeded(install.result)) return error.ScriptInjectionFailed;
@@ -2354,6 +2529,7 @@ fn WindowProc(hwnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.c
                 deliverWindowEvent(entry, "close", "");
             }
             if (desktop_windows.forgetWindow(@intFromPtr(hwnd))) |entry| {
+                forgetTrustedOrigin(entry.id);
                 const relationship: window_registry.Relationship = window_registry.relationshipOf(entry.window) orelse .{};
                 discardPendingOpens(entry.id);
                 windows_desktop.windowDestroyed(entry.id);

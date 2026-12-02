@@ -1899,16 +1899,15 @@
   function fireReady() {
     window.dispatchEvent(new CustomEvent('craft:ready'))
     if (typeof window.initializeCraftApp === 'function') window.initializeCraftApp()
+    // Flush any tray click/menu action queued before the page finished loading.
+    // Subsequent tray clicks and menu actions are pushed natively via
+    // __craftDeliverTrayClick / __craftDeliverAction with zero idle polling.
+    if (window.__craftEnableTrayPolling) {
+      _post('tray', 'pollActions', '')
+    }
   }
   if (document.readyState === 'loading')
     document.addEventListener('DOMContentLoaded', fireReady)
   else
     fireReady()
-
-  // The full bridge enables tray + menubar polling via this flag, set by
-  // the Zig side BEFORE this script is injected. Polling is a stopgap
-  // until we have a proper native→JS push channel for these channels.
-  if (window.__craftEnableTrayPolling) {
-    setInterval(function () { _post('tray', 'pollActions', '') }, 100)
-  }
 })()
