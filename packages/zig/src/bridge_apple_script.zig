@@ -43,12 +43,27 @@ pub const AppleScriptBridge = struct {
         }) catch return BridgeError.InvalidJSON;
         defer parsed.deinit();
         if (parsed.value.source.len == 0) return BridgeError.MissingData;
+        if (containsDoShellScript(parsed.value.source) and !@import("desktop_capabilities.zig").allowsNamespace("shell")) {
+            return BridgeError.CapabilityDisabled;
+        }
 
         const reply = try run(self.allocator, parsed.value.source);
         defer self.allocator.free(reply);
         bridge_error.sendResultToJS(self.allocator, "execute", reply);
     }
 };
+
+/// Case-insensitive check for AppleScript's `do shell script` command so
+/// granting `appleScript` alone cannot bypass a denied `shell` capability.
+fn containsDoShellScript(source: []const u8) bool {
+    const needle = "do shell script";
+    if (source.len < needle.len) return false;
+    var i: usize = 0;
+    while (i + needle.len <= source.len) : (i += 1) {
+        if (std.ascii.eqlIgnoreCase(source[i .. i + needle.len], needle)) return true;
+    }
+    return false;
+}
 
 /// Compile and run `source`, and return the JSON reply the page receives. The caller frees it. Kept apart
 /// from the handler so it can be exercised without a webview.

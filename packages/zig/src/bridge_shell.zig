@@ -92,9 +92,10 @@ pub const ShellBridge = struct {
         };
     }
 
-    /// Drain all bytes from `file` into `out`, growing the buffer as needed.
-    /// Returns when the pipe hits EOF. Previously we read once into a
-    /// fixed-size buffer and silently truncated output larger than 64KB.
+    const max_command_output_bytes: usize = 16 * 1024 * 1024;
+
+    /// Drain bytes from `file` into `out` up to `max_command_output_bytes` so a
+    /// runaway child process cannot OOM the host.
     fn drainInto(
         io: anytype,
         file: anytype,
@@ -108,7 +109,10 @@ pub const ShellBridge = struct {
                 else => return err,
             };
             if (n == 0) break;
-            try out.appendSlice(allocator, chunk[0..n]);
+            if (out.items.len < max_command_output_bytes) {
+                const remaining = max_command_output_bytes - out.items.len;
+                try out.appendSlice(allocator, chunk[0..@min(n, remaining)]);
+            }
         }
     }
 
@@ -188,12 +192,16 @@ pub const ShellBridge = struct {
                 return BridgeError.UnsafeCommand;
             }
         }
-        // Single-byte metacharacters that can chain commands or redirect IO.
-        // We reject if any appear unescaped in the command.
+        // Single-byte metacharacters that can chain commands, expand env vars
+        // on cmd.exe, or redirect IO. Reject if any appear unescaped.
         for (command) |c| {
             switch (c) {
-                ';', '|', '&', '>', '<', '\n' => {
+                ';', '|', '&', '>', '<', '\n', '\r', 0 => {
                     std.log.warn("bridge_shell: blocked unsafe command metacharacter '{c}': {s}", .{ c, command });
+                    return BridgeError.UnsafeCommand;
+                },
+                '%', '^', '!' => if (builtin.os.tag == .windows) {
+                    std.log.warn("bridge_shell: blocked unsafe Windows command metacharacter '{c}': {s}", .{ c, command });
                     return BridgeError.UnsafeCommand;
                 },
                 else => {},
@@ -256,6 +264,9 @@ pub const ShellBridge = struct {
         if (command.len == 0) return BridgeError.MissingData;
 
         try validateCommand(command);
+        if (cwd.len > 0) {
+            @import("desktop_capabilities.zig").checkFsPathAllowed(self.allocator, cwd) catch return BridgeError.PermissionDenied;
+        }
 
         if (comptime std.ascii.eqlIgnoreCase(@tagName(builtin.mode), "debug"))
             std.debug.print("[ShellBridge] exec: {s}\n", .{command});
@@ -391,6 +402,10 @@ pub const ShellBridge = struct {
         if (comptime std.ascii.eqlIgnoreCase(@tagName(builtin.mode), "debug"))
             std.debug.print("[ShellBridge] spawn: {s} -> {s} ({d} args, shell={})\n", .{ id, command, params.args.len, params.shell });
 
+        if (cwd.len > 0) {
+            @import("desktop_capabilities.zig").checkFsPathAllowed(self.allocator, cwd) catch return BridgeError.PermissionDenied;
+        }
+
         const io = io_context.get();
 
         // Create child process using Zig 0.16 API
@@ -410,6 +425,7 @@ pub const ShellBridge = struct {
             if (old_kv.value.child) |old_child| {
                 var child_to_kill = old_child;
                 child_to_kill.kill(io);
+                _ = child_to_kill.wait(io) catch {};
             }
             self.allocator.free(old_kv.key);
         }
@@ -558,6 +574,7 @@ pub const ShellBridge = struct {
         if (path.len == 0) return BridgeError.MissingData;
 
         try validatePath(path);
+        @import("desktop_capabilities.zig").checkFsPathAllowed(self.allocator, path) catch return BridgeError.PermissionDenied;
 
         if (comptime std.ascii.eqlIgnoreCase(@tagName(builtin.mode), "debug"))
             std.debug.print("[ShellBridge] openPath: {s}\n", .{path});
@@ -608,6 +625,7 @@ pub const ShellBridge = struct {
         if (path.len == 0) return BridgeError.MissingData;
 
         try validatePath(path);
+        @import("desktop_capabilities.zig").checkFsPathAllowed(self.allocator, path) catch return BridgeError.PermissionDenied;
 
         if (comptime std.ascii.eqlIgnoreCase(@tagName(builtin.mode), "debug"))
             std.debug.print("[ShellBridge] showInFinder: {s}\n", .{path});
@@ -694,6 +712,42 @@ pub const ShellBridge = struct {
         };
     }
 
+    /// Reject dynamic-linker, shell-startup, and TLS-key-logging environment
+    /// variables that could hijack child process execution.
+    fn isSafeEnvName(name: []const u8) bool {
+        if (name.len == 0 or name.len > 128) return false;
+        for (name) |c| {
+            if (c == '=' or c == 0 or c == '\n' or c == '\r') return false;
+        }
+        const prefixes = [_][]const u8{ "DYLD_", "LD_", "BASH_FUNC_" };
+        for (prefixes) |prefix| {
+            if (name.len >= prefix.len and std.ascii.eqlIgnoreCase(name[0..prefix.len], prefix)) return false;
+        }
+        const denied = [_][]const u8{
+            "PATH",
+            "IFS",
+            "ENV",
+            "BASH_ENV",
+            "CDPATH",
+            "GLOBIGNORE",
+            "PROMPT_COMMAND",
+            "ZDOTDIR",
+            "NODE_OPTIONS",
+            "PYTHONSTARTUP",
+            "PYTHONPATH",
+            "RUBYOPT",
+            "PERL5OPT",
+            "SSLKEYLOGFILE",
+            "HTTPS_PROXY",
+            "HTTP_PROXY",
+            "ALL_PROXY",
+        };
+        for (denied) |blocked| {
+            if (std.ascii.eqlIgnoreCase(name, blocked)) return false;
+        }
+        return true;
+    }
+
     /// Set environment variable (for child processes)
     /// JSON: {"name": "MY_VAR", "value": "my_value"}
     fn setEnv(self: *Self, data: []const u8) !void {
@@ -711,6 +765,10 @@ pub const ShellBridge = struct {
         const value = parsed.value.value;
 
         if (name.len == 0) return BridgeError.MissingData;
+        if (!isSafeEnvName(name)) {
+            std.log.warn("bridge_shell: refused setting restricted environment variable '{s}'", .{name});
+            return BridgeError.PermissionDenied;
+        }
 
         if (comptime std.ascii.eqlIgnoreCase(@tagName(builtin.mode), "debug"))
             std.debug.print("[ShellBridge] setEnv: {s}={s}\n", .{ name, value });

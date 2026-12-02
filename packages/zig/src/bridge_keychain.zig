@@ -53,12 +53,52 @@ fn perform(work: *Work) void {
         pending.deliverErrorCode(work.ticket, keychainError(err));
         return;
     };
-    defer allocator.free(json);
+    defer {
+        std.crypto.secureZero(u8, json);
+        allocator.free(json);
+    }
     pending.deliverJson(work.ticket, json);
 }
 
+fn appScopedService(allocator: std.mem.Allocator, raw_service: []const u8) ![]u8 {
+    // Reject embedded NULs or oversized service names.
+    if (raw_service.len == 0 or raw_service.len > 256 or std.mem.indexOfScalar(u8, raw_service, 0) != null) {
+        return error.InvalidData;
+    }
+    // Scope every keychain lookup to this Craft app's namespace so a web page
+    // cannot target unrelated apps' login-keychain entries.
+    if (comptime builtin.os.tag == .macos) {
+        const macos = @import("macos.zig");
+        const NSBundle = macos.getClass("NSBundle");
+        if (NSBundle != null) {
+            const main_bundle = macos.msgSend0(NSBundle, "mainBundle");
+            if (main_bundle != null) {
+                const bid = macos.msgSend0(main_bundle, "bundleIdentifier");
+                if (bid != null) {
+                    const cstr = macos.msgSend0(bid, "UTF8String");
+                    if (cstr != null) {
+                        const bundle_id = std.mem.span(@as([*:0]const u8, @ptrCast(cstr)));
+                        if (bundle_id.len > 0) {
+                            if (std.mem.startsWith(u8, raw_service, bundle_id)) {
+                                return allocator.dupe(u8, raw_service);
+                            }
+                            return std.fmt.allocPrint(allocator, "{s}:{s}", .{ bundle_id, raw_service });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (std.mem.startsWith(u8, raw_service, "craft:")) {
+        return allocator.dupe(u8, raw_service);
+    }
+    return std.fmt.allocPrint(allocator, "craft:{s}", .{raw_service});
+}
+
 fn execute(allocator: std.mem.Allocator, operation: Operation, payload: Payload) ![]u8 {
-    var kc = try keychain_mod.Keychain.init(allocator, payload.service);
+    const scoped_service = try appScopedService(allocator, payload.service);
+    defer allocator.free(scoped_service);
+    var kc = try keychain_mod.Keychain.init(allocator, scoped_service);
     defer kc.deinit();
     switch (operation) {
         .set => {
@@ -72,7 +112,10 @@ fn execute(allocator: std.mem.Allocator, operation: Operation, payload: Payload)
         .has => return allocator.dupe(u8, if (try kc.hasPassword(payload.account)) "{\"value\":true}" else "{\"value\":false}"),
         .get => {
             const got = try kc.getPassword(payload.account);
-            defer if (got) |value| allocator.free(value);
+            defer if (got) |value| {
+                std.crypto.secureZero(u8, @constCast(value));
+                allocator.free(value);
+            };
             return valueResult(allocator, got);
         },
     }

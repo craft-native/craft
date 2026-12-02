@@ -226,6 +226,15 @@ fn acceptLoop(_: ?*anyopaque) callconv(.c) ?*anyopaque {
             continue;
         }
 
+        // Guard against slowloris / stalled TCP connections hanging the accept loop.
+        if (comptime builtin.os.tag != .windows) {
+            const TimeVal = extern struct { tv_sec: isize, tv_usec: i32 };
+            const tv = TimeVal{ .tv_sec = 10, .tv_usec = 0 };
+            const sol_socket: c_int = if (builtin.os.tag == .macos) 0xffff else 1;
+            const so_rcvtimeo: c_int = if (builtin.os.tag == .macos) 0x1006 else 20;
+            _ = setsockopt(client, sol_socket, so_rcvtimeo, &tv, @sizeOf(TimeVal));
+        }
+
         var buf: [4096]u8 = undefined;
         const n = read(client, &buf, buf.len);
         if (n <= 0) {

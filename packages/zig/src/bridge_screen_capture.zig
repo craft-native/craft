@@ -43,9 +43,9 @@ pub const ScreenCaptureBridge = struct {
             bridge_error.sendResultToJS(self.allocator, "captureScreen", "{\"image\":null}");
             return;
         }
-        // CGRectInfinite + kCGWindowListOptionOnScreenOnly + kCGNullWindowID
+        // CGRectInfinite + kCGWindowListOptionOnScreenOnly (1 << 0) + kCGNullWindowID (0)
         // captures the entire screen at native resolution.
-        const cg_image = cgWindowListCreateImage(0, 0, 1 << 0, 0, 0);
+        const cg_image = cgWindowListCreateImage(0, 1 << 0, 0, 0, 0);
         if (cg_image == null) {
             bridge_error.sendResultToJS(self.allocator, "captureScreen", "{\"image\":null}");
             return;
@@ -98,12 +98,14 @@ pub const ScreenCaptureBridge = struct {
         defer buf.deinit(self.allocator);
         try buf.appendSlice(self.allocator, "{\"windows\":[");
 
+        var emitted: usize = 0;
         var i: c_ulong = 0;
         while (i < count) : (i += 1) {
             const dict = macos.msgSend1(@as(macos.objc.id, @ptrCast(@constCast(list))), "objectAtIndex:", i);
             if (@intFromPtr(dict) == 0) continue;
-            if (i > 0) try buf.append(self.allocator, ',');
+            if (emitted > 0) try buf.append(self.allocator, ',');
             try appendWindowJson(self.allocator, &buf, dict);
+            emitted += 1;
         }
         try buf.appendSlice(self.allocator, "]}");
 
