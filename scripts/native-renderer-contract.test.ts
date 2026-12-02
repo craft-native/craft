@@ -2166,7 +2166,7 @@ describe('native renderer component contract', () => {
     expect(ios).toContain('let disabled = props["disabled"] as? Bool == true')
     expect(ios).toContain('pressable.pressBaseOpacity = styleNumber(style["opacity"]) ?? 1')
     expect(ios).toContain('let alpha = pressable.pressBaseOpacity * (on ? pressable.pressActiveOpacity ?? 1 : 1)')
-    expect(ios).toContain('pressable.pressActiveOpacity = disabled ? nil : (number(props["activeOpacity"]) ?? 0.5)')
+    expect(ios).toContain('pressable.pressActiveOpacity = disabled ? nil : (number(props["activeOpacity"]) ?? (type == "TouchableOpacity" ? 0.5 : nil))')
     expect(ios).toContain('pressable.pressUnderlayColor = type == "TouchableHighlight" && !disabled ? color(props["underlayColor"]) : nil')
     expect(ios).toContain('underlayShowHandlers[id]')
     expect(ios).toContain('underlayHideHandlers[id]')

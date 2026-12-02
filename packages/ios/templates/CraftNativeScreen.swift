@@ -6956,7 +6956,7 @@ final class CraftNativeSolidSwitch: UIControl {
     }
 
     private var canAnimate: Bool {
-        guard isEnabled, !UIAccessibility.isReduceMotionEnabled, let window,
+        guard !UIAccessibility.isReduceMotionEnabled, let window,
               convert(bounds, to: window).intersects(window.bounds) else { return false }
         var ancestor: UIView? = self
         while let view = ancestor {
@@ -11824,7 +11824,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
             configureStack(pressable, style: style)
             reconcileChildren(children, in: pressable, parent: current, path: path, style: style)
             let disabled = props["disabled"] as? Bool == true
-            pressable.pressActiveOpacity = disabled ? nil : (number(props["activeOpacity"]) ?? 0.5)
+            pressable.pressActiveOpacity = disabled ? nil : (number(props["activeOpacity"]) ?? (type == "TouchableOpacity" ? 0.5 : nil))
             pressable.pressBaseOpacity = styleNumber(style["opacity"]) ?? 1
             pressable.pressUnderlayColor = type == "TouchableHighlight" && !disabled ? color(props["underlayColor"]) : nil
         case "Switch":

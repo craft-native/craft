@@ -93,7 +93,11 @@ async function main(): Promise<void> {
   const appearBy = Date.now() + 3 * 60_000
   let last = ''
   while (true) {
-    const { workflow_runs: runs } = await github<{ workflow_runs: Run[] }>(`/repos/${repo}/actions/workflows/${workflow}/runs?head_sha=${sha}&event=push&branch=main&per_page=20`)
+    // Do not pass `head_sha` in the query string: GitHub omits `queued` runs
+    // from `?head_sha=` until they transition to `in_progress`, causing the
+    // release workflow to miss an already-queued Main push run and duplicate
+    // the entire native suite. Filtering `head_sha` client-side sees all states.
+    const { workflow_runs: runs } = await github<{ workflow_runs: Run[] }>(`/repos/${repo}/actions/workflows/${workflow}/runs?event=push&branch=main&per_page=30`)
     const newest = runs.filter(run => run.head_sha === sha && run.event === 'push').sort((a, b) => b.id - a.id)[0]
     const jobs = newest
       ? (await github<{ jobs: RunJob[] }>(`/repos/${repo}/actions/runs/${newest.id}/attempts/${newest.run_attempt ?? 1}/jobs?per_page=100`)).jobs
