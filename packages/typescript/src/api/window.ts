@@ -257,6 +257,7 @@ export type WindowEventHandler<T extends WindowEventType> = (_data: WindowEventM
  * Window instance for managing a single window
  */
 export class Window {
+  private static readonly _LIFECYCLE_EVENTS: ReadonlySet<WindowEventType> = new Set(['close', 'closed', 'show', 'focus'])
   private _id: string
   private _listeners: Map<string, Set<Function>> = new Map()
   private _closed: boolean = false
@@ -292,8 +293,14 @@ export class Window {
         // AppKit close retains the native window so it can be shown again.
         // Keep the handle's state in step with native chrome actions too,
         // not only calls made through this object.
-        if (type === 'close' || type === 'closed') this._closed = true
-        else if (type === 'show' || type === 'focus') this._closed = false
+        if (type === 'close' || type === 'closed') {
+          this._closed = true
+        }
+        else if (type === 'show' || type === 'focus') {
+          const wasClosed = this._closed
+          this._closed = false
+          if (wasClosed) this._setupLifecycleListeners()
+        }
 
         // The injected bridge emits native detail directly (`width`,
         // `height`, `x`, `y`, ...). Accept the older `{ data }` wrapper
@@ -306,8 +313,7 @@ export class Window {
   }
 
   private _setupLifecycleListeners(): void {
-    const lifecycleEvents: WindowEventType[] = ['close', 'closed', 'show', 'focus']
-    for (const type of lifecycleEvents) {
+    for (const type of Window._LIFECYCLE_EVENTS) {
       this._attachDomListener(type)
     }
   }
@@ -316,6 +322,16 @@ export class Window {
     this._setupLifecycleListeners()
     for (const type of this._listeners.keys()) {
       this._attachDomListener(type as WindowEventType)
+    }
+  }
+
+  private _detachUnsubscribedListeners(): void {
+    if (typeof globalThis.window === 'undefined') return
+    for (const [type, handler] of this._domListeners) {
+      if (!this._listeners.get(type)?.size) {
+        globalThis.window.removeEventListener(`craft:window:${type}`, handler)
+        this._domListeners.delete(type)
+      }
     }
   }
 
@@ -352,7 +368,7 @@ export class Window {
     this._listeners.get(event)!.add(handler)
 
     return () => {
-      this._listeners.get(event)?.delete(handler)
+      this.off(event, handler)
     }
   }
 
@@ -361,7 +377,7 @@ export class Window {
    */
   once<T extends WindowEventType>(event: T, handler: WindowEventHandler<T>): () => void {
     const wrapper = (data: WindowEventMap[T]) => {
-      this._listeners.get(event)?.delete(wrapper)
+      this.off(event, wrapper as any)
       handler(data)
     }
     return this.on(event, wrapper as any)
@@ -371,7 +387,19 @@ export class Window {
    * Remove an event handler
    */
   off<T extends WindowEventType>(event: T, handler: WindowEventHandler<T>): void {
-    this._listeners.get(event)?.delete(handler)
+    const set = this._listeners.get(event)
+    if (!set) return
+    set.delete(handler)
+    if (set.size === 0) {
+      this._listeners.delete(event)
+      if (this._closed || !Window._LIFECYCLE_EVENTS.has(event)) {
+        const domHandler = this._domListeners.get(event)
+        if (domHandler && typeof globalThis.window !== 'undefined') {
+          globalThis.window.removeEventListener(`craft:window:${event}`, domHandler)
+        }
+        this._domListeners.delete(event)
+      }
+    }
   }
 
   // ==========================================================================
@@ -448,8 +476,13 @@ export class Window {
    * Close the window
    */
   async close(): Promise<void> {
-    await this._call('close')
-    this._closed = true
+    try {
+      await this._call('close')
+    }
+    finally {
+      this._closed = true
+      this._detachUnsubscribedListeners()
+    }
   }
 
   /**

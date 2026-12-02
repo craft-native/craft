@@ -42,8 +42,8 @@ async function callBridge<T = unknown>(method: string, params?: unknown): Promis
 /**
  * SQL keywords that mutate schema, data, or database connection state.
  */
-const WRITE_KEYWORD_RE = /\b(INSERT|UPDATE|DELETE|REPLACE|DROP|CREATE|ALTER|TRUNCATE|ATTACH|DETACH|VACUUM|REINDEX|PRAGMA)\b/i
-const LEADING_WRITE_RE = /^(?:EXPLAIN(?:\s+QUERY\s+PLAN)?\s+)?(INSERT|UPDATE|DELETE|REPLACE|DROP|CREATE|ALTER|TRUNCATE|ATTACH|DETACH|VACUUM|REINDEX|PRAGMA)\b/i
+const WRITE_KEYWORD_RE = /\b(INSERT|UPDATE|DELETE|REPLACE|DROP|CREATE|ALTER|TRUNCATE|ATTACH|DETACH|VACUUM|REINDEX|ANALYZE|PRAGMA)\b/i
+const LEADING_WRITE_RE = /^(?:EXPLAIN(?:\s+QUERY\s+PLAN)?\s+)?(INSERT|UPDATE|DELETE|REPLACE|DROP|CREATE|ALTER|TRUNCATE|ATTACH|DETACH|VACUUM|REINDEX|ANALYZE|PRAGMA)\b/i
 const LEADING_CTE_RE = /^(?:EXPLAIN(?:\s+QUERY\s+PLAN)?\s+)?WITH\b/i
 
 /**
@@ -463,6 +463,7 @@ export class Database {
    *   `query()` is unaffected. Defaults to false.
    */
   constructor(name: string, options?: { readOnly?: boolean }) {
+    validateDatabaseName(name)
     this.name = name
     this.readOnly = options?.readOnly === true
   }

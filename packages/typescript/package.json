@@ -50,6 +50,11 @@
       "import": "./dist/client.js",
       "default": "./dist/client.js"
     },
+    "./bridge": {
+      "types": "./dist/bridge/core.d.ts",
+      "import": "./dist/bridge/core.js",
+      "default": "./dist/bridge/core.js"
+    },
     "./mobile": {
       "types": "./dist/mobile.d.ts",
       "import": "./dist/mobile.js",
@@ -170,6 +175,9 @@
       ],
       "client": [
         "./dist/client.d.ts"
+      ],
+      "bridge": [
+        "./dist/bridge/core.d.ts"
       ],
       "mobile": [
         "./dist/mobile.d.ts"

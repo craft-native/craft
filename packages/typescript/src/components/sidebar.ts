@@ -12,6 +12,7 @@
  */
 
 import { getBridge } from '../bridge/core.js'
+import { isWebKitHost, postWebKit } from '../bridge/webkit-pending.js'
 
 // ============================================================================
 // Types
@@ -228,6 +229,7 @@ export class Sidebar {
   private _id: string
   private _config: SidebarConfig
   private _listeners: Map<string, Set<Function>> = new Map()
+  private _domListeners: Array<{ type: string; handler: EventListener }> = []
   private _items: Map<string, SidebarItem> = new Map()
   private _selectedId: string | null = null
   private _destroyed: boolean = false
@@ -312,7 +314,7 @@ export class Sidebar {
   }
 
   private _setupEventListeners(): void {
-    if (typeof window !== 'undefined') {
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       const events: SidebarEventType[] = [
         'select', 'double-click', 'context-menu', 'expand', 'collapse',
         'resize', 'search', 'drag-start', 'drag-end', 'drop', 'reorder',
@@ -320,16 +322,28 @@ export class Sidebar {
       ]
 
       events.forEach(event => {
-        window.addEventListener(`craft:sidebar:${event}` as any, (e: CustomEvent) => {
+        const type = `craft:sidebar:${event}`
+        const handler = ((e: CustomEvent) => {
           if (e.detail?.sidebarId === this._id) {
             if (event === 'select') {
               this._selectedId = e.detail?.item?.id || null
             }
             this._emit(event, e.detail)
           }
-        })
+        }) as EventListener
+        window.addEventListener(type, handler)
+        this._domListeners.push({ type, handler })
       })
     }
+  }
+
+  private _teardownDomListeners(): void {
+    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      for (const { type, handler } of this._domListeners) {
+        window.removeEventListener(type, handler)
+      }
+    }
+    this._domListeners = []
   }
 
   private _emit(event: string, data?: any): void {
@@ -434,9 +448,14 @@ else {
    * Destroy the sidebar
    */
   async destroy(): Promise<void> {
-    await this._call('destroy')
-    this._destroyed = true
-    this._listeners.clear()
+    try {
+      await this._call('destroy')
+    }
+    finally {
+      this._destroyed = true
+      this._teardownDomListeners()
+      this._listeners.clear()
+    }
   }
 
   // ==========================================================================
@@ -656,20 +675,13 @@ else {
   private async _call<T = void>(action: string, data?: Record<string, any>): Promise<T> {
     const payload = { sidebarId: this._id, ...data }
 
-    if (typeof window !== 'undefined' && (window as any).webkit?.messageHandlers?.craft) {
-      return new Promise((resolve, reject) => {
-        try {
-          (window as any).webkit.messageHandlers.craft.postMessage({
-            type: 'sidebar',
-            action,
-            data: payload
-          })
-          resolve(undefined as T)
-        }
-catch (error) {
-          reject(error)
-        }
+    if (isWebKitHost()) {
+      postWebKit({
+        t: 'sidebar',
+        a: action,
+        d: JSON.stringify(payload),
       })
+      return undefined as T
     }
 
     const bridge = getBridge()

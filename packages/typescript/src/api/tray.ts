@@ -5,6 +5,7 @@
  */
 
 import { invokeBridge } from '../bridge/invoke.js'
+import { isWebKitHost, postWebKit, webkitRequest } from '../bridge/webkit-pending.js'
 
 // ============================================================================
 // Types
@@ -430,7 +431,7 @@ export class SystemTray {
    * Get tray bounds (position and size)
    */
   async getBounds(): Promise<{ x: number; y: number; width: number; height: number }> {
-    return this._call('getBounds', '')
+    return this._request('getBounds', '')
   }
 
   /**
@@ -475,23 +476,26 @@ export class SystemTray {
   // ==========================================================================
 
   private async _call<T = void>(action: string, data: string | object): Promise<T> {
-    if (typeof window !== 'undefined' && (window as any).webkit?.messageHandlers?.craft) {
-      return new Promise((resolve, reject) => {
-        try {
-          // The native dispatcher reads `t` (target) and `a` (action) and drops
-          // anything else without a word: this used to post `type`/`action`/
-          // `data`, so setTitle, setIcon and setMenu did nothing on macOS.
-          // Same shape as `_post` in the injected craft-bridge.js.
-          (window as any).webkit.messageHandlers.craft.postMessage({
-            t: 'tray',
-            a: action,
-            d: typeof data === 'string' ? data : JSON.stringify(data),
-          })
-          resolve(undefined as T)
-        }
-catch (error) {
-          reject(error)
-        }
+    if (isWebKitHost()) {
+      // The native dispatcher reads `t` (target) and `a` (action) and drops
+      // anything else without a word: same shape as `_post` in craft-bridge.js.
+      postWebKit({
+        t: 'tray',
+        a: action,
+        d: typeof data === 'string' ? data : JSON.stringify(data),
+      })
+      return undefined as T
+    }
+
+    return invokeBridge<T>(`tray.${action}`, { data })
+  }
+
+  private async _request<T>(action: string, data: string | object): Promise<T> {
+    if (isWebKitHost()) {
+      return webkitRequest<T>(`tray.${action}`, {
+        t: 'tray',
+        a: action,
+        d: typeof data === 'string' ? data : JSON.stringify(data),
       })
     }
 

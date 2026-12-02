@@ -86,6 +86,7 @@ await build(
     'src/mobile.ts',
     'src/browser.ts',
     'src/client.ts',
+    'src/bridge/core.ts',
     'src/security/browser.ts',
     'src/api/runtime.ts',
     'src/api/clipboard.ts',

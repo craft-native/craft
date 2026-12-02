@@ -5,6 +5,7 @@
  */
 
 import { getBridge } from '../bridge/core.js'
+import { isWebKitHost, postWebKit, webkitRequest } from '../bridge/webkit-pending.js'
 
 // Monotonically increasing counter ensures IDs stay unique even when multiple
 // components are created in the same millisecond — `Date.now()` alone collides.
@@ -186,7 +187,7 @@ export class SplitViewInstance implements ComponentInstance {
    * Get current divider position
    */
   async getPosition(): Promise<number> {
-    return callNative('splitView.getPosition', { id: this.id })
+    return requestNative('splitView.getPosition', { id: this.id })
   }
 
   /**
@@ -347,7 +348,7 @@ export class FileBrowserInstance implements ComponentInstance {
    * Get current selection
    */
   async getSelection(): Promise<FileBrowserSelection> {
-    return callNative('fileBrowser.getSelection', { id: this.id })
+    return requestNative('fileBrowser.getSelection', { id: this.id })
   }
 
   /**
@@ -396,7 +397,7 @@ export class FileBrowserInstance implements ComponentInstance {
    * Create new folder
    */
   async createFolder(name: string): Promise<string> {
-    return callNative('fileBrowser.createFolder', { id: this.id, name })
+    return requestNative('fileBrowser.createFolder', { id: this.id, name })
   }
 
   /**
@@ -410,7 +411,7 @@ export class FileBrowserInstance implements ComponentInstance {
    * Get current path
    */
   async getCurrentPath(): Promise<string> {
-    return callNative('fileBrowser.getCurrentPath', { id: this.id })
+    return requestNative('fileBrowser.getCurrentPath', { id: this.id })
   }
 }
 
@@ -601,7 +602,7 @@ export class OutlineViewInstance implements ComponentInstance {
    * Get selection
    */
   async getSelection(): Promise<string[]> {
-    return callNative('outlineView.getSelection', { id: this.id })
+    return requestNative('outlineView.getSelection', { id: this.id })
   }
 
   /**
@@ -812,7 +813,7 @@ export class TableViewInstance implements ComponentInstance {
    * Get selection
    */
   async getSelection(): Promise<string[]> {
-    return callNative('tableView.getSelection', { id: this.id })
+    return requestNative('tableView.getSelection', { id: this.id })
   }
 
   /**
@@ -871,7 +872,7 @@ export async function hideQuickLook(): Promise<void> {
  * Check if Quick Look is available for a file
  */
 export async function canQuickLook(path: string): Promise<boolean> {
-  return callNative('quickLook.canPreview', { path })
+  return requestNative('quickLook.canPreview', { path })
 }
 
 // ============================================================================
@@ -896,7 +897,7 @@ export interface ColorPickerConfig {
  * Show native color picker
  */
 export async function showColorPicker(config: ColorPickerConfig = {}): Promise<string | null> {
-  return callNative('colorPicker.show', config)
+  return requestNative('colorPicker.show', config)
 }
 
 // ============================================================================
@@ -933,7 +934,7 @@ export interface FontResult {
  * Show native font picker
  */
 export async function showFontPicker(config: FontPickerConfig = {}): Promise<FontResult | null> {
-  return callNative('fontPicker.show', config)
+  return requestNative('fontPicker.show', config)
 }
 
 // ============================================================================
@@ -962,7 +963,7 @@ export interface DatePickerConfig {
  * Show native date picker
  */
 export async function showDatePicker(config: DatePickerConfig = {}): Promise<Date | null> {
-  const result = await callNative<string | null>('datePicker.show', config)
+  const result = await requestNative<string | null>('datePicker.show', config)
   return result ? new Date(result) : null
 }
 
@@ -1202,25 +1203,30 @@ export async function updateTouchBarItem(itemId: string, updates: Partial<TouchB
 // Helper Functions
 // ============================================================================
 
+function toWebKitEnvelope(method: string, params: Record<string, any>): { t: string; a: string; d: string } {
+  const dot = method.indexOf('.')
+  const t = dot >= 0 ? method.slice(0, dot) : 'native-ui'
+  const a = dot >= 0 ? method.slice(dot + 1) : method
+  return { t, a, d: JSON.stringify(params) }
+}
+
 async function callNative<T = void>(method: string, params: Record<string, any>): Promise<T> {
-  if (typeof window !== 'undefined' && (window as any).webkit?.messageHandlers?.craft) {
-    return new Promise((resolve, reject) => {
-      try {
-        (window as any).webkit.messageHandlers.craft.postMessage({
-          type: 'native-ui',
-          method,
-          params
-        })
-        resolve(undefined as T)
-      }
-catch (error) {
-        reject(error)
-      }
-    })
+  if (isWebKitHost()) {
+    postWebKit(toWebKitEnvelope(method, params))
+    return undefined as T
   }
 
   const bridge = getBridge()
   return bridge.request(method, params)
+}
+
+async function requestNative<T>(method: string, params: Record<string, any>): Promise<T> {
+  if (isWebKitHost()) {
+    return webkitRequest<T>(method, toWebKitEnvelope(method, params))
+  }
+
+  const bridge = getBridge()
+  return bridge.request<Record<string, any>, T>(method, params)
 }
 
 // ============================================================================

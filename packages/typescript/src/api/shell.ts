@@ -18,22 +18,44 @@ function getCraft(): Record<string, any> | null {
 // Shell
 // ============================================================================
 
+const ALLOWED_EXTERNAL_PROTOCOLS = new Set(['http:', 'https:', 'mailto:'])
+
+function validateExternalUrl(url: string): string {
+  const trimmed = typeof url === 'string' ? url.trim() : ''
+  if (!trimmed || /[\u0000-\u001F\u007F]/.test(trimmed)) {
+    throw new Error(`shell.openExternal: invalid URL "${url}"`)
+  }
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  }
+  catch {
+    throw new Error(`shell.openExternal: invalid URL "${url}"`)
+  }
+  if (!ALLOWED_EXTERNAL_PROTOCOLS.has(parsed.protocol)) {
+    throw new Error(`shell.openExternal: blocked disallowed protocol "${parsed.protocol}" (allowed: http:, https:, mailto:)`)
+  }
+  return trimmed
+}
+
 /**
  * Open a URL in the user's default external browser or handler app.
+ * Enforces an `http:` / `https:` / `mailto:` protocol allowlist.
  * Falls back to `window.open` when running in a standard browser.
  */
 export async function openExternal(url: string): Promise<void> {
+  const safeUrl = validateExternalUrl(url)
   const native = getCraft()?.shell
   if (native?.openExternal) {
-    await native.openExternal(url)
+    await native.openExternal(safeUrl)
     return
   }
   if (getCraft()) {
-    await getBridge().request('shell.openUrl', { url })
+    await getBridge().request('shell.openUrl', { url: safeUrl })
     return
   }
   if (typeof window !== 'undefined' && typeof window.open === 'function') {
-    window.open(url, '_blank', 'noopener,noreferrer')
+    window.open(safeUrl, '_blank', 'noopener,noreferrer')
   }
 }
 
@@ -412,13 +434,22 @@ export const localServer: LocalServerAPI = {
 // System Info & Accessibility Flags
 // ============================================================================
 
+function unwrapSystemValue<T>(res: unknown): T {
+  if (res && typeof res === 'object' && !Array.isArray(res)) {
+    const rec = res as Record<string, unknown>
+    if ('color' in rec) return rec.color as T
+    if ('value' in rec) return rec.value as T
+  }
+  return res as T
+}
+
 async function callSystem<T>(nativeMethod: string, action: string, fallback: () => T): Promise<T> {
   const native = getCraft()?.system
   if (native && typeof native[nativeMethod] === 'function') {
-    return native[nativeMethod]() as Promise<T>
+    return unwrapSystemValue<T>(await native[nativeMethod]())
   }
   if (getCraft()) {
-    return getBridge().request<undefined, T>(`system.${action}`)
+    return unwrapSystemValue<T>(await getBridge().request<undefined, unknown>(`system.${action}`))
   }
   return fallback()
 }

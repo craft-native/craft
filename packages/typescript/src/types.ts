@@ -2282,8 +2282,9 @@ export interface CraftFileSystemAPI {
   /**
    * Create directory
    * @param path - Directory path
+   * @param options - Creation options
    */
-  mkdir(path: string): Promise<void>
+  mkdir(path: string, options?: { recursive?: boolean }): Promise<void>
 
   /**
    * Remove file or directory

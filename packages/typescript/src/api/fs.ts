@@ -24,7 +24,7 @@
  * ```
  */
 
-import { getBridge } from '../bridge/core.js'
+import { invokeBridge } from '../bridge/invoke.js'
 import type { CraftFileSystemAPI } from '../types.js'
 import { base64ToUint8, uint8ToBase64 } from '../utils/base64.js'
 
@@ -111,12 +111,15 @@ function unwrapDirEntries(result: unknown): DirEntry[] {
 }
 
 /**
- * Send a request through the unified `NativeBridge`. This replaces the old
- * `window.craft.bridge.call(...)` legacy hook so every API module routes
- * through one transport with consistent timeout/retry/error semantics.
+ * Send a request through the lightweight bridge invoker so importing
+ * `craft-native/fs` does not eagerly pull in the full `NativeBridge` class.
  */
 async function callBridge<T = unknown>(method: string, params?: unknown): Promise<T> {
-  return getBridge().request<unknown, T>(method, params)
+  return invokeBridge<T>(method, params)
+}
+
+function unwrapExistsResult(res: unknown): boolean {
+  return typeof res === 'boolean' ? res : Boolean((res as { exists?: boolean })?.exists)
 }
 
 /**
@@ -212,7 +215,7 @@ export const fs: CraftFileSystemAPI = {
     const native = getCraftFs()
     if (native?.writeFile) return native.writeFile(path, content)
     if (typeof window !== 'undefined' && (window as any).craft) {
-      await callBridge('fs.writeFile', { path, content })
+      await callBridge('fs.writeFile', { path, data: content })
       return
     }
     const { writeFile } = await import('node:fs/promises')
@@ -224,16 +227,17 @@ export const fs: CraftFileSystemAPI = {
     return entries.map(entry => entry.name)
   },
 
-  async mkdir(path: string): Promise<void> {
+  async mkdir(path: string, options?: { recursive?: boolean }): Promise<void> {
     validatePath(path)
+    const recursive = options?.recursive ?? true
     const native = getCraftFs()
-    if (native?.mkdir) return native.mkdir(path)
+    if (native?.mkdir) return native.mkdir(path, options)
     if (typeof window !== 'undefined' && (window as any).craft) {
-      await callBridge('fs.mkdir', { path })
+      await callBridge('fs.mkdir', { path, recursive })
       return
     }
     const { mkdir } = await import('node:fs/promises')
-    await mkdir(path, { recursive: true })
+    await mkdir(path, { recursive })
   },
 
   async remove(path: string): Promise<void> {
@@ -274,9 +278,9 @@ export const fs: CraftFileSystemAPI = {
   async exists(path: string): Promise<boolean> {
     validatePath(path)
     const native = getCraftFs()
-    if (native?.exists) return Boolean(await native.exists(path))
+    if (native?.exists) return unwrapExistsResult(await native.exists(path))
     if (typeof window !== 'undefined' && (window as any).craft) {
-      return Boolean(await callBridge<boolean>('fs.exists', { path }))
+      return unwrapExistsResult(await callBridge<boolean | { exists?: boolean }>('fs.exists', { path }))
     }
     const { access } = await import('node:fs/promises')
     try {
@@ -522,7 +526,7 @@ export async function copy(src: string, dest: string): Promise<void> {
     return
   }
   if (typeof window !== 'undefined' && (window as any).craft) {
-    await callBridge('fs.copy', { src, dest })
+    await callBridge('fs.copy', { from: src, to: dest })
     return
   }
   // Node.js fallback. dereference: false stops a symlink under `src` from
@@ -548,7 +552,7 @@ export async function move(src: string, dest: string): Promise<void> {
     return
   }
   if (typeof window !== 'undefined' && (window as any).craft) {
-    await callBridge('fs.move', { src, dest })
+    await callBridge('fs.move', { from: src, to: dest })
     return
   }
   const { rename } = await import('node:fs/promises')
