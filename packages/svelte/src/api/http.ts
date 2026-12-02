@@ -1,5 +1,6 @@
 import { get } from 'svelte/store'
-import { http as clientHttp, runtime } from 'craft-native/client'
+import { http as clientHttp } from 'craft-native/http'
+import { runtime } from 'craft-native/runtime'
 import { stripFunctionProps } from '../craft-bridge.js'
 import { craft } from '../stores/craft.js'
 
@@ -36,7 +37,10 @@ export const http = {
     if (!_$craft) throw new Error('Craft not ready')
     const cleanOptions = stripFunctionProps(options as Record<string, unknown>)
     if (typeof window !== 'undefined' && window.craft?.http?.upload) {
-      return await clientHttp.upload(url, filePath)
+      const nativeHttp = window.craft.http as unknown as {
+        upload: (url: string, filePath: string, options?: Record<string, unknown>) => Promise<unknown>
+      }
+      return await nativeHttp.upload(url, filePath, cleanOptions)
     }
     return await runtime.invoke('http.upload', { url, filePath, ...cleanOptions })
   },

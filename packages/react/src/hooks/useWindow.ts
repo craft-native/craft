@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect } from 'react'
-import { windowManager } from 'craft-native/client'
+import { windowManager } from 'craft-native/window-api'
 import { useCraft } from '../index.js'
 
 /**

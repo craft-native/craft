@@ -1,5 +1,5 @@
 import { onMounted, onUnmounted, ref } from 'vue'
-import { windowManager } from 'craft-native/client'
+import { windowManager } from 'craft-native/window-api'
 import { useCraft } from '../index.js'
 
 export function useWindow() {

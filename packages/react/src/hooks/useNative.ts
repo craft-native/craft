@@ -1,34 +1,29 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { clipboard } from 'craft-native/clipboard'
+import { dialog } from 'craft-native/dialog'
+import { biometrics, network } from 'craft-native/mobile'
+import { runtime, type CapabilitiesManifest } from 'craft-native/runtime'
+import { createNativeStore, type NativeStore, type NativeStoreOptions } from 'craft-native/store'
+import { viewport, type KeyboardMetrics, type ViewportMetrics } from 'craft-native/viewport'
 import {
   audio,
-  biometrics,
-  clipboard,
-  createNativeStore,
   createNavigationStack,
   createOfflineQueue,
   createVirtualList,
   deepLink,
-  dialog,
   dragDrop,
   focusMode,
-  network,
   payments,
   prefs,
   printer,
-  runtime,
   shortcuts,
   speechRecognition,
   theme,
-  viewport,
   type BeforePopGuard,
-  type CapabilitiesManifest,
   type EscPosEncodeOptions,
-  type KeyboardMetrics,
   type KitchenTicket,
   type NativePaymentCapabilities,
   type NativePaymentRequest,
-  type NativeStore,
-  type NativeStoreOptions,
   type NavigationEntry,
   type NavigationStack,
   type NavigationStackOptions,
@@ -39,7 +34,6 @@ import {
   type ShortcutOptions,
   type SpeechRecognitionOptions,
   type ThemeAppearance,
-  type ViewportMetrics,
   type VirtualListOptions,
   type VirtualRange,
 } from 'craft-native/client'
@@ -181,13 +175,14 @@ export function useShortcut(
   }, [handler])
 
   const enabled = options?.enabled !== false
+  const hasExplicitEnabled = options?.enabled !== undefined
   const description = options?.description
 
   useEffect(() => {
     if (!enabled || !id || !accelerator) return
     let dispose: (() => Promise<void>) | null = null
     let cancelled = false
-    const bindOptions: ShortcutOptions | undefined = description !== undefined || options?.enabled !== undefined
+    const bindOptions: ShortcutOptions | undefined = description !== undefined || hasExplicitEnabled
       ? { enabled, ...(description !== undefined ? { description } : {}) }
       : undefined
 
@@ -206,7 +201,7 @@ export function useShortcut(
       cancelled = true
       if (dispose) void dispose()
     }
-  }, [id, accelerator, enabled, description, options])
+  }, [id, accelerator, enabled, hasExplicitEnabled, description])
 }
 
 /**
@@ -470,11 +465,13 @@ export function useVirtualList(options: VirtualListOptions & { scrollTop: number
 
   useEffect(() => {
     listRef.current?.setTotalCount(options.totalCount)
+    setMeasureVersion(v => v + 1)
   }, [options.totalCount])
 
   useEffect(() => {
     if (options.columns !== undefined) {
       listRef.current?.setColumns(options.columns)
+      setMeasureVersion(v => v + 1)
     }
   }, [options.columns])
 
@@ -500,28 +497,36 @@ export function useVirtualList(options: VirtualListOptions & { scrollTop: number
 
 /**
  * Cross-platform navigation stack hook with Android hardware back-button support.
- * Safe under React 18 StrictMode double-mount: recreates a fresh stack if the
- * previous instance was destroyed on cleanup.
+ * Defers stack creation & global listener attachment to `useEffect` so SSR and
+ * React 18 concurrent renders never leak listeners.
  */
 export function useNavigation(options?: NavigationStackOptions) {
   const optionsRef = useRef(options)
   optionsRef.current = options
 
   const navRef = useRef<NavigationStack | null>(null)
-  const destroyedRef = useRef(false)
-  if (!navRef.current) {
-    navRef.current = createNavigationStack(options)
+  const ensureNav = useCallback((): NavigationStack => {
+    if (!navRef.current) {
+      navRef.current = createNavigationStack(optionsRef.current)
+    }
+    return navRef.current
+  }, [])
+
+  const initialEntryRef = useRef<NavigationEntry | null>(null)
+  if (!initialEntryRef.current) {
+    initialEntryRef.current = {
+      key: 'ssr-root',
+      path: options?.initialPath ?? '/',
+      params: { ...(options?.initialParams ?? {}) },
+      ...(options?.initialTitle !== undefined ? { title: options.initialTitle } : {}),
+    }
   }
 
-  const [current, setCurrent] = useState<NavigationEntry>(() => navRef.current!.current())
-  const [stack, setStack] = useState<NavigationEntry[]>(() => navRef.current!.stack())
+  const [current, setCurrent] = useState<NavigationEntry>(() => initialEntryRef.current!)
+  const [stack, setStack] = useState<NavigationEntry[]>(() => [initialEntryRef.current!])
 
   useEffect(() => {
-    if (!navRef.current || destroyedRef.current) {
-      navRef.current = createNavigationStack(optionsRef.current)
-      destroyedRef.current = false
-    }
-    const nav = navRef.current
+    const nav = ensureNav()
     setCurrent(nav.current())
     setStack(nav.stack())
 
@@ -532,31 +537,33 @@ export function useNavigation(options?: NavigationStackOptions) {
     return () => {
       off()
       nav.destroy()
-      destroyedRef.current = true
+      if (navRef.current === nav) {
+        navRef.current = null
+      }
     }
-  }, [])
+  }, [ensureNav])
 
   const push: NavigationStack['push'] = useCallback(
-    (path, opts) => navRef.current!.push(path, opts),
-    [],
+    (path, opts) => ensureNav().push(path, opts),
+    [ensureNav],
   )
-  const pop = useCallback(() => navRef.current!.pop(), [])
-  const popToRoot = useCallback(() => navRef.current!.popToRoot(), [])
+  const pop = useCallback(() => ensureNav().pop(), [ensureNav])
+  const popToRoot = useCallback(() => ensureNav().popToRoot(), [ensureNav])
   const replace: NavigationStack['replace'] = useCallback(
-    (path, opts) => navRef.current!.replace(path, opts),
-    [],
+    (path, opts) => ensureNav().replace(path, opts),
+    [ensureNav],
   )
   const reset: NavigationStack['reset'] = useCallback(
-    (path, opts) => navRef.current!.reset(path, opts),
-    [],
+    (path, opts) => ensureNav().reset(path, opts),
+    [ensureNav],
   )
   const matchRoute: NavigationStack['matchRoute'] = useCallback(
-    (pattern, constraints) => navRef.current!.matchRoute(pattern, constraints),
-    [],
+    (pattern, constraints) => ensureNav().matchRoute(pattern, constraints),
+    [ensureNav],
   )
   const onBeforePop = useCallback(
-    (guard: BeforePopGuard) => navRef.current!.onBeforePop(guard),
-    [],
+    (guard: BeforePopGuard) => ensureNav().onBeforePop(guard),
+    [ensureNav],
   )
 
   return {
@@ -575,28 +582,32 @@ export function useNavigation(options?: NavigationStackOptions) {
 
 /**
  * Offline-first persistent sync queue hook with automatic reconnect flushing.
- * Safe under React 18 StrictMode double-mount: recreates a fresh queue if the
- * previous instance was destroyed on cleanup.
+ * Defers queue instantiation & network listener attachment to `useEffect` so
+ * SSR and React 18 concurrent renders never leak timers or listeners.
  */
 export function useOfflineQueue<TPayload = unknown>(options: OfflineQueueOptions<TPayload>) {
   const optionsRef = useRef(options)
   optionsRef.current = options
 
   const queueRef = useRef<OfflineQueue<TPayload> | null>(null)
-  const destroyedRef = useRef(false)
-  if (!queueRef.current) {
-    queueRef.current = createOfflineQueue(options)
-  }
+  const ensureQueue = useCallback((): OfflineQueue<TPayload> => {
+    if (!queueRef.current) {
+      queueRef.current = createOfflineQueue(optionsRef.current)
+    }
+    return queueRef.current
+  }, [])
 
-  const [status, setStatus] = useState<OfflineQueueStatus>(() => queueRef.current!.getStatus())
+  const [status, setStatus] = useState<OfflineQueueStatus>({
+    pendingCount: 0,
+    flushing: false,
+    paused: false,
+    lastFlushedAt: null,
+    lastError: null,
+  })
 
   useEffect(() => {
     let active = true
-    if (!queueRef.current || destroyedRef.current) {
-      queueRef.current = createOfflineQueue(optionsRef.current)
-      destroyedRef.current = false
-    }
-    const queue = queueRef.current
+    const queue = ensureQueue()
     setStatus(queue.getStatus())
     void queue.hydrate().catch(() => {})
     const off = queue.onStatusChange((next) => {
@@ -606,19 +617,21 @@ export function useOfflineQueue<TPayload = unknown>(options: OfflineQueueOptions
       active = false
       off()
       queue.destroy()
-      destroyedRef.current = true
+      if (queueRef.current === queue) {
+        queueRef.current = null
+      }
     }
-  }, [])
+  }, [ensureQueue])
 
   const enqueue: OfflineQueue<TPayload>['enqueue'] = useCallback(
-    (type, payload, opts) => queueRef.current!.enqueue(type, payload, opts),
-    [],
+    (type, payload, opts) => ensureQueue().enqueue(type, payload, opts),
+    [ensureQueue],
   )
-  const flush = useCallback(() => queueRef.current!.flush(), [])
-  const getPending = useCallback(() => queueRef.current!.getPending(), [])
-  const pause = useCallback(() => queueRef.current!.pause(), [])
-  const resume = useCallback(() => queueRef.current!.resume(), [])
-  const clear = useCallback(() => queueRef.current!.clear(), [])
+  const flush = useCallback(() => ensureQueue().flush(), [ensureQueue])
+  const getPending = useCallback(() => queueRef.current ? queueRef.current.getPending() : [], [])
+  const pause = useCallback(() => ensureQueue().pause(), [ensureQueue])
+  const resume = useCallback(() => ensureQueue().resume(), [ensureQueue])
+  const clear = useCallback(() => ensureQueue().clear(), [ensureQueue])
 
   return {
     status,
@@ -638,7 +651,8 @@ function isNativeStoreInstance<T>(value: NativeStoreOptions<T> | NativeStore<T>)
 /**
  * Reactive persisted native state store hook with cross-window sync.
  * Pass either a shared `NativeStore<T>` instance or `NativeStoreOptions<T>`.
- * Safe under React 18 StrictMode double-mount and handles changing external `store` props.
+ * Defers owned store instantiation & cross-window listener attachment to
+ * `useEffect` so SSR and React 18 concurrent renders stay pure and leak-free.
  */
 export function useNativeStore<T>(optionsOrStore: NativeStoreOptions<T> | NativeStore<T>) {
   const externalStore = isNativeStoreInstance(optionsOrStore) ? optionsOrStore : null
@@ -648,34 +662,34 @@ export function useNativeStore<T>(optionsOrStore: NativeStoreOptions<T> | Native
   }
 
   const ownedStoreRef = useRef<NativeStore<T> | null>(null)
-  const ownedDestroyedRef = useRef(false)
-  if (!externalStore && !ownedStoreRef.current) {
-    ownedStoreRef.current = createNativeStore(optionsOrStore as NativeStoreOptions<T>)
+  const activeStoreRef = useRef<NativeStore<T> | null>(externalStore ?? ownedStoreRef.current)
+  if (externalStore) {
+    activeStoreRef.current = externalStore
   }
 
-  const activeStoreRef = useRef<NativeStore<T>>(externalStore ?? ownedStoreRef.current!)
-  activeStoreRef.current = externalStore ?? ownedStoreRef.current!
+  const ensureStore = useCallback((): NativeStore<T> => {
+    if (externalStore) {
+      activeStoreRef.current = externalStore
+      return externalStore
+    }
+    if (!ownedStoreRef.current) {
+      ownedStoreRef.current = createNativeStore(optionsRef.current!)
+    }
+    activeStoreRef.current = ownedStoreRef.current
+    return ownedStoreRef.current
+  }, [externalStore])
 
-  const [state, setState] = useState<T>(() => activeStoreRef.current.get())
-  const [, setStoreRevision] = useState(0)
+  const [state, setState] = useState<T>(() => {
+    if (externalStore) return externalStore.get()
+    const init = (optionsOrStore as NativeStoreOptions<T>).initial
+    return typeof init === 'function' ? (init as () => T)() : init
+  })
+  const [storeSnapshot, setStoreSnapshot] = useState<NativeStore<T> | null>(() => externalStore)
 
   useEffect(() => {
-    let store: NativeStore<T>
-    let owned = false
-    if (externalStore) {
-      store = externalStore
-    }
-    else {
-      if (!ownedStoreRef.current || ownedDestroyedRef.current) {
-        ownedStoreRef.current = createNativeStore(optionsRef.current!)
-        ownedDestroyedRef.current = false
-        setStoreRevision(v => v + 1)
-      }
-      store = ownedStoreRef.current
-      owned = true
-    }
-
-    activeStoreRef.current = store
+    const owned = !externalStore
+    const store = ensureStore()
+    setStoreSnapshot(store)
     setState(store.get())
     const off = store.subscribe(next => setState(next))
 
@@ -683,16 +697,17 @@ export function useNativeStore<T>(optionsOrStore: NativeStoreOptions<T> | Native
       off()
       if (owned) {
         store.destroy()
-        ownedDestroyedRef.current = true
+        if (ownedStoreRef.current === store) ownedStoreRef.current = null
+        if (activeStoreRef.current === store) activeStoreRef.current = null
       }
     }
-  }, [externalStore])
+  }, [externalStore, ensureStore])
 
-  const set = useCallback((next: T) => activeStoreRef.current.set(next), [])
-  const update = useCallback((updater: (current: T) => T) => activeStoreRef.current.update(updater), [])
-  const patch = useCallback((partial: Partial<T>) => activeStoreRef.current.patch(partial), [])
-  const reset = useCallback(() => activeStoreRef.current.reset(), [])
-  const flush = useCallback(() => activeStoreRef.current.flush(), [])
+  const set = useCallback((next: T) => ensureStore().set(next), [ensureStore])
+  const update = useCallback((updater: (current: T) => T) => ensureStore().update(updater), [ensureStore])
+  const patch = useCallback((partial: Partial<T>) => ensureStore().patch(partial), [ensureStore])
+  const reset = useCallback(() => ensureStore().reset(), [ensureStore])
+  const flush = useCallback(() => ensureStore().flush(), [ensureStore])
 
   return {
     state,
@@ -701,7 +716,7 @@ export function useNativeStore<T>(optionsOrStore: NativeStoreOptions<T> | Native
     patch,
     reset,
     flush,
-    store: activeStoreRef.current,
+    store: externalStore ?? storeSnapshot,
   }
 }
 

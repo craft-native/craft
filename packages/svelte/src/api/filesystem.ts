@@ -1,5 +1,5 @@
 import { get } from 'svelte/store'
-import { runtime } from 'craft-native/client'
+import { runtime } from 'craft-native/runtime'
 import { base64ToUint8, uint8ToBase64 } from 'craft-native/fs'
 import { craft } from '../stores/craft.js'
 
@@ -9,7 +9,7 @@ type NativeFsWithBinary = {
   readBinaryFile?: (path: string) => Promise<Uint8Array | string | { data?: string }>
   writeBinaryFile?: (path: string, data: Uint8Array) => Promise<void>
   readDir?: (path: string) => Promise<unknown>
-  mkdir?: (path: string) => Promise<void>
+  mkdir?: (path: string, options?: { recursive?: boolean }) => Promise<void>
   remove?: (path: string) => Promise<void>
   exists?: (path: string) => Promise<unknown>
 }
@@ -85,9 +85,9 @@ export const filesystem = {
   async mkdir(path: string, recursive = false) {
     const _$craft = get(craft)
     if (!_$craft) throw new Error('Craft not ready')
-    const nativeFs = typeof window !== 'undefined' ? window.craft?.fs : undefined
+    const nativeFs = typeof window !== 'undefined' ? (window.craft?.fs as NativeFsWithBinary | undefined) : undefined
     if (nativeFs?.mkdir) {
-      await nativeFs.mkdir(path)
+      await nativeFs.mkdir(path, { recursive })
     }
     else {
       await runtime.invoke('fs.mkdir', { path, recursive })

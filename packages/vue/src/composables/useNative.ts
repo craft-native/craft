@@ -1,33 +1,28 @@
 import { computed, onMounted, onUnmounted, ref, shallowRef, type ShallowRef } from 'vue'
+import { clipboard } from 'craft-native/clipboard'
+import { dialog } from 'craft-native/dialog'
+import { biometrics, network } from 'craft-native/mobile'
+import { runtime, type CapabilitiesManifest } from 'craft-native/runtime'
+import { createNativeStore, type NativeStore, type NativeStoreOptions } from 'craft-native/store'
+import { viewport, type KeyboardMetrics, type ViewportMetrics } from 'craft-native/viewport'
 import {
   audio,
-  biometrics,
-  clipboard,
-  createNativeStore,
   createNavigationStack,
   createOfflineQueue,
   createVirtualList,
   deepLink,
-  dialog,
   dragDrop,
   focusMode,
-  network,
   payments,
   prefs,
   printer,
-  runtime,
   shortcuts,
   speechRecognition,
   theme,
-  viewport,
-  type CapabilitiesManifest,
   type EscPosEncodeOptions,
-  type KeyboardMetrics,
   type KitchenTicket,
   type NativePaymentCapabilities,
   type NativePaymentRequest,
-  type NativeStore,
-  type NativeStoreOptions,
   type NavigationEntry,
   type NavigationStack,
   type NavigationStackOptions,
@@ -38,7 +33,6 @@ import {
   type ShortcutOptions,
   type SpeechRecognitionOptions,
   type ThemeAppearance,
-  type ViewportMetrics,
   type VirtualListOptions,
 } from 'craft-native/client'
 import { evaluateCapabilitySupport } from '../craft-bridge.js'
@@ -317,6 +311,11 @@ export function useKeyboard() {
   let off: (() => void) | null = null
 
   onMounted(() => {
+    const current = viewport.getMetrics()
+    keyboard.value = {
+      visible: current.isKeyboardVisible,
+      height: current.keyboardHeight,
+    }
     off = viewport.onKeyboard((next) => {
       keyboard.value = next
     })

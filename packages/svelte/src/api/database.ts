@@ -1,5 +1,6 @@
 import { get } from 'svelte/store'
-import { db, runtime } from 'craft-native/client'
+import { db } from 'craft-native/db'
+import { runtime } from 'craft-native/runtime'
 import { craft } from '../stores/craft.js'
 
 type NativeDbWithOpen = {

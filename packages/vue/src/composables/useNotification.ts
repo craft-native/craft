@@ -1,4 +1,4 @@
-import { notifications } from 'craft-native/client'
+import { notifications } from 'craft-native/notifications'
 import { useCraft } from '../index.js'
 
 export interface NotificationOptions {

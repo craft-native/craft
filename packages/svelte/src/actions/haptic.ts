@@ -8,7 +8,12 @@ export function haptic(node: HTMLElement, type: string = 'selection') {
   const handleClick = async () => {
     const _$craft = get(craft)
     if (!_$craft) return
-    await triggerCraftHaptic(_$craft, currentType)
+    try {
+      await triggerCraftHaptic(_$craft, currentType)
+    }
+    catch {
+      // Never leave an unhandled rejection from a DOM click listener
+    }
   }
 
   node.addEventListener('click', handleClick)

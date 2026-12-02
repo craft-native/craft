@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react'
-import { tray, type MenuItem } from 'craft-native/client'
+import { tray, type MenuItem } from 'craft-native/tray'
 import { useCraft } from '../index.js'
 
 export interface TrayMenuItem {

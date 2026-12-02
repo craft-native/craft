@@ -1,5 +1,6 @@
 import { useCallback, useState } from 'react'
-import { http, runtime } from 'craft-native/client'
+import { http } from 'craft-native/http'
+import { runtime } from 'craft-native/runtime'
 import { stripFunctionProps, subscribeCraftEvent } from '../craft-bridge.js'
 import { useCraft } from '../index.js'
 
@@ -99,13 +100,21 @@ export function useHttp() {
 
       if (typeof window !== 'undefined' && window.craft?.http?.upload) {
         try {
-          return await http.upload(
-            url,
-            filePath,
-            onProgress
-              ? ({ loaded, total }) => onProgress(total > 0 ? loaded / total : loaded)
-              : undefined,
-          )
+          const progressCb = onProgress
+            ? ({ loaded, total }: { loaded: number; total: number }) => onProgress(total > 0 ? loaded / total : loaded)
+            : undefined
+          const nativeHttp = window.craft.http as unknown as {
+            upload: (
+              url: string,
+              filePath: string,
+              options?: Record<string, unknown>,
+              onProgress?: (progress: { loaded: number; total: number }) => void,
+            ) => Promise<unknown>
+          }
+          if (Object.keys(cleanOptions).length > 0 || !progressCb) {
+            return await nativeHttp.upload(url, filePath, cleanOptions, progressCb)
+          }
+          return await http.upload(url, filePath, progressCb)
         }
         catch (err) {
           setError(err as Error)

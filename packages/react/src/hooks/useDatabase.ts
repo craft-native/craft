@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from 'react'
-import { db, runtime } from 'craft-native/client'
+import { db } from 'craft-native/db'
+import { runtime } from 'craft-native/runtime'
 import { useCraft } from '../index.js'
 
 type NativeDbWithOpen = {

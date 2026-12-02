@@ -1,6 +1,6 @@
 import { ref, onMounted, onUnmounted, computed, watch } from 'vue'
 import type { CraftBindingsAPI as CraftAPI } from 'craft-native'
-import { runtime } from 'craft-native/client'
+import { runtime } from 'craft-native/runtime'
 import {
   fetchDeviceInfo,
   fetchPlatformInfo,

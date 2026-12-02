@@ -1,6 +1,6 @@
 import { writable, get } from 'svelte/store'
 import type { Writable } from 'svelte/store'
-import { tray, type MenuItem } from 'craft-native/client'
+import { tray, type MenuItem } from 'craft-native/tray'
 import { craft } from './craft.js'
 
 /**

@@ -1,36 +1,30 @@
 import { derived, readable } from 'svelte/store'
 import type { Readable, Writable } from 'svelte/store'
+import { clipboard } from 'craft-native/clipboard'
+import { dialog } from 'craft-native/dialog'
+import { biometrics, network } from 'craft-native/mobile'
+import { runtime, type CapabilitiesManifest } from 'craft-native/runtime'
+import { createNativeStore, type NativeStore, type NativeStoreOptions } from 'craft-native/store'
+import { viewport as nativeViewport, type KeyboardMetrics, type ViewportMetrics } from 'craft-native/viewport'
 import {
   audio,
-  biometrics,
-  clipboard,
   coreml,
-  createNativeStore,
   createNavigationStack,
   createOfflineQueue,
   createVirtualList,
   deepLink,
-  dialog,
   dragDrop,
   focusMode,
   handoff,
   menubar,
-  network,
   payments,
   prefs,
   printer,
-  runtime,
   shortcuts,
   speechRecognition,
   theme as nativeTheme,
-  viewport as nativeViewport,
   vision,
-  type CapabilitiesManifest,
-  type KeyboardMetrics,
-  type NativeStore,
-  type NativeStoreOptions,
   type ThemeAppearance,
-  type ViewportMetrics,
 } from 'craft-native/client'
 
 const DEFAULT_VIEWPORT_METRICS: ViewportMetrics = {
@@ -179,39 +173,41 @@ function isNativeStoreInstance<T>(value: NativeStoreOptions<T> | NativeStore<T>)
 
 /**
  * Create a Svelte `Writable`-compatible persisted store with cross-window sync.
- * Automatically calls `store.destroy()` when the active subscriber count drops
- * to 0 (and recreates an owned store cleanly if subscribed again later).
+ * Owned stores are instantiated lazily when first subscribed (or mutated) and
+ * destroyed automatically when the active subscriber count drops to 0.
+ * Caller-owned external `NativeStore` instances are never destroyed by this
+ * wrapper on unsubscribe.
  */
 export function nativeStore<T>(optionsOrStore: NativeStoreOptions<T> | NativeStore<T>): SvelteNativeStore<T> {
   const owned = !isNativeStoreInstance(optionsOrStore)
-  let store: NativeStore<T> = owned
-    ? createNativeStore(optionsOrStore as NativeStoreOptions<T>)
-    : (optionsOrStore as NativeStore<T>)
-  let destroyed = false
+  let store: NativeStore<T> | null = owned ? null : (optionsOrStore as NativeStore<T>)
   let subscriberCount = 0
 
   const ensureStore = (): NativeStore<T> => {
-    if (destroyed && owned) {
+    if (!store) {
       store = createNativeStore(optionsOrStore as NativeStoreOptions<T>)
-      destroyed = false
     }
     return store
   }
 
   return {
     get key() {
-      return store.key
+      return store ? store.key : (optionsOrStore as NativeStoreOptions<T>).key
     },
-    get: () => ensureStore().get(),
+    get: () => {
+      if (store) return store.get()
+      const init = (optionsOrStore as NativeStoreOptions<T>).initial
+      return typeof init === 'function' ? (init as () => T)() : init
+    },
     set: (next: T) => ensureStore().set(next),
     update: (updater: (current: T) => T) => ensureStore().update(updater),
     patch: (partial: Partial<T>) => ensureStore().patch(partial),
     reset: () => ensureStore().reset(),
     flush: () => ensureStore().flush(),
     destroy: () => {
-      if (!destroyed) {
-        destroyed = true
+      if (owned && store) {
         store.destroy()
+        store = null
       }
     },
     subscribe(run: (value: T) => void): () => void {
@@ -225,9 +221,11 @@ export function nativeStore<T>(optionsOrStore: NativeStoreOptions<T> | NativeSto
         active = false
         off()
         subscriberCount--
-        if (subscriberCount === 0 && !destroyed) {
-          destroyed = true
+        if (subscriberCount === 0 && owned) {
           currentStore.destroy()
+          if (store === currentStore) {
+            store = null
+          }
         }
       }
     },

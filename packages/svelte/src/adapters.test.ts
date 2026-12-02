@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it } from 'bun:test'
 import { get } from 'svelte/store'
+import { haptic } from './actions/haptic.js'
 import { createDatabase } from './api/database.js'
 import { filesystem } from './api/filesystem.js'
+import { http } from './api/http.js'
 import { nativeStore } from './stores/native.js'
 import { createWindowActions, createWindowStores, isMaximized } from './stores/window.js'
 
@@ -13,8 +15,8 @@ afterEach(() => {
   else g.window = origWindow
 })
 
-describe('Svelte adapter Pass 2 fixes', () => {
-  it('calls store.destroy() when nativeStore subscriber count drops to 0', () => {
+describe('Svelte adapter Pass 2 & Pass 3 fixes', () => {
+  it('never destroys caller-owned external NativeStore on unsubscribe, and lazily owns options stores', () => {
     let destroyed = 0
     let current = { count: 1 }
     const listeners = new Set<(next: { count: number }, prev: { count: number }) => void>()
@@ -40,17 +42,83 @@ describe('Svelte adapter Pass 2 fixes', () => {
       },
     }
 
-    const s = nativeStore(mockStore)
-    const off1 = s.subscribe(() => {})
-    const off2 = s.subscribe(() => {})
-    expect(destroyed).toBe(0)
+    const external = nativeStore(mockStore)
+    const off1 = external.subscribe(() => {})
+    const off2 = external.subscribe(() => {})
     off1()
+    off2()
+    // Caller-owned external store must remain intact
     expect(destroyed).toBe(0)
-    off2()
-    expect(destroyed).toBe(1)
+    expect(listeners.size).toBe(0)
+
+    // Owned store created from options is lazy until subscribed and survives re-subscribe
+    const owned = nativeStore({ key: 'svelte-owned-lazy', initial: { count: 5 }, sync: false })
+    expect(owned.key).toBe('svelte-owned-lazy')
+    expect(owned.get()).toEqual({ count: 5 })
+    const values: Array<{ count: number }> = []
+    const unsub = owned.subscribe(v => values.push(v))
+    owned.set({ count: 9 })
+    expect(values).toEqual([{ count: 5 }, { count: 9 }])
+    unsub()
     // Idempotent second unsubscribe
-    off2()
-    expect(destroyed).toBe(1)
+    unsub()
+  })
+
+  it('forwards { recursive } to nativeFs.mkdir and cleanOptions to nativeHttp.upload', async () => {
+    const mkdirCalls: Array<{ path: string; opts: any }> = []
+    const uploadCalls: Array<{ url: string; filePath: string; opts: any }> = []
+    g.window = {
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      craft: {
+        fs: {
+          mkdir: async (path: string, opts?: any) => {
+            mkdirCalls.push({ path, opts })
+          },
+        },
+        http: {
+          upload: async (url: string, filePath: string, opts?: any) => {
+            uploadCalls.push({ url, filePath, opts })
+            return { ok: true }
+          },
+        },
+      },
+    }
+
+    await filesystem.mkdir('/app/nested', true)
+    expect(mkdirCalls).toEqual([{ path: '/app/nested', opts: { recursive: true } }])
+
+    await http.upload('https://example.com/up', '/tmp/a.png', {
+      method: 'PUT',
+      headers: { Authorization: 'Bearer tok' },
+    })
+    expect(uploadCalls).toEqual([{
+      url: 'https://example.com/up',
+      filePath: '/tmp/a.png',
+      opts: { method: 'PUT', headers: { Authorization: 'Bearer tok' } },
+    }])
+  })
+
+  it('haptic action catches bridge errors without unhandled promise rejection', async () => {
+    let clickHandler: (() => Promise<void>) | null = null
+    g.window = {
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      craft: {
+        haptic: async () => {
+          throw new Error('bridge offline')
+        },
+      },
+    }
+    const fakeNode = {
+      addEventListener: (_type: string, fn: () => Promise<void>) => { clickHandler = fn },
+      removeEventListener: () => {},
+    } as unknown as HTMLElement
+
+    const action = haptic(fakeNode, 'light')
+    expect(clickHandler).not.toBeNull()
+    await expect(clickHandler!()).resolves.toBeUndefined()
+    action.destroy()
   })
 
   it('createWindowActions mutates only its scoped stores and not module singletons', async () => {

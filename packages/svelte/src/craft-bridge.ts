@@ -1,10 +1,8 @@
 import type { CraftBindingsAPI as CraftAPI } from 'craft-native'
-import {
-  app,
-  haptics,
-  notifications,
-  runtime,
-} from 'craft-native/client'
+import { app } from 'craft-native/client'
+import { haptics } from 'craft-native/mobile'
+import { notifications } from 'craft-native/notifications'
+import { runtime } from 'craft-native/runtime'
 
 export interface PlatformInfo {
   platform: string

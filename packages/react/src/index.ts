@@ -1,6 +1,6 @@
 import { useEffect, useState, useCallback, useRef, useMemo } from 'react'
 import type { CraftBindingsAPI as CraftAPI } from 'craft-native'
-import { runtime } from 'craft-native/client'
+import { runtime } from 'craft-native/runtime'
 import {
   fetchDeviceInfo,
   fetchPlatformInfo,

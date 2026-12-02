@@ -1,6 +1,6 @@
 import { writable, get } from 'svelte/store'
 import type { Writable } from 'svelte/store'
-import { windowManager } from 'craft-native/client'
+import { windowManager } from 'craft-native/window-api'
 import { craft } from './craft.js'
 
 function createWindowEventStore(
