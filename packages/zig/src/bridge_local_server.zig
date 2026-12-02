@@ -137,8 +137,9 @@ pub const LocalServerBridge = struct {
 
         var header_buf: [512]u8 = undefined;
         const header = try std.fmt.bufPrint(&header_buf, "HTTP/1.1 {d} OK\r\nContent-Type: {s}\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n", .{ parsed.value.status, parsed.value.contentType, parsed.value.body.len });
-        _ = send(client_fd, header.ptr, header.len, 0);
-        _ = send(client_fd, parsed.value.body.ptr, parsed.value.body.len, 0);
+        const send_flags: c_int = if (builtin.os.tag == .linux) 0x4000 else 0; // MSG_NOSIGNAL on Linux
+        _ = send(client_fd, header.ptr, header.len, send_flags);
+        _ = send(client_fd, parsed.value.body.ptr, parsed.value.body.len, send_flags);
 
         bridge_error.sendResultToJS(self.allocator, "respond", "{\"ok\":true}");
     }
@@ -226,13 +227,22 @@ fn acceptLoop(_: ?*anyopaque) callconv(.c) ?*anyopaque {
             continue;
         }
 
-        // Guard against slowloris / stalled TCP connections hanging the accept loop.
+        // Guard against slowloris / stalled TCP connections hanging the accept loop,
+        // and suppress SIGPIPE when a peer disconnects before the response is written.
         if (comptime builtin.os.tag != .windows) {
-            const TimeVal = extern struct { tv_sec: isize, tv_usec: i32 };
+            const TimeVal = extern struct {
+                tv_sec: isize,
+                tv_usec: if (builtin.os.tag == .macos) i32 else isize,
+            };
             const tv = TimeVal{ .tv_sec = 10, .tv_usec = 0 };
             const sol_socket: c_int = if (builtin.os.tag == .macos) 0xffff else 1;
             const so_rcvtimeo: c_int = if (builtin.os.tag == .macos) 0x1006 else 20;
             _ = setsockopt(client, sol_socket, so_rcvtimeo, &tv, @sizeOf(TimeVal));
+            if (comptime builtin.os.tag == .macos) {
+                var one: c_int = 1;
+                const so_nosigpipe: c_int = 0x1022;
+                _ = setsockopt(client, sol_socket, so_nosigpipe, &one, @sizeOf(c_int));
+            }
         }
 
         var buf: [4096]u8 = undefined;
@@ -275,8 +285,9 @@ fn acceptLoop(_: ?*anyopaque) callconv(.c) ?*anyopaque {
             const default_body = "OK";
             var hdr: [128]u8 = undefined;
             const hdr_text = std.fmt.bufPrint(&hdr, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n", .{default_body.len}) catch "HTTP/1.1 200 OK\r\n\r\n";
-            _ = send(stale, hdr_text.ptr, hdr_text.len, 0);
-            _ = send(stale, default_body.ptr, default_body.len, 0);
+            const send_flags: c_int = if (builtin.os.tag == .linux) 0x4000 else 0; // MSG_NOSIGNAL on Linux
+            _ = send(stale, hdr_text.ptr, hdr_text.len, send_flags);
+            _ = send(stale, default_body.ptr, default_body.len, send_flags);
             _ = close(stale);
         }
     }

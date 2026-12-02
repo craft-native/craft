@@ -1,8 +1,11 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const macos = @import("macos.zig");
+const bridge_error = @import("bridge_error.zig");
+const desktop_capabilities = @import("desktop_capabilities.zig");
 
 const objc = macos.objc;
+const max_drag_paths: usize = 256;
 
 var installed: bool = false;
 
@@ -32,12 +35,24 @@ pub fn handleMessage(action: []const u8, data: []const u8) !void {
     if (builtin.target.os.tag != .macos) return;
     if (!std.mem.eql(u8, action, "start")) return;
 
+    if (!desktop_capabilities.allowsNamespace("fs")) {
+        return bridge_error.BridgeError.PermissionDenied;
+    }
+
     const paths = parsePaths(data) catch return;
     defer {
         for (paths) |p| std.heap.c_allocator.free(p);
         std.heap.c_allocator.free(paths);
     }
     if (paths.len == 0) return;
+
+    // Enforce filesystem capability and path confinement on every dragged path
+    // before constructing NSDraggingItems.
+    for (paths) |path| {
+        desktop_capabilities.checkFsPathAllowed(std.heap.c_allocator, path) catch {
+            return bridge_error.BridgeError.PermissionDenied;
+        };
+    }
 
     const webview = macos.getMessageWebView() orelse return;
 
@@ -47,6 +62,8 @@ pub fn handleMessage(action: []const u8, data: []const u8) !void {
     const NSDraggingItem = macos.getClass("NSDraggingItem");
     const NSURL = macos.getClass("NSURL");
     const NSMutableArray = macos.getClass("NSMutableArray");
+    const NSWorkspace = macos.getClass("NSWorkspace");
+    const ws = macos.msgSend0(NSWorkspace, "sharedWorkspace");
 
     const items_arr = macos.msgSend0(NSMutableArray, "array");
 
@@ -60,13 +77,7 @@ pub fn handleMessage(action: []const u8, data: []const u8) !void {
         defer macos.msgSendVoid0(item, "release");
 
         // Pull the file's actual icon via [NSWorkspace iconForFile:].
-        // Earlier we passed nil here, which left an empty rectangle
-        // floating with the cursor — terrible UX. Now the icon shown
-        // in Finder follows the cursor during the drag.
-        const NSWorkspace = macos.getClass("NSWorkspace");
-        const ws = macos.msgSend0(NSWorkspace, "sharedWorkspace");
-        const path_ns2 = macos.createNSString(path);
-        const icon = macos.msgSend1(ws, "iconForFile:", path_ns2);
+        const icon = macos.msgSend1(ws, "iconForFile:", path_ns);
 
         const frame = macos.NSRect{
             .origin = .{ .x = 0, .y = 0 },
@@ -138,6 +149,7 @@ fn parsePaths(data: []const u8) ![][]u8 {
     }
 
     for (arr.items) |item| {
+        if (out.items.len >= max_drag_paths) break;
         const s = switch (item) {
             .string => |str| str,
             else => continue,

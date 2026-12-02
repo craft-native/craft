@@ -178,8 +178,16 @@ fn makeUrl(path_or_url: []const u8) ?*anyopaque {
     }
     const desktop_capabilities = @import("desktop_capabilities.zig");
     if (std.mem.startsWith(u8, path_or_url, "file://")) {
-        desktop_capabilities.checkFsPathAllowed(std.heap.c_allocator, path_or_url["file://".len..]) catch return null;
-        return macos.msgSend1(NSURL, "URLWithString:", macos.createNSString(path_or_url));
+        const url = macos.msgSend1(NSURL, "URLWithString:", macos.createNSString(path_or_url));
+        if (@intFromPtr(url) == 0) return null;
+        if (!macos.msgSendBool(url, "isFileURL")) return null;
+        const path_ns = macos.msgSend0(url, "path");
+        if (@intFromPtr(path_ns) == 0) return null;
+        const cstr = macos.msgSend0(path_ns, "UTF8String");
+        if (@intFromPtr(cstr) == 0) return null;
+        const decoded_path = std.mem.span(@as([*:0]const u8, @ptrCast(cstr)));
+        desktop_capabilities.checkFsPathAllowed(std.heap.c_allocator, decoded_path) catch return null;
+        return url;
     }
     desktop_capabilities.checkFsPathAllowed(std.heap.c_allocator, path_or_url) catch return null;
     return macos.msgSend1(NSURL, "fileURLWithPath:", macos.createNSString(path_or_url));

@@ -79,7 +79,9 @@ fn appScopedService(allocator: std.mem.Allocator, raw_service: []const u8) ![]u8
                     if (cstr != null) {
                         const bundle_id = std.mem.span(@as([*:0]const u8, @ptrCast(cstr)));
                         if (bundle_id.len > 0) {
-                            if (std.mem.startsWith(u8, raw_service, bundle_id)) {
+                            if (std.mem.startsWith(u8, raw_service, bundle_id) and
+                                (raw_service.len == bundle_id.len or raw_service[bundle_id.len] == ':'))
+                            {
                                 return allocator.dupe(u8, raw_service);
                             }
                             return std.fmt.allocPrint(allocator, "{s}:{s}", .{ bundle_id, raw_service });

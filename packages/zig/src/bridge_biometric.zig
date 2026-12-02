@@ -125,9 +125,16 @@ pub const BiometricBridge = struct {
         //
         // This blocks the current run-loop turn — apps using `evaluate`
         // are inherently waiting on a modal anyway, so it's fine.
-        eval_result_set = false;
-        eval_success = false;
-        eval_error_code = 0;
+        // Reject overlapping biometric evaluations so shared atomic result slots
+        // are never raced between two concurrent evaluate() invocations.
+        if (eval_in_flight.cmpxchgStrong(false, true, .acq_rel, .acquire) != null) {
+            return BridgeError.Busy;
+        }
+        defer eval_in_flight.store(false, .release);
+
+        eval_result_set.store(false, .release);
+        eval_success.store(false, .release);
+        eval_error_code.store(0, .release);
 
         const Fn = *const fn (macos.objc.id, macos.objc.SEL, c_long, macos.objc.id, *const anyopaque) callconv(.c) void;
         const f: Fn = @ptrCast(&macos.objc.objc_msgSend);
@@ -143,17 +150,17 @@ pub const BiometricBridge = struct {
         const run_loop = macos.msgSend0(NSRunLoop, "currentRunLoop");
 
         var elapsed: u32 = 0;
-        while (!eval_result_set and elapsed < 60_000) : (elapsed += 50) {
+        while (!eval_result_set.load(.acquire) and elapsed < 60_000) : (elapsed += 50) {
             const tick = macos.msgSend1Double(NSDate, "dateWithTimeIntervalSinceNow:", 0.05);
             _ = macos.msgSend2(run_loop, "runMode:beforeDate:", default_mode, tick);
         }
         _ = macos.msgSend0(ctx, "release");
 
         var buf: [128]u8 = undefined;
-        const json = if (eval_success)
+        const json = if (eval_success.load(.acquire))
             try std.fmt.bufPrint(&buf, "{{\"success\":true}}", .{})
         else
-            try std.fmt.bufPrint(&buf, "{{\"success\":false,\"errorCode\":{d}}}", .{eval_error_code});
+            try std.fmt.bufPrint(&buf, "{{\"success\":false,\"errorCode\":{d}}}", .{eval_error_code.load(.acquire)});
         bridge_error.sendResultToJS(self.allocator, "evaluate", json);
     }
 };
@@ -162,9 +169,10 @@ pub const BiometricBridge = struct {
 // Shared block + result slot used by evaluatePolicy
 // =============================================================================
 
-var eval_result_set: bool = false;
-var eval_success: bool = false;
-var eval_error_code: c_long = 0;
+var eval_in_flight = std.atomic.Value(bool).init(false);
+var eval_result_set = std.atomic.Value(bool).init(false);
+var eval_success = std.atomic.Value(bool).init(false);
+var eval_error_code = std.atomic.Value(c_long).init(0);
 
 const BlockLayout = extern struct {
     isa: ?*anyopaque,
@@ -179,23 +187,23 @@ const BlockDescriptor = extern struct {
     size: usize,
 };
 
-extern var _NSConcreteStackBlock: anyopaque;
+extern var _NSConcreteGlobalBlock: anyopaque;
 
 fn evalInvoke(_: *const anyopaque, success: bool, err: @import("macos.zig").objc.id) callconv(.c) void {
-    eval_success = success;
+    eval_success.store(success, .release);
     if (!success and @intFromPtr(err) != 0) {
         const macos = @import("macos.zig");
         const Fn = *const fn (macos.objc.id, macos.objc.SEL) callconv(.c) c_long;
         const f: Fn = @ptrCast(&macos.objc.objc_msgSend);
-        eval_error_code = f(err, macos.sel("code"));
+        eval_error_code.store(f(err, macos.sel("code")), .release);
     }
-    eval_result_set = true;
+    eval_result_set.store(true, .release);
 }
 
 const eval_descriptor = BlockDescriptor{ .size = @sizeOf(BlockLayout) };
 const eval_block = BlockLayout{
-    .isa = &_NSConcreteStackBlock,
-    .flags = 0,
+    .isa = &_NSConcreteGlobalBlock,
+    .flags = 1 << 28, // BLOCK_IS_GLOBAL — safe in read-only static storage across Block_copy
     .reserved = 0,
     .invoke = evalInvoke,
     .descriptor = &eval_descriptor,

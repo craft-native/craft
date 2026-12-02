@@ -1,6 +1,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const bridge_error = @import("bridge_error.zig");
+const desktop_capabilities = @import("desktop_capabilities.zig");
 
 const BridgeError = bridge_error.BridgeError;
 
@@ -75,8 +76,23 @@ pub const PrintingBridge = struct {
             return;
         };
 
-        const path = parsePath(data) orelse {
+        const ParseShape = struct { path: []const u8 = "" };
+        const parsed = std.json.parseFromSlice(ParseShape, self.allocator, data, .{
+            .ignore_unknown_fields = true,
+            .allocate = .alloc_always,
+        }) catch {
+            bridge_error.sendErrorToJS(self.allocator, "printToPDF", BridgeError.InvalidJSON);
+            return;
+        };
+        defer parsed.deinit();
+
+        const path = parsed.value.path;
+        if (path.len == 0) {
             bridge_error.sendErrorToJS(self.allocator, "printToPDF", BridgeError.MissingData);
+            return;
+        }
+        desktop_capabilities.checkFsPathAllowed(self.allocator, path) catch {
+            bridge_error.sendErrorToJS(self.allocator, "printToPDF", BridgeError.PermissionDenied);
             return;
         };
 
@@ -121,10 +137,3 @@ pub const PrintingBridge = struct {
         bridge_error.sendResultToJS(self.allocator, "printToPDF", owned);
     }
 };
-
-fn parsePath(data: []const u8) ?[]const u8 {
-    const idx = std.mem.indexOf(u8, data, "\"path\":\"") orelse return null;
-    const start = idx + 8;
-    const end = std.mem.indexOfPos(u8, data, start, "\"") orelse return null;
-    return data[start..end];
-}

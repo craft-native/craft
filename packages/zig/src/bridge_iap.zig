@@ -1,6 +1,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const bridge_error = @import("bridge_error.zig");
+const compat = @import("compat.zig");
 
 const BridgeError = bridge_error.BridgeError;
 
@@ -142,24 +143,31 @@ pub const IAPBridge = struct {
         // by id from the cache populated by getProducts. Apps must
         // call getProducts() first — that's also good UX (you want
         // to show the price before charging the user).
-        const product = lookupCachedProduct(parsed.value.productId);
+        const product = retainCachedProduct(parsed.value.productId);
         if (product == null) {
-            var buf: [256]u8 = undefined;
-            const json = try std.fmt.bufPrint(&buf, "{{\"queued\":false,\"productId\":\"{s}\",\"reason\":\"call getProducts() with this id first; product not in cache\"}}", .{parsed.value.productId});
-            bridge_error.sendResultToJS(self.allocator, "purchase", json);
+            var buf: std.ArrayListUnmanaged(u8) = .empty;
+            defer buf.deinit(self.allocator);
+            try buf.appendSlice(self.allocator, "{\"queued\":false,\"productId\":\"");
+            try bridge_error.appendJsonEscaped(self.allocator, &buf, parsed.value.productId);
+            try buf.appendSlice(self.allocator, "\",\"reason\":\"call getProducts() with this id first; product not in cache\"}");
+            bridge_error.sendResultToJS(self.allocator, "purchase", buf.items);
             return;
         }
-
         const macos = @import("macos.zig");
+        defer macos.msgSendVoid0(product.?, "release");
+
         const SKPayment = macos.getClass("SKPayment");
         const payment = macos.msgSend1(SKPayment, "paymentWithProduct:", product.?);
         const SKPaymentQueue = macos.getClass("SKPaymentQueue");
         const queue = macos.msgSend0(SKPaymentQueue, "defaultQueue");
         _ = macos.msgSend1(queue, "addPayment:", payment);
 
-        var buf: [256]u8 = undefined;
-        const json = try std.fmt.bufPrint(&buf, "{{\"queued\":true,\"productId\":\"{s}\"}}", .{parsed.value.productId});
-        bridge_error.sendResultToJS(self.allocator, "purchase", json);
+        var buf: std.ArrayListUnmanaged(u8) = .empty;
+        defer buf.deinit(self.allocator);
+        try buf.appendSlice(self.allocator, "{\"queued\":true,\"productId\":\"");
+        try bridge_error.appendJsonEscaped(self.allocator, &buf, parsed.value.productId);
+        try buf.appendSlice(self.allocator, "\"}");
+        bridge_error.sendResultToJS(self.allocator, "purchase", buf.items);
     }
 
     fn restorePurchases(self: *Self) !void {
@@ -188,15 +196,19 @@ pub const IAPBridge = struct {
         defer parsed.deinit();
         if (parsed.value.transactionId.len == 0) return BridgeError.MissingData;
 
-        const txn = lookupCachedTransaction(parsed.value.transactionId);
+        const txn = retainCachedTransaction(parsed.value.transactionId);
         if (txn == null) {
-            var buf: [256]u8 = undefined;
-            const json = try std.fmt.bufPrint(&buf, "{{\"ok\":false,\"transactionId\":\"{s}\",\"reason\":\"unknown transaction\"}}", .{parsed.value.transactionId});
-            bridge_error.sendResultToJS(self.allocator, "finishTransaction", json);
+            var buf: std.ArrayListUnmanaged(u8) = .empty;
+            defer buf.deinit(self.allocator);
+            try buf.appendSlice(self.allocator, "{\"ok\":false,\"transactionId\":\"");
+            try bridge_error.appendJsonEscaped(self.allocator, &buf, parsed.value.transactionId);
+            try buf.appendSlice(self.allocator, "\",\"reason\":\"unknown transaction\"}");
+            bridge_error.sendResultToJS(self.allocator, "finishTransaction", buf.items);
             return;
         }
-
         const macos = @import("macos.zig");
+        defer macos.msgSendVoid0(txn.?, "release");
+
         const SKPaymentQueue = macos.getClass("SKPaymentQueue");
         const queue = macos.msgSend0(SKPaymentQueue, "defaultQueue");
         _ = macos.msgSend1(queue, "finishTransaction:", txn.?);
@@ -255,8 +267,12 @@ pub const IAPBridge = struct {
 var observer_installed: bool = false;
 var observer_instance: @import("macos.zig").objc.id = null;
 var active_request: @import("macos.zig").objc.id = null;
+var cache_mutex: compat.Mutex = .{};
 var product_cache: std.StringHashMapUnmanaged(@import("macos.zig").objc.id) = .empty;
 var transaction_cache: std.StringHashMapUnmanaged(@import("macos.zig").objc.id) = .empty;
+
+extern "c" var _dispatch_main_q: anyopaque;
+extern "c" fn dispatch_async_f(queue: *anyopaque, context: ?*anyopaque, work: *const fn (?*anyopaque) callconv(.c) void) void;
 
 fn installObserver() void {
     if (observer_installed) return;
@@ -360,9 +376,8 @@ export fn paymentQueueRestoreFinishedWithError(
     var script: std.ArrayListUnmanaged(u8) = .empty;
     defer script.deinit(std.heap.c_allocator);
     script.appendSlice(std.heap.c_allocator, "if (window.dispatchEvent) window.dispatchEvent(new CustomEvent('craft:iap:failed', { detail: { productId: '', message: '") catch return;
-    appendEscaped(&script, msg);
+    bridge_error.appendJsSingleQuoted(std.heap.c_allocator, &script, msg) catch return;
     script.appendSlice(std.heap.c_allocator, "' } }));") catch return;
-    script.append(std.heap.c_allocator, 0) catch return;
     evalJS(script.items);
 }
 
@@ -399,24 +414,29 @@ export fn productsRequestDidReceiveResponse(
         const id_ns = macos.msgSend0(product, "productIdentifier");
         const id_utf8 = macos.msgSend0(id_ns, "UTF8String");
         const id_slice = std.mem.span(@as([*:0]const u8, @ptrCast(id_utf8)));
+        const id_owned = std.heap.c_allocator.dupe(u8, id_slice) catch continue;
+
+        cache_mutex.lock();
         // Release any prior cached SKProduct/key on duplicate product reload.
         if (product_cache.fetchRemove(id_slice)) |old| {
             std.heap.c_allocator.free(old.key);
             _ = macos.msgSend0(old.value, "release");
         }
-        const id_owned = std.heap.c_allocator.dupe(u8, id_slice) catch continue;
-
         _ = macos.msgSend0(product, "retain");
-        product_cache.put(std.heap.c_allocator, id_owned, product) catch {
-            std.heap.c_allocator.free(id_owned);
-            _ = macos.msgSend0(product, "release");
-            continue;
+        const put_ok = blk: {
+            product_cache.put(std.heap.c_allocator, id_owned, product) catch {
+                std.heap.c_allocator.free(id_owned);
+                _ = macos.msgSend0(product, "release");
+                break :blk false;
+            };
+            break :blk true;
         };
+        cache_mutex.unlock();
+        if (!put_ok) continue;
 
         appendProductJson(&script, product);
     }
     script.appendSlice(std.heap.c_allocator, "] } }));") catch return;
-    script.append(std.heap.c_allocator, 0) catch return;
     evalJS(script.items);
 }
 
@@ -437,9 +457,8 @@ export fn requestDidFailWithError(
     var script: std.ArrayListUnmanaged(u8) = .empty;
     defer script.deinit(std.heap.c_allocator);
     script.appendSlice(std.heap.c_allocator, "if (window.dispatchEvent) window.dispatchEvent(new CustomEvent('craft:iap:productsLoaded', { detail: { products: [], error: '") catch return;
-    appendEscaped(&script, msg);
+    bridge_error.appendJsSingleQuoted(std.heap.c_allocator, &script, msg) catch return;
     script.appendSlice(std.heap.c_allocator, "' } }));") catch return;
-    script.append(std.heap.c_allocator, 0) catch return;
     evalJS(script.items);
 }
 
@@ -447,16 +466,29 @@ export fn requestDidFailWithError(
 // Cache + JS helpers
 // =============================================================================
 
-fn lookupCachedProduct(id: []const u8) ?@import("macos.zig").objc.id {
-    return product_cache.get(id);
+fn retainCachedProduct(id: []const u8) ?@import("macos.zig").objc.id {
+    const macos = @import("macos.zig");
+    cache_mutex.lock();
+    defer cache_mutex.unlock();
+    const product = product_cache.get(id) orelse return null;
+    _ = macos.msgSend0(product, "retain");
+    return product;
 }
 
-fn lookupCachedTransaction(id: []const u8) ?@import("macos.zig").objc.id {
-    return transaction_cache.get(id);
+fn retainCachedTransaction(id: []const u8) ?@import("macos.zig").objc.id {
+    const macos = @import("macos.zig");
+    cache_mutex.lock();
+    defer cache_mutex.unlock();
+    const txn = transaction_cache.get(id) orelse return null;
+    _ = macos.msgSend0(txn, "retain");
+    return txn;
 }
 
 fn removeCachedTransaction(id: []const u8) void {
-    if (transaction_cache.fetchRemove(id)) |entry| {
+    cache_mutex.lock();
+    const removed = transaction_cache.fetchRemove(id);
+    cache_mutex.unlock();
+    if (removed) |entry| {
         const macos = @import("macos.zig");
         _ = macos.msgSend0(entry.value, "release");
         std.heap.c_allocator.free(entry.key);
@@ -484,12 +516,22 @@ fn emitTransactionEvent(txn: @import("macos.zig").objc.id, event_name: []const u
 
     if (txn_id.len > 0) {
         const id_owned = std.heap.c_allocator.dupe(u8, txn_id) catch return;
+        cache_mutex.lock();
+        if (transaction_cache.fetchRemove(txn_id)) |old| {
+            std.heap.c_allocator.free(old.key);
+            _ = macos.msgSend0(old.value, "release");
+        }
         _ = macos.msgSend0(txn, "retain");
-        transaction_cache.put(std.heap.c_allocator, id_owned, txn) catch {
-            std.heap.c_allocator.free(id_owned);
-            _ = macos.msgSend0(txn, "release");
-            return;
+        const put_ok = blk: {
+            transaction_cache.put(std.heap.c_allocator, id_owned, txn) catch {
+                std.heap.c_allocator.free(id_owned);
+                _ = macos.msgSend0(txn, "release");
+                break :blk false;
+            };
+            break :blk true;
         };
+        cache_mutex.unlock();
+        if (!put_ok) return;
     }
 
     var script: std.ArrayListUnmanaged(u8) = .empty;
@@ -497,11 +539,10 @@ fn emitTransactionEvent(txn: @import("macos.zig").objc.id, event_name: []const u
     script.appendSlice(std.heap.c_allocator, "if (window.dispatchEvent) window.dispatchEvent(new CustomEvent('") catch return;
     script.appendSlice(std.heap.c_allocator, event_name) catch return;
     script.appendSlice(std.heap.c_allocator, "', { detail: { productId: '") catch return;
-    appendEscaped(&script, product_id);
+    bridge_error.appendJsSingleQuoted(std.heap.c_allocator, &script, product_id) catch return;
     script.appendSlice(std.heap.c_allocator, "', transactionId: '") catch return;
-    appendEscaped(&script, txn_id);
+    bridge_error.appendJsSingleQuoted(std.heap.c_allocator, &script, txn_id) catch return;
     script.appendSlice(std.heap.c_allocator, "' } }));") catch return;
-    script.append(std.heap.c_allocator, 0) catch return;
     evalJS(script.items);
 }
 
@@ -542,13 +583,12 @@ fn emitFailureEvent(txn: @import("macos.zig").objc.id) void {
     var code_buf: [32]u8 = undefined;
     const code_str = std.fmt.bufPrint(&code_buf, "{d}", .{code}) catch "0";
     script.appendSlice(std.heap.c_allocator, "if (window.dispatchEvent) window.dispatchEvent(new CustomEvent('craft:iap:failed', { detail: { productId: '") catch return;
-    appendEscaped(&script, product_id);
+    bridge_error.appendJsSingleQuoted(std.heap.c_allocator, &script, product_id) catch return;
     script.appendSlice(std.heap.c_allocator, "', code: ") catch return;
     script.appendSlice(std.heap.c_allocator, code_str) catch return;
     script.appendSlice(std.heap.c_allocator, ", message: '") catch return;
-    appendEscaped(&script, msg);
+    bridge_error.appendJsSingleQuoted(std.heap.c_allocator, &script, msg) catch return;
     script.appendSlice(std.heap.c_allocator, "' } }));") catch return;
-    script.append(std.heap.c_allocator, 0) catch return;
     evalJS(script.items);
 }
 
@@ -568,6 +608,7 @@ fn appendProductJson(buf: *std.ArrayListUnmanaged(u8), product: @import("macos.z
     if (@intFromPtr(price_num) != 0 and @intFromPtr(locale) != 0) {
         const NSNumberFormatter = macos.getClass("NSNumberFormatter");
         const fmt = macos.msgSend0(macos.msgSend0(NSNumberFormatter, "alloc"), "init");
+        defer macos.msgSendVoid0(fmt, "release");
         // NSNumberFormatterCurrencyStyle = 2
         _ = macos.msgSend1(fmt, "setNumberStyle:", @as(c_long, 2));
         _ = macos.msgSend1(fmt, "setLocale:", locale);
@@ -597,30 +638,37 @@ fn appendStringField(buf: *std.ArrayListUnmanaged(u8), key: []const u8, ns_str: 
         const utf8 = macos.msgSend0(ns_str, "UTF8String");
         if (@intFromPtr(utf8) != 0) {
             const slice = std.mem.span(@as([*:0]const u8, @ptrCast(utf8)));
-            appendEscaped(buf, slice);
+            bridge_error.appendJsonEscaped(allocator, buf, slice) catch return;
         }
     }
     buf.append(allocator, '"') catch return;
 }
 
-fn appendEscaped(buf: *std.ArrayListUnmanaged(u8), s: []const u8) void {
-    const allocator = std.heap.c_allocator;
-    for (s) |b| {
-        switch (b) {
-            '"' => buf.appendSlice(allocator, "\\\"") catch return,
-            '\\' => buf.appendSlice(allocator, "\\\\") catch return,
-            '\n' => buf.appendSlice(allocator, "\\n") catch return,
-            '\r' => buf.appendSlice(allocator, "\\r") catch return,
-            '\t' => buf.appendSlice(allocator, "\\t") catch return,
-            else => buf.append(allocator, b) catch return,
-        }
+const MainThreadScriptCtx = struct {
+    script: []u8,
+};
+
+fn runEvalOnMainThread(raw: ?*anyopaque) callconv(.c) void {
+    const ctx: *MainThreadScriptCtx = @ptrCast(@alignCast(raw orelse return));
+    defer {
+        std.heap.c_allocator.free(ctx.script);
+        std.heap.c_allocator.destroy(ctx);
     }
+    if (comptime builtin.os.tag != .macos) return;
+    const macos = @import("macos.zig");
+    const webview = macos.getGlobalWebView() orelse return;
+    const js = macos.createNSString(ctx.script);
+    _ = macos.msgSend2(webview, "evaluateJavaScript:completionHandler:", js, @as(?*anyopaque, null));
 }
 
 fn evalJS(script: []const u8) void {
-    const macos = @import("macos.zig");
-    const webview = macos.getGlobalWebView() orelse return;
-    const NSString = macos.getClass("NSString");
-    const js = macos.msgSend1(NSString, "stringWithUTF8String:", @as([*:0]const u8, @ptrCast(script.ptr)));
-    _ = macos.msgSend2(webview, "evaluateJavaScript:completionHandler:", js, @as(?*anyopaque, null));
+    if (comptime builtin.os.tag != .macos) return;
+    const allocator = std.heap.c_allocator;
+    const copy = allocator.dupe(u8, script) catch return;
+    const ctx = allocator.create(MainThreadScriptCtx) catch {
+        allocator.free(copy);
+        return;
+    };
+    ctx.* = .{ .script = copy };
+    dispatch_async_f(&_dispatch_main_q, ctx, runEvalOnMainThread);
 }
