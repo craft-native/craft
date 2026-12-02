@@ -23,7 +23,7 @@ test.skipIf(process.platform !== 'darwin')('renders component layouts through Ap
   finally { rmSync(temp, { recursive: true, force: true }) }
 }, 120_000)
 
-test.skipIf(process.platform !== 'darwin')('draws Svg nodes and their shapes through AppKit', async () => {
+test.skipIf(process.platform !== 'darwin')('draws Svg nodes and runs form controls through AppKit', async () => {
   const root = resolve(import.meta.dir, '../../..')
   const temp = mkdtempSync(join(tmpdir(), 'craft-macos-controls-'))
   async function run(args: string[]) {

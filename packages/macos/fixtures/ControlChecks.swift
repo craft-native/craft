@@ -45,8 +45,9 @@ final class CraftMacRuntime {
         window.isReleasedWhenClosed = false; window.contentView = renderer.root; renderer.window = window
         renderer.root.frame = CGRect(x: 0, y: 0, width: 400, height: 400)
         svgChecks(renderer, runtime)
+        formChecks(renderer, runtime)
         require(runtime.errors.isEmpty, "The renderer reported an unsupported control: \(runtime.errors)")
-        print("PASS native drawings")
+        print("PASS native drawings, segmented controls, sliders and date pickers")
     }
 
     // MARK: Svg (#618)
@@ -142,5 +143,54 @@ final class CraftMacRuntime {
         // CSS colours as the iOS host reads them.
         require(CraftMacColor.css("#f00")?.usingColorSpace(.sRGB)?.redComponent == 1, "#rgb was not read")
         require(abs((CraftMacColor.css("rgba(0, 0, 255, 0.5)")?.alphaComponent ?? 0) - 0.5) < 0.01, "rgba() lost its alpha")
+    }
+
+    // MARK: SegmentedControl, Slider and DatePicker (#620)
+
+    static func form(_ section: String, slider: Double, date: String, disabled: Bool = false, labels: [String] = ["Overview", "Keys", "Usage"]) -> [String: Any] {
+        let items = labels.map { ["label": $0, "value": $0.lowercased()] }
+        return node("root", "View", ["flexGrow": 1, "alignItems": "flex-start"], [
+            node("sections", "SegmentedControl", [:], props: ["items": items, "value": section, "disabled": disabled, "accessibilityLabel": "Section"], events: ["onValueChange": "section"]),
+            node("zoom", "Slider", ["width": 200], props: ["value": slider, "minimumValue": 0, "maximumValue": 1, "step": 0.1, "accessibilityLabel": "Zoom"], events: ["onValueChange": "zoom", "onSlidingComplete": "zoom-done"]),
+            node("since", "DatePicker", [:], props: ["mode": "date", "value": date, "minimumDate": "2026-01-01", "maximumDate": "2026-12-31", "accessibilityLabel": "Since"], events: ["onChange": "since"]),
+        ])
+    }
+
+    static func formChecks(_ renderer: CraftMacRenderer, _ runtime: CraftMacRuntime) {
+        renderer.render(form("keys", slider: 0.3, date: "2026-10-12"))
+        let segments = renderer.boxes["sections"]!.control as! NSSegmentedControl
+        let slider = renderer.boxes["zoom"]!.control as! NSSlider
+        let picker = renderer.boxes["since"]!.control as! NSDatePicker
+        require(segments.segmentCount == 3 && segments.label(forSegment: 1) == "Keys" && segments.selectedSegment == 1, "The segments or their selection were not applied")
+        require(abs(slider.doubleValue - 0.3) < 0.0001 && slider.numberOfTickMarks == 11 && slider.allowsTickMarkValuesOnly, "The slider's value or steps were not applied")
+        require(CraftMacDates.event(picker.dateValue, mode: "date")["value"] as? String == "2026-10-12" && picker.datePickerElements == .yearMonthDay, "The date picker's value or mode was not applied")
+        require(segments.accessibilityLabel() == "Section" && slider.accessibilityLabel() == "Zoom" && picker.accessibilityLabel() == "Since", "A form control has no accessibility label")
+        require(renderer.boxes["zoom"]!.frame.width == 200 && renderer.boxes["sections"]!.frame.width > 100, "A form control was not sized")
+
+        // A person's change reports the iOS payloads: { value, index }, { value }, { value, iso, timestamp }.
+        runtime.events.removeAll()
+        segments.selectedSegment = 2; renderer.boxes["sections"]!.segmentChanged()
+        require(runtime.events.last?.0 == "section" && (runtime.events.last?.1["nativeEvent"] as? [String: Any])?["value"] as? String == "usage" && runtime.events.last?.1["index"] as? Int == 2, "A segment change sent \(String(describing: runtime.events.last))")
+        slider.doubleValue = 0.73; renderer.boxes["zoom"]!.slid()
+        let slid = runtime.events.filter { $0.0 == "zoom" }.last?.1
+        require(slid?["value"] as? Double == 0.7 && abs(slider.doubleValue - 0.7) < 0.0001, "A slider change was not snapped to its step: \(String(describing: slid))")
+        require(runtime.events.contains { $0.0 == "zoom-done" }, "A slider change outside a drag did not complete")
+        picker.dateValue = CraftMacDates.date("2026-11-02")!; renderer.boxes["since"]!.datePicked()
+        let picked = runtime.events.last!
+        require(picked.0 == "since" && picked.1["value"] as? String == "2026-11-02" && picked.1["iso"] is String && picked.1["timestamp"] is Double, "A date change sent \(picked)")
+
+        // A state change updates each control in place; nothing is recreated.
+        renderer.render(form("overview", slider: 0.5, date: "2026-03-04", disabled: true))
+        require(renderer.boxes["sections"]!.control === segments && renderer.boxes["zoom"]!.control === slider && renderer.boxes["since"]!.control === picker, "A prop change recreated a form control")
+        require(segments.selectedSegment == 0 && !segments.isEnabled && abs(slider.doubleValue - 0.5) < 0.0001 && CraftMacDates.event(picker.dateValue, mode: "date")["value"] as? String == "2026-03-04", "A prop change did not reach its control")
+        renderer.render(form("usage", slider: 0.5, date: "2026-03-04", labels: ["Overview", "Usage"]))
+        require(segments.segmentCount == 2 && segments.selectedSegment == 1, "New segments or their selection were not applied")
+        // Out-of-range dates clamp to the picker's bounds, and the date modes map to AppKit's elements.
+        require(picker.minDate != nil && picker.maxDate != nil, "The date bounds were not applied")
+        renderer.render(node("root", "View", ["flexGrow": 1], [node("since", "DatePicker", [:], props: ["mode": "datetime", "value": "2026-03-04T07:30", "display": "inline"])]))
+        require(picker.datePickerElements == [.yearMonthDay, .hourMinute] && picker.datePickerStyle == .clockAndCalendar, "The datetime mode or inline display was not applied")
+        require(CraftMacDates.event(picker.dateValue, mode: "datetime")["value"] as? String == "2026-03-04T07:30", "A datetime value was not read")
+        // The controls take keyboard focus (full keyboard access drives them with the arrow keys).
+        require(segments.acceptsFirstResponder && slider.acceptsFirstResponder && picker.acceptsFirstResponder, "A form control cannot be reached from the keyboard")
     }
 }

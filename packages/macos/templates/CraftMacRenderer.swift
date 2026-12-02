@@ -81,6 +81,50 @@ enum CraftMacColor {
     }
 }
 
+/// A DatePicker's values as the iOS host reads and writes them: `2026-10-12`, `07:30` (today), `2026-10-12T07:30`
+/// (local), full ISO 8601, or milliseconds since 1970; and its change as `{ value, iso, timestamp }`.
+enum CraftMacDates {
+    static func text(_ value: Any?) -> String? {
+        if let text = value as? String { return text }
+        if let number = value as? NSNumber, number.doubleValue.isFinite { return number.stringValue }
+        return nil
+    }
+    private static func local(_ format: String) -> DateFormatter {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.timeZone = .current; formatter.dateFormat = format
+        return formatter
+    }
+    static func date(_ value: Any?) -> Date? {
+        if let number = value as? NSNumber, !(value is Bool) {
+            let milliseconds = number.doubleValue
+            return milliseconds.isFinite ? Date(timeIntervalSince1970: milliseconds / 1000) : nil
+        }
+        guard let text = (value as? String)?.trimmingCharacters(in: .whitespaces), !text.isEmpty else { return nil }
+        for format in ["HH:mm", "HH:mm:ss"] {
+            if let time = local(format).date(from: text) {
+                let parts = Calendar.current.dateComponents([.hour, .minute, .second], from: time)
+                return Calendar.current.date(bySettingHour: parts.hour ?? 0, minute: parts.minute ?? 0, second: parts.second ?? 0, of: Date())
+            }
+        }
+        for format in ["yyyy-MM-dd", "yyyy-MM-dd'T'HH:mm", "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mm:ss.SSS"] {
+            if let date = local(format).date(from: text) { return date }
+        }
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = iso.date(from: text) { return date }
+        iso.formatOptions = [.withInternetDateTime]
+        return iso.date(from: text)
+    }
+    /// `mode`: `date`, `time` or `datetime`.
+    static func event(_ date: Date, mode: String) -> [String: Any] {
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return ["value": local(mode == "date" ? "yyyy-MM-dd" : mode == "time" ? "HH:mm" : "yyyy-MM-dd'T'HH:mm").string(from: date),
+                "iso": iso.string(from: date), "timestamp": (date.timeIntervalSince1970 * 1000).rounded()]
+    }
+}
+
 /// SF Symbols, one image per name and description. An image keeps what it rasterized, so views that
 /// share one draw it once rather than each looking the glyph up in the catalog and rendering it again.
 enum CraftMacSymbols {
@@ -446,6 +490,15 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             let toggle = NSSwitch(); toggle.target = self; toggle.action = #selector(changed); control = toggle
         case "Checkbox":
             let button = NSButton(checkboxWithTitle: "", target: self, action: #selector(changed)); control = button
+        case "SegmentedControl":
+            let segments = NSSegmentedControl(labels: [], trackingMode: .selectOne, target: self, action: #selector(segmentChanged))
+            segments.segmentStyle = .automatic; control = segments
+        case "Slider":
+            let slider = NSSlider(value: 0, minValue: 0, maxValue: 1, target: self, action: #selector(slid))
+            slider.isContinuous = true; control = slider
+        case "DatePicker":
+            let picker = NSDatePicker(); picker.target = self; picker.action = #selector(datePicked)
+            picker.isBezeled = true; picker.drawsBackground = true; control = picker
         case "Icon", "Image":
             let image = NSImageView(); image.imageScaling = .scaleProportionallyUpOrDown; control = image
         #if CRAFT_MEDIA
@@ -602,6 +655,9 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         }
         #endif
         if let sidebar = control as? CraftMacSidebar { sidebar.configure(props) }
+        if let segments = control as? NSSegmentedControl { configureSegments(segments, font: font) }
+        if let slider = control as? NSSlider { configureSlider(slider) }
+        if let picker = control as? NSDatePicker { configureDatePicker(picker) }
         if let drawing = control as? CraftMacSvgView {
             let previousBox = drawing.viewBox
             drawing.drawing = node
@@ -946,6 +1002,8 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         else if kind == "Icon" { size = CGSize(width: 18, height: 18) }
         else if kind == "Image" || kind == "Video" { size = CGSize(width: limit, height: 160) }
         else if kind == "TextInput" { size = CGSize(width: limit, height: props["multiline"] as? Bool == true ? 48 : 28) }
+        // A slider has no width of its own: it takes the width offered, as a UISlider does.
+        else if kind == "Slider" { size = CGSize(width: limit, height: 24) }
         else if let control = control as? NSControl {
             // A control its style sizes in full is not asked at all: the width and height below replace its answer.
             if specifiedWidth != nil, dimension(style["height"], base: 1000) != nil { size = CGSize(width: 24, height: 26) }
@@ -1054,6 +1112,108 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
 
     func fire(_ name: String, _ payload: [String: Any] = [:]) { renderer?.runtime.event(events[name], payload: payload) }
     @objc func pressed() { fire("onPress") }
+    /// The handler a value control reports to: `onValueChange`, else the DOM's `onChange`, as on iOS.
+    func fireValue(_ event: [String: Any]) {
+        guard let handler = events["onValueChange"] ?? events["onChange"] else { return }
+        var payload = event; payload["nativeEvent"] = event
+        renderer?.runtime.event(handler, payload: payload)
+    }
+
+    // MARK: SegmentedControl, Slider and DatePicker, with the iOS host's props and payloads.
+
+    /// The segments' values, in order; the labels live in the control.
+    private(set) var segmentValues: [String] = []
+    private func configureSegments(_ segments: NSSegmentedControl, font: NSFont) {
+        // `items` ({ label, value, disabled }) as on iOS, or plain `values` with `selectedIndex`.
+        let items: [[String: Any]] = props["items"] as? [[String: Any]] ?? (props["values"] as? [Any] ?? []).map { ["label": String(describing: $0), "value": String(describing: $0)] }
+        let labels = items.map { $0["label"] as? String ?? CraftMacDates.text($0["value"]) ?? "" }
+        // AppKit owns the segments; they are rebuilt only when the choices change, so a selection survives.
+        if segments.segmentCount != labels.count || labels.enumerated().contains(where: { segments.label(forSegment: $0.offset) != $0.element }) {
+            segments.segmentCount = labels.count
+            for (index, label) in labels.enumerated() { segments.setLabel(label, forSegment: index); segments.setWidth(0, forSegment: index) }
+        }
+        segmentValues = items.map { CraftMacDates.text($0["value"]) ?? $0["label"] as? String ?? "" }
+        for (index, item) in items.enumerated() {
+            segments.setEnabled(item["disabled"] as? Bool != true, forSegment: index)
+            if let spoken = item["spoken"] as? String { segments.setToolTip(spoken, forSegment: index) }
+        }
+        let selected = CraftMacDates.text(props["value"]) ?? CraftMacDates.text(props["selectedValue"])
+        let index = selected.flatMap { segmentValues.firstIndex(of: $0) } ?? (number(props["selectedIndex"]).map { Int($0) } ?? -1)
+        if segments.selectedSegment != index { segments.selectedSegment = segmentValues.indices.contains(index) ? index : -1 }
+        segments.isEnabled = props["disabled"] as? Bool != true && props["enabled"] as? Bool != false
+        segments.selectedSegmentBezelColor = (props["tintColor"] as? String).map { CraftMacColor.parse($0, fallback: .controlAccentColor) }
+        segments.font = font
+    }
+    @objc func segmentChanged() {
+        guard let segments = control as? NSSegmentedControl else { return }
+        let index = segments.selectedSegment
+        guard segmentValues.indices.contains(index), segments.isEnabled(forSegment: index) else { return }
+        fireValue(["value": segmentValues[index], "index": index])
+    }
+
+    private var sliderStep: Double?
+    private func configureSlider(_ slider: NSSlider) {
+        let minimum = number(props["minimumValue"]).map(Double.init).flatMap { $0.isFinite ? $0 : nil } ?? 0
+        let maximum = number(props["maximumValue"]).map(Double.init).flatMap { $0.isFinite ? $0 : nil } ?? 1
+        slider.minValue = minimum; slider.maxValue = max(minimum + .ulpOfOne, maximum)
+        sliderStep = number(props["step"]).map(Double.init).flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+        // Discrete steps tick the track and stop on them, as a stepped UISlider snaps.
+        if let step = sliderStep, (slider.maxValue - slider.minValue) / step <= 100 {
+            slider.numberOfTickMarks = Int(((slider.maxValue - slider.minValue) / step).rounded()) + 1
+            slider.allowsTickMarkValuesOnly = true
+        } else { slider.numberOfTickMarks = 0; slider.allowsTickMarkValuesOnly = false }
+        let value = number(props["value"]).map(Double.init).flatMap { $0.isFinite ? $0 : nil } ?? minimum
+        let snapped = snapped(value, slider)
+        if abs(slider.doubleValue - snapped) > .ulpOfOne { slider.doubleValue = snapped }
+        slider.isEnabled = props["disabled"] as? Bool != true
+        slider.trackFillColor = (props["minimumTrackTintColor"] as? String).map { CraftMacColor.parse($0, fallback: .controlAccentColor) }
+    }
+    private func snapped(_ value: Double, _ slider: NSSlider) -> Double {
+        let clamped = min(slider.maxValue, max(slider.minValue, value))
+        guard let step = sliderStep else { return clamped }
+        return min(slider.maxValue, slider.minValue + ((clamped - slider.minValue) / step).rounded() * step)
+    }
+    /// The value as the script reads it: rounded to as many places as the step has (0.1 reads 0.8, not 0.80000001).
+    func sliderEventValue(_ value: Double) -> Double {
+        guard let step = sliderStep else { return value }
+        let fraction = String(step).split(separator: ".").dropFirst().first
+        let places = String(step).contains("e") ? 6 : min(6, fraction.map { $0 == "0" ? 0 : $0.count } ?? 0)
+        let scale = pow(10, Double(places))
+        return (value * scale).rounded() / scale
+    }
+    @objc func slid() {
+        guard let slider = control as? NSSlider else { return }
+        let value = snapped(slider.doubleValue, slider)
+        if slider.doubleValue != value { slider.doubleValue = value }
+        let reported = sliderEventValue(value)
+        fireValue(["value": reported])
+        // A drag ends on the mouse's release; a key press is a whole change of its own.
+        let ended = NSApp.currentEvent.map { [.leftMouseUp, .keyDown, .keyUp].contains($0.type) } ?? true
+        if ended, let handler = events["onSlidingComplete"] { renderer?.runtime.event(handler, payload: ["value": reported, "nativeEvent": ["value": reported]]) }
+    }
+
+    private var datePickerMode = "date"
+    private func configureDatePicker(_ picker: NSDatePicker) {
+        let mode = props["mode"] as? String ?? "date"
+        datePickerMode = ["time", "datetime", "dateAndTime", "datetime-local"].contains(mode) ? (mode == "time" ? "time" : "datetime") : "date"
+        let elements: NSDatePicker.ElementFlags = datePickerMode == "time" ? .hourMinute : datePickerMode == "datetime" ? [.yearMonthDay, .hourMinute] : .yearMonthDay
+        if picker.datePickerElements != elements { picker.datePickerElements = elements }
+        // `display="inline"` (or `graphical`) is the calendar and clock; otherwise the compact text field and stepper.
+        let graphical = ["inline", "graphical"].contains(props["display"] as? String ?? "")
+        let pickerStyle: NSDatePicker.Style = graphical ? .clockAndCalendar : .textFieldAndStepper
+        if picker.datePickerStyle != pickerStyle { picker.datePickerStyle = pickerStyle }
+        picker.minDate = CraftMacDates.date(props["minimumDate"])
+        picker.maxDate = CraftMacDates.date(props["maximumDate"])
+        if let locale = (props["locale"] as? String)?.trimmingCharacters(in: .whitespaces), !locale.isEmpty { picker.locale = Locale(identifier: locale) } else { picker.locale = nil }
+        if let date = CraftMacDates.date(props["value"]), abs(picker.dateValue.timeIntervalSince(date)) >= 1 { picker.dateValue = date }
+        picker.isEnabled = props["disabled"] as? Bool != true
+        if let tint = (props["color"] ?? style["color"]) as? String { picker.textColor = CraftMacColor.parse(tint) }
+    }
+    @objc func datePicked() {
+        guard let picker = control as? NSDatePicker else { return }
+        fireValue(CraftMacDates.event(picker.dateValue, mode: datePickerMode))
+    }
+
     @objc func changed() {
         let state: NSControl.StateValue? = (control as? NSSwitch)?.state ?? (control as? NSButton)?.state
         let value: Any = (control as? NSPopUpButton)?.selectedItem?.representedObject ?? (state == .on)
