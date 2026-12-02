@@ -9,12 +9,14 @@
  *   Each app is launched in benchmark mode and auto-quits after initialization.
  *   We measure wall-clock time from spawn to exit.
  *
- *   - Craft:        --benchmark flag: creates window, prints "ready", exits immediately
- *   - Electron:     BENCHMARK=1 env: quits after `did-finish-load` (HTML fully parsed)
- *   - Tauri:        BENCHMARK=1 env: quits ~50ms after setup() (window created)
- *   - Electrobun:   BENCHMARK=1 env: quits ~50ms after window creation
- *   - React Native: BENCHMARK=1 env: quits ~100ms after applicationDidFinishLaunching
+ *   - Craft (--benchmark):      bare window creation, skips bridge setup, exits immediately
+ *   - Craft (--benchmark-load): realistic full load, waits for didFinishNavigation / first paint
+ *   - Electron:                 BENCHMARK=1 env: quits after `did-finish-load` (HTML fully parsed)
+ *   - Tauri:                    BENCHMARK=1 env: quits ~50ms after setup() (window created)
+ *   - Electrobun:               BENCHMARK=1 env: quits ~50ms after window creation
+ *   - React Native:             BENCHMARK=1 env: quits ~100ms after applicationDidFinishLaunching
  */
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   checkFrameworks,
@@ -63,12 +65,13 @@ interface TimingResult {
 /**
  * Measure startup by spawning a process that auto-quits.
  * Measures wall-clock time from Bun.spawn() to process exit.
+ * Returns null if the process exits with a non-zero exit code on the first probe.
  */
 async function measureAutoQuit(
   framework: string,
   cmd: string[],
-  opts: { cwd?: string; env?: Record<string, string> } = {},
-): Promise<TimingResult> {
+  opts: { cwd?: string; env?: Record<string, string>; note?: string } = {},
+): Promise<TimingResult | null> {
   const times: number[] = []
 
   for (let i = 0; i < ITERATIONS; i++) {
@@ -84,51 +87,21 @@ async function measureAutoQuit(
 
     // Safety timeout in case the app doesn't quit
     const timeout = setTimeout(() => proc.kill(), 15_000)
-    await proc.exited
+    const exitCode = await proc.exited
     clearTimeout(timeout)
 
-    times.push(performance.now() - start)
-  }
-
-  return { framework, times }
-}
-
-/**
- * Measure startup for a process that doesn't auto-quit.
- * Spawns the process, waits for window to render, then kills.
- * The kill delay adds fixed overhead to the measurement.
- */
-async function measureWithKill(
-  framework: string,
-  cmd: string[],
-  killDelayMs: number,
-  opts: { cwd?: string } = {},
-): Promise<TimingResult> {
-  const times: number[] = []
-
-  for (let i = 0; i < ITERATIONS; i++) {
-    const start = performance.now()
-
-    const proc = Bun.spawn({
-      cmd,
-      cwd: opts.cwd,
-      env: { ...process.env },
-      stdout: 'pipe',
-      stderr: 'pipe',
-    })
-
-    await new Promise(r => setTimeout(r, killDelayMs))
-    proc.kill()
-    await proc.exited
+    if (exitCode !== 0) {
+      if (i === 0) {
+        return null
+      }
+      continue
+    }
 
     times.push(performance.now() - start)
   }
 
-  return {
-    framework,
-    times,
-    note: `includes ~${killDelayMs}ms kill delay (no auto-quit support)`,
-  }
+  if (times.length === 0) return null
+  return { framework, times, note: opts.note }
 }
 
 function stats(times: number[]) {
@@ -152,16 +125,31 @@ function fmtMs(ms: number): string {
 // ---------------------------------------------------------------------------
 const results: TimingResult[] = []
 
-// --- Craft ---
+// --- Craft (bare window creation + realistic full-load) ---
 const craftBin = findCraftBinary()
 if (craftBin) {
-  const html = '<html><body><h1>Hello World</h1></body></html>'
-  console.log('  Measuring Craft...')
-  const r = await measureAutoQuit(
-    'Craft',
+  const html = readFileSync(join(APPS, 'hello.html'), 'utf-8')
+
+  console.log('  Measuring Craft (window creation, --benchmark)...')
+  const bareResult = await measureAutoQuit(
+    'Craft (window ready)',
     [craftBin, '--html', html, '--title', 'Bench', '--width', '400', '--height', '300', '--benchmark'],
+    { note: '--benchmark: bare window creation without bridge/navigation wait' },
   )
-  results.push(r)
+  if (bareResult) results.push(bareResult)
+
+  console.log('  Measuring Craft (full load, --benchmark-load)...')
+  const loadResult = await measureAutoQuit(
+    'Craft (full load)',
+    [craftBin, '--html', html, '--title', 'Bench', '--width', '400', '--height', '300', '--benchmark-load'],
+    { note: '--benchmark-load: waits for didFinishNavigation / first paint with bridge active' },
+  )
+  if (loadResult) {
+    results.push(loadResult)
+  }
+  else {
+    console.log('  Note: --benchmark-load not supported by current Craft binary; rebuild packages/zig for full-load timing.')
+  }
 }
 
 // --- Electron ---
@@ -172,8 +160,9 @@ if (electronInfo?.available) {
   const r = await measureAutoQuit('Electron', [electronBin, '.'], {
     cwd: join(APPS, 'electron'),
     env: { BENCHMARK: '1' },
+    note: 'quits after did-finish-load (HTML parsed)',
   })
-  results.push(r)
+  if (r) results.push(r)
 }
 
 // --- Tauri ---
@@ -182,8 +171,9 @@ if (tauriBin) {
   console.log('  Measuring Tauri...')
   const r = await measureAutoQuit('Tauri', [tauriBin], {
     env: { BENCHMARK: '1' },
+    note: 'quits ~50ms after setup()',
   })
-  results.push(r)
+  if (r) results.push(r)
 }
 
 // --- Electrobun ---
@@ -192,8 +182,9 @@ if (electrobunBin) {
   console.log('  Measuring Electrobun...')
   const r = await measureAutoQuit('Electrobun', [electrobunBin], {
     env: { BENCHMARK: '1' },
+    note: 'quits ~50ms after window creation',
   })
-  results.push(r)
+  if (r) results.push(r)
 }
 
 // --- React Native macOS ---
@@ -202,8 +193,9 @@ if (rnBin) {
   console.log('  Measuring React Native macOS...')
   const r = await measureAutoQuit('React Native', [rnBin], {
     env: { BENCHMARK: '1' },
+    note: 'quits ~100ms after applicationDidFinishLaunching',
   })
-  results.push(r)
+  if (r) results.push(r)
 }
 
 // ---------------------------------------------------------------------------

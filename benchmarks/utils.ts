@@ -29,10 +29,10 @@ export function findCraftBinary(): string | null {
   for (const p of candidates) {
     if (p === 'craft') {
       try {
-        Bun.spawnSync({ cmd: ['which', 'craft'], stdout: 'pipe' })
-        return 'craft'
+        const res = Bun.spawnSync({ cmd: ['which', 'craft'], stdout: 'pipe' })
+        if (res.exitCode === 0) return 'craft'
       }
-catch {
+      catch {
         continue
       }
     }

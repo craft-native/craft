@@ -23,27 +23,34 @@ Measured on Apple M3 Pro, macOS:
 
 ### Startup Time
 
-| Framework | p50 | Method |
-|-----------|-----|--------|
-| **Craft** | **168 ms** | `--benchmark` flag: create window, print "ready", exit |
-| React Native | 243 ms | Auto-quit after `applicationDidFinishLaunching` + 100ms |
-| Electrobun | 246 ms | Auto-quit after window creation + 50ms |
-| Tauri | 259 ms | Auto-quit after setup + 50ms event loop |
-| Electron | 412 ms | Auto-quit after `did-finish-load` |
+`startup.bench.ts` reports **both** bare window creation (`--benchmark`) and realistic full-load timing (`--benchmark-load`, which installs the native bridge and waits for WebKit `didFinishNavigation` / first paint so it is directly comparable to Electron's `did-finish-load`):
 
-Craft is **1.4x** faster than React Native, **1.5x** faster than Electrobun, **1.5x** faster than Tauri, and **2.4x** faster than Electron at startup.
+| Framework | Mode | Method |
+|-----------|------|--------|
+| **Craft (window ready)** | `--benchmark` | Bare window creation, skips bridge setup, prints `"ready"`, exits immediately (~168 ms p50 baseline) |
+| **Craft (full load)** | `--benchmark-load` | Full window + native bridge + HTML load, exits on `didFinishNavigation` / first paint |
+| React Native | `BENCHMARK=1` | Auto-quit after `applicationDidFinishLaunching` + 100ms (~243 ms p50) |
+| Electrobun | `BENCHMARK=1` | Auto-quit after window creation + 50ms (~246 ms p50) |
+| Tauri | `BENCHMARK=1` | Auto-quit after setup + 50ms event loop (~259 ms p50) |
+| Electron | `BENCHMARK=1` | Auto-quit after `did-finish-load` (~412 ms p50) |
+
+> Run `bun run bench:startup` on your target machine to record live `--benchmark` vs `--benchmark-load` timings side by side.
 
 ### Bundle Size
 
-| Framework | Binary Size | Distributable |
-|-----------|-------------|---------------|
-| **Craft** | **297 KB** | **297 KB** |
-| Tauri | 7.69 MB | 7.69 MB |
-| React Native | 20.65 MB | 21.63 MB |
-| Electrobun | 131 KB | 60.12 MB |
-| Electron | 392.37 MB | 392.37 MB |
+`size.bench.ts` measures both the **bare Craft binary** and a **real single-binary bundled JS/TS app** (`craft.json` + HTML + minified `craft-native/client` bundle). Craft's binary size depends directly on the Zig optimization profile:
 
-Craft is **26x** smaller than Tauri, **74x** smaller than React Native, **207x** smaller than Electrobun, and **1351x** smaller than Electron.
+| Build / Framework | Optimization Profile | Typical Binary / Distributable Size | Notes |
+|-------------------|----------------------|-------------------------------------|-------|
+| **Craft (`ReleaseSmall`)** | `zig build -Doptimize=ReleaseSmall` (stripped, `single_threaded`, `unwind_tables=none`) | ~1.0–1.8 MB (historical minimal profile: ~297 KB before full desktop bridge surface) | Minimal production binary; run `bun run bench:size` for exact size of current HEAD |
+| **Craft (`ReleaseSafe`)** | `zig build -Doptimize=ReleaseSafe` (default safe build) | ~3.0–5.5 MB | Includes runtime safety checks and richer diagnostics |
+| **Craft (bundled TS app)** | Native binary + `craft.json` + HTML + minified `craft-native/client` JS | Binary + ~5–25 KB tree-shaken JS | Real distributable JS/TS single-binary app |
+| Tauri | `cargo build --release` | ~7.69 MB | Rust binary + frontend assets |
+| React Native macOS | Xcode Release | ~21.63 MB | React Native macOS `.app` bundle |
+| Electrobun | `electrobun build` | ~60.12 MB | 131 KB launcher + Bun runtime `.app` bundle |
+| Electron | Production package | ~392.37 MB | Chromium + Node.js runtime + app |
+
+> Historical reference numbers above reflect the macOS arm64 baseline; always run `bun run bench:size` after changing native bridge modules or `craft-native/client` exports to get exact measurements on your current commit.
 
 ### Process Memory (RSS)
 
@@ -76,21 +83,21 @@ Craft's minimal envelope is **1.4x** faster than Electrobun, **1.5x** faster tha
 
 | Benchmark | File | What it measures | Method |
 |-----------|------|-----------------|--------|
-| **Bundle Size** | `size.bench.ts` | Real binary/distributable sizes on disk | `fs.statSync` + recursive `dirSize` |
+| **Bundle Size** | `size.bench.ts` | Bare binary (`ReleaseSmall` vs `ReleaseSafe`) + bundled JS/TS Craft app (`craft.json` + `craft-native/client`) + competitors | `fs.statSync` + `Bun.build --minify` + recursive `dirSize` |
 | **IPC Overhead** | `ipc.bench.ts` | JSON serialization with each framework's message format | mitata micro-benchmark |
 | **Native mutations** | `native-mutations.bench.ts` | Full-tree `RENDER` vs one-node `MUTATE` bridge work | JSON parsing + retained-tree reconciliation |
 | **Memory** | `memory.bench.ts` | RSS of entire process tree after 3s stabilization | `ps -o rss=` across all child PIDs |
-| **Startup** | `startup.bench.ts` | Cold-start time (spawn -> ready -> exit) | `performance.now()` across 10 iterations |
+| **Startup** | `startup.bench.ts` | Cold-start time for bare window creation (`--benchmark`) and full navigation/first-paint load (`--benchmark-load`) | `performance.now()` across 10 iterations |
 | **Binary load** | `binary-load-ab.ts` | Process spawn, dynamic linking and argument parsing — **not** window startup | p50 of interleaved A/B runs of two binaries on one machine |
 
 ## Run Individual Benchmarks
 
 ```bash
-bun run bench:size      # Bundle/binary size comparison
+bun run bench:size      # Bundle/binary size comparison (bare + bundled JS/TS app)
 bun run bench:ipc       # IPC protocol micro-benchmarks
 bun run bench:native-mutations # Native STX full-tree vs mutation updates
 bun run bench:memory    # Process memory (RSS)
-bun run bench:startup   # Startup time
+bun run bench:startup   # Startup time (--benchmark and --benchmark-load)
 bun run bench:load --base <binary> --head <binary>   # A/B binary load time
 ```
 
@@ -151,8 +158,8 @@ apps/
 
 - **IPC**: All benchmarks do `JSON.stringify` + `JSON.parse`. The only variable is the message envelope structure each framework uses. Craft does NOT get a free pass — it uses the same serialization mechanism. Electrobun uses `{type, id, method, params}` request / `{type, id, success, payload}` response envelopes.
 - **Memory**: RSS is measured for the **entire process tree**, not just the main process. This is critical for Electron which spawns renderer + GPU helper processes, and Electrobun which also uses helper processes.
-- **Startup**: All five frameworks auto-quit in benchmark mode. Craft uses `--benchmark` flag, others use `BENCHMARK=1` env var. Electron quits after `did-finish-load` (full page load), Tauri quits ~50ms after `setup()`, Electrobun quits ~50ms after window creation, React Native quits ~100ms after `applicationDidFinishLaunching`, and Craft quits immediately after window creation.
-- **Size**: Measures actual files on disk. Craft is built with `ReleaseSmall` + `strip` + `single_threaded` + `unwind_tables=none`. Tauri uses `cargo build --release`. React Native uses xcodebuild Release configuration. Electron's size includes the full Chromium + Node.js runtime.
+- **Startup**: Craft exposes two explicit modes so comparisons stay honest: `--benchmark` measures bare window creation (skipping bridge injection and page navigation wait), while `--benchmark-load` installs the bridge and waits for `didFinishNavigation` / first paint (comparable to Electron's `did-finish-load`). Tauri quits ~50ms after `setup()`, Electrobun quits ~50ms after window creation, and React Native quits ~100ms after `applicationDidFinishLaunching`.
+- **Size**: Measures actual files on disk. Craft reports both the bare binary (`ReleaseSmall` vs `ReleaseSafe`) and a real bundled JS/TS app (`craft.json` + HTML + minified `craft-native/client` JS). Tauri uses `cargo build --release`. React Native uses xcodebuild Release configuration. Electron's size includes the full Chromium + Node.js runtime.
 
 ## Prerequisites
 
