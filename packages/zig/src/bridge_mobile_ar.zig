@@ -694,7 +694,101 @@ fn buildNode(model: []const u8) !Id {
     return primitiveNode(model);
 }
 
+fn isAllowedRemoteModelUrl(url: []const u8) bool {
+    if (url.len == 0) return false;
+    for (url) |c| {
+        if (c <= 0x20 or c == 0x7f) return false;
+    }
+    const is_https = url.len >= 8 and std.ascii.eqlIgnoreCase(url[0..8], "https://");
+    const is_http = url.len >= 7 and std.ascii.eqlIgnoreCase(url[0..7], "http://");
+    if (!is_https and !is_http) return false;
+    const rest = if (is_https) url[8..] else url[7..];
+    const authority_end = std.mem.indexOfAny(u8, rest, "/?#") orelse rest.len;
+    const authority = rest[0..authority_end];
+    if (authority.len == 0 or std.mem.indexOfScalar(u8, authority, '@') != null) return false;
+    if (is_https) return true;
+    const host = if (authority[0] == '[') blk: {
+        const close_bracket = std.mem.indexOfScalar(u8, authority, ']') orelse return false;
+        break :blk authority[0 .. close_bracket + 1];
+    } else blk: {
+        const colon = std.mem.indexOfScalar(u8, authority, ':') orelse authority.len;
+        break :blk authority[0..colon];
+    };
+    return std.ascii.eqlIgnoreCase(host, "localhost") or
+        std.mem.eql(u8, host, "127.0.0.1") or
+        std.mem.eql(u8, host, "[::1]");
+}
+
+fn nsUrlResolvedPath(url: Id) ?[]const u8 {
+    const sel_resolve = objc.sel_registerName("URLByResolvingSymlinksInPath") orelse return null;
+    const sel_std = objc.sel_registerName("URLByStandardizingPath") orelse return null;
+    const sel_path = objc.sel_registerName("path") orelse return null;
+    const sel_utf8 = objc.sel_registerName("UTF8String") orelse return null;
+
+    const resolved = objc.msgSendId(url, sel_resolve) orelse url;
+    const standardized = objc.msgSendId(resolved, sel_std) orelse resolved;
+    const path_ns = objc.msgSendId(standardized, sel_path) orelse return null;
+    const utf8 = objc.msgSendId(path_ns, sel_utf8) orelse return null;
+    return std.mem.span(@as([*:0]const u8, @ptrCast(utf8)));
+}
+
+fn isPathWithinRoot(path: []const u8, root: []const u8) bool {
+    const trimmed_root = std.mem.trimEnd(u8, root, "/");
+    if (trimmed_root.len == 0 or path.len < trimmed_root.len) return false;
+    if (!std.mem.startsWith(u8, path, trimmed_root)) return false;
+    return path.len == trimmed_root.len or path[trimmed_root.len] == '/';
+}
+
+fn isAllowedArFileUrl(url: Id) bool {
+    const sel_is_file = objc.sel_registerName("isFileURL") orelse return false;
+    if (!objc.msgSendBool(url, sel_is_file)) return false;
+    const target_path = nsUrlResolvedPath(url) orelse return false;
+
+    if (objc.objc_getClass("NSBundle")) |NSBundle| {
+        if (objc.sel_registerName("mainBundle")) |sel_main| {
+            if (objc.msgSendId(NSBundle, sel_main)) |bundle| {
+                if (objc.sel_registerName("bundleURL")) |sel_burl| {
+                    if (objc.msgSendId(bundle, sel_burl)) |burl| {
+                        if (nsUrlResolvedPath(burl)) |root| {
+                            if (isPathWithinRoot(target_path, root)) return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    const NSFileManager = objc.objc_getClass("NSFileManager") orelse return false;
+    const sel_default = objc.sel_registerName("defaultManager") orelse return false;
+    const manager = objc.msgSendId(NSFileManager, sel_default) orelse return false;
+    const sel_urls = objc.sel_registerName("URLsForDirectory:inDomains:") orelse return false;
+    const sel_first = objc.sel_registerName("firstObject") orelse return false;
+    for ([_]c_ulong{ 9, 13 }) |dir| {
+        if (objc.msgSendId2(manager, sel_urls, dir, @as(c_ulong, 1))) |urls| {
+            if (objc.msgSendId(urls, sel_first)) |dir_url| {
+                if (nsUrlResolvedPath(dir_url)) |root| {
+                    if (isPathWithinRoot(target_path, root)) return true;
+                }
+            }
+        }
+    }
+    if (objc.sel_registerName("temporaryDirectory")) |sel_tmp| {
+        if (objc.msgSendId(manager, sel_tmp)) |tmp_url| {
+            if (nsUrlResolvedPath(tmp_url)) |root| {
+                if (isPathWithinRoot(target_path, root)) return true;
+            }
+        }
+    }
+    return false;
+}
+
 fn loadModelNode(model: []const u8) !Id {
+    const is_file_scheme = model.len >= 7 and std.ascii.eqlIgnoreCase(model[0..7], "file://");
+    if (!is_file_scheme and !isAllowedRemoteModelUrl(model)) {
+        std.log.warn("placeARObject: refused disallowed model URL scheme", .{});
+        return bridge_error.BridgeError.InvalidParameter;
+    }
+
     const NSURL = objc.objc_getClass("NSURL") orelse return error.ClassNotFound;
     const ns_model = makeNSString(model) orelse return error.NativeCallFailed;
 
@@ -704,6 +798,10 @@ fn loadModelNode(model: []const u8) !Id {
         std.log.warn("placeARObject: the model string is not a URL", .{});
         return bridge_error.BridgeError.InvalidParameter;
     };
+    if (is_file_scheme and !isAllowedArFileUrl(url)) {
+        std.log.warn("placeARObject: refused model file URL outside bundle/Documents/tmp", .{});
+        return bridge_error.BridgeError.PermissionDenied;
+    }
 
     const SCNScene = objc.objc_getClass("SCNScene") orelse return error.ClassNotFound;
 

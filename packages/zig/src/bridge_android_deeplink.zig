@@ -119,14 +119,19 @@ pub fn payload(j: Jni, allocator: std.mem.Allocator, url: []const u8, initial: ?
     while (try j.callBooleanMethodA(iterator, has_next, &.{})) {
         const name = try j.callObjectMethod(iterator, next);
         const value = try j.callObjectMethodA(uri, query_value, &.{.{ .l = name }});
+        const str_val = try stringOrEmpty(j, value);
         const put_result = try j.callObjectMethodA(
             query_params,
             try j.methodId(json_cls, "put", "(Ljava/lang/String;Ljava/lang/Object;)Lorg/json/JSONObject;"),
-            &.{ .{ .l = name }, .{ .l = try stringOrEmpty(j, value) } },
+            &.{ .{ .l = name }, .{ .l = str_val } },
         );
         j.deleteLocalRef(put_result);
         j.deleteLocalRef(name);
-        j.deleteLocalRef(value);
+        if (value != null) {
+            j.deleteLocalRef(value);
+        } else {
+            j.deleteLocalRef(str_val);
+        }
     }
     try jsonPut(j, allocator, root, "queryParams", query_params);
 

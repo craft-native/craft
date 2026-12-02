@@ -120,8 +120,101 @@ pub fn appendRow(
     try out.append(allocator, '}');
 }
 
+/// Reject SQL statements that escape the sandboxed app database (`ATTACH`,
+/// `DETACH`, `PRAGMA`, `VACUUM INTO`, `LOAD_EXTENSION`) or smuggle a second
+/// statement after a semicolon.
+pub fn validateSql(sql: []const u8) error{ForbiddenSql}!void {
+    const trimmed = skipSqlTrivia(sql);
+    if (trimmed.len == 0) return;
+
+    // Extract the leading keyword.
+    var kw_end: usize = 0;
+    while (kw_end < trimmed.len and (std.ascii.isAlphabetic(trimmed[kw_end]) or trimmed[kw_end] == '_')) {
+        kw_end += 1;
+    }
+    const keyword = trimmed[0..kw_end];
+    if (std.ascii.eqlIgnoreCase(keyword, "ATTACH") or
+        std.ascii.eqlIgnoreCase(keyword, "DETACH") or
+        std.ascii.eqlIgnoreCase(keyword, "PRAGMA") or
+        std.ascii.eqlIgnoreCase(keyword, "LOAD_EXTENSION"))
+    {
+        return error.ForbiddenSql;
+    }
+    if (std.ascii.eqlIgnoreCase(keyword, "VACUUM")) {
+        const after = skipSqlTrivia(trimmed[kw_end..]);
+        if (after.len >= 4 and std.ascii.eqlIgnoreCase(after[0..4], "INTO") and
+            (after.len == 4 or !std.ascii.isAlphanumeric(after[4])))
+        {
+            return error.ForbiddenSql;
+        }
+    }
+
+    // Reject stacked statements (any ';' outside string literals/comments
+    // followed by non-trivia tokens).
+    var i: usize = 0;
+    while (i < trimmed.len) {
+        const c = trimmed[i];
+        if (c == '\'' or c == '"' or c == '`') {
+            i += 1;
+            while (i < trimmed.len) : (i += 1) {
+                if (trimmed[i] == c) {
+                    if (i + 1 < trimmed.len and trimmed[i + 1] == c) {
+                        i += 1;
+                        continue;
+                    }
+                    i += 1;
+                    break;
+                }
+            }
+            continue;
+        }
+        if (c == '-' and i + 1 < trimmed.len and trimmed[i + 1] == '-') {
+            i += 2;
+            while (i < trimmed.len and trimmed[i] != '\n') : (i += 1) {}
+            continue;
+        }
+        if (c == '/' and i + 1 < trimmed.len and trimmed[i + 1] == '*') {
+            i += 2;
+            while (i + 1 < trimmed.len and !(trimmed[i] == '*' and trimmed[i + 1] == '/')) : (i += 1) {}
+            i = @min(trimmed.len, i + 2);
+            continue;
+        }
+        if (c == ';') {
+            if (skipSqlTrivia(trimmed[i + 1 ..]).len > 0) {
+                return error.ForbiddenSql;
+            }
+            break;
+        }
+        i += 1;
+    }
+}
+
+fn skipSqlTrivia(input: []const u8) []const u8 {
+    var i: usize = 0;
+    while (i < input.len) {
+        if (std.ascii.isWhitespace(input[i])) {
+            i += 1;
+            continue;
+        }
+        if (input[i] == '-' and i + 1 < input.len and input[i + 1] == '-') {
+            i += 2;
+            while (i < input.len and input[i] != '\n') : (i += 1) {}
+            continue;
+        }
+        if (input[i] == '/' and i + 1 < input.len and input[i + 1] == '*') {
+            i += 2;
+            while (i + 1 < input.len and !(input[i] == '*' and input[i + 1] == '/')) : (i += 1) {}
+            i = @min(input.len, i + 2);
+            continue;
+        }
+        break;
+    }
+    return input[i..];
+}
+
 /// Compile, bind, and execute one statement, returning SQLite's changed rows.
 pub fn execute(j: Jni, allocator: std.mem.Allocator, db: jobject, sql: []const u8, args: []const []const u8) !i32 {
+    try validateSql(sql);
     try j.pushLocalFrame(16);
     defer _ = j.popLocalFrame(null);
 
@@ -166,6 +259,7 @@ pub fn query(
     args: []const []const u8,
     out: *std.ArrayListUnmanaged(u8),
 ) !void {
+    try validateSql(sql);
     try j.pushLocalFrame(24);
     defer _ = j.popLocalFrame(null);
 
@@ -205,6 +299,7 @@ pub fn query(
     defer allocator.free(columns);
     for (columns, 0..) |*column, i| {
         const element = try j.objectArrayElement(names, i);
+        defer if (element != null) j.deleteLocalRef(element);
         column.* = if (element == null) "" else try j.stringToUtf8(allocator, element);
     }
 
@@ -403,4 +498,16 @@ test "the actions and globals match the shim exactly" {
     try testing.expectEqualStrings("_craftDbExecReject", exec_reject_global);
     try testing.expectEqualStrings("_craftDbQueryResolve", query_resolve_global);
     try testing.expectEqualStrings("_craftDbQueryReject", query_reject_global);
+}
+
+test "validateSql blocks ATTACH, DETACH, PRAGMA, VACUUM INTO, and stacked statements" {
+    try validateSql("SELECT * FROM notes WHERE id = ?");
+    try validateSql("INSERT INTO notes (body) VALUES ('a; ATTACH DATABASE x AS y')");
+    try validateSql("DELETE FROM notes WHERE id = ?;");
+    try testing.expectError(error.ForbiddenSql, validateSql("ATTACH DATABASE '/tmp/x.db' AS x"));
+    try testing.expectError(error.ForbiddenSql, validateSql("/* comment */ attach database 'x' as y"));
+    try testing.expectError(error.ForbiddenSql, validateSql("-- line\nPRAGMA writable_schema = ON"));
+    try testing.expectError(error.ForbiddenSql, validateSql("DETACH DATABASE main"));
+    try testing.expectError(error.ForbiddenSql, validateSql("VACUUM INTO '/tmp/dump.db'"));
+    try testing.expectError(error.ForbiddenSql, validateSql("SELECT 1; ATTACH DATABASE '/tmp/x' AS x"));
 }

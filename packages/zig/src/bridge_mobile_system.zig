@@ -132,6 +132,7 @@ pub const SystemBridge = struct {
         // with nothing to point at.
         const url = try stringField(root, "url");
         if (url.len == 0) return bridge_error.BridgeError.MissingData;
+        if (!isAllowedOpenUrl(url)) return bridge_error.BridgeError.InvalidParameter;
 
         try uikit.openURL(self.allocator, url, capturedRequestId());
     }
@@ -166,6 +167,22 @@ pub const SystemBridge = struct {
         try uikit.requestReview(self.allocator);
     }
 };
+
+/// Restrict `openURL` to safe user-facing schemes so compromised web content
+/// cannot invoke privileged URL handlers (`file:`, `javascript:`, `prefs:`, etc.).
+fn isAllowedOpenUrl(url: []const u8) bool {
+    if (url.len == 0) return false;
+    for (url) |c| {
+        if (c <= 0x20 or c == 0x7f) return false;
+    }
+    const colon = std.mem.indexOfScalar(u8, url, ':') orelse return false;
+    const scheme = url[0..colon];
+    return std.ascii.eqlIgnoreCase(scheme, "https") or
+        std.ascii.eqlIgnoreCase(scheme, "http") or
+        std.ascii.eqlIgnoreCase(scheme, "mailto") or
+        std.ascii.eqlIgnoreCase(scheme, "tel") or
+        std.ascii.eqlIgnoreCase(scheme, "sms");
+}
 
 /// The id of the call being served, frozen as a plain integer.
 ///
@@ -522,6 +539,51 @@ pub const uikit = if (is_darwin) struct {
     /// files still reports the share completed, which is the one place this
     /// file knowingly keeps Swift's silence; changing it means deciding whether
     /// a stale path should fail an otherwise valid share.
+    fn nsUrlResolvedPath(url: objc.id) ?[]const u8 {
+        const sel_resolve = objc.sel_registerName("URLByResolvingSymlinksInPath") orelse return null;
+        const sel_std = objc.sel_registerName("URLByStandardizingPath") orelse return null;
+        const sel_path = objc.sel_registerName("path") orelse return null;
+        const sel_utf8 = objc.sel_registerName("UTF8String") orelse return null;
+
+        const resolved = objc.msgSendId(url, sel_resolve) orelse url;
+        const standardized = objc.msgSendId(resolved, sel_std) orelse resolved;
+        const path_ns = objc.msgSendId(standardized, sel_path) orelse return null;
+        const utf8 = objc.msgSendId(path_ns, sel_utf8) orelse return null;
+        return std.mem.span(@as([*:0]const u8, @ptrCast(utf8)));
+    }
+
+    fn isPathWithinRoot(path: []const u8, root: []const u8) bool {
+        const trimmed_root = std.mem.trimEnd(u8, root, "/");
+        if (trimmed_root.len == 0 or path.len < trimmed_root.len) return false;
+        if (!std.mem.startsWith(u8, path, trimmed_root)) return false;
+        return path.len == trimmed_root.len or path[trimmed_root.len] == '/';
+    }
+
+    fn isAllowedShareFileUrl(file_manager: objc.id, url: objc.id) bool {
+        const target_path = nsUrlResolvedPath(url) orelse return false;
+        const sel_urls = objc.sel_registerName("URLsForDirectory:inDomains:") orelse return false;
+        const sel_first = objc.sel_registerName("firstObject") orelse return false;
+        // Confine shared files to Documents (9), Caches (13), or temporaryDirectory
+        // so untrusted JS cannot exfiltrate Library/Preferences or internal DBs.
+        for ([_]c_ulong{ 9, 13 }) |dir| {
+            if (objc.msgSendId2(file_manager, sel_urls, dir, @as(c_ulong, 1))) |urls| {
+                if (objc.msgSendId(urls, sel_first)) |dir_url| {
+                    if (nsUrlResolvedPath(dir_url)) |root| {
+                        if (isPathWithinRoot(target_path, root)) return true;
+                    }
+                }
+            }
+        }
+        if (objc.sel_registerName("temporaryDirectory")) |sel_tmp| {
+            if (objc.msgSendId(file_manager, sel_tmp)) |tmp_url| {
+                if (nsUrlResolvedPath(tmp_url)) |root| {
+                    if (isPathWithinRoot(target_path, root)) return true;
+                }
+            }
+        }
+        return false;
+    }
+
     fn appendFiles(
         allocator: std.mem.Allocator,
         items: objc.id,
@@ -544,7 +606,9 @@ pub const uikit = if (is_darwin) struct {
         for (files) |path| {
             const as_url: objc.id = objc.createNSURL(path, allocator) catch null;
             if (as_url != null and objc.msgSendBool(as_url, sel_is_file_url)) {
-                objc.msgSendVoid1(items, sel_add, as_url);
+                if (isAllowedShareFileUrl(file_manager, as_url)) {
+                    objc.msgSendVoid1(items, sel_add, as_url);
+                }
                 continue;
             }
 
@@ -552,7 +616,9 @@ pub const uikit = if (is_darwin) struct {
             if (!exists_fn(file_manager, sel_exists, ns_path)) continue;
 
             const file_url = objc.msgSendId1(NSURL, sel_file_url, ns_path);
-            if (file_url != null) objc.msgSendVoid1(items, sel_add, file_url);
+            if (file_url != null and isAllowedShareFileUrl(file_manager, file_url)) {
+                objc.msgSendVoid1(items, sel_add, file_url);
+            }
         }
     }
 

@@ -85,18 +85,35 @@ pub fn validateFilename(filename: []const u8) error{InvalidFilename}!void {
 }
 
 /// Only allow `https://` downloads, plus loopback `http://` for local dev.
+/// Rejects control/whitespace characters and `@` userinfo in the authority.
 pub fn validateDownloadUrl(url: []const u8) error{UnsupportedScheme}!void {
-    if (url.len >= 8 and std.ascii.eqlIgnoreCase(url[0..8], "https://")) return;
-    if (url.len >= 7 and std.ascii.eqlIgnoreCase(url[0..7], "http://")) {
-        const rest = url[7..];
-        const host_end = std.mem.indexOfAny(u8, rest, "/:?#") orelse rest.len;
-        const host = rest[0..host_end];
-        if (std.ascii.eqlIgnoreCase(host, "localhost") or
-            std.mem.eql(u8, host, "127.0.0.1") or
-            std.mem.eql(u8, host, "[::1]"))
-        {
-            return;
-        }
+    for (url) |c| {
+        if (c <= 0x20 or c == 0x7f) return error.UnsupportedScheme;
+    }
+    const is_https = url.len >= 8 and std.ascii.eqlIgnoreCase(url[0..8], "https://");
+    const is_http = url.len >= 7 and std.ascii.eqlIgnoreCase(url[0..7], "http://");
+    if (!is_https and !is_http) return error.UnsupportedScheme;
+
+    const rest = if (is_https) url[8..] else url[7..];
+    const authority_end = std.mem.indexOfAny(u8, rest, "/?#") orelse rest.len;
+    const authority = rest[0..authority_end];
+    if (authority.len == 0 or std.mem.indexOfScalar(u8, authority, '@') != null) {
+        return error.UnsupportedScheme;
+    }
+    if (is_https) return;
+
+    const host = if (authority[0] == '[') blk: {
+        const close_bracket = std.mem.indexOfScalar(u8, authority, ']') orelse return error.UnsupportedScheme;
+        break :blk authority[0 .. close_bracket + 1];
+    } else blk: {
+        const colon = std.mem.indexOfScalar(u8, authority, ':') orelse authority.len;
+        break :blk authority[0..colon];
+    };
+    if (std.ascii.eqlIgnoreCase(host, "localhost") or
+        std.mem.eql(u8, host, "127.0.0.1") or
+        std.mem.eql(u8, host, "[::1]"))
+    {
+        return;
     }
     return error.UnsupportedScheme;
 }
@@ -404,7 +421,11 @@ test "validateDownloadUrl allows https and loopback http only" {
     try validateDownloadUrl("https://example.com/file.bin");
     try validateDownloadUrl("http://localhost:8080/file.bin");
     try validateDownloadUrl("http://127.0.0.1/file.bin");
+    try validateDownloadUrl("http://[::1]:8080/file.bin");
     try testing.expectError(error.UnsupportedScheme, validateDownloadUrl("http://example.com/file.bin"));
+    try testing.expectError(error.UnsupportedScheme, validateDownloadUrl("http://localhost@evil.com/file.bin"));
+    try testing.expectError(error.UnsupportedScheme, validateDownloadUrl("https://user@evil.com/file.bin"));
+    try testing.expectError(error.UnsupportedScheme, validateDownloadUrl("https://example.com/bad url"));
     try testing.expectError(error.UnsupportedScheme, validateDownloadUrl("file:///etc/passwd"));
     try testing.expectError(error.UnsupportedScheme, validateDownloadUrl("content://media/external/file"));
 }

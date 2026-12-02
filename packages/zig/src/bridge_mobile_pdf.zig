@@ -232,19 +232,17 @@ fn readRequest(allocator: std.mem.Allocator, data: []const u8) !Request {
     };
 }
 
-/// A `PDFDocument`, +1, from either a `data:` source or a URL.
+/// A `PDFDocument`, +1, from either a `data:` source or a validated URL.
 fn loadDocument(allocator: std.mem.Allocator, source: []const u8) !Id {
     const PDFDocument = objc.objc_getClass("PDFDocument") orelse {
         std.log.warn("openPDF: PDFDocument is not in this process; the app does not link PDFKit", .{});
         return BridgeError.PlatformNotSupported;
     };
-    const sel_alloc = objc.sel_registerName("alloc") orelse return BridgeError.NativeCallFailed;
-    const allocated = objc.msgSendId(PDFDocument, sel_alloc) orelse return BridgeError.NativeCallFailed;
 
     const document = if (std.mem.startsWith(u8, source, "data:"))
-        try documentFromBase64(allocator, allocated, source)
+        try documentFromBase64(allocator, PDFDocument, source)
     else
-        try documentFromUrl(allocator, allocated, source);
+        try documentFromUrl(allocator, PDFDocument, source);
 
     return document orelse {
         std.log.warn("openPDF: the source did not load as a PDF", .{});
@@ -252,7 +250,7 @@ fn loadDocument(allocator: std.mem.Allocator, source: []const u8) !Id {
     };
 }
 
-fn documentFromBase64(allocator: std.mem.Allocator, allocated: Id, source: []const u8) !Id {
+fn documentFromBase64(allocator: std.mem.Allocator, pdf_class: Id, source: []const u8) !Id {
     const stripped = try stripDataPrefix(allocator, source);
     defer allocator.free(stripped);
 
@@ -268,14 +266,114 @@ fn documentFromBase64(allocator: std.mem.Allocator, allocated: Id, source: []con
     const ns_data = initB64(data_alloc, sel_init_b64, ns_base64, 0) orelse return null;
     defer release(ns_data);
 
-    const sel_init = objc.sel_registerName("initWithData:") orelse return BridgeError.NativeCallFailed;
+    // Allocate PDFDocument only once input decoding has succeeded so error/null
+    // paths above never leak an uninitialized +1 allocation.
+    const allocated = objc.msgSendId(pdf_class, sel_alloc) orelse return BridgeError.NativeCallFailed;
+    const sel_init = objc.sel_registerName("initWithData:") orelse {
+        release(allocated);
+        return BridgeError.NativeCallFailed;
+    };
     return objc.msgSendId1(allocated, sel_init, ns_data);
 }
 
-fn documentFromUrl(allocator: std.mem.Allocator, allocated: Id, source: []const u8) !Id {
+fn isAllowedRemotePdfUrl(source: []const u8) bool {
+    if (source.len == 0) return false;
+    for (source) |c| {
+        if (c <= 0x20 or c == 0x7f) return false;
+    }
+    const is_https = source.len >= 8 and std.ascii.eqlIgnoreCase(source[0..8], "https://");
+    const is_http = source.len >= 7 and std.ascii.eqlIgnoreCase(source[0..7], "http://");
+    if (!is_https and !is_http) return false;
+
+    const rest = if (is_https) source[8..] else source[7..];
+    const authority_end = std.mem.indexOfAny(u8, rest, "/?#") orelse rest.len;
+    const authority = rest[0..authority_end];
+    if (authority.len == 0 or std.mem.indexOfScalar(u8, authority, '@') != null) return false;
+    if (is_https) return true;
+
+    const host = if (authority[0] == '[') blk: {
+        const close_bracket = std.mem.indexOfScalar(u8, authority, ']') orelse return false;
+        break :blk authority[0 .. close_bracket + 1];
+    } else blk: {
+        const colon = std.mem.indexOfScalar(u8, authority, ':') orelse authority.len;
+        break :blk authority[0..colon];
+    };
+    return std.ascii.eqlIgnoreCase(host, "localhost") or
+        std.mem.eql(u8, host, "127.0.0.1") or
+        std.mem.eql(u8, host, "[::1]");
+}
+
+fn isPathWithinRoot(path: []const u8, root: []const u8) bool {
+    if (root.len == 0 or path.len < root.len) return false;
+    const trimmed_root = std.mem.trimEnd(u8, root, "/");
+    if (trimmed_root.len == 0 or path.len < trimmed_root.len) return false;
+    if (!std.mem.startsWith(u8, path, trimmed_root)) return false;
+    return path.len == trimmed_root.len or path[trimmed_root.len] == '/';
+}
+
+fn nsUrlResolvedPath(url: Id) ?[]const u8 {
+    const sel_resolve = objc.sel_registerName("URLByResolvingSymlinksInPath") orelse return null;
+    const sel_std = objc.sel_registerName("URLByStandardizingPath") orelse return null;
+    const sel_path = objc.sel_registerName("path") orelse return null;
+    const sel_utf8 = objc.sel_registerName("UTF8String") orelse return null;
+
+    const resolved = objc.msgSendId(url, sel_resolve) orelse url;
+    const standardized = objc.msgSendId(resolved, sel_std) orelse resolved;
+    const path_ns = objc.msgSendId(standardized, sel_path) orelse return null;
+    const utf8 = objc.msgSendId(path_ns, sel_utf8) orelse return null;
+    return std.mem.span(@as([*:0]const u8, @ptrCast(utf8)));
+}
+
+fn isAllowedIosFileUrl(url: Id) bool {
+    const sel_is_file = objc.sel_registerName("isFileURL") orelse return false;
+    if (!objc.msgSendBool(url, sel_is_file)) return false;
+    const target_path = nsUrlResolvedPath(url) orelse return false;
+
+    const NSFileManager = objc.objc_getClass("NSFileManager") orelse return false;
+    const sel_default = objc.sel_registerName("defaultManager") orelse return false;
+    const manager = objc.msgSendId(NSFileManager, sel_default) orelse return false;
+    const sel_urls = objc.sel_registerName("URLsForDirectory:inDomains:") orelse return false;
+    const sel_first = objc.sel_registerName("firstObject") orelse return false;
+
+    // Allow Documents (9) and Caches (13) inside NSUserDomainMask (1).
+    for ([_]c_ulong{ 9, 13 }) |dir| {
+        if (objc.msgSendId2(manager, sel_urls, dir, @as(c_ulong, 1))) |urls| {
+            if (objc.msgSendId(urls, sel_first)) |dir_url| {
+                if (nsUrlResolvedPath(dir_url)) |root| {
+                    if (isPathWithinRoot(target_path, root)) return true;
+                }
+            }
+        }
+    }
+    // Allow temporaryDirectory.
+    if (objc.sel_registerName("temporaryDirectory")) |sel_tmp| {
+        if (objc.msgSendId(manager, sel_tmp)) |tmp_url| {
+            if (nsUrlResolvedPath(tmp_url)) |root| {
+                if (isPathWithinRoot(target_path, root)) return true;
+            }
+        }
+    }
+    return false;
+}
+
+fn documentFromUrl(allocator: std.mem.Allocator, pdf_class: Id, source: []const u8) !Id {
+    const is_file_scheme = source.len >= 7 and std.ascii.eqlIgnoreCase(source[0..7], "file://");
+    if (!is_file_scheme and !isAllowedRemotePdfUrl(source)) {
+        return BridgeError.InvalidParameter;
+    }
+
     const url = objc.createNSURL(source, allocator) catch return BridgeError.AllocationFailed;
     if (url == null) return null;
-    const sel_init = objc.sel_registerName("initWithURL:") orelse return BridgeError.NativeCallFailed;
+    if (is_file_scheme and !isAllowedIosFileUrl(url)) {
+        return BridgeError.PermissionDenied;
+    }
+
+    const sel_alloc = objc.sel_registerName("alloc") orelse return BridgeError.NativeCallFailed;
+    const allocated = objc.msgSendId(pdf_class, sel_alloc) orelse return BridgeError.NativeCallFailed;
+    const sel_init = objc.sel_registerName("initWithURL:") orelse {
+        release(allocated);
+        return BridgeError.NativeCallFailed;
+    };
     return objc.msgSendId1(allocated, sel_init, url);
 }
 

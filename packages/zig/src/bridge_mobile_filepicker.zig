@@ -521,6 +521,7 @@ pub const FilePickerBridge = struct {
 
         const url_text = try downloadField(root, "url");
         const filename = try downloadField(root, "filename");
+        try validateDownloadUrl(url_text);
         try validateFilename(filename);
 
         const url = objc.createNSURL(url_text, self.allocator) catch return BridgeError.AllocationFailed;
@@ -691,6 +692,42 @@ fn parseSaveRequest(root: std.json.ObjectMap) !SaveRequest {
     try validateFilename(filename);
 
     return .{ .data = data, .filename = filename };
+}
+
+/// Allow only `https://` URLs or loopback `http://` URLs without embedded
+/// userinfo (`@`) or whitespace/control characters. Refuses `file://`,
+/// arbitrary schemes, and `http://localhost@evil.com` authority spoofing.
+fn validateDownloadUrl(url: []const u8) BridgeError!void {
+    if (url.len == 0) return BridgeError.InvalidParameter;
+    for (url) |c| {
+        if (c <= 0x20 or c == 0x7f) return BridgeError.InvalidParameter;
+    }
+    const is_https = url.len >= 8 and std.ascii.eqlIgnoreCase(url[0..8], "https://");
+    const is_http = url.len >= 7 and std.ascii.eqlIgnoreCase(url[0..7], "http://");
+    if (!is_https and !is_http) return BridgeError.InvalidParameter;
+
+    const rest = if (is_https) url[8..] else url[7..];
+    const authority_end = std.mem.indexOfAny(u8, rest, "/?#") orelse rest.len;
+    const authority = rest[0..authority_end];
+    if (authority.len == 0 or std.mem.indexOfScalar(u8, authority, '@') != null) {
+        return BridgeError.InvalidParameter;
+    }
+    if (is_https) return;
+
+    const host = if (authority[0] == '[') blk: {
+        const close_bracket = std.mem.indexOfScalar(u8, authority, ']') orelse return BridgeError.InvalidParameter;
+        break :blk authority[0 .. close_bracket + 1];
+    } else blk: {
+        const colon = std.mem.indexOfScalar(u8, authority, ':') orelse authority.len;
+        break :blk authority[0..colon];
+    };
+    if (std.ascii.eqlIgnoreCase(host, "localhost") or
+        std.mem.eql(u8, host, "127.0.0.1") or
+        std.mem.eql(u8, host, "[::1]"))
+    {
+        return;
+    }
+    return BridgeError.InvalidParameter;
 }
 
 /// Refuse a `filename` that would name a file outside `Documents`.
