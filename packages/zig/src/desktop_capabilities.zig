@@ -302,6 +302,12 @@ pub fn resolveCanonicalPath(allocator: std.mem.Allocator, path: []const u8) ![]u
             defer allocator.free(joined);
             return normalizeLexicalPath(allocator, joined);
         }
+    } else if (builtin.os.tag == .windows) {
+        if (windowsFullPathAlloc(allocator, path)) |full| {
+            defer allocator.free(full);
+            const trimmed = if (std.mem.startsWith(u8, full, "\\\\?\\")) full[4..] else full;
+            return normalizeLexicalPath(allocator, trimmed);
+        }
     }
 
     return normalizeLexicalPath(allocator, path);
@@ -309,6 +315,26 @@ pub fn resolveCanonicalPath(allocator: std.mem.Allocator, path: []const u8) ![]u
 
 extern "c" fn realpath(path: [*:0]const u8, resolved_path: ?[*]u8) ?[*:0]u8;
 extern "c" fn free(ptr: ?*anyopaque) void;
+
+extern "kernel32" fn GetFullPathNameW(
+    lpFileName: [*:0]const u16,
+    nBufferLength: u32,
+    lpBuffer: ?[*]u16,
+    lpFilePart: ?*?[*]u16,
+) callconv(.winapi) u32;
+
+fn windowsFullPathAlloc(allocator: std.mem.Allocator, path: []const u8) ?[]u8 {
+    if (comptime builtin.os.tag != .windows) return null;
+    const wide = std.unicode.utf8ToUtf16LeAllocZ(allocator, path) catch return null;
+    defer allocator.free(wide);
+    const needed = GetFullPathNameW(wide.ptr, 0, null, null);
+    if (needed == 0) return null;
+    const buf = allocator.alloc(u16, needed) catch return null;
+    defer allocator.free(buf);
+    const written = GetFullPathNameW(wide.ptr, needed, buf.ptr, null);
+    if (written == 0 or written >= needed) return null;
+    return std.unicode.utf16LeToUtf8Alloc(allocator, buf[0..written]) catch null;
+}
 
 fn realpathAlloc(allocator: std.mem.Allocator, path: []const u8) ?[]u8 {
     const path_z = @import("memory.zig").dupeZ(allocator, u8, path) catch return null;

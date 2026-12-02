@@ -511,9 +511,32 @@ fn trustedOriginFor(webview: *anyopaque) ?struct { url: bridge_origin.URL, inlin
     return null;
 }
 
+const compiled_desktop_bridges_mask: desktop_capabilities.Mask = if (@hasDecl(@import("root"), "craft_desktop_bridges_mask"))
+    @import("root").craft_desktop_bridges_mask
+else
+    desktop_capabilities.all_mask;
+
+fn bridgeCompiled(comptime cap: desktop_capabilities.Capability) bool {
+    return (compiled_desktop_bridges_mask & desktop_capabilities.bit(cap)) != 0;
+}
+
+fn validateJsNavigationUrl(sender_webview: *anyopaque, url: []const u8) !void {
+    const candidate = bridge_origin.parseURL(url) orelse return error.UrlSchemeNotAllowed;
+    const is_http = (std.ascii.eqlIgnoreCase(candidate.scheme, "https") or
+        std.ascii.eqlIgnoreCase(candidate.scheme, "http")) and candidate.host.len > 0;
+    if (!is_http) return error.UrlSchemeNotAllowed;
+    const trusted = trustedOriginFor(sender_webview) orelse return error.PermissionDenied;
+    const allow = if (trusted.inline_html)
+        bridge_origin.sameOrigin(trusted.url, candidate)
+    else
+        bridge_origin.allowsNavigation(trusted.url, candidate, false);
+    if (!allow) return error.PermissionDenied;
+}
+
 fn onDecidePolicy(webview: *anyopaque, decision: *anyopaque, decision_type: c_int, _: ?*anyopaque) callconv(.c) c_int {
-    // WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION = 0, RESPONSE = 2
-    if (decision_type != 0 and decision_type != 2) return 0;
+    // WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION = 0, NEW_WINDOW_ACTION = 1
+    // (RESPONSE = 2 is a WebKitResponsePolicyDecision, not a navigation decision.)
+    if (decision_type != 0 and decision_type != 1) return 0;
     const trusted = trustedOriginFor(webview) orelse {
         webkit_policy_decision_ignore(decision);
         return 1;
@@ -580,18 +603,26 @@ fn onScriptMessage(_: *anyopaque, result: *anyopaque, user_data: ?*anyopaque) ca
     }
 
     if (std.mem.eql(u8, envelope.kind, "clipboard")) {
-        var clipboard = @import("bridge_clipboard.zig").ClipboardBridge.init(std.heap.c_allocator);
-        clipboard.handleDesktopText(envelope.action, envelope.data) catch |err| {
-            bridge_error.sendErrorToJS(std.heap.c_allocator, envelope.action, bridge_error.fromHandlerError(err));
-        };
+        if (comptime bridgeCompiled(.clipboard)) {
+            var clipboard = @import("bridge_clipboard.zig").ClipboardBridge.init(std.heap.c_allocator);
+            clipboard.handleDesktopText(envelope.action, envelope.data) catch |err| {
+                bridge_error.sendErrorToJS(std.heap.c_allocator, envelope.action, bridge_error.fromHandlerError(err));
+            };
+        } else {
+            bridge_error.sendErrorToJS(std.heap.c_allocator, envelope.action, bridge_error.BridgeError.CapabilityDisabled);
+        }
         return;
     }
     if (std.mem.eql(u8, envelope.kind, "notification")) {
-        var notification = @import("bridge_notification.zig").NotificationBridge.init(std.heap.c_allocator);
-        defer notification.deinit();
-        notification.handleLinuxDesktop(envelope.action, envelope.data orelse "") catch |err| {
-            bridge_error.sendErrorToJS(std.heap.c_allocator, envelope.action, bridge_error.fromHandlerError(err));
-        };
+        if (comptime bridgeCompiled(.notification)) {
+            var notification = @import("bridge_notification.zig").NotificationBridge.init(std.heap.c_allocator);
+            defer notification.deinit();
+            notification.handleLinuxDesktop(envelope.action, envelope.data orelse "") catch |err| {
+                bridge_error.sendErrorToJS(std.heap.c_allocator, envelope.action, bridge_error.fromHandlerError(err));
+            };
+        } else {
+            bridge_error.sendErrorToJS(std.heap.c_allocator, envelope.action, bridge_error.BridgeError.CapabilityDisabled);
+        }
         return;
     }
     if (!std.mem.eql(u8, envelope.kind, "window")) {
@@ -610,7 +641,10 @@ fn onScriptMessage(_: *anyopaque, result: *anyopaque, user_data: ?*anyopaque) ca
 fn handleDesktopAction(entry: desktop_window_registry.Entry, kind: []const u8, action: []const u8, data: ?[]const u8) !void {
     const eql = std.mem.eql;
     if (eql(u8, kind, "menu")) return linux_desktop.handleMenu(action, data, entry.id);
-    if (eql(u8, kind, "dialog")) return linux_desktop.queueDialog(action, data, entry.id);
+    if (eql(u8, kind, "dialog")) {
+        if (comptime bridgeCompiled(.dialog)) return linux_desktop.queueDialog(action, data, entry.id);
+        return error.CapabilityDisabled;
+    }
     if (eql(u8, kind, "nativeUI") and eql(u8, action, "showContextMenu"))
         return linux_desktop.showContextMenu(data, entry.id);
     if (eql(u8, kind, "app")) {
@@ -675,6 +709,7 @@ fn openNamedWindow(action: []const u8, data: ?[]const u8) !void {
     const result = try namedWindowResult(allocator, name);
     defer allocator.free(result);
     const owner = window_context.currentWebView() orelse return error.WebViewHandleNotSet;
+    if (url) |text| try validateJsNavigationUrl(@ptrFromInt(owner), text);
     if (window_registry.byName(name)) |existing| {
         if (desktop_windows.byWindow(existing) == null) return error.WindowHandleNotSet;
         if (!window_registry.bindRelationship(existing, relationship)) return error.InvalidParameter;
@@ -924,13 +959,18 @@ fn handleWindowAction(action: []const u8, data: ?[]const u8) !void {
         webkit_web_view_run_javascript(webview, code_z, null, onEvaluationFinished, callback);
     } else if (std.mem.eql(u8, action, "loadURL") or std.mem.eql(u8, action, "loadHTML")) {
         const json = data orelse return error.MissingData;
-        const key: []const u8 = if (std.mem.eql(u8, action, "loadURL")) "url" else "html";
+        const is_url = std.mem.eql(u8, action, "loadURL");
+        const key: []const u8 = if (is_url) "url" else "html";
         const value = (try json_utils.getStringDecoded(std.heap.c_allocator, json, key)) orelse return error.InvalidParameter;
         defer std.heap.c_allocator.free(value);
         if (std.mem.indexOfScalar(u8, value, 0) != null) return error.InvalidParameter;
+        if (is_url) {
+            const sender_wv = window_context.currentWebView() orelse return error.WindowHandleNotSet;
+            try validateJsNavigationUrl(@ptrFromInt(sender_wv), value);
+        }
         const value_z = try @import("memory.zig").dupeZ(std.heap.c_allocator, u8, value);
         defer std.heap.c_allocator.free(value_z);
-        if (std.mem.eql(u8, action, "loadURL")) webkit_web_view_load_uri(webview, value_z) else webkit_web_view_load_html(webview, value_z, "");
+        if (is_url) webkit_web_view_load_uri(webview, value_z) else webkit_web_view_load_html(webview, value_z, "http://localhost/");
     } else {
         return error.PlatformNotSupported;
     }
@@ -1247,7 +1287,7 @@ pub const Window = struct {
         // Register the page API before any load. The user-content manager
         // reapplies this document-start script after navigation too.
         try created.injectScriptZ(@embedFile("craft_bridge_js"));
-        try created.injectScriptZ(@embedFile("js/craft-desktop.js"));
+        try created.injectScriptZ(@embedFile("craft_desktop_js"));
         if (try @import("desktop_deep_link.zig").initialScript(std.heap.c_allocator)) |script| {
             defer std.heap.c_allocator.free(script);
             try created.injectScript(script);

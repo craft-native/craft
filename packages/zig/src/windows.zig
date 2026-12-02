@@ -912,18 +912,26 @@ const WebMessageReceivedHandler = extern struct {
         }
 
         if (std.mem.eql(u8, envelope.kind, "clipboard")) {
-            var clipboard = @import("bridge_clipboard.zig").ClipboardBridge.init(std.heap.c_allocator);
-            clipboard.handleDesktopText(envelope.action, envelope.data) catch |err| {
-                bridge_error.sendErrorToJS(std.heap.c_allocator, envelope.action, bridge_error.fromHandlerError(err));
-            };
+            if (comptime bridgeCompiled(.clipboard)) {
+                var clipboard = @import("bridge_clipboard.zig").ClipboardBridge.init(std.heap.c_allocator);
+                clipboard.handleDesktopText(envelope.action, envelope.data) catch |err| {
+                    bridge_error.sendErrorToJS(std.heap.c_allocator, envelope.action, bridge_error.fromHandlerError(err));
+                };
+            } else {
+                bridge_error.sendErrorToJS(std.heap.c_allocator, envelope.action, bridge_error.BridgeError.CapabilityDisabled);
+            }
             return S_OK;
         }
         if (std.mem.eql(u8, envelope.kind, "notification")) {
-            var notification = @import("bridge_notification.zig").NotificationBridge.init(std.heap.c_allocator);
-            defer notification.deinit();
-            notification.handleWindowsDesktop(envelope.action, envelope.data orelse "") catch |err| {
-                bridge_error.sendErrorToJS(std.heap.c_allocator, envelope.action, bridge_error.fromHandlerError(err));
-            };
+            if (comptime bridgeCompiled(.notification)) {
+                var notification = @import("bridge_notification.zig").NotificationBridge.init(std.heap.c_allocator);
+                defer notification.deinit();
+                notification.handleWindowsDesktop(envelope.action, envelope.data orelse "") catch |err| {
+                    bridge_error.sendErrorToJS(std.heap.c_allocator, envelope.action, bridge_error.fromHandlerError(err));
+                };
+            } else {
+                bridge_error.sendErrorToJS(std.heap.c_allocator, envelope.action, bridge_error.BridgeError.CapabilityDisabled);
+            }
             return S_OK;
         }
         if (std.mem.eql(u8, envelope.kind, "fileDrop")) {
@@ -953,12 +961,37 @@ const WebMessageReceivedHandler = extern struct {
     }
 };
 
+const compiled_desktop_bridges_mask: desktop_capabilities.Mask = if (@hasDecl(@import("root"), "craft_desktop_bridges_mask"))
+    @import("root").craft_desktop_bridges_mask
+else
+    desktop_capabilities.all_mask;
+
+fn bridgeCompiled(comptime cap: desktop_capabilities.Capability) bool {
+    return (compiled_desktop_bridges_mask & desktop_capabilities.bit(cap)) != 0;
+}
+
+fn validateJsNavigationUrl(sender_id: usize, url: []const u8) !void {
+    const candidate = bridge_origin.parseURL(url) orelse return error.UrlSchemeNotAllowed;
+    const is_http = (std.ascii.eqlIgnoreCase(candidate.scheme, "https") or
+        std.ascii.eqlIgnoreCase(candidate.scheme, "http")) and candidate.host.len > 0;
+    if (!is_http) return error.UrlSchemeNotAllowed;
+    const trusted = trustedOriginFor(sender_id) orelse return error.PermissionDenied;
+    const allow = if (trusted.inline_html)
+        bridge_origin.sameOrigin(trusted.url, candidate)
+    else
+        bridge_origin.allowsNavigation(trusted.url, candidate, false);
+    if (!allow) return error.PermissionDenied;
+}
+
 /// Namespaces beyond `window`, `clipboard` and `notification`. Anything not
 /// named here is not implemented on Windows and says so to the caller.
 fn handleDesktopAction(entry: desktop_window_registry.Entry, kind: []const u8, action: []const u8, data: ?[]const u8) !void {
     const eql = std.mem.eql;
     if (eql(u8, kind, "menu")) return windows_desktop.handleMenu(action, data, entry.id);
-    if (eql(u8, kind, "dialog")) return windows_desktop.queueDialog(action, data, entry.id);
+    if (eql(u8, kind, "dialog")) {
+        if (comptime bridgeCompiled(.dialog)) return windows_desktop.queueDialog(action, data, entry.id);
+        return error.CapabilityDisabled;
+    }
     if (eql(u8, kind, "nativeUI") and eql(u8, action, "showContextMenu"))
         return windows_desktop.queueContextMenu(data, entry.id);
     if (eql(u8, kind, "app")) {
@@ -1606,6 +1639,10 @@ fn openNamedWindow(action: []const u8, data: ?[]const u8) !void {
     const result = try namedWindowResult(allocator, name);
     defer allocator.free(result);
     const owner = window_context.currentWebView() orelse return error.WebViewHandleNotSet;
+    if (url) |text| {
+        const sender_entry = desktop_windows.byWebview(owner) orelse return error.WindowHandleNotSet;
+        try validateJsNavigationUrl(sender_entry.id, text);
+    }
     if (window_registry.byName(name)) |existing| {
         if (desktop_windows.byWindow(existing) == null) return error.WindowHandleNotSet;
         if (!window_registry.bindRelationship(existing, relationship)) return error.InvalidParameter;
@@ -2007,12 +2044,20 @@ fn handleWindowAction(action: []const u8, data: ?[]const u8) !void {
         try setWindowLimits(entry, limits);
     } else if (std.mem.eql(u8, action, "loadURL") or std.mem.eql(u8, action, "loadHTML")) {
         const json = data orelse return error.MissingData;
-        const key: []const u8 = if (std.mem.eql(u8, action, "loadURL")) "url" else "html";
+        const is_url = std.mem.eql(u8, action, "loadURL");
+        const key: []const u8 = if (is_url) "url" else "html";
         const value = (try json_utils.getStringDecoded(std.heap.c_allocator, json, key)) orelse return error.InvalidParameter;
         defer std.heap.c_allocator.free(value);
         if (std.mem.indexOfScalar(u8, value, 0) != null) return error.InvalidParameter;
         var native = Window{ .id = entry.id, .hwnd = hwnd, .controller = @ptrFromInt(entry.context), .webview = webview, .title = "", .width = 0, .height = 0, .x = 0, .y = 0 };
-        if (std.mem.eql(u8, action, "loadURL")) try native.loadURL(value) else try native.loadHTML(value);
+        if (is_url) {
+            const sender_wv = window_context.currentWebView() orelse return error.WindowHandleNotSet;
+            const sender_entry = desktop_windows.byWebview(sender_wv) orelse return error.WindowHandleNotSet;
+            try validateJsNavigationUrl(sender_entry.id, value);
+            try native.navigateWithoutRetrusting(value);
+        } else {
+            try native.loadHTML(value);
+        }
     } else {
         return error.PlatformNotSupported;
     }
@@ -2262,7 +2307,7 @@ pub const Window = struct {
             var combined: std.ArrayListUnmanaged(u8) = .empty;
             defer combined.deinit(std.heap.c_allocator);
             const bridge_js = @embedFile("craft_bridge_js");
-            const desktop_js = @embedFile("js/craft-desktop.js");
+            const desktop_js = @embedFile("craft_desktop_js");
             const deep_link_js = try @import("desktop_deep_link.zig").initialScript(std.heap.c_allocator);
             defer if (deep_link_js) |s| std.heap.c_allocator.free(s);
 
@@ -2333,11 +2378,15 @@ pub const Window = struct {
     }
 
     pub fn loadURL(self: *Window, url: []const u8) !void {
+        rememberTrustedOrigin(self.id, url, false);
+        try self.navigateWithoutRetrusting(url);
+    }
+
+    fn navigateWithoutRetrusting(self: *Window, url: []const u8) !void {
         const entry = self.liveEntry() orelse return error.NoWebView;
         const webview: *ICoreWebView2 = @ptrFromInt(entry.webview);
         var url_wide = try utf8ToUtf16Z(4096, url);
         const url_ptr: LPCWSTR = @ptrCast(&url_wide);
-        rememberTrustedOrigin(self.id, url, false);
         const hr = webview.lpVtbl.Navigate(webview, url_ptr);
         if (!succeeded(hr)) {
             std.debug.print("[WebView2] Navigate failed: 0x{x}\n", .{@as(u32, @bitCast(hr))});
