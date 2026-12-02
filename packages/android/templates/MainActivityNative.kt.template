@@ -9316,14 +9316,17 @@ class MainActivity : AppCompatActivity() {
             ?: 0f
         val lineHeightSp = craftNativeFiniteDouble(style, "lineHeight", Double.NaN).takeIf { it.isFinite() }
         if (lineHeightSp != null && lineHeightSp > 0.0) {
-            val targetPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, lineHeightSp.toFloat(), resources.displayMetrics)
+            val clampedSp = lineHeightSp.coerceAtMost(10_000.0).toFloat()
+            val targetPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, clampedSp, resources.displayMetrics)
             val fm = view.paint.fontMetrics
             val naturalPx = (fm.descent - fm.ascent).coerceAtLeast(view.textSize)
+            val boundedNatural = if (naturalPx.isFinite()) naturalPx.coerceIn(0f, 65_536f) else 0f
+            val boundedTarget = if (targetPx.isFinite()) targetPx.coerceIn(boundedNatural, 65_536f) else boundedNatural
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 view.setLineSpacing(0f, 1f)
-                view.lineHeight = kotlin.math.ceil(targetPx.coerceAtLeast(naturalPx)).toInt()
+                view.lineHeight = kotlin.math.ceil(boundedTarget).toInt().coerceIn(0, 65_536)
             } else {
-                view.setLineSpacing((targetPx - naturalPx).coerceAtLeast(0f), 1f)
+                view.setLineSpacing((boundedTarget - boundedNatural).coerceAtLeast(0f), 1f)
             }
         } else {
             view.setLineSpacing(0f, 1f)
