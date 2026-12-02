@@ -75,9 +75,13 @@ final class CraftMacTab: NSObject, WKNavigationDelegate, WKUIDelegate {
     private var observations: [NSKeyValueObservation] = []
     private var statePending = false
     private var lastFavicon = ""
+    private let ownContent: Bool
+    private var crashTimestamps: [CFAbsoluteTime] = []
+    private static let maxCrashReloadsPerWindow = 3
+    private static let crashReloadWindowSeconds: CFAbsoluteTime = 60
 
     init(id: String, profile: String, ephemeral: Bool, configuration: WKWebViewConfiguration, owner: CraftMacRuntime?, ownContent: Bool = true) {
-        self.id = id; self.profile = profile; self.ephemeral = ephemeral; self.owner = owner
+        self.id = id; self.profile = profile; self.ephemeral = ephemeral; self.owner = owner; self.ownContent = ownContent
         // Its own content controller, so a site allowed past the blockers is allowed in this tab only.
         // A `window.open` child must take WebKit's configuration as given, and shares its opener's.
         if ownContent { configuration.userContentController = WKUserContentController() }
@@ -142,6 +146,10 @@ final class CraftMacTab: NSObject, WKNavigationDelegate, WKUIDelegate {
         observations.forEach { $0.invalidate() }; observations.removeAll()
         view.stopLoading()
         view.navigationDelegate = nil; view.uiDelegate = nil
+        if ownContent {
+            view.configuration.userContentController.removeAllScriptMessageHandlers()
+            view.configuration.userContentController.removeAllUserScripts()
+        }
         view.removeFromSuperview()
     }
 
@@ -243,10 +251,17 @@ final class CraftMacTab: NSObject, WKNavigationDelegate, WKUIDelegate {
         emit("navigationError", ["url": (nsError.userInfo[NSURLErrorFailingURLStringErrorKey] as? String) ?? view.url?.absoluteString ?? "", "code": nsError.code, "domain": nsError.domain, "message": nsError.localizedDescription])
     }
 
-    /// The page's renderer died (out of memory, a crash). Reload it rather than leave a blank tab.
+    /// The page's renderer died (out of memory, a crash). Reload up to 3 times per 60s window to avoid spin loops.
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        emit("crashed", ["url": webView.url?.absoluteString ?? ""])
-        webView.reload()
+        let now = CFAbsoluteTimeGetCurrent()
+        crashTimestamps.removeAll { now - $0 > Self.crashReloadWindowSeconds }
+        if crashTimestamps.count < Self.maxCrashReloadsPerWindow {
+            crashTimestamps.append(now)
+            emit("crashed", ["url": webView.url?.absoluteString ?? "", "reloading": true])
+            webView.reload()
+        } else {
+            emit("crashed", ["url": webView.url?.absoluteString ?? "", "reloading": false, "rateLimited": true])
+        }
     }
 
     /// The icon the page declares, else `/favicon.ico`. Read in an isolated world the page's scripts cannot see.
@@ -423,7 +438,10 @@ final class CraftMacUserScripts: NSObject, WKScriptMessageHandlerWithReply {
         scripts = entries.flatMap { entry -> [WKUserScript] in
             let hosts = (entry["hosts"] as? [String] ?? []).map { $0.lowercased() }.filter { !$0.isEmpty }
             let everySite = hosts.isEmpty || hosts.contains("*")
-            guard let hostsJSON = try? JSONSerialization.data(withJSONObject: hosts), let hostList = String(data: hostsJSON, encoding: .utf8) else { return [] }
+            guard let hostsJSON = try? JSONSerialization.data(withJSONObject: hosts),
+                  let hostList = String(data: hostsJSON, encoding: .utf8)?
+                      .replacingOccurrences(of: "\u{2028}", with: "\\u2028")
+                      .replacingOccurrences(of: "\u{2029}", with: "\\u2029") else { return [] }
             let guardLine = everySite ? "" : "if (!\(hostList).some(h => location.hostname === h || location.hostname.endsWith('.' + h))) return;"
             let world: WKContentWorld = entry["world"] as? String == "page" ? .page : .defaultClient
             let scriptTime: WKUserScriptInjectionTime = entry["at"] as? String == "start" ? .atDocumentStart : .atDocumentEnd

@@ -783,19 +783,26 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
         // A bundled app is launched by Finder with no arguments: its settings are
         // `Contents/Resources/craft-app.json`, written by the build. A flag on the
         // command line still wins, so a development run can point elsewhere.
-        let packaged = Bundle.main.url(forResource: "craft-app", withExtension: "json")
+        let packagedURL = Bundle.main.url(forResource: "craft-app", withExtension: "json")
+        let isPackagedApp = packagedURL != nil
+        #if DEBUG || CRAFT_TEST_DRIVER
+        let allowCliOverrides = true
+        #else
+        let allowCliOverrides = !isPackagedApp
+        #endif
+        let packaged = packagedURL
             .flatMap { try? Data(contentsOf: $0) }
             .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
-        func argument(_ flag: String, key: String? = nil, fallback: String = "") -> String {
-            if let index = CommandLine.arguments.firstIndex(of: flag), CommandLine.arguments.indices.contains(index + 1) { return CommandLine.arguments[index + 1] }
+        func argument(_ flag: String, key: String? = nil, fallback: String = "", allowFlag: Bool = true) -> String {
+            if allowFlag, let index = CommandLine.arguments.firstIndex(of: flag), CommandLine.arguments.indices.contains(index + 1) { return CommandLine.arguments[index + 1] }
             if let key, let value = packaged[key] { return String(describing: value) }
             return fallback
         }
         let application = CraftMacApplication.shared
         if CommandLine.arguments.contains("--version") { print("craft native macOS renderer 0.0.172 (zig-js)"); return }
-        guard let api = URL(string: argument("--api-url", key: "apiUrl")), ["http", "https"].contains(api.scheme?.lowercased() ?? ""), api.host != nil else { throw NSError(domain: "Craft", code: 1, userInfo: [NSLocalizedDescriptionKey: "--api-url must name the application's HTTP agent"] ) }
+        guard let api = URL(string: argument("--api-url", key: "apiUrl", allowFlag: allowCliOverrides)), ["http", "https"].contains(api.scheme?.lowercased() ?? ""), api.host != nil else { throw NSError(domain: "Craft", code: 1, userInfo: [NSLocalizedDescriptionKey: "--api-url must name the application's HTTP agent"] ) }
         let bundledScreens = Bundle.main.path(forResource: "native-screen", ofType: "js") ?? ""
-        let bundlePath = argument("--native-bundle", fallback: bundledScreens)
+        let bundlePath = argument("--native-bundle", fallback: bundledScreens, allowFlag: allowCliOverrides)
         guard !bundlePath.isEmpty else { throw NSError(domain: "Craft", code: 2, userInfo: [NSLocalizedDescriptionKey: "--native-bundle must name a compiled STX bundle"] ) }
         application.bundle = try String(contentsOfFile: bundlePath, encoding: .utf8)
         application.appName = argument("--title", key: "title", fallback: "Craft")
@@ -805,7 +812,8 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
         application.dockMenu = packaged["dockMenu"] as? [[String: Any]] ?? []
         let lights = argument("--traffic-lights", key: "trafficLights").split(separator: ",").compactMap { Double($0.trimmingCharacters(in: CharacterSet(charactersIn: " []"))) }
         if lights.count == 2 { application.trafficLights = lights }
-        application.requiresSession = !CommandLine.arguments.contains("--no-session") && packaged["session"] as? Bool != false
+        let noSessionFlag = allowCliOverrides && CommandLine.arguments.contains("--no-session")
+        application.requiresSession = !noSessionFlag && packaged["session"] as? Bool != false
         for (flag, key) in [("--width", "width"), ("--height", "height"), ("--min-width", "minWidth"), ("--min-height", "minHeight")] {
             if let value = Double(argument(flag, key: key)), value.isFinite, value > 0 { application.mainWindowOptions[key] = value }
         }

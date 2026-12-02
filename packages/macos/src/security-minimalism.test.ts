@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { macosFeatureSwiftFlags } from './index'
 
@@ -8,6 +9,7 @@ const webView = readFileSync(join(templates, 'CraftMacWebView.swift'), 'utf8')
 const renderer = readFileSync(join(templates, 'CraftMacRenderer.swift'), 'utf8')
 const application = readFileSync(join(templates, 'CraftMacApplication.swift'), 'utf8')
 const runtime = readFileSync(join(templates, 'CraftMacRuntime.swift'), 'utf8')
+const updater = readFileSync(join(templates, 'CraftMacUpdater.swift'), 'utf8')
 const buildIndex = readFileSync(join(import.meta.dir, 'index.ts'), 'utf8')
 
 describe('macOS security and minimalism', () => {
@@ -66,7 +68,7 @@ describe('macOS security and minimalism', () => {
     expect(renderer).toContain('CGImageSourceCreateWithData')
 
     // Size-optimized build flags without -force_load / -export_dynamic defeating -dead_strip
-    expect(buildIndex).toContain("'-Osize', '-whole-module-optimization'")
+    expect(buildIndex).toContain("'-Osize', '-whole-module-optimization', '-lto=llvm-thin'")
     expect(buildIndex).toContain("'-Xlinker', '-dead_strip'")
     expect(buildIndex).toContain("'-Oz'")
     expect(buildIndex).toContain("'ReleaseSmall', '-fstrip'")
@@ -74,4 +76,46 @@ describe('macOS security and minimalism', () => {
     expect(buildIndex).not.toContain("'-force_load'")
     expect(buildIndex).not.toContain("'-export_dynamic'")
   })
+
+  it('enforces Pass 3 packaged CLI/env gating, WebView crash rate budget & cleanup, cached updater formatter, and ThinLTO', () => {
+    // Packaged release gating for --native-bundle, --api-url, --no-session, and CRAFT_JS_PROFILE
+    expect(application).toContain('let isPackagedApp = packagedURL != nil')
+    expect(application).toContain('#if DEBUG || CRAFT_TEST_DRIVER\n        let allowCliOverrides = true\n        #else\n        let allowCliOverrides = !isPackagedApp\n        #endif')
+    expect(application).toContain('argument("--api-url", key: "apiUrl", allowFlag: allowCliOverrides)')
+    expect(application).toContain('argument("--native-bundle", fallback: bundledScreens, allowFlag: allowCliOverrides)')
+    expect(application).toContain('let noSessionFlag = allowCliOverrides && CommandLine.arguments.contains("--no-session")')
+    expect(runtime).toContain('#if !(DEBUG || CRAFT_TEST_DRIVER)\n        if Bundle.main.url(forResource: "craft-app", withExtension: "json") != nil { return }\n        #endif')
+
+    // WebView crash-reload rate budget, close() script cleanup, and hostList U+2028/U+2029 escaping
+    expect(webView).toContain('private static let maxCrashReloadsPerWindow = 3')
+    expect(webView).toContain('private static let crashReloadWindowSeconds: CFAbsoluteTime = 60')
+    expect(webView).toContain('if crashTimestamps.count < Self.maxCrashReloadsPerWindow')
+    expect(webView).toContain('view.configuration.userContentController.removeAllScriptMessageHandlers()')
+    expect(webView).toContain('view.configuration.userContentController.removeAllUserScripts()')
+    expect(webView).toContain('let hostList = String(data: hostsJSON, encoding: .utf8)?\n                      .replacingOccurrences(of: "\\u{2028}", with: "\\\\u2028")\n                      .replacingOccurrences(of: "\\u{2029}", with: "\\\\u2029")')
+
+    // Cached static ISO8601DateFormatter in CraftMacUpdater
+    expect(updater).toContain('private static let timestampLock = NSLock()')
+    expect(updater).toContain('private static let timestampFormatter: ISO8601DateFormatter')
+  })
+
+  it.skipIf(process.platform !== 'darwin')('compiles and links Swift cleanly with -Osize -whole-module-optimization -lto=llvm-thin', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'craft-macos-thinlto-'))
+    try {
+      const src = join(dir, 'main.swift')
+      const out = join(dir, 'probe')
+      writeFileSync(src, '@main struct Probe { static func main() { print("ok") } }\n')
+      const compiled = Bun.spawnSync(
+        ['swiftc', '-Osize', '-whole-module-optimization', '-lto=llvm-thin', '-swift-version', '5', '-parse-as-library', src, '-Xlinker', '-dead_strip', '-o', out],
+        { stdout: 'pipe', stderr: 'pipe', timeout: 60_000 },
+      )
+      expect(compiled.exitCode, compiled.stderr.toString()).toBe(0)
+      const ran = Bun.spawnSync([out], { stdout: 'pipe', stderr: 'pipe', timeout: 10_000 })
+      expect(ran.exitCode).toBe(0)
+      expect(ran.stdout.toString().trim()).toBe('ok')
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }, 90_000)
 })

@@ -91,7 +91,7 @@ export async function buildMacOSNative(options: MacOSNativeBuildOptions): Promis
   await run(['xcrun', 'clang', '-Oz', '-fobjc-arc', '-fblocks', '-Wno-incomplete-implementation', '-I', join(engine.source, 'include'), '-include', join(engine.source, 'include/ZigJS.h'), '-c', join(engine.source, 'src/objc_bridge.m'), '-o', bridge])
   await run([zig, 'build-obj', join(engine.source, 'src/objc_abi_dispatch.zig'), assembly, '-O', 'ReleaseSmall', '-fstrip', `-femit-bin=${dispatch}`])
   const featureFlags = macosFeatureSwiftFlags(options, templates)
-  await run(['swiftc', '-Osize', '-whole-module-optimization', '-swift-version', '5', '-I', join(engine.source, 'include'), '-framework', 'Cocoa', ...featureFlags,
+  await run(['swiftc', '-Osize', '-whole-module-optimization', '-lto=llvm-thin', '-swift-version', '5', '-I', join(engine.source, 'include'), '-framework', 'Cocoa', ...featureFlags,
     join(templates, 'CraftMacRuntime.swift'), join(templates, 'CraftMacRenderer.swift'), join(templates, 'CraftMacApplication.swift'), mutation,
     bridge, dispatch, engine.library, layoutLibrary,
     '-Xlinker', '-u', '-Xlinker', '_craft_native_flex_row_justified',

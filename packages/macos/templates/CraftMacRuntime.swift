@@ -364,6 +364,9 @@ final class CraftMacRuntime {
     /// and write it as Chrome's `.cpuprofile` (DevTools and speedscope open it). A window other
     /// than Main writes beside it, its route in the name.
     private func startProfileIfAsked() {
+        #if !(DEBUG || CRAFT_TEST_DRIVER)
+        if Bundle.main.url(forResource: "craft-app", withExtension: "json") != nil { return }
+        #endif
         let env = ProcessInfo.processInfo.environment
         guard let path = env["CRAFT_JS_PROFILE"], !path.isEmpty, let ref = context?.jsGlobalContextRef else { return }
         guard ZJSContextStartCPUProfile(ref, UInt32(env["CRAFT_JS_PROFILE_INTERVAL_US"] ?? "") ?? 0) else { return }

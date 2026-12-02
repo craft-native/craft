@@ -489,10 +489,17 @@ final class CraftMacUpdater: NSObject, URLSessionDownloadDelegate {
         } catch { finish(error) }
     }
 
-    private static func timestamp() -> String {
+    private static let timestampLock = NSLock()
+    private static let timestampFormatter: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter.string(from: Date())
+        return formatter
+    }()
+
+    private static func timestamp() -> String {
+        timestampLock.lock()
+        defer { timestampLock.unlock() }
+        return timestampFormatter.string(from: Date())
     }
 
     // MARK: Installing
