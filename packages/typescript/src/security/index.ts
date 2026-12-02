@@ -3,7 +3,7 @@
  * CSP, CORS, certificate pinning, secure storage, and input validation
  */
 
-import { createCipheriv, createDecipheriv, createHash, createHmac, pbkdf2Sync, randomBytes } from 'node:crypto'
+import { createCipheriv, createDecipheriv, createHash, createHmac, pbkdf2Sync, randomBytes, type CipherGCMTypes } from 'node:crypto'
 import {
   ContentSecurityPolicy,
   CORSHandler,
@@ -168,27 +168,41 @@ export class SecureStorage {
   }
 
   /**
-   * Decrypt data. Throws on malformed JSON instead of bubbling an opaque
-   * SyntaxError out of the crypto layer.
+   * Decrypt data. Throws on malformed JSON, invalid field types, or truncated
+   * authentication tags instead of bubbling an opaque error out of the crypto layer.
    */
   decrypt(encrypted: string): string {
-    let parsed: { iv: string; data: string; tag: string }
+    let parsed: unknown
     try {
       parsed = JSON.parse(encrypted)
     }
     catch (e) {
       throw new Error('SecureStorage.decrypt: ciphertext is not a valid JSON envelope', { cause: e })
     }
-    const { iv, data, tag } = parsed
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('SecureStorage.decrypt: ciphertext envelope must be an object')
+    }
+    const { iv, data, tag } = parsed as Record<string, unknown>
+    if (typeof iv !== 'string' || typeof data !== 'string' || typeof tag !== 'string') {
+      throw new Error('SecureStorage.decrypt: envelope fields iv, data, and tag must be strings')
+    }
 
-    const decipher = createDecipheriv(
-      this.config.algorithm,
-      this.requireKey(),
-      Buffer.from(iv, 'hex'),
-    )
+    const ivBuf = Buffer.from(iv, 'hex')
+    const tagBuf = Buffer.from(tag, 'hex')
+    const isGcm = this.config.algorithm.toLowerCase().includes('gcm')
+    if (isGcm && tagBuf.length !== 16) {
+      throw new Error(`SecureStorage.decrypt: invalid auth tag length (expected 16 bytes, got ${tagBuf.length})`)
+    }
+
+    const decipher = isGcm
+      ? createDecipheriv(this.config.algorithm as CipherGCMTypes, this.requireKey(), ivBuf, { authTagLength: 16 })
+      : createDecipheriv(this.config.algorithm, this.requireKey(), ivBuf)
 
     if ('setAuthTag' in decipher) {
-      (decipher as { setAuthTag(tag: Buffer): void }).setAuthTag(Buffer.from(tag, 'hex'))
+      if (tagBuf.length !== 16) {
+        throw new Error(`SecureStorage.decrypt: invalid auth tag length (expected 16 bytes, got ${tagBuf.length})`)
+      }
+      (decipher as { setAuthTag(tag: Buffer): void }).setAuthTag(tagBuf)
     }
 
     let decrypted = decipher.update(data, 'hex', 'utf8')

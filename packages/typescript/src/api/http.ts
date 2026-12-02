@@ -303,6 +303,7 @@ export class HttpClient {
         } as RequestInit & { timeoutMs?: number })
 
         if (attempt < maxRetries && retryOn.includes(response.status) && !context.signal?.aborted) {
+          await response.body?.cancel?.().catch(() => {})
           attempt++
           await this.sleepWithSignal(baseDelay * (2 ** (attempt - 1)), context.signal)
           continue
@@ -312,11 +313,12 @@ export class HttpClient {
         const contentType = response.headers.get('content-type') ?? ''
 
         if (contentType.includes('application/json')) {
+          const raw = await response.text()
           try {
-            data = await response.json() as T
+            data = JSON.parse(raw) as T
           }
           catch {
-            data = (await response.text()) as unknown as T
+            data = raw as unknown as T
           }
         }
         else if (contentType.startsWith('text/')) {
@@ -401,7 +403,7 @@ export class HttpClient {
    * Build URL with query parameters
    */
   private buildUrl(path: string, params?: Record<string, string | number | boolean>): string {
-    let url = path.startsWith('http') ? path : `${this.baseUrl}${path}`
+    let url = /^https?:\/\//i.test(path) ? path : `${this.baseUrl}${path}`
 
     if (params) {
       const searchParams = new URLSearchParams()
@@ -543,6 +545,12 @@ export class WebSocketClient {
    */
   connect(): Promise<void> {
     this.cancelReconnect()
+    const previous = this.ws
+    this.ws = null
+    if (previous) {
+      try { previous.close() }
+      catch { /* best effort closing superseded socket */ }
+    }
     return new Promise((resolve, reject) => {
       const socket = new WebSocket(this.url)
       this.ws = socket
@@ -649,7 +657,12 @@ export class WebSocketClient {
     this.handlers.get(type)!.add(handler)
 
     return () => {
-      this.handlers.get(type)?.delete(handler)
+      const set = this.handlers.get(type)
+      if (!set) return
+      set.delete(handler)
+      if (set.size === 0) {
+        this.handlers.delete(type)
+      }
     }
   }
 

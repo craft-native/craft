@@ -26,7 +26,6 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'fs'
-import { homedir } from 'os'
 import { basename, dirname, join, resolve } from 'path'
 import * as zlib from 'zlib'
 import { createTempDir, removeTempDir } from './temp-dir.js'
@@ -346,6 +345,9 @@ export interface PackageConfig {
 
     /** Create AppImage */
     appImage?: boolean
+
+    /** Target Linux CPU architecture (defaults to host arch). */
+    arch?: 'amd64' | 'arm64' | 'x64' | 'x86_64' | 'aarch64'
 
     /** Desktop categories */
     categories?: string[]
@@ -734,6 +736,18 @@ async function packageWindows(config: PackageConfig, outDir: string): Promise<Pa
   return results
 }
 
+export function normalizeLinuxArch(arch?: string): {
+  debArch: 'amd64' | 'arm64'
+  rpmArch: 'x86_64' | 'aarch64'
+  appImageArch: 'x86_64' | 'aarch64'
+} {
+  const raw = (arch || process.arch).toLowerCase()
+  if (raw === 'arm64' || raw === 'aarch64') {
+    return { debArch: 'arm64', rpmArch: 'aarch64', appImageArch: 'aarch64' }
+  }
+  return { debArch: 'amd64', rpmArch: 'x86_64', appImageArch: 'x86_64' }
+}
+
 /**
  * Package for Linux (DEB + RPM + AppImage)
  */
@@ -741,14 +755,16 @@ async function packageLinux(config: PackageConfig, outDir: string): Promise<Pack
   const results: PackageResult[] = []
   const { name, version } = config
   const opts = config.linux || {}
+  const linuxArch = normalizeLinuxArch(opts.arch)
 
   // Create DEB
   if (opts.deb !== false) {
     const debResult = await createDEB({
       name,
       version,
+      arch: linuxArch.debArch,
       binaryPath: config.binaryPath,
-      outputPath: join(outDir, `${name}_${version}_amd64.deb`),
+      outputPath: join(outDir, `${name}_${version}_${linuxArch.debArch}.deb`),
       description: config.description || '',
       maintainer: config.author || 'Unknown',
       // The Linux notification bridge invokes notify-send. An installed app
@@ -771,8 +787,9 @@ async function packageLinux(config: PackageConfig, outDir: string): Promise<Pack
     const rpmResult = await createRPM({
       name,
       version,
+      arch: linuxArch.rpmArch,
       binaryPath: config.binaryPath,
-      outputPath: join(outDir, `${name}-${version}-1.x86_64.rpm`),
+      outputPath: join(outDir, `${name}-${version}-1.${linuxArch.rpmArch}.rpm`),
       description: config.description || '',
       requires: opts.rpmDependencies || ['gtk3', 'webkit2gtk3'],
     })
@@ -790,8 +807,9 @@ async function packageLinux(config: PackageConfig, outDir: string): Promise<Pack
     const appImageResult = await createAppImage({
       name,
       version,
+      arch: linuxArch.appImageArch,
       binaryPath: config.binaryPath,
-      outputPath: join(outDir, `${name}-${version}-x86_64.AppImage`),
+      outputPath: join(outDir, `${name}-${version}-${linuxArch.appImageArch}.AppImage`),
       iconPath: config.iconPath,
     })
     results.push({
@@ -1737,6 +1755,7 @@ async function createZIP(opts: {
 async function createDEB(opts: {
   name: string
   version: string
+  arch?: 'amd64' | 'arm64'
   binaryPath: string
   outputPath: string
   description: string
@@ -1793,11 +1812,12 @@ async function createDEB(opts: {
       chmodSync(join(binDir, binaryName), 0o755)
 
       // Create control file. Every field has been sanitized above.
+      const debArch = opts.arch || normalizeLinuxArch().debArch
       const controlContent = `Package: ${sanitizedName}
 Version: ${opts.version}
 Section: utils
 Priority: optional
-Architecture: amd64
+Architecture: ${debArch}
 Depends: ${opts.dependencies.join(', ')}
 Maintainer: ${maintainer}
 Description: ${description || opts.name}
@@ -1878,26 +1898,16 @@ export function rpmSpec(options: { name: string, version: string, summary: strin
 async function createRPM(opts: {
   name: string
   version: string
+  arch?: 'x86_64' | 'aarch64'
   binaryPath: string
   outputPath: string
   description: string
   requires: string[]
 }): Promise<{ success: boolean; outputPath?: string; error?: string }> {
   return new Promise((resolve) => {
+    let buildRoot: string | undefined
 
     try {
-      // Create RPM build structure
-      const buildRoot = join(homedir(), 'rpmbuild')
-      const specDir = join(buildRoot, 'SPECS')
-      const sourcesDir = join(buildRoot, 'SOURCES')
-      const buildDir = join(buildRoot, 'BUILD')
-      const rpmsDir = join(buildRoot, 'RPMS')
-
-      mkdirSync(specDir, { recursive: true })
-      mkdirSync(sourcesDir, { recursive: true })
-      mkdirSync(buildDir, { recursive: true })
-      mkdirSync(rpmsDir, { recursive: true })
-
       // Validate inputs that get interpolated into the .spec file. RPM spec
       // files treat `%` as a macro prefix and parse line-by-line, so
       // newlines or `%` in user data could inject scriptlets / corrupt the
@@ -1912,7 +1922,7 @@ async function createRPM(opts: {
         return resolve({ success: false, error: `RPM version must match ${safeVersion} (got: ${opts.version})` })
       }
       // Description / summary go into single-line spec headers; collapse
-      // newlines and reject `%` to prevent macro expansion.
+      // newlines and escape `%` to prevent macro expansion.
       const cleanLine = (s: string): string => s.replace(/[\r\n]+/g, ' ').replace(/%/g, '%%')
       const summary = cleanLine(opts.description || opts.name)
       const description = (opts.description || opts.name)
@@ -1924,44 +1934,72 @@ async function createRPM(opts: {
         return r
       }).join(', ')
 
+      // Stage RPM build in an isolated temp directory instead of global ~/rpmbuild.
+      buildRoot = createTempDir('craft-rpm-')
+      const specDir = join(buildRoot, 'SPECS')
+      const sourcesDir = join(buildRoot, 'SOURCES')
+      const buildDir = join(buildRoot, 'BUILD')
+      const rpmsDir = join(buildRoot, 'RPMS')
+      const srpmsDir = join(buildRoot, 'SRPMS')
+
+      mkdirSync(specDir, { recursive: true })
+      mkdirSync(sourcesDir, { recursive: true })
+      mkdirSync(buildDir, { recursive: true })
+      mkdirSync(rpmsDir, { recursive: true })
+      mkdirSync(srpmsDir, { recursive: true })
+
       // Copy binary to sources
       copyFileSync(opts.binaryPath, join(sourcesDir, sanitizedName))
 
       // Create spec file
       const specContent = rpmSpec({ name: sanitizedName, version: opts.version, summary, description, requires })
-      const specPath = join(specDir, `${opts.name.toLowerCase()}.spec`)
+      const specPath = join(specDir, `${sanitizedName}.spec`)
       writeFileSync(specPath, specContent)
 
-      // Build RPM
-      const proc = spawn('rpmbuild', ['-bb', specPath])
+      const rpmArch = opts.arch || normalizeLinuxArch().rpmArch
+
+      // Build RPM isolated inside buildRoot via `_topdir`.
+      const proc = spawn('rpmbuild', ['--define', `_topdir ${buildRoot}`, '--target', rpmArch, '-bb', specPath])
       // What rpmbuild says is the only account of why it stopped.
       let said = ''
       proc.stdout?.on('data', (chunk: Buffer) => { said += chunk.toString() })
       proc.stderr?.on('data', (chunk: Buffer) => { said += chunk.toString() })
 
+      const cleanup = (): void => {
+        if (buildRoot) {
+          removeTempDir(buildRoot)
+          buildRoot = undefined
+        }
+      }
+
       proc.on('close', (code) => {
         if (code === 0) {
           // Find the built RPM and move it
-          const rpmName = `${opts.name.toLowerCase()}-${opts.version}-1.x86_64.rpm`
-          const builtRpmPath = join(rpmsDir, 'x86_64', rpmName)
+          const rpmName = `${sanitizedName}-${opts.version}-1.${rpmArch}.rpm`
+          const builtRpmPath = join(rpmsDir, rpmArch, rpmName)
           try {
             copyFileSync(builtRpmPath, opts.outputPath)
+            cleanup()
             resolve({ success: true, outputPath: opts.outputPath })
           }
-catch {
+          catch {
+            cleanup()
             resolve({ success: false, error: 'Failed to copy built RPM' })
           }
         }
-else {
+        else {
+          cleanup()
           resolve({ success: false, error: `rpmbuild exited with code ${code}: ${said.trim().split('\n').slice(-12).join('\n')}` })
         }
       })
 
       proc.on('error', (err) => {
+        cleanup()
         resolve({ success: false, error: err.message })
       })
     }
-catch (error) {
+    catch (error) {
+      if (buildRoot) removeTempDir(buildRoot)
       resolve({ success: false, error: (error as Error).message })
     }
   })
@@ -1973,6 +2011,7 @@ catch (error) {
 async function createAppImage(opts: {
   name: string
   version: string
+  arch?: 'x86_64' | 'aarch64'
   binaryPath: string
   outputPath: string
   iconPath?: string
@@ -2008,11 +2047,12 @@ exec "\${HERE}/usr/bin/${binaryName}" "$@"
       writeFileSync(join(appDirPath, 'AppRun'), appRunContent)
       chmodSync(join(appDirPath, 'AppRun'), 0o755)
 
-      // Create .desktop file
+      // Create .desktop file with quoted Exec per FreeDesktop Desktop Entry spec.
+      const quotedExec = `"${binaryName.replace(/(["\\`$])/g, '\\$1')}"`
       const desktopContent = `[Desktop Entry]
 Type=Application
 Name=${opts.name}
-Exec=${binaryName}
+Exec=${quotedExec}
 Terminal=false
 Categories=Utility;
 Icon=${binaryName}
@@ -2023,7 +2063,7 @@ Icon=${binaryName}
       if (opts.iconPath && existsSync(opts.iconPath)) {
         copyFileSync(opts.iconPath, join(appDirPath, `${binaryName}.png`))
       }
-else {
+      else {
         // Create placeholder icon (1x1 PNG)
         const placeholderPng = Buffer.from([
           0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
@@ -2036,9 +2076,11 @@ else {
         writeFileSync(join(appDirPath, `${binaryName}.png`), placeholderPng)
       }
 
+      const appImageArch = opts.arch || normalizeLinuxArch().appImageArch
+
       // Use appimagetool if available
       const proc = spawn('appimagetool', [appDirPath, opts.outputPath], {
-        env: { ...process.env, ARCH: 'x86_64' }
+        env: { ...process.env, ARCH: appImageArch },
       })
 
       proc.on('close', (code) => {

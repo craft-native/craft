@@ -82,11 +82,20 @@ describe('Item 2: CORS `*` + credentials', () => {
     expect(headers['Access-Control-Allow-Origin']).toBeUndefined()
   })
 
-  it('echoes the request origin when credentials are enabled', () => {
+  it('refuses echoing arbitrary request origins when origin: true and credentials are enabled', () => {
     const h = new CORSHandler({ origin: true, credentials: true })
+    const headers = h.getHeaders('https://evil.example.com')
+    expect(headers['Access-Control-Allow-Origin']).toBeUndefined()
+    expect(headers['Access-Control-Allow-Credentials']).toBeUndefined()
+    expect(headers['Vary']).toBe('Origin')
+  })
+
+  it('echoes an explicitly allowlisted origin when credentials are enabled', () => {
+    const h = new CORSHandler({ origin: ['https://app.example.com'], credentials: true })
     const headers = h.getHeaders('https://app.example.com')
     expect(headers['Access-Control-Allow-Origin']).toBe('https://app.example.com')
     expect(headers['Access-Control-Allow-Credentials']).toBe('true')
+    expect(headers['Vary']).toBe('Origin')
   })
 
   it('refuses literal `*` paired with credentials', () => {
@@ -712,16 +721,16 @@ describe('Item 29: removeNonPrintable Unicode-aware', () => {
 // Item 30: useCraft hooks talk to bridge — verify imports exist.
 // -------------------------------------------------------------------------
 describe('Item 30: framework hooks reach the bridge', () => {
-  it('react.ts no longer contains "Would call native API" stubs', async () => {
-    const src = await Bun.file(new URL('../utils/react.ts', import.meta.url)).text()
+  it('react package no longer contains "Would call native API" stubs', async () => {
+    const src = await Bun.file(new URL('../../../react/src/index.ts', import.meta.url)).text()
     expect(src).not.toContain('Would call native API')
   })
-  it('vue.ts no longer contains "Would call native API" stubs', async () => {
-    const src = await Bun.file(new URL('../utils/vue.ts', import.meta.url)).text()
+  it('vue package no longer contains "Would call native API" stubs', async () => {
+    const src = await Bun.file(new URL('../../../vue/src/index.ts', import.meta.url)).text()
     expect(src).not.toContain('Would call native API')
   })
-  it('svelte.ts no longer contains "Would call native API" stubs', async () => {
-    const src = await Bun.file(new URL('../utils/svelte.ts', import.meta.url)).text()
+  it('svelte package no longer contains "Would call native API" stubs', async () => {
+    const src = await Bun.file(new URL('../../../svelte/src/index.ts', import.meta.url)).text()
     expect(src).not.toContain('Would call native API')
   })
 })

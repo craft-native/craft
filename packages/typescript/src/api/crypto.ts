@@ -199,7 +199,7 @@ function asBufferSource(bytes: Uint8Array): BufferSource {
 
 /**
  * Derive a 32-byte AES key from a password using PBKDF2-SHA256. WebCrypto
- * is preferred when available; Node `pbkdf2Sync` is used as a fallback.
+ * is preferred when available; async Node `pbkdf2` is used as a non-blocking fallback.
  */
 async function derivePbkdf2Key(password: string, salt: Uint8Array): Promise<CryptoKey | Uint8Array> {
   if (typeof globalThis.crypto !== 'undefined' && globalThis.crypto.subtle) {
@@ -224,8 +224,13 @@ async function derivePbkdf2Key(password: string, salt: Uint8Array): Promise<Cryp
       ['encrypt', 'decrypt'],
     )
   }
-  const { pbkdf2Sync } = await import('node:crypto')
-  return new Uint8Array(pbkdf2Sync(password, salt, PBKDF2_ITERATIONS, 32, 'sha256'))
+  const { pbkdf2 } = await import('node:crypto')
+  return new Promise<Uint8Array>((resolve, reject) => {
+    pbkdf2(password, salt, PBKDF2_ITERATIONS, 32, 'sha256', (err, derivedKey) => {
+      if (err) reject(err)
+      else resolve(new Uint8Array(derivedKey))
+    })
+  })
 }
 
 async function aesGcmEncrypt(
@@ -340,20 +345,36 @@ export async function randomString(length: number, charset?: string): Promise<st
     throw new CraftCryptoError('randomString: length must be a non-negative integer')
   }
   if (length === 0) return ''
-  // Use rejection sampling to avoid modulo bias
-  const maxValid = 256 - (256 % chars.length)
-  let bytes = await crypto.randomBytes(length * 2)
+  // Use width-appropriate rejection sampling to avoid modulo bias AND prevent
+  // infinite loops when charset.length > 256 (where `256 - (256 % len) === 0`).
+  const charCount = chars.length
+  const bytesPerSample = charCount <= 256 ? 1 : charCount <= 65536 ? 2 : 4
+  const range = bytesPerSample === 1 ? 256 : bytesPerSample === 2 ? 65536 : 0x100000000
+  const maxValid = range - (range % charCount)
+  const batchBytes = Math.max(bytesPerSample * 16, length * bytesPerSample * 2)
+
+  let bytes = await crypto.randomBytes(batchBytes)
   let result = ''
   let i = 0
   while (result.length < length) {
-    if (i >= bytes.length) {
-      bytes = await crypto.randomBytes(length * 2)
+    if (i + bytesPerSample > bytes.length) {
+      bytes = await crypto.randomBytes(batchBytes)
       i = 0
     }
-    if (bytes[i] < maxValid) {
-      result += chars[bytes[i] % chars.length]
+    let sample: number
+    if (bytesPerSample === 1) {
+      sample = bytes[i]!
     }
-    i++
+    else if (bytesPerSample === 2) {
+      sample = (bytes[i]! << 8) | bytes[i + 1]!
+    }
+    else {
+      sample = (bytes[i]! * 0x1000000) + ((bytes[i + 1]! << 16) | (bytes[i + 2]! << 8) | bytes[i + 3]!)
+    }
+    i += bytesPerSample
+    if (sample < maxValid) {
+      result += chars[sample % charCount]
+    }
   }
   return result
 }

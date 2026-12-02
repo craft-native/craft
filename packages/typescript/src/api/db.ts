@@ -129,7 +129,7 @@ export function isMutatingSql(sql: string): boolean {
   return false
 }
 
-const ALLOWED_COLUMN_TYPES = new Set<TableColumn['type']>(['TEXT', 'INTEGER', 'REAL', 'BLOB', 'NULL'])
+const ALLOWED_COLUMN_TYPES = /*#__PURE__*/ new Set<TableColumn['type']>(['TEXT', 'INTEGER', 'REAL', 'BLOB', 'NULL'])
 
 let _dbAuditInstance: MiniEmitter | null = null
 
@@ -374,12 +374,26 @@ catch (error) {
  * ])
  * ```
  */
-export async function openDatabase(name: string): Promise<Database> {
-  // Block directory traversal in database names
-  const normalized = name.replace(/\\/g, '/')
-  if (normalized.includes('/../') || normalized.startsWith('../') || normalized.endsWith('/..') || normalized === '..' || name.includes('\0')) {
+function validateDatabaseName(name: string): void {
+  if (typeof name !== 'string' || name.trim().length === 0) {
+    throw new Error('Invalid database name: must be a non-empty string')
+  }
+  if (
+    name.includes('\0')
+    || name.includes('/')
+    || name.includes('\\')
+    || name.includes('..')
+    || /^[a-zA-Z]:/.test(name)
+    || /%(?:25)*2e/i.test(name)
+    || /%(?:25)*(?:2f|5c|00)/i.test(name)
+    || name === '.'
+  ) {
     throw new Error(`Invalid database name: "${name}" contains path traversal or invalid characters`)
   }
+}
+
+export async function openDatabase(name: string): Promise<Database> {
+  validateDatabaseName(name)
   return new Database(name)
 }
 
@@ -390,10 +404,7 @@ export async function openDatabase(name: string): Promise<Database> {
  * for a SQL bug to be able to mutate state.
  */
 export async function openDatabaseReadOnly(name: string): Promise<Database> {
-  const normalized = name.replace(/\\/g, '/')
-  if (normalized.includes('/../') || normalized.startsWith('../') || normalized.endsWith('/..') || normalized === '..' || name.includes('\0')) {
-    throw new Error(`Invalid database name: "${name}" contains path traversal or invalid characters`)
-  }
+  validateDatabaseName(name)
   return new Database(name, { readOnly: true })
 }
 

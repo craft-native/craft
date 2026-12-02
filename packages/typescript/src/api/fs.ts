@@ -42,6 +42,8 @@ export interface DirEntry {
 
 type NativeFsHandle = CraftFileSystemAPI & {
   appendFile?: (path: string, data: string) => Promise<void>
+  readBinaryFile?: (path: string) => Promise<Uint8Array | string | { data?: string }>
+  writeBinaryFile?: (path: string, data: Uint8Array | string) => Promise<void>
   deleteFile?: (path: string) => Promise<void>
   rmdir?: (path: string, opts?: { recursive?: boolean }) => Promise<void>
   stat?: (path: string) => Promise<{
@@ -130,40 +132,48 @@ async function callBridge<T = unknown>(method: string, params?: unknown): Promis
  * path is contained within `root` (best-effort — symlinks are still resolved
  * by the OS at open time).
  */
+/**
+ * Safely decode valid `%XX` sequences while leaving literal `%` characters
+ * (e.g. `100% done.txt`) untouched instead of throwing `URIError`.
+ */
+function safeDecodePercentOnce(value: string): string {
+  return value.replace(/%[0-9a-fA-F]{2}/g, (match) => {
+    const code = Number.parseInt(match.slice(1), 16)
+    return String.fromCharCode(code)
+  })
+}
+
 export function validatePath(path: string, root?: string): void {
   if (typeof path !== 'string' || path.length === 0) {
     throw new Error('Invalid path: must be a non-empty string')
   }
 
-  // Block null bytes (can truncate paths in C APIs)
-  if (path.includes('\0')) {
-    throw new Error('Invalid path: contains null byte')
-  }
-
-  // Decode percent-encoded sequences before splitting so an attacker can't
-  // sneak `..` past us as `%2e%2e`.
-  let decoded = path
-  try {
-    decoded = decodeURIComponent(path)
-  }
-  catch {
-    // decodeURIComponent throws on malformed sequences; treat the raw path as
-    // suspect rather than failing open.
-    throw new Error('Invalid path: malformed percent-encoding')
-  }
-
-  // Normalize backslashes to forward slashes and split on / segments.
-  const segments = decoded.replace(/\\/g, '/').split('/')
-  for (const segment of segments) {
-    if (segment === '..') {
-      throw new Error(`Path traversal detected: "${path}" contains a ".." segment`)
+  const checkForm = (candidate: string): void => {
+    // Block null bytes (can truncate paths in C APIs)
+    if (candidate.includes('\0')) {
+      throw new Error('Invalid path: contains null byte')
+    }
+    const segments = candidate.replace(/\\/g, '/').split('/')
+    for (const segment of segments) {
+      if (segment === '..') {
+        throw new Error(`Path traversal detected: "${path}" contains a ".." segment`)
+      }
     }
   }
+
+  // Check raw, single-decoded, and double-decoded forms so literal `%`
+  // filenames like `100% done.txt` work while `%2e%2e`, `%252e%252e`, and
+  // `%00` / `%2500` are always rejected.
+  checkForm(path)
+  const decodedOnce = safeDecodePercentOnce(path)
+  checkForm(decodedOnce)
+  const decodedTwice = safeDecodePercentOnce(decodedOnce)
+  checkForm(decodedTwice)
 
   if (root) {
     // Best-effort containment check (browser path-resolve is approximate).
     const baseAbs = root.endsWith('/') ? root : `${root}/`
-    const resolved = decoded.startsWith('/') ? decoded : `${baseAbs}${decoded}`
+    const resolved = decodedTwice.startsWith('/') ? decodedTwice : `${baseAbs}${decodedTwice}`
     if (!resolved.startsWith(baseAbs) && resolved !== root) {
       throw new Error(`Path escapes root: "${path}" not within "${root}"`)
     }
@@ -392,12 +402,21 @@ export async function appDataDir(): Promise<string> {
  */
 export async function readBinaryFile(path: string): Promise<Uint8Array> {
   validatePath(path)
+  const native = getCraftFs()
+  if (typeof native?.readBinaryFile === 'function') {
+    const res = await native.readBinaryFile(path)
+    if (res instanceof Uint8Array) return res
+    if (typeof res === 'string') return base64ToUint8(res)
+    if (res && typeof res === 'object' && typeof res.data === 'string') return base64ToUint8(res.data)
+    return new Uint8Array(0)
+  }
   if (typeof window !== 'undefined' && (window as any).craft) {
     // Bridge response carries base64 — converts to Uint8Array on this side.
     // The previous shape `{ data: number[] }` ate ~5x the wire bytes per
     // byte and was JSON.stringify'd by the bridge envelope.
-    const response = await callBridge<{ data: string }>('fs.readBinaryFile', { path })
-    return base64ToUint8(response.data)
+    const response = await callBridge<{ data: string } | string>('fs.readBinaryFile', { path })
+    const b64 = typeof response === 'string' ? response : response.data
+    return base64ToUint8(b64)
   }
   const { readFile } = await import('node:fs/promises')
   return readFile(path)
@@ -411,6 +430,11 @@ export async function readBinaryFile(path: string): Promise<Uint8Array> {
  */
 export async function writeBinaryFile(path: string, data: Uint8Array): Promise<void> {
   validatePath(path)
+  const native = getCraftFs()
+  if (typeof native?.writeBinaryFile === 'function') {
+    await native.writeBinaryFile(path, data)
+    return
+  }
   if (typeof window !== 'undefined' && (window as any).craft) {
     await callBridge('fs.writeBinaryFile', {
       path,

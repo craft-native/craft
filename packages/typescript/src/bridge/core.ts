@@ -5,6 +5,7 @@
 
 import { MiniEmitter } from './mini-emitter.js'
 import { secureUUID } from './ids.js'
+import { registerBridgeInvoker } from './invoke.js'
 import { arrayBufferToBase64, base64ToArrayBuffer } from '../utils/base64.js'
 
 // Ambient types for native bridges injected by the host. These globals are
@@ -132,6 +133,15 @@ function buildMessageId(prefix: string, counter: number): string {
   return `${prefix}_${Date.now().toString(36)}_${counter.toString(36)}`
 }
 
+function secureRandomSeed(): number {
+  if (typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.getRandomValues === 'function') {
+    const buf = new Uint32Array(1)
+    globalThis.crypto.getRandomValues(buf)
+    return buf[0]!
+  }
+  return Math.floor(Math.random() * 0x100000000)
+}
+
 // Native Bridge Core
 export class NativeBridge extends MiniEmitter {
   private config: Required<BridgeConfig>
@@ -148,12 +158,12 @@ export class NativeBridge extends MiniEmitter {
   // (32 bits of entropy, plenty for collision resistance across the
   // typically-tiny number of bridges in a session).
   private readonly idPrefix: string = `msg-${secureUUID().slice(0, 8)}`
-  // Per-instance message counter, seeded with a random offset so attackers
+  // Per-instance message counter, seeded from CSPRNG so attackers
   // can't predict outstanding ids by counting from zero.
-  private idCounter: number = Math.floor(Math.random() * 1e9)
+  private idCounter: number = secureRandomSeed()
   private nextMessageId(): string {
     if (this.idCounter >= Number.MAX_SAFE_INTEGER - 1) {
-      this.idCounter = Math.floor(Math.random() * 1e9)
+      this.idCounter = secureRandomSeed()
     }
     this.idCounter++
     return buildMessageId(this.idPrefix, this.idCounter)
@@ -552,11 +562,14 @@ catch (error) {
       streamId,
     }
 
-    // Buffer events received before the consumer registers callbacks, so we
-    // don't silently drop them (previous implementation used no-op stubs).
+    // Buffer events received before the consumer registers callbacks using an
+    // O(1) index cursor instead of O(N) Array.prototype.shift().
     const pendingData: T[] = []
+    let readIndex = 0
     let ended = false
+    let endDelivered = false
     let pendingError: Error | undefined
+    let errorDelivered = false
     let cancelled = false
     // eslint-disable-next-line pickier/no-unused-vars
     let dataCallback: ((data: T) => void) | null = null
@@ -564,25 +577,42 @@ catch (error) {
     // eslint-disable-next-line pickier/no-unused-vars
     let errorCallback: ((error: Error) => void) | null = null
 
+    const deliverEndIfReady = (): void => {
+      if (ended && !endDelivered && endCallback && readIndex >= pendingData.length) {
+        endDelivered = true
+        endCallback()
+      }
+    }
+
+    const deliverErrorIfReady = (): void => {
+      if (pendingError && !errorDelivered && errorCallback) {
+        errorDelivered = true
+        errorCallback(pendingError)
+      }
+    }
+
     const controller: StreamController<T> = {
       onData: (cb) => {
         dataCallback = cb
-        // Flush any buffered events. Honor the `ended` and `pendingError`
-        // flags AFTER the buffer drains so consumers see the full event
-        // history before the terminal signal — otherwise a fast end can
-        // race the buffered data and the consumer thinks the stream
-        // finished empty.
-        while (pendingData.length > 0) {
-          cb(pendingData.shift() as T)
+        // Flush any buffered events in O(N) via index cursor, then deliver
+        // terminal signals AFTER the buffer drains so consumers always see
+        // every buffered chunk before `onEnd` / `onError`.
+        while (readIndex < pendingData.length) {
+          const item = pendingData[readIndex++] as T
+          cb(item)
         }
+        pendingData.length = 0
+        readIndex = 0
+        deliverEndIfReady()
+        deliverErrorIfReady()
       },
       onEnd: (cb) => {
         endCallback = cb
-        if (ended) cb()
+        deliverEndIfReady()
       },
       onError: (cb) => {
         errorCallback = cb
-        if (pendingError) cb(pendingError)
+        deliverErrorIfReady()
       },
       cancel: () => {
         // Idempotent: a second cancel() must not delete a stream that's
@@ -606,15 +636,19 @@ catch (error) {
           dataCallback(data as T)
           return
         }
-        if (pendingData.length >= bufferLimit) {
+        const bufferedCount = pendingData.length - readIndex
+        if (bufferedCount >= bufferLimit) {
           // Don't grow forever — fail the stream instead. Set pendingError
           // so a late onError handler still sees it.
           const overflow = new BridgeError(
-            `Stream buffer overflow: ${pendingData.length} events buffered with no consumer (limit=${bufferLimit})`,
+            `Stream buffer overflow: ${bufferedCount} events buffered with no consumer (limit=${bufferLimit})`,
             BridgeErrorCodes.BUSY,
           )
           pendingError = overflow
-          if (errorCallback) errorCallback(overflow)
+          if (errorCallback && !errorDelivered) {
+            errorDelivered = true
+            errorCallback(overflow)
+          }
           this.streams.delete(streamId)
           // Tell the native side to stop producing — without this, the
           // peer keeps sending events into the dropped stream forever.
@@ -630,11 +664,11 @@ catch (error) {
       },
       onEnd: () => {
         ended = true
-        if (endCallback) endCallback()
+        deliverEndIfReady()
       },
       onError: (error) => {
         pendingError = error
-        if (errorCallback) errorCallback(error)
+        deliverErrorIfReady()
       },
     })
 
@@ -1225,6 +1259,7 @@ export function getBridge(config?: BridgeConfig): NativeBridge {
   if (!globalBridge) {
     globalBridge = new NativeBridge(config)
     globalBridgeConfig = config ?? null
+    registerBridgeInvoker(<R = unknown>(method: string, params?: unknown) => getBridge().request<unknown, R>(method, params))
     return globalBridge
   }
   if (config && globalBridgeConfig && !shallowConfigEqual(config, globalBridgeConfig)) {
@@ -1274,6 +1309,7 @@ export function resetGlobalBridge(): void {
   globalComponentsBridge = null
   globalBridge = null
   globalBridgeConfig = null
+  registerBridgeInvoker(null)
 }
 
 // Export convenience instances

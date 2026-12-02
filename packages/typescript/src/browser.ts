@@ -2,6 +2,10 @@ import { createBrowserLifecycle } from './browser/lifecycle'
 import { secureUUID } from './bridge/ids'
 import { createBrowserStorage } from './browser/storage'
 import { showBrowserDialog, type BrowserDialogOptions } from './browser/dialogs'
+import { base64ToUint8 } from './utils/base64.js'
+
+const MAX_RETAINED_FILES = 256
+const MAX_RETAINED_MEDIA_URLS = 256
 
 export interface BrowserPlatformOptions {
   namespace?: string
@@ -123,6 +127,16 @@ export async function createBrowserPlatform(options: BrowserPlatformOptions = {}
   const file = (body: BlobPart[], name: string, type: string): { path: string, name: string, type: string, size: number } => {
     const created = new File(body, name, { type }) as File & { path: string }
     created.path = URL.createObjectURL(created)
+    if (files.has(created.path)) {
+      URL.revokeObjectURL(created.path)
+      files.delete(created.path)
+    }
+    while (files.size >= MAX_RETAINED_FILES) {
+      const oldest = files.keys().next().value
+      if (oldest === undefined) break
+      files.delete(oldest)
+      URL.revokeObjectURL(oldest)
+    }
     files.set(created.path, created)
     return { path: created.path, name: created.name, type: created.type, size: created.size }
   }
@@ -222,6 +236,18 @@ export async function createBrowserPlatform(options: BrowserPlatformOptions = {}
       if (!saved) return url
       const local = URL.createObjectURL(await saved.blob())
       if (disposed || transfer.aborted || scope !== persistence.scope()) { URL.revokeObjectURL(local); return url }
+      const previous = mediaURLs.get(url)
+      if (previous && previous !== local) {
+        URL.revokeObjectURL(previous)
+        mediaURLs.delete(url)
+      }
+      while (mediaURLs.size >= MAX_RETAINED_MEDIA_URLS) {
+        const oldestKey = mediaURLs.keys().next().value
+        if (oldestKey === undefined) break
+        const oldestUrl = mediaURLs.get(oldestKey)
+        mediaURLs.delete(oldestKey)
+        if (oldestUrl) URL.revokeObjectURL(oldestUrl)
+      }
       mediaURLs.set(url, local)
       return local
     },
@@ -276,7 +302,7 @@ export async function createBrowserPlatform(options: BrowserPlatformOptions = {}
           if (encoding !== 'utf8' && encoding !== 'base64') throw refuse('files.write encoding is \'utf8\' or \'base64\'')
           let contents: string | Uint8Array<ArrayBuffer> = data
           if (encoding === 'base64') {
-            try { contents = Uint8Array.from(atob(data), letter => letter.charCodeAt(0)) }
+            try { contents = base64ToUint8(data) as Uint8Array<ArrayBuffer> }
             catch { throw refuse('files.write base64 is invalid') }
           }
           return file([contents], name, String(settings.type ?? 'application/octet-stream'))

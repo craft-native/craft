@@ -31,6 +31,10 @@ const execFileAsync = promisify(execFile)
  * of a bar that changes by a fraction of a percent each time.
  */
 const PROGRESS_INTERVAL_MS = 100
+const MANIFEST_FETCH_TIMEOUT_MS = 30_000
+const DOWNLOAD_FETCH_TIMEOUT_MS = 10 * 60 * 1000
+/** Hard ceiling on downloaded update archives (1 GiB). */
+const MAX_DOWNLOAD_BYTES = 1024 * 1024 * 1024
 
 // Types
 export interface UpdateInfo {
@@ -255,6 +259,147 @@ async function assertSafeTarArchive(archivePath: string, targetDir: string): Pro
   }
 }
 
+/**
+ * Compare two SemVer strings (`a` vs `b`), returning `-1`, `0`, or `1`.
+ * Handles optional leading `v`, build metadata (`+...`, ignored per SemVer 2.0.0),
+ * and pre-release identifiers (`1.2.3-beta.1` < `1.2.3`, numeric ids compared numerically).
+ */
+export function compareSemver(a: string, b: string): -1 | 0 | 1 {
+  const parse = (raw: string): { core: number[]; prerelease: string[] } => {
+    const cleaned = raw.trim().replace(/^v/i, '').split('+', 1)[0] ?? ''
+    const dashIdx = cleaned.indexOf('-')
+    const coreStr = dashIdx >= 0 ? cleaned.slice(0, dashIdx) : cleaned
+    const preStr = dashIdx >= 0 ? cleaned.slice(dashIdx + 1) : ''
+    const core = coreStr.split('.').map(part => Number.parseInt(part, 10) || 0)
+    const prerelease = preStr ? preStr.split('.') : []
+    return { core, prerelease }
+  }
+
+  const parsedA = parse(a)
+  const parsedB = parse(b)
+  const coreLen = Math.max(parsedA.core.length, parsedB.core.length)
+  for (let i = 0; i < coreLen; i++) {
+    const numA = parsedA.core[i] ?? 0
+    const numB = parsedB.core[i] ?? 0
+    if (numA > numB) return 1
+    if (numA < numB) return -1
+  }
+
+  const preA = parsedA.prerelease
+  const preB = parsedB.prerelease
+  if (preA.length === 0 && preB.length === 0) return 0
+  // A release without pre-release identifiers has higher precedence than a pre-release.
+  if (preA.length === 0) return 1
+  if (preB.length === 0) return -1
+
+  const isNumeric = (id: string): boolean => /^\d+$/.test(id)
+  const preLen = Math.max(preA.length, preB.length)
+  for (let i = 0; i < preLen; i++) {
+    const idA = preA[i]
+    const idB = preB[i]
+    if (idA === undefined) return -1
+    if (idB === undefined) return 1
+    if (idA === idB) continue
+
+    const numA = isNumeric(idA)
+    const numB = isNumeric(idB)
+    if (numA && numB) {
+      const nA = Number(idA)
+      const nB = Number(idB)
+      if (nA !== nB) return nA > nB ? 1 : -1
+    }
+    else if (numA && !numB) {
+      return -1
+    }
+    else if (!numA && numB) {
+      return 1
+    }
+    else {
+      return idA > idB ? 1 : -1
+    }
+  }
+  return 0
+}
+
+/**
+ * Inspect a `.zip` archive's Central Directory before extraction to block
+ * Zip-Slip path traversal, absolute paths, drive letters, and symlinks.
+ */
+export async function assertSafeZipArchive(archivePath: string, targetDir: string): Promise<void> {
+  const buf = await readFile(archivePath)
+  const minEocdSize = 22
+  if (buf.length < minEocdSize) {
+    throw new Error('Updater: refused invalid or truncated zip archive')
+  }
+
+  // Locate End of Central Directory record (signature 0x06054b50) within the last 65557 bytes.
+  const searchStart = Math.max(0, buf.length - 65557)
+  let eocdOffset = -1
+  for (let i = buf.length - minEocdSize; i >= searchStart; i--) {
+    if (buf.readUInt32LE(i) === 0x06054B50) {
+      eocdOffset = i
+      break
+    }
+  }
+  if (eocdOffset === -1) {
+    throw new Error('Updater: refused zip archive missing central directory')
+  }
+
+  const totalEntries = buf.readUInt16LE(eocdOffset + 10)
+  const cdSize = buf.readUInt32LE(eocdOffset + 12)
+  const cdOffset = buf.readUInt32LE(eocdOffset + 16)
+  if (cdOffset + cdSize > buf.length) {
+    throw new Error('Updater: refused zip archive with out-of-bounds central directory')
+  }
+
+  const resolvedRoot = resolve(targetDir)
+  const rootPrefix = resolvedRoot.endsWith('/') || resolvedRoot.endsWith('\\')
+    ? resolvedRoot
+    : `${resolvedRoot}${process.platform === 'win32' ? '\\' : '/'}`
+
+  let offset = cdOffset
+  for (let idx = 0; idx < totalEntries; idx++) {
+    if (offset + 46 > buf.length || buf.readUInt32LE(offset) !== 0x02014B50) {
+      throw new Error('Updater: refused zip archive with corrupt central directory entry')
+    }
+    const versionMadeBy = buf.readUInt16LE(offset + 4)
+    const nameLen = buf.readUInt16LE(offset + 28)
+    const extraLen = buf.readUInt16LE(offset + 30)
+    const commentLen = buf.readUInt16LE(offset + 32)
+    const extAttrs = buf.readUInt32LE(offset + 38)
+    const nameStart = offset + 46
+    const nameEnd = nameStart + nameLen
+    if (nameEnd > buf.length) {
+      throw new Error('Updater: refused zip archive with truncated entry name')
+    }
+
+    const rawEntry = buf.subarray(nameStart, nameEnd).toString('utf8')
+    // Unix symlinks store S_IFLNK (0o120000) in the upper 16 bits of external attributes.
+    const madeByUnix = (versionMadeBy >>> 8) === 3
+    const unixMode = (extAttrs >>> 16) & 0o170000
+    if (madeByUnix && unixMode === 0o120000) {
+      throw new Error(`Updater: refused zip archive containing symlink entry: ${rawEntry}`)
+    }
+
+    if (rawEntry.includes('\0')) {
+      throw new Error('Updater: refused zip archive entry containing NUL byte')
+    }
+    const normalized = rawEntry.replace(/\\/g, '/')
+    if (normalized.startsWith('/') || /^[a-zA-Z]:/.test(normalized)) {
+      throw new Error(`Updater: refused zip archive with absolute path entry: ${rawEntry}`)
+    }
+    if (normalized.split('/').includes('..')) {
+      throw new Error(`Updater: refused zip archive with path traversal entry: ${rawEntry}`)
+    }
+    const resolvedEntry = resolve(resolvedRoot, normalized)
+    if (resolvedEntry !== resolvedRoot && !resolvedEntry.startsWith(rootPrefix)) {
+      throw new Error(`Updater: refused zip archive entry escaping destination: ${rawEntry}`)
+    }
+
+    offset = nameEnd + extraLen + commentLen
+  }
+}
+
 // Auto Updater
 export class AutoUpdater extends EventEmitter {
   private config: UpdaterConfig
@@ -411,7 +556,10 @@ export class AutoUpdater extends EventEmitter {
       if (this.cachedEtag) headers['If-None-Match'] = this.cachedEtag
       if (this.cachedLastModified) headers['If-Modified-Since'] = this.cachedLastModified
 
-      const response = await fetch(url, { headers })
+      const response = await fetch(url, {
+        headers,
+        signal: AbortSignal.timeout(MANIFEST_FETCH_TIMEOUT_MS),
+      })
 
       // 304 Not Modified — reuse the prior manifest. If the cached entry
       // already announces a newer version that the user hasn't acted on
@@ -527,14 +675,24 @@ catch (error) {
     const fileName = safeFileNameFromUrl(parsedDownloadUrl)
     this.downloadPath = join(downloadDir, fileName)
 
-    // Download with progress
+    // Download with progress, timeout, and strict byte ceiling.
+    const maxAllowedBytes = expectedSize > 0
+      ? Math.min(expectedSize, MAX_DOWNLOAD_BYTES)
+      : MAX_DOWNLOAD_BYTES
+
     try {
-      const response = await fetch(url)
+      const response = await fetch(url, {
+        signal: AbortSignal.timeout(DOWNLOAD_FETCH_TIMEOUT_MS),
+      })
       if (!response.ok) {
         throw new Error(`Download failed: HTTP ${response.status}`)
       }
 
       const contentLength = parseInt(response.headers.get('content-length') || '0', 10)
+      if (contentLength > maxAllowedBytes) {
+        await response.body?.cancel?.().catch(() => {})
+        throw new Error(`Download exceeds maximum allowed size (${contentLength} > ${maxAllowedBytes} bytes)`)
+      }
       const total = contentLength || expectedSize
 
       let downloaded = 0
@@ -544,6 +702,7 @@ catch (error) {
       const reader = response.body?.getReader()
 
       if (!reader) {
+        fileStream.destroy()
         throw new Error('Failed to get response reader')
       }
 
@@ -554,46 +713,57 @@ catch (error) {
       const digest = createHash('sha256')
       let lastProgressAt = 0
 
-      while (true) {
-        const { done, value } = await reader.read()
+      try {
+        while (true) {
+          const { done, value } = await reader.read()
 
-        if (done) break
+          if (done) break
 
-        digest.update(value)
-
-        // `write` returning false means the kernel buffer is full and Node is
-        // queueing in memory. Ignoring it holds the whole download in RAM on
-        // any connection faster than the disk — which is most of them.
-        if (!fileStream.write(value)) {
-          await new Promise<void>((resolve, reject) => {
-            const onDrain = (): void => { fileStream.off('error', onError); resolve() }
-            const onError = (error: Error): void => { fileStream.off('drain', onDrain); reject(error) }
-            fileStream.once('drain', onDrain)
-            fileStream.once('error', onError)
-          })
-        }
-
-        downloaded += value.length
-
-        // Throttled by wallclock: a 40 MB download arrives in ~600 chunks,
-        // and an event per chunk is 600 renders of a progress bar nobody can
-        // read that fast.
-        const now = Date.now()
-        if (now - lastProgressAt >= PROGRESS_INTERVAL_MS || downloaded === total) {
-          lastProgressAt = now
-          const elapsed = (now - startTime) / 1000
-          const speed = elapsed > 0 ? downloaded / elapsed : 0
-
-          const progress: UpdateProgress = {
-            phase: 'downloading',
-            percent: total > 0 ? Math.round((downloaded / total) * 100) : 0,
-            bytesDownloaded: downloaded,
-            bytesTotal: total,
-            speed,
+          downloaded += value.length
+          if (downloaded > maxAllowedBytes) {
+            await reader.cancel().catch(() => {})
+            throw new Error(`Download exceeded maximum allowed size (${downloaded} > ${maxAllowedBytes} bytes)`)
           }
 
-          this.emit('download-progress', progress)
+          digest.update(value)
+
+          // `write` returning false means the kernel buffer is full and Node is
+          // queueing in memory. Ignoring it holds the whole download in RAM on
+          // any connection faster than the disk — which is most of them.
+          if (!fileStream.write(value)) {
+            await new Promise<void>((resolve, reject) => {
+              const onDrain = (): void => { fileStream.off('error', onError); resolve() }
+              const onError = (error: Error): void => { fileStream.off('drain', onDrain); reject(error) }
+              fileStream.once('drain', onDrain)
+              fileStream.once('error', onError)
+            })
+          }
+
+          // Throttled by wallclock: a 40 MB download arrives in ~600 chunks,
+          // and an event per chunk is 600 renders of a progress bar nobody can
+          // read that fast.
+          const now = Date.now()
+          if (now - lastProgressAt >= PROGRESS_INTERVAL_MS || downloaded === total) {
+            lastProgressAt = now
+            const elapsed = (now - startTime) / 1000
+            const speed = elapsed > 0 ? downloaded / elapsed : 0
+
+            const progress: UpdateProgress = {
+              phase: 'downloading',
+              percent: total > 0 ? Math.round((downloaded / total) * 100) : 0,
+              bytesDownloaded: downloaded,
+              bytesTotal: total,
+              speed,
+            }
+
+            this.emit('download-progress', progress)
+          }
         }
+      }
+      catch (streamErr) {
+        fileStream.destroy()
+        try { unlinkSync(this.downloadPath) } catch { /* best effort */ }
+        throw streamErr
       }
 
       fileStream.end()
@@ -721,34 +891,40 @@ catch (error) {
     this.emit('download-progress', progress)
 
     try {
+      let detachedInstaller = false
       switch (platform) {
         case 'darwin':
           await this.installMacOSUpdate()
           break
         case 'win32':
-          await this.installWindowsUpdate()
+          detachedInstaller = await this.installWindowsUpdate()
           break
         case 'linux':
           await this.installLinuxUpdate()
           break
       }
 
-      // Clean up download
-      if (this.downloadPath && existsSync(this.downloadPath)) {
-        unlinkSync(this.downloadPath)
-      }
+      // Detached Windows installers (.exe / .msi) read the downloaded file
+      // asynchronously after we return; deleting it immediately causes a race
+      // where the installer fails to open or corrupts the installation.
+      if (!detachedInstaller) {
+        // Clean up download
+        if (this.downloadPath && existsSync(this.downloadPath)) {
+          unlinkSync(this.downloadPath)
+        }
 
-      // …and the directory it was in, so a successful update leaves no trace.
-      if (this.managedDownloadDir) {
-        removeTempDir(this.managedDownloadDir)
-        this.managedDownloadDir = null
-      }
-      else if (this.config.downloadDir) {
-        // `rmdirSync` rather than a recursive remove, deliberately: it fails on a
-        // non-empty directory, so a caller who pointed `downloadDir` at somewhere
-        // of their own keeps whatever else they had in it.
-        try { rmdirSync(this.config.downloadDir) }
-        catch { /* not empty, or not ours to remove */ }
+        // …and the directory it was in, so a successful update leaves no trace.
+        if (this.managedDownloadDir) {
+          removeTempDir(this.managedDownloadDir)
+          this.managedDownloadDir = null
+        }
+        else if (this.config.downloadDir) {
+          // `rmdirSync` rather than a recursive remove, deliberately: it fails on a
+          // non-empty directory, so a caller who pointed `downloadDir` at somewhere
+          // of their own keeps whatever else they had in it.
+          try { rmdirSync(this.config.downloadDir) }
+          catch { /* not empty, or not ours to remove */ }
+        }
       }
 
       progress.phase = 'done'
@@ -876,26 +1052,35 @@ catch (error) {
     await execFileAsync('sudo', ['installer', '-pkg', downloadPath, '-target', '/'])
   }
 
-  private async installWindowsUpdate(): Promise<void> {
+  /**
+   * Returns `true` when a detached background installer was spawned (so the
+   * caller must NOT delete `downloadPath` immediately).
+   */
+  private async installWindowsUpdate(): Promise<boolean> {
     const downloadPath = this.downloadPath!
 
     if (downloadPath.endsWith('.exe')) {
-      // Run installer silently
-      spawn(downloadPath, ['/S', '/SILENT', '/VERYSILENT'], {
+      // Run installer silently in a detached process; keep the installer file on disk until next run.
+      const child = spawn(downloadPath, ['/S', '/SILENT', '/VERYSILENT'], {
         detached: true,
         stdio: 'ignore',
       })
+      child.unref?.()
+      return true
     }
     else if (downloadPath.endsWith('.msi')) {
-      // Run MSI installer
-      spawn('msiexec', ['/i', downloadPath, '/quiet', '/norestart'], {
+      // Run MSI installer detached; msiexec reads the .msi asynchronously.
+      const child = spawn('msiexec', ['/i', downloadPath, '/quiet', '/norestart'], {
         detached: true,
         stdio: 'ignore',
       })
+      child.unref?.()
+      return true
     }
     else if (downloadPath.endsWith('.zip')) {
-      // Extract and replace using environment variables so paths cannot be injected.
+      // Validate every zip entry against Zip-Slip before invoking Expand-Archive.
       const appDir = dirname(this.config.appPath)
+      await assertSafeZipArchive(downloadPath, appDir)
       await execFileAsync('powershell', [
         '-NoProfile',
         '-NonInteractive',
@@ -904,17 +1089,34 @@ catch (error) {
       ], {
         env: { ...process.env, CRAFT_UPDATE_SRC: downloadPath, CRAFT_UPDATE_DST: appDir },
       })
+      return false
     }
+    return false
   }
 
   private async installLinuxUpdate(): Promise<void> {
     const downloadPath = this.downloadPath!
 
     if (downloadPath.endsWith('.AppImage')) {
-      // Replace AppImage
-      await execFileAsync('chmod', ['+x', downloadPath])
-      const { rename } = await import('node:fs/promises')
-      await rename(downloadPath, this.config.appPath)
+      // Replace AppImage atomically; handle EXDEV when temp dir & appPath live on different filesystems.
+      const { chmod, copyFile, rename, unlink } = await import('node:fs/promises')
+      await chmod(downloadPath, 0o755)
+      try {
+        await rename(downloadPath, this.config.appPath)
+      }
+      catch (err: any) {
+        if (err?.code !== 'EXDEV') throw err
+        const tmpDest = join(dirname(this.config.appPath), `.${basename(this.config.appPath)}.update-${process.pid}-${Date.now()}`)
+        try {
+          await copyFile(downloadPath, tmpDest)
+          await chmod(tmpDest, 0o755)
+          await rename(tmpDest, this.config.appPath)
+        }
+        catch (copyErr) {
+          await unlink(tmpDest).catch(() => {})
+          throw copyErr
+        }
+      }
     }
     else if (downloadPath.endsWith('.deb')) {
       await execFileAsync('sudo', ['dpkg', '-i', downloadPath])
@@ -971,18 +1173,7 @@ catch (error) {
   }
 
   private isNewerVersion(a: string, b: string): boolean {
-    const partsA = a.split('.').map(Number)
-    const partsB = b.split('.').map(Number)
-
-    for (let i = 0; i < Math.max(partsA.length, partsB.length); i++) {
-      const numA = partsA[i] || 0
-      const numB = partsB[i] || 0
-
-      if (numA > numB) return true
-      if (numA < numB) return false
-    }
-
-    return false
+    return compareSemver(a, b) > 0
   }
 
   private async computeFileHash(filePath: string): Promise<string> {

@@ -29,7 +29,7 @@ export interface CSPDirectives {
 
 export interface CORSConfig {
   // eslint-disable-next-line pickier/no-unused-vars
-  origin?: string | string[] | boolean | ((origin: string) => boolean)
+  origin?: string | RegExp | Array<string | RegExp> | boolean | ((origin: string) => boolean)
   methods?: string[]
   allowedHeaders?: string[]
   exposedHeaders?: string[]
@@ -193,15 +193,16 @@ export class CORSHandler {
    * Get CORS headers for a request
    */
   getHeaders(requestOrigin?: string): Record<string, string> {
-    const headers: Record<string, string> = {}
+    const headers: Record<string, string> = {
+      Vary: 'Origin',
+    }
 
     const origin = this.getAllowedOrigin(requestOrigin)
     if (origin) {
       headers['Access-Control-Allow-Origin'] = origin
-    }
-
-    if (this.config.credentials) {
-      headers['Access-Control-Allow-Credentials'] = 'true'
+      if (this.config.credentials) {
+        headers['Access-Control-Allow-Credentials'] = 'true'
+      }
     }
 
     if (this.config.exposedHeaders?.length) {
@@ -234,10 +235,11 @@ export class CORSHandler {
 
   private getAllowedOrigin(requestOrigin?: string): string | null {
     const { origin, credentials } = this.config
-    const requireExactOrigin = credentials === true
+    const requireExplicitOrigin = credentials === true
 
     if (origin === true) {
-      if (requireExactOrigin) return requestOrigin ?? null
+      // Never echo an arbitrary untrusted request origin when credentials are enabled.
+      if (requireExplicitOrigin) return null
       return requestOrigin || '*'
     }
 
@@ -246,21 +248,30 @@ export class CORSHandler {
     }
 
     if (typeof origin === 'string') {
-      if (requireExactOrigin && origin === '*') return null
+      if (requireExplicitOrigin && origin === '*') return null
+      if (requestOrigin && origin !== '*' && requestOrigin !== origin) return null
       return origin
     }
 
-    if (Array.isArray(origin)) {
-      if (requestOrigin && origin.includes(requestOrigin)) {
+    if (origin instanceof RegExp) {
+      if (requestOrigin && origin.test(requestOrigin)) {
         return requestOrigin
       }
       return null
     }
 
+    if (Array.isArray(origin)) {
+      if (!requestOrigin) return null
+      const matched = origin.some(entry =>
+        typeof entry === 'string' ? entry === requestOrigin : entry.test(requestOrigin),
+      )
+      return matched ? requestOrigin : null
+    }
+
     if (typeof origin === 'function') {
       const allowed = origin(requestOrigin || '')
       if (!allowed) return null
-      if (requireExactOrigin) return requestOrigin ?? null
+      if (requireExplicitOrigin) return requestOrigin || null
       return requestOrigin || '*'
     }
 
@@ -278,6 +289,7 @@ function stripHtmlStateMachine(input: string): string {
   let out = ''
   let i = 0
   let rawTextTag: 'script' | 'style' | null = null
+  let lowerInput: string | null = null
 
   const isTagStartChar = (code: number): boolean =>
     (code >= 65 && code <= 90) // A-Z
@@ -288,14 +300,14 @@ function stripHtmlStateMachine(input: string): string {
 
   while (i < len) {
     if (rawTextTag !== null) {
+      if (lowerInput === null) lowerInput = input.toLowerCase()
       const closeNeedle = `</${rawTextTag}`
-      const lowerRest = input.slice(i).toLowerCase()
-      const closeIdx = lowerRest.indexOf(closeNeedle)
+      const closeIdx = lowerInput.indexOf(closeNeedle, i)
       if (closeIdx === -1) {
         // Unclosed <script>/<style> — discard everything through EOF.
         break
       }
-      i += closeIdx + closeNeedle.length
+      i = closeIdx + closeNeedle.length
       while (i < len && input[i] !== '>') i++
       if (i < len) i++
       rawTextTag = null
@@ -387,12 +399,12 @@ export const validators = {
   },
 
   /**
-   * Validate URL
+   * Validate URL. Restricts allowed protocols to `http:` and `https:` by default.
    */
-  url: (value: string): boolean => {
+  url: (value: string, allowedProtocols: readonly string[] = ['http:', 'https:']): boolean => {
     try {
-      new URL(value)
-      return true
+      const parsed = new URL(value)
+      return allowedProtocols.includes(parsed.protocol)
     }
     catch {
       return false
@@ -445,7 +457,7 @@ export const validators = {
   noScript: (value: string): boolean => {
     if (/<\s*script\b/i.test(value)) return false
     if (/\b(?:javascript|vbscript|data)\s*:/i.test(value)) return false
-    if (/\son\w+\s*=/i.test(value)) return false
+    if (/[\s/]on[a-z]+\s*=/i.test(value)) return false
     return true
   },
 
