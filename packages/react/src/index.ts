@@ -21,8 +21,8 @@ import {
  * @returns The Craft API object or null if not available
  */
 export function useCraft() {
-  const [craft, setCraft] = useState<CraftAPI | null>(() => getCraftGlobal())
-  const [isReady, setIsReady] = useState(() => getCraftGlobal() !== null)
+  const [craft, setCraft] = useState<CraftAPI | null>(null)
+  const [isReady, setIsReady] = useState(false)
 
   useEffect(() => {
     if (typeof window === 'undefined') return
@@ -62,8 +62,8 @@ export function useCraft() {
  */
 export function usePlatform() {
   const { craft, isReady } = useCraft()
-  const [platform, setPlatform] = useState<PlatformInfo | null>(() => getCachedPlatform(craft))
-  const [loading, setLoading] = useState(() => getCachedPlatform(craft) === null)
+  const [platform, setPlatform] = useState<PlatformInfo | null>(null)
+  const [loading, setLoading] = useState(true)
   const [error, setError] = useState<Error | null>(null)
 
   useEffect(() => {
@@ -103,8 +103,8 @@ export function usePlatform() {
  */
 export function useDeviceInfo() {
   const { craft, isReady } = useCraft()
-  const [deviceInfo, setDeviceInfo] = useState<DeviceInfoResult | null>(() => getCachedDeviceInfo(craft))
-  const [loading, setLoading] = useState(() => getCachedDeviceInfo(craft) === null)
+  const [deviceInfo, setDeviceInfo] = useState<DeviceInfoResult | null>(null)
+  const [loading, setLoading] = useState(true)
   const [error, setError] = useState<Error | null>(null)
 
   useEffect(() => {

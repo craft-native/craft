@@ -52,7 +52,7 @@ const DEFAULT_VIEWPORT_METRICS: ViewportMetrics = {
 /**
  * Reactive store tracking the OS light/dark appearance across desktop, mobile, and browsers.
  */
-export const theme: Readable<ThemeAppearance> = readable<ThemeAppearance>('light', (set) => {
+export const theme: Readable<ThemeAppearance> = /*#__PURE__*/ readable<ThemeAppearance>('light', (set) => {
   if (typeof window === 'undefined') return () => {}
 
   let active = true
@@ -73,12 +73,12 @@ export const theme: Readable<ThemeAppearance> = readable<ThemeAppearance>('light
 /**
  * Derived boolean store for dark mode.
  */
-export const isDark: Readable<boolean> = derived(theme, $theme => $theme === 'dark')
+export const isDark: Readable<boolean> = /*#__PURE__*/ derived(theme, $theme => $theme === 'dark')
 
 /**
  * Reactive store emitting the initial and most recent deep-link URL.
  */
-export const deepLinkUrl: Readable<string | null> = readable<string | null>(null, (set) => {
+export const deepLinkUrl: Readable<string | null> = /*#__PURE__*/ readable<string | null>(null, (set) => {
   if (typeof window === 'undefined') return () => {}
 
   let active = true
@@ -99,7 +99,7 @@ export const deepLinkUrl: Readable<string | null> = readable<string | null>(null
 /**
  * Reactive store holding the host's live capability manifest.
  */
-export const capabilities: Readable<CapabilitiesManifest | null> = readable<CapabilitiesManifest | null>(
+export const capabilities: Readable<CapabilitiesManifest | null> = /*#__PURE__*/ readable<CapabilitiesManifest | null>(
   null,
   (set) => {
     if (typeof window === 'undefined') return () => {}
@@ -118,7 +118,7 @@ export const capabilities: Readable<CapabilitiesManifest | null> = readable<Capa
 /**
  * Reactive store emitting live adaptive viewport metrics across phone, tablet, and desktop.
  */
-export const viewport: Readable<ViewportMetrics> = readable<ViewportMetrics>(
+export const viewport: Readable<ViewportMetrics> = /*#__PURE__*/ readable<ViewportMetrics>(
   DEFAULT_VIEWPORT_METRICS,
   (set) => {
     if (typeof window === 'undefined') return () => {}
@@ -130,7 +130,7 @@ export const viewport: Readable<ViewportMetrics> = readable<ViewportMetrics>(
 /**
  * Reactive store tracking virtual keyboard visibility and height on mobile/tablet.
  */
-export const keyboard: Readable<KeyboardMetrics> = readable<KeyboardMetrics>(
+export const keyboard: Readable<KeyboardMetrics> = /*#__PURE__*/ readable<KeyboardMetrics>(
   { visible: false, height: 0 },
   (set) => {
     if (typeof window === 'undefined') return () => {}
@@ -143,7 +143,7 @@ export const keyboard: Readable<KeyboardMetrics> = readable<KeyboardMetrics>(
 /**
  * Reactive store tracking network reachability across iOS, Android, desktop, and web.
  */
-export const networkStatus: Readable<{ type: string; isConnected: boolean }> = readable<{ type: string; isConnected: boolean }>(
+export const networkStatus: Readable<{ type: string; isConnected: boolean }> = /*#__PURE__*/ readable<{ type: string; isConnected: boolean }>(
   { type: 'unknown', isConnected: true },
   (set) => {
     if (typeof window === 'undefined') return () => {}
@@ -179,24 +179,57 @@ function isNativeStoreInstance<T>(value: NativeStoreOptions<T> | NativeStore<T>)
 
 /**
  * Create a Svelte `Writable`-compatible persisted store with cross-window sync.
+ * Automatically calls `store.destroy()` when the active subscriber count drops
+ * to 0 (and recreates an owned store cleanly if subscribed again later).
  */
 export function nativeStore<T>(optionsOrStore: NativeStoreOptions<T> | NativeStore<T>): SvelteNativeStore<T> {
-  const store = isNativeStoreInstance(optionsOrStore)
-    ? optionsOrStore
-    : createNativeStore(optionsOrStore)
+  const owned = !isNativeStoreInstance(optionsOrStore)
+  let store: NativeStore<T> = owned
+    ? createNativeStore(optionsOrStore as NativeStoreOptions<T>)
+    : (optionsOrStore as NativeStore<T>)
+  let destroyed = false
+  let subscriberCount = 0
+
+  const ensureStore = (): NativeStore<T> => {
+    if (destroyed && owned) {
+      store = createNativeStore(optionsOrStore as NativeStoreOptions<T>)
+      destroyed = false
+    }
+    return store
+  }
 
   return {
-    key: store.key,
-    get: store.get,
-    set: store.set,
-    update: store.update,
-    patch: store.patch,
-    reset: store.reset,
-    flush: store.flush,
-    destroy: store.destroy,
+    get key() {
+      return store.key
+    },
+    get: () => ensureStore().get(),
+    set: (next: T) => ensureStore().set(next),
+    update: (updater: (current: T) => T) => ensureStore().update(updater),
+    patch: (partial: Partial<T>) => ensureStore().patch(partial),
+    reset: () => ensureStore().reset(),
+    flush: () => ensureStore().flush(),
+    destroy: () => {
+      if (!destroyed) {
+        destroyed = true
+        store.destroy()
+      }
+    },
     subscribe(run: (value: T) => void): () => void {
-      run(store.get())
-      return store.subscribe(next => run(next))
+      const currentStore = ensureStore()
+      subscriberCount++
+      run(currentStore.get())
+      const off = currentStore.subscribe(next => run(next))
+      let active = true
+      return () => {
+        if (!active) return
+        active = false
+        off()
+        subscriberCount--
+        if (subscriberCount === 0 && !destroyed) {
+          destroyed = true
+          currentStore.destroy()
+        }
+      }
     },
   }
 }

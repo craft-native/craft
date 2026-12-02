@@ -2,17 +2,47 @@ import { ref } from 'vue'
 import { db, runtime } from 'craft-native/client'
 import { useCraft } from '../index.js'
 
+type NativeDbWithOpen = {
+  open?: (path: string) => Promise<void>
+  execute?: (sql: string, params?: unknown[]) => Promise<unknown>
+  query?: (sql: string, params?: unknown[]) => Promise<unknown[]>
+  beginTransaction?: () => Promise<void>
+  commit?: () => Promise<void>
+  rollback?: () => Promise<void>
+}
+
 export function useDatabase(dbPath: string) {
   const { craft, isReady } = useCraft()
   const loading = ref(false)
   const error = ref<Error | null>(null)
+  let openedPath: string | null = null
+
+  const resolveDbMode = async (): Promise<'native-db' | 'invoke'> => {
+    const nativeDb = typeof window !== 'undefined' ? (window.craft?.db as NativeDbWithOpen | undefined) : undefined
+    const hasInvoke = typeof window !== 'undefined' && typeof (window.craft as { invoke?: unknown } | undefined)?.invoke === 'function'
+    if (nativeDb && typeof nativeDb.open === 'function') {
+      if (openedPath !== dbPath) {
+        await nativeDb.open(dbPath)
+        openedPath = dbPath
+      }
+      return 'native-db'
+    }
+    if (dbPath && hasInvoke) {
+      return 'invoke'
+    }
+    if (nativeDb) {
+      return 'native-db'
+    }
+    return 'invoke'
+  }
 
   const execute = async (sql: string, params: any[] = []) => {
     if (!isReady.value || !craft.value) throw new Error('Craft not ready')
     loading.value = true
     error.value = null
     try {
-      if (typeof window !== 'undefined' && window.craft?.db) {
+      const mode = await resolveDbMode()
+      if (mode === 'native-db') {
         return await db.execute(sql, params)
       }
       return await runtime.invoke('db.execute', { path: dbPath, sql, params })
@@ -31,7 +61,8 @@ export function useDatabase(dbPath: string) {
     loading.value = true
     error.value = null
     try {
-      if (typeof window !== 'undefined' && window.craft?.db) {
+      const mode = await resolveDbMode()
+      if (mode === 'native-db') {
         return (await db.query(sql, params)) as T[]
       }
       return await runtime.invoke<T[]>('db.query', { path: dbPath, sql, params })
@@ -50,7 +81,8 @@ export function useDatabase(dbPath: string) {
     loading.value = true
     error.value = null
     try {
-      const useClientDb = typeof window !== 'undefined' && Boolean(window.craft?.db)
+      const mode = await resolveDbMode()
+      const useClientDb = mode === 'native-db'
       if (useClientDb) {
         await db.beginTransaction()
       }

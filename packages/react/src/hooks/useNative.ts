@@ -45,6 +45,22 @@ import {
 } from 'craft-native/client'
 import { evaluateCapabilitySupport } from '../craft-bridge.js'
 
+const SSR_DEFAULT_VIEWPORT: ViewportMetrics = {
+  width: 0,
+  height: 0,
+  scale: 1,
+  formFactor: 'desktop',
+  sizeClass: 'regular',
+  orientation: 'landscape',
+  isTouch: false,
+  safeArea: { top: 0, right: 0, bottom: 0, left: 0 },
+  tabBarHeight: 0,
+  floatingActionsHeight: 0,
+  keyboardHeight: 0,
+  isKeyboardVisible: false,
+  windowControls: null,
+}
+
 /**
  * Subscribe to the OS light/dark theme across desktop, mobile, and browsers.
  */
@@ -96,18 +112,21 @@ export function useClipboard() {
  * Open native file pickers, alerts, confirms, prompts, color picker, and folder access dialogs.
  */
 export function useDialog() {
-  return {
-    openFile: dialog.openFile,
-    openFolder: dialog.openFolder,
-    saveFile: dialog.saveFile,
-    showAlert: dialog.showAlert,
-    showConfirm: dialog.showConfirm,
-    showPrompt: dialog.showPrompt,
-    requestFolderAccess: dialog.requestFolderAccess,
-    grantedFolders: dialog.grantedFolders,
-    revokeFolderAccess: dialog.revokeFolderAccess,
-    showColorPicker: dialog.showColorPicker,
-  }
+  return useMemo(
+    () => ({
+      openFile: dialog.openFile,
+      openFolder: dialog.openFolder,
+      saveFile: dialog.saveFile,
+      showAlert: dialog.showAlert,
+      showConfirm: dialog.showConfirm,
+      showPrompt: dialog.showPrompt,
+      requestFolderAccess: dialog.requestFolderAccess,
+      grantedFolders: dialog.grantedFolders,
+      revokeFolderAccess: dialog.revokeFolderAccess,
+      showColorPicker: dialog.showColorPicker,
+    }),
+    [],
+  )
 }
 
 /**
@@ -162,13 +181,17 @@ export function useShortcut(
   }, [handler])
 
   const enabled = options?.enabled !== false
+  const description = options?.description
 
   useEffect(() => {
     if (!enabled || !id || !accelerator) return
     let dispose: (() => Promise<void>) | null = null
     let cancelled = false
+    const bindOptions: ShortcutOptions | undefined = description !== undefined || options?.enabled !== undefined
+      ? { enabled, ...(description !== undefined ? { description } : {}) }
+      : undefined
 
-    shortcuts.bind(id, accelerator, event => handlerRef.current(event), options)
+    shortcuts.bind(id, accelerator, event => handlerRef.current(event), bindOptions)
       .then((fn) => {
         if (cancelled) {
           void fn()
@@ -183,7 +206,7 @@ export function useShortcut(
       cancelled = true
       if (dispose) void dispose()
     }
-  }, [id, accelerator, enabled])
+  }, [id, accelerator, enabled, description, options])
 }
 
 /**
@@ -206,28 +229,35 @@ export function useFileDrop(onDrop: (paths: string[]) => void) {
  * Access native OS preferences (CFPreferences on macOS, localStorage in browsers).
  */
 export function usePrefs() {
-  return {
-    get: prefs.get,
-    set: prefs.set,
-    delete: prefs.delete,
-    has: prefs.has,
-    keys: prefs.keys,
-    clear: prefs.clear,
-    info: prefs.info,
-    getJson: prefs.getJson,
-    setJson: prefs.setJson,
-  }
+  return useMemo(
+    () => ({
+      get: prefs.get,
+      set: prefs.set,
+      delete: prefs.delete,
+      has: prefs.has,
+      keys: prefs.keys,
+      clear: prefs.clear,
+      info: prefs.info,
+      getJson: prefs.getJson,
+      setJson: prefs.setJson,
+    }),
+    [],
+  )
 }
 
 /**
  * Inspect the host's live capability manifest and query feature availability.
  */
 export function useCapabilities() {
-  const [capabilities, setCapabilities] = useState<CapabilitiesManifest | null>(() => runtime.getCapabilitiesSync())
-  const [loading, setLoading] = useState(capabilities === null)
+  const [capabilities, setCapabilities] = useState<CapabilitiesManifest | null>(null)
+  const [loading, setLoading] = useState(true)
 
   useEffect(() => {
     let active = true
+    const sync = runtime.getCapabilitiesSync()
+    if (sync) {
+      setCapabilities(sync)
+    }
     runtime.getCapabilities()
       .then((manifest) => {
         if (active) setCapabilities(manifest)
@@ -291,11 +321,14 @@ export function usePrinter() {
     [],
   )
 
-  return {
-    printTicket,
-    encodeEscPos: printer.encodeKitchenTicketEscPos,
-    renderHtml: printer.renderKitchenTicketHtml,
-  }
+  return useMemo(
+    () => ({
+      printTicket,
+      encodeEscPos: printer.encodeKitchenTicketEscPos,
+      renderHtml: printer.renderKitchenTicketHtml,
+    }),
+    [printTicket],
+  )
 }
 
 /**
@@ -303,7 +336,7 @@ export function usePrinter() {
  * (dimensions, `formFactor`, `sizeClass`, `orientation`, `safeArea`, `keyboardHeight`).
  */
 export function useViewport(): ViewportMetrics {
-  const [metrics, setMetrics] = useState<ViewportMetrics>(() => viewport.getMetrics())
+  const [metrics, setMetrics] = useState<ViewportMetrics>(SSR_DEFAULT_VIEWPORT)
 
   useEffect(() => {
     setMetrics(viewport.getMetrics())
@@ -317,12 +350,11 @@ export function useViewport(): ViewportMetrics {
  * Track virtual keyboard visibility and height on iOS/Android phones and tablets.
  */
 export function useKeyboard(): KeyboardMetrics {
-  const [keyboard, setKeyboard] = useState<KeyboardMetrics>(() => {
-    const m = viewport.getMetrics()
-    return { visible: m.isKeyboardVisible, height: m.keyboardHeight }
-  })
+  const [keyboard, setKeyboard] = useState<KeyboardMetrics>({ visible: false, height: 0 })
 
   useEffect(() => {
+    const m = viewport.getMetrics()
+    setKeyboard({ visible: m.isKeyboardVisible, height: m.keyboardHeight })
     return viewport.onKeyboard(setKeyboard)
   }, [])
 
@@ -335,11 +367,14 @@ export function useKeyboard(): KeyboardMetrics {
 export function useNetwork() {
   const [status, setStatus] = useState<{ type: string; isConnected: boolean }>({
     type: 'unknown',
-    isConnected: typeof navigator === 'undefined' ? true : navigator.onLine,
+    isConnected: true,
   })
 
   useEffect(() => {
     let active = true
+    if (typeof navigator !== 'undefined') {
+      setStatus(prev => (prev.isConnected === navigator.onLine ? prev : { ...prev, isConnected: navigator.onLine }))
+    }
     network.getStatus().then((s) => {
       if (active) setStatus(s)
     }).catch(() => {})
@@ -389,28 +424,34 @@ export function useBiometrics() {
  * Native audio playback and recording hook.
  */
 export function useAudio() {
-  return {
-    play: audio.play,
-    playSystemSound: audio.playSystemSound,
-    stop: audio.stop,
-    isPlaying: audio.isPlaying,
-    startRecording: audio.startRecording,
-    stopRecording: audio.stopRecording,
-    isRecording: audio.isRecording,
-  }
+  return useMemo(
+    () => ({
+      play: audio.play,
+      playSystemSound: audio.playSystemSound,
+      stop: audio.stop,
+      isPlaying: audio.isPlaying,
+      startRecording: audio.startRecording,
+      stopRecording: audio.stopRecording,
+      isRecording: audio.isRecording,
+    }),
+    [],
+  )
 }
 
 /**
  * Native Focus / Do Not Disturb & Shortcuts hook.
  */
 export function useFocusMode() {
-  return {
-    getStatus: focusMode.getStatus,
-    requestAuthorization: focusMode.requestAuthorization,
-    setEnabled: focusMode.setEnabled,
-    runShortcut: focusMode.runShortcut,
-    listShortcuts: focusMode.listShortcuts,
-  }
+  return useMemo(
+    () => ({
+      getStatus: focusMode.getStatus,
+      requestAuthorization: focusMode.requestAuthorization,
+      setEnabled: focusMode.setEnabled,
+      runShortcut: focusMode.runShortcut,
+      listShortcuts: focusMode.listShortcuts,
+    }),
+    [],
+  )
 }
 
 /**

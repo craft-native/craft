@@ -10,7 +10,7 @@ export function createTrayStore(): Writable<boolean> {
   return writable(false)
 }
 
-export const trayVisible: Writable<boolean> = createTrayStore()
+export const trayVisible: Writable<boolean> = /*#__PURE__*/ createTrayStore()
 
 export const trayActions = {
   async create(icon?: string, tooltip?: string) {

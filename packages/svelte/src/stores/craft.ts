@@ -37,5 +37,5 @@ export function createCraftStore(): Readable<CraftAPI | null> {
   })
 }
 
-export const craft: Readable<CraftAPI | null> = createCraftStore()
-export const isReady: Readable<boolean> = derived(craft, _$craft => _$craft !== null)
+export const craft: Readable<CraftAPI | null> = /*#__PURE__*/ createCraftStore()
+export const isReady: Readable<boolean> = /*#__PURE__*/ derived(craft, _$craft => _$craft !== null)

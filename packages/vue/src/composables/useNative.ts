@@ -29,7 +29,9 @@ import {
   type NativeStore,
   type NativeStoreOptions,
   type NavigationEntry,
+  type NavigationStack,
   type NavigationStackOptions,
+  type OfflineQueue,
   type OfflineQueueOptions,
   type OfflineQueueStatus,
   type ShortcutEvent,
@@ -472,16 +474,34 @@ export function useVirtualList(options: VirtualListOptions) {
 
 /**
  * Cross-platform navigation stack composable with Android hardware back-button support.
+ * Instantiates the underlying stack inside `onMounted` so SSR requests never attach
+ * global listeners or timers during `setup()`.
  */
 export function useNavigation(options?: NavigationStackOptions) {
-  const nav = createNavigationStack(options)
-  const current = ref<NavigationEntry>(nav.current())
-  const stack = ref<NavigationEntry[]>(nav.stack())
+  let nav: NavigationStack | null = null
+  const initialEntry: NavigationEntry = {
+    key: 'ssr-root',
+    path: options?.initialPath ?? '/',
+    params: options?.initialParams ?? {},
+    ...(options?.initialTitle !== undefined ? { title: options.initialTitle } : {}),
+  }
+  const current = ref<NavigationEntry>(initialEntry)
+  const stack = ref<NavigationEntry[]>([initialEntry])
   const canGoBack = computed(() => stack.value.length > 1)
   let off: (() => void) | null = null
 
+  const ensureNav = (): NavigationStack => {
+    if (!nav) {
+      nav = createNavigationStack(options)
+    }
+    return nav
+  }
+
   onMounted(() => {
-    off = nav.onChange((event) => {
+    const instance = ensureNav()
+    current.value = instance.current()
+    stack.value = instance.stack()
+    off = instance.onChange((event) => {
       current.value = event.current
       stack.value = event.stack
     })
@@ -490,34 +510,51 @@ export function useNavigation(options?: NavigationStackOptions) {
   onUnmounted(() => {
     off?.()
     off = null
-    nav.destroy()
+    nav?.destroy()
+    nav = null
   })
 
   return {
     current,
     stack,
     canGoBack,
-    push: nav.push,
-    pop: nav.pop,
-    popToRoot: nav.popToRoot,
-    replace: nav.replace,
-    reset: nav.reset,
-    matchRoute: nav.matchRoute,
-    onBeforePop: nav.onBeforePop,
+    push: ((...args: Parameters<NavigationStack['push']>) => ensureNav().push(...args)) as NavigationStack['push'],
+    pop: () => ensureNav().pop(),
+    popToRoot: () => ensureNav().popToRoot(),
+    replace: ((...args: Parameters<NavigationStack['replace']>) => ensureNav().replace(...args)) as NavigationStack['replace'],
+    reset: ((...args: Parameters<NavigationStack['reset']>) => ensureNav().reset(...args)) as NavigationStack['reset'],
+    matchRoute: ((...args: Parameters<NavigationStack['matchRoute']>) => ensureNav().matchRoute(...args)) as NavigationStack['matchRoute'],
+    onBeforePop: ((...args: Parameters<NavigationStack['onBeforePop']>) => ensureNav().onBeforePop(...args)) as NavigationStack['onBeforePop'],
   }
 }
 
 /**
  * Offline-first persistent sync queue composable with automatic reconnect flushing.
+ * Instantiates the queue inside `onMounted` so SSR requests never leak timers/listeners.
  */
 export function useOfflineQueue<TPayload = unknown>(options: OfflineQueueOptions<TPayload>) {
-  const queue = createOfflineQueue(options)
-  const status = ref<OfflineQueueStatus>(queue.getStatus())
+  let queue: OfflineQueue<TPayload> | null = null
+  const status = ref<OfflineQueueStatus>({
+    pendingCount: 0,
+    flushing: false,
+    paused: false,
+    lastFlushedAt: null,
+    lastError: null,
+  })
   let off: (() => void) | null = null
 
+  const ensureQueue = (): OfflineQueue<TPayload> => {
+    if (!queue) {
+      queue = createOfflineQueue(options)
+    }
+    return queue
+  }
+
   onMounted(() => {
-    void queue.hydrate().catch(() => {})
-    off = queue.onStatusChange((next) => {
+    const instance = ensureQueue()
+    status.value = instance.getStatus()
+    void instance.hydrate().catch(() => {})
+    off = instance.onStatusChange((next) => {
       status.value = next
     })
   })
@@ -525,17 +562,18 @@ export function useOfflineQueue<TPayload = unknown>(options: OfflineQueueOptions
   onUnmounted(() => {
     off?.()
     off = null
-    queue.destroy()
+    queue?.destroy()
+    queue = null
   })
 
   return {
     status,
-    enqueue: queue.enqueue,
-    flush: queue.flush,
-    getPending: queue.getPending,
-    pause: queue.pause,
-    resume: queue.resume,
-    clear: queue.clear,
+    enqueue: ((...args: Parameters<OfflineQueue<TPayload>['enqueue']>) => ensureQueue().enqueue(...args)) as OfflineQueue<TPayload>['enqueue'],
+    flush: () => ensureQueue().flush(),
+    getPending: () => queue ? queue.getPending() : [],
+    pause: () => ensureQueue().pause(),
+    resume: () => ensureQueue().resume(),
+    clear: () => ensureQueue().clear(),
   }
 }
 
@@ -550,22 +588,38 @@ export interface UseNativeStoreReturn<T> {
   patch: (partial: Partial<T>) => void
   reset: () => void
   flush: () => void
-  store: NativeStore<T>
+  store: ShallowRef<NativeStore<T> | null>
 }
 
 /**
  * Reactive persisted native state store composable with cross-window sync.
  * Pass either a shared `NativeStore<T>` instance or `NativeStoreOptions<T>`.
+ * Owned stores are instantiated inside `onMounted` so SSR requests never leak
+ * storage/lifecycle listeners or timers.
  */
 export function useNativeStore<T>(optionsOrStore: NativeStoreOptions<T> | NativeStore<T>): UseNativeStoreReturn<T> {
   const owned = !isNativeStoreInstance(optionsOrStore)
-  const store = owned ? createNativeStore(optionsOrStore as NativeStoreOptions<T>) : (optionsOrStore as NativeStore<T>)
-  const state = shallowRef<T>(store.get())
+  const initialValue: T = owned
+    ? (typeof (optionsOrStore as NativeStoreOptions<T>).initial === 'function'
+        ? ((optionsOrStore as NativeStoreOptions<T>).initial as () => T)()
+        : (optionsOrStore as NativeStoreOptions<T>).initial as T)
+    : (optionsOrStore as NativeStore<T>).get()
+
+  const storeRef = shallowRef<NativeStore<T> | null>(owned ? null : (optionsOrStore as NativeStore<T>))
+  const state = shallowRef<T>(initialValue)
   let off: (() => void) | null = null
 
+  const ensureStore = (): NativeStore<T> => {
+    if (!storeRef.value) {
+      storeRef.value = createNativeStore(optionsOrStore as NativeStoreOptions<T>)
+    }
+    return storeRef.value
+  }
+
   onMounted(() => {
-    state.value = store.get()
-    off = store.subscribe((next) => {
+    const instance = ensureStore()
+    state.value = instance.get()
+    off = instance.subscribe((next) => {
       state.value = next
     })
   })
@@ -573,19 +627,20 @@ export function useNativeStore<T>(optionsOrStore: NativeStoreOptions<T> | Native
   onUnmounted(() => {
     off?.()
     off = null
-    if (owned) {
-      store.destroy()
+    if (owned && storeRef.value) {
+      storeRef.value.destroy()
+      storeRef.value = null
     }
   })
 
   return {
     state,
-    set: store.set,
-    update: store.update,
-    patch: store.patch,
-    reset: store.reset,
-    flush: store.flush,
-    store,
+    set: (next: T) => ensureStore().set(next),
+    update: (updater: (current: T) => T) => ensureStore().update(updater),
+    patch: (partial: Partial<T>) => ensureStore().patch(partial),
+    reset: () => ensureStore().reset(),
+    flush: () => ensureStore().flush(),
+    store: storeRef,
   }
 }
 

@@ -30,4 +30,4 @@ export function createPlatformStore(): Readable<{ platform: string; version: str
   })
 }
 
-export const platform: Readable<{ platform: string; version: string } | null> = createPlatformStore()
+export const platform: Readable<{ platform: string; version: string } | null> = /*#__PURE__*/ createPlatformStore()

@@ -1,6 +1,27 @@
 import { useCallback, useState } from 'react'
 import { runtime } from 'craft-native/client'
+import { base64ToUint8, uint8ToBase64 } from 'craft-native/fs'
 import { useCraft } from '../index.js'
+
+type NativeFsWithBinary = {
+  readFile?: (path: string) => Promise<unknown>
+  writeFile?: (path: string, data: string) => Promise<void>
+  readBinaryFile?: (path: string) => Promise<Uint8Array | string | { data?: string }>
+  writeBinaryFile?: (path: string, data: Uint8Array) => Promise<void>
+  readDir?: (path: string) => Promise<unknown>
+  mkdir?: (path: string) => Promise<void>
+  remove?: (path: string) => Promise<void>
+  exists?: (path: string) => Promise<unknown>
+}
+
+function decodeBinaryPayload(result: unknown): Uint8Array {
+  if (result instanceof Uint8Array) return result
+  if (typeof result === 'string') return base64ToUint8(result)
+  if (result && typeof result === 'object' && typeof (result as { data?: unknown }).data === 'string') {
+    return base64ToUint8((result as { data: string }).data)
+  }
+  return new Uint8Array(0)
+}
 
 /**
  * Hook to interact with the file system
@@ -16,8 +37,15 @@ export function useFileSystem() {
       setLoading(true)
       setError(null)
       try {
-        const nativeFs = typeof window !== 'undefined' ? window.craft?.fs : undefined
-        const result = nativeFs?.readFile && encoding === 'utf8'
+        const nativeFs = typeof window !== 'undefined' ? (window.craft?.fs as NativeFsWithBinary | undefined) : undefined
+        if (encoding === 'binary') {
+          if (typeof nativeFs?.readBinaryFile === 'function') {
+            return decodeBinaryPayload(await nativeFs.readBinaryFile(path))
+          }
+          const result = await runtime.invoke('fs.readBinaryFile', { path })
+          return decodeBinaryPayload(result)
+        }
+        const result = nativeFs?.readFile
           ? await nativeFs.readFile(path)
           : await runtime.invoke('fs.readFile', { path, encoding })
         if (result && typeof result === 'object' && typeof (result as { data?: unknown }).data === 'string') {
@@ -42,8 +70,21 @@ export function useFileSystem() {
       setLoading(true)
       setError(null)
       try {
-        const nativeFs = typeof window !== 'undefined' ? window.craft?.fs : undefined
-        if (nativeFs?.writeFile && typeof data === 'string' && encoding === 'utf8') {
+        const nativeFs = typeof window !== 'undefined' ? (window.craft?.fs as NativeFsWithBinary | undefined) : undefined
+        if (encoding === 'binary' || data instanceof Uint8Array) {
+          const bytes = data instanceof Uint8Array ? data : new TextEncoder().encode(data)
+          if (typeof nativeFs?.writeBinaryFile === 'function') {
+            await nativeFs.writeBinaryFile(path, bytes)
+          }
+          else {
+            await runtime.invoke('fs.writeBinaryFile', {
+              path,
+              _binary: true,
+              data: uint8ToBase64(bytes),
+            })
+          }
+        }
+        else if (nativeFs?.writeFile) {
           await nativeFs.writeFile(path, data)
         }
         else {
