@@ -172,6 +172,11 @@ pub const ChildProcess = struct {
     pub fn wait(self: *ChildProcess) !u32 {
         const io = io_context.get();
         const term = try self.process.wait(io);
+        // `wait` closes the child's stdio handles; clear our copies so `deinit`
+        // cannot double-close them.
+        self.stdout_file = null;
+        self.stderr_file = null;
+        self.stdin_file = null;
         return switch (term) {
             .exited => |code| code,
             .signal => |sig| 128 + @as(u32, sig),
@@ -187,6 +192,9 @@ pub const ChildProcess = struct {
         const io = io_context.get();
         try self.process.kill(io);
         _ = self.process.wait(io) catch {};
+        self.stdout_file = null;
+        self.stderr_file = null;
+        self.stdin_file = null;
     }
 
     pub fn deinit(self: *ChildProcess) void {

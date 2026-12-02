@@ -17,19 +17,27 @@ pub const FileSystem = struct {
         defer file.close(io);
 
         const file_stat = try file.stat(io);
-        const contents = try self.allocator.alloc(u8, file_stat.size);
+        const contents = try self.allocator.alloc(u8, @intCast(file_stat.size));
         errdefer self.allocator.free(contents);
-        _ = try file.readPositional(io, &.{contents}, 0);
+        var total_read: usize = 0;
+        while (total_read < contents.len) {
+            const n = try file.readPositional(io, &.{contents[total_read..]}, total_read);
+            if (n == 0) break;
+            total_read += n;
+        }
+        const trimmed = if (total_read < contents.len)
+            try self.allocator.realloc(contents, total_read)
+        else
+            contents;
 
         if (std.mem.eql(u8, encoding, "utf8")) {
-            // `errdefer` above will free `contents` when we return the error;
-            // do NOT free manually here or we'd double-free.
-            if (!std.unicode.utf8ValidateSlice(contents)) {
+            if (!std.unicode.utf8ValidateSlice(trimmed)) {
+                if (trimmed.ptr != contents.ptr) self.allocator.free(trimmed);
                 return error.InvalidUtf8;
             }
         }
 
-        return contents;
+        return trimmed;
     }
 
     /// Write file contents

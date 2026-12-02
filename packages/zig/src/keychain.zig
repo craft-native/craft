@@ -278,8 +278,7 @@ pub const Keychain = struct {
         _ = account;
         _ = password;
         _ = options;
-        // In real implementation, would use CredWriteW
-        return;
+        return KeychainError.Unimplemented;
     }
 
     fn setPasswordLinux(self: *Self, account: []const u8, password: []const u8, options: KeychainOptions) KeychainError!void {
@@ -287,8 +286,7 @@ pub const Keychain = struct {
         _ = account;
         _ = password;
         _ = options;
-        // In real implementation, would use libsecret/Secret Service API via DBus
-        return;
+        return KeychainError.Unimplemented;
     }
 
     fn setPasswordFallback(self: *Self, account: []const u8, password: []const u8) KeychainError!void {
@@ -325,15 +323,13 @@ pub const Keychain = struct {
     fn getPasswordWindows(self: *Self, account: []const u8) KeychainError!?[]const u8 {
         _ = self;
         _ = account;
-        // In real implementation, would use CredReadW
-        return null;
+        return KeychainError.Unimplemented;
     }
 
     fn getPasswordLinux(self: *Self, account: []const u8) KeychainError!?[]const u8 {
         _ = self;
         _ = account;
-        // In real implementation, would use libsecret
-        return null;
+        return KeychainError.Unimplemented;
     }
 
     fn getPasswordFallback(self: *Self, account: []const u8) KeychainError!?[]const u8 {
@@ -535,49 +531,61 @@ pub const Keychain = struct {
     }
 
     fn encrypt(self: *Self, data: []const u8) KeychainError![]const u8 {
-        // Simple XOR encryption for fallback (not secure for production!)
-        // In real implementation, would use proper encryption
+        const Aes256Gcm = std.crypto.aead.aes_gcm.Aes256Gcm;
         if (self.encryption_key == null) {
-            // Generate random key
             var key: [32]u8 = undefined;
             compat.randomBytes(&key);
             self.encryption_key = key;
         }
 
-        const encrypted = self.allocator.alloc(u8, data.len) catch {
+        // Format: [12-byte nonce][16-byte tag][ciphertext]
+        const overhead = Aes256Gcm.nonce_length + Aes256Gcm.tag_length;
+        const out = self.allocator.alloc(u8, overhead + data.len) catch {
             return KeychainError.Allocate;
         };
+        var nonce: [Aes256Gcm.nonce_length]u8 = undefined;
+        compat.randomBytes(&nonce);
+        @memcpy(out[0..Aes256Gcm.nonce_length], &nonce);
 
-        for (data, 0..) |byte, i| {
-            encrypted[i] = byte ^ self.encryption_key.?[i % 32];
-        }
-
-        return encrypted;
+        var tag: [Aes256Gcm.tag_length]u8 = undefined;
+        Aes256Gcm.encrypt(
+            out[overhead..],
+            &tag,
+            data,
+            self.service_name,
+            nonce,
+            self.encryption_key.?,
+        );
+        @memcpy(out[Aes256Gcm.nonce_length..overhead], &tag);
+        return out;
     }
 
     fn decrypt(self: *Self, data: []const u8) KeychainError![]const u8 {
-        if (self.encryption_key == null) {
+        const Aes256Gcm = std.crypto.aead.aes_gcm.Aes256Gcm;
+        const overhead = Aes256Gcm.nonce_length + Aes256Gcm.tag_length;
+        if (self.encryption_key == null or data.len < overhead) {
             return KeychainError.InvalidData;
         }
 
-        const decrypted = self.allocator.alloc(u8, data.len) catch {
+        const nonce: [Aes256Gcm.nonce_length]u8 = data[0..Aes256Gcm.nonce_length].*;
+        const tag: [Aes256Gcm.tag_length]u8 = data[Aes256Gcm.nonce_length..overhead].*;
+        const ct = data[overhead..];
+
+        const decrypted = self.allocator.alloc(u8, ct.len) catch {
             return KeychainError.Allocate;
         };
+        errdefer self.allocator.free(decrypted);
 
-        for (data, 0..) |byte, i| {
-            decrypted[i] = byte ^ self.encryption_key.?[i % 32];
-        }
-
+        Aes256Gcm.decrypt(decrypted, ct, tag, self.service_name, nonce, self.encryption_key.?) catch {
+            return KeychainError.InvalidData;
+        };
         return decrypted;
     }
 
-    /// Check if keychain is available on this platform
+    /// Check if native OS keychain is available on this platform
     pub fn isAvailable(self: *Self) bool {
         _ = self;
-        return builtin.os.tag == .macos or
-            builtin.target.os.tag == .ios or
-            builtin.os.tag == .windows or
-            builtin.os.tag == .linux;
+        return builtin.os.tag == .macos or builtin.target.os.tag == .ios;
     }
 
     /// Clean up resources

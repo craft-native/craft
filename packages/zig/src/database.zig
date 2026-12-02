@@ -764,7 +764,8 @@ pub const Database = struct {
         return null;
     }
 
-    /// Query for a single value
+    /// Query for a single value. When `T == []const u8`, the returned slice is
+    /// owned by the caller and must be freed with `self.allocator`.
     pub fn queryScalar(self: *Self, comptime T: type, sql: []const u8, params: anytype) !?T {
         var row = try self.queryOne(sql, params);
         if (row) |*r| {
@@ -775,7 +776,7 @@ pub const Database = struct {
                 return switch (entry.value_ptr.*) {
                     .integer => |v| if (T == i64) v else null,
                     .real => |v| if (T == f64) v else null,
-                    .text => |v| if (T == []const u8) v else null,
+                    .text => |v| if (T == []const u8) try self.allocator.dupe(u8, v) else null,
                     else => null,
                 };
             }
@@ -936,10 +937,15 @@ pub const Database = struct {
         );
     }
 
-    /// Get table info
+    /// Get table info (validates identifier to prevent SQL injection)
     pub fn getTableInfo(self: *Self, table_name: []const u8) ![]Row {
+        if (table_name.len == 0 or table_name.len > 128) return error.InvalidIdentifier;
+        for (table_name, 0..) |c, i| {
+            const ok = std.ascii.isAlphanumeric(c) or c == '_';
+            if (!ok or (i == 0 and std.ascii.isDigit(c))) return error.InvalidIdentifier;
+        }
         var buf: [256]u8 = undefined;
-        const sql = try std.fmt.bufPrint(&buf, "PRAGMA table_info({s})", .{table_name});
+        const sql = try std.fmt.bufPrint(&buf, "PRAGMA table_info(\"{s}\")", .{table_name});
         return try self.query(sql, .{});
     }
 

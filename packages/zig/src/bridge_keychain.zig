@@ -92,9 +92,9 @@ fn keychainError(err: anyerror) BridgeError {
 }
 
 const Payload = struct {
-    service: []const u8,
-    account: []const u8,
-    password: ?[]const u8,
+    service: []u8,
+    account: []u8,
+    password: ?[]u8,
 };
 
 fn parsePayload(allocator: std.mem.Allocator, data: []const u8) !Payload {
@@ -120,7 +120,10 @@ fn parsePayload(allocator: std.mem.Allocator, data: []const u8) !Payload {
 fn freePayload(allocator: std.mem.Allocator, p: Payload) void {
     allocator.free(p.service);
     allocator.free(p.account);
-    if (p.password) |pw| allocator.free(pw);
+    if (p.password) |pw| {
+        std.crypto.secureZero(u8, pw);
+        allocator.free(pw);
+    }
 }
 
 fn valueResult(allocator: std.mem.Allocator, value: ?[]const u8) ![]u8 {

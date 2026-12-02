@@ -95,6 +95,7 @@ pub const Crypto = struct {
     pub fn generateX25519KeyPair(self: *Crypto) !KeyPair {
         _ = self;
         var seed: [32]u8 = undefined;
+        defer std.crypto.secureZero(u8, &seed);
         compat.randomBytes(&seed);
         // 0.17 calls this operation `generateDeterministic` and returns an
         // error union. Zig's 0.18 development line keeps the operation but
@@ -137,7 +138,8 @@ pub const Crypto = struct {
         return true;
     }
 
-    /// Password hashing using Argon2
+    /// Password hashing using Argon2id with OWASP recommended minimum parameters
+    /// (m = 19 MiB, t = 2, p = 1).
     pub fn hashPassword(self: *Crypto, password: []const u8, salt: [16]u8) ![32]u8 {
         var hash: [32]u8 = undefined;
         try std.crypto.pwhash.argon2.kdf(
@@ -145,22 +147,16 @@ pub const Crypto = struct {
             &hash,
             password,
             &salt,
-            .{ .t = 3, .m = 4096, .p = 1 },
+            .{ .t = 2, .m = 19456, .p = 1 },
             .argon2id,
         );
         return hash;
     }
 
-    /// Verify password against hash using constant-time comparison to avoid
-    /// leaking information about which byte differed. `std.mem.eql` short-
-    /// circuits on the first mismatch and is observably timing-variant.
+    /// Verify password against hash using constant-time comparison.
     pub fn verifyPassword(self: *Crypto, password: []const u8, salt: [16]u8, expected_hash: [32]u8) !bool {
         const computed_hash = try self.hashPassword(password, salt);
-        var diff: u8 = 0;
-        for (computed_hash, expected_hash) |a, b| {
-            diff |= a ^ b;
-        }
-        return diff == 0;
+        return std.crypto.timing_safe.eql([32]u8, computed_hash, expected_hash);
     }
 };
 

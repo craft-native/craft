@@ -86,11 +86,21 @@ pub const HttpClient = struct {
     }
 
     pub fn download(self: *HttpClient, url: []const u8, dest_path: []const u8, progress_callback: ?*const fn (u64, u64) void) !void {
-        const response = try self.fetch(.{
+        var response = try self.fetch(.{
             .url = url,
             .method = .GET,
         });
-        defer self.allocator.free(response.body);
+        defer {
+            self.allocator.free(response.body);
+            if (response.headers) |*hdrs| {
+                var it = hdrs.iterator();
+                while (it.next()) |entry| {
+                    self.allocator.free(entry.key_ptr.*);
+                    self.allocator.free(entry.value_ptr.*);
+                }
+                hdrs.deinit();
+            }
+        }
 
         const io = io_context.get();
         const file = try io_context.cwd().createFile(io, dest_path, .{});
@@ -110,23 +120,25 @@ pub const HttpClient = struct {
         defer file.close(io);
 
         const stat = try file.stat(io);
-        const file_contents = try self.allocator.alloc(u8, stat.size);
-        // Defer immediately so an error in the following `readPositional` or
-        // `callback` does not leak the allocation. The previous ordering
-        // placed `defer` after `readPositional`, which would leak on read
-        // failure.
+        const file_contents = try self.allocator.alloc(u8, @intCast(stat.size));
         defer self.allocator.free(file_contents);
-        _ = try file.readPositional(io, &.{file_contents}, 0);
+        var total_read: usize = 0;
+        while (total_read < file_contents.len) {
+            const n = try file.readPositional(io, &.{file_contents[total_read..]}, total_read);
+            if (n == 0) break;
+            total_read += n;
+        }
+        const payload = file_contents[0..total_read];
 
         if (progress_callback) |callback| {
-            callback(file_contents.len, file_contents.len);
+            callback(payload.len, payload.len);
         }
 
         // Upload as POST body
         return try self.fetch(.{
             .url = url,
             .method = .POST,
-            .body = file_contents,
+            .body = payload,
         });
     }
 };

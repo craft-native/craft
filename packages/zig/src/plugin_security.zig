@@ -192,6 +192,7 @@ pub const Plugin = struct {
     }
 
     pub fn deinit(self: *Plugin) void {
+        if (self.signature) |sig| self.allocator.free(sig);
         self.allocator.destroy(self);
     }
 
@@ -264,37 +265,46 @@ pub const Plugin = struct {
         self.execution_start = null;
     }
 
+    fn buildSignedPayload(self: *const Plugin, plugin_data: []const u8) ![]u8 {
+        return std.fmt.allocPrint(
+            self.allocator,
+            "{s}:{s}:{s}:{d}:",
+            .{ self.id, self.name, self.version, @as(u64, @bitCast(self.permissions.bits)) },
+        ) catch |err| return err;
+    }
+
     pub fn verify(self: *Plugin, public_key_hex: []const u8, plugin_data: []const u8) !void {
         if (self.signature == null) {
             return error.NoSignature;
         }
 
-        // Decode public key from hex
         const public_key = try Crypto.publicKeyFromHex(public_key_hex);
-
-        // Decode signature from hex
         const signature = try Crypto.signatureFromHex(self.signature.?);
 
-        // Verify signature against plugin data
-        try Crypto.verify(signature, plugin_data, public_key);
+        // Bind plugin identity, version, and permissions into the signed payload
+        // so a valid signature for one plugin cannot be replayed on another.
+        const header = try self.buildSignedPayload(plugin_data);
+        defer self.allocator.free(header);
+        const combined = try self.allocator.alloc(u8, header.len + plugin_data.len);
+        defer self.allocator.free(combined);
+        @memcpy(combined[0..header.len], header);
+        @memcpy(combined[header.len..], plugin_data);
 
-        // Additional check: verify plugin metadata matches
-        const metadata = try std.fmt.allocPrint(self.allocator, "{s}:{s}:{s}", .{ self.id, self.name, self.version });
-        defer self.allocator.free(metadata);
-
-        // Hash the metadata and verify it's included in the signed data
-        var metadata_hash: [32]u8 = undefined;
-        Crypto.sha256(metadata, &metadata_hash);
-
+        try Crypto.verify(signature, combined, public_key);
         self.verified = true;
     }
 
     pub fn sign(self: *Plugin, secret_key: Crypto.SecretKey, plugin_data: []const u8) !void {
-        // Sign the plugin data
-        const signature = try Crypto.sign(plugin_data, secret_key);
+        const header = try self.buildSignedPayload(plugin_data);
+        defer self.allocator.free(header);
+        const combined = try self.allocator.alloc(u8, header.len + plugin_data.len);
+        defer self.allocator.free(combined);
+        @memcpy(combined[0..header.len], header);
+        @memcpy(combined[header.len..], plugin_data);
 
-        // Convert signature to hex string
+        const signature = try Crypto.sign(combined, secret_key);
         const signature_hex = try Crypto.signatureToHex(signature, self.allocator);
+        if (self.signature) |old| self.allocator.free(old);
         self.signature = signature_hex;
     }
 
