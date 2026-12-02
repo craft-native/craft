@@ -48,6 +48,7 @@ pub const AudioBridge = struct {
         }) catch return BridgeError.InvalidJSON;
         defer parsed.deinit();
         if (parsed.value.path.len == 0) return BridgeError.MissingData;
+        @import("desktop_capabilities.zig").checkFsPathAllowed(self.allocator, parsed.value.path) catch return BridgeError.PermissionDenied;
 
         const macos = @import("macos.zig");
         const NSSound = macos.getClass("NSSound");
@@ -137,6 +138,7 @@ pub const AudioBridge = struct {
         }) catch return BridgeError.InvalidJSON;
         defer parsed.deinit();
         if (parsed.value.path.len == 0) return BridgeError.MissingData;
+        @import("desktop_capabilities.zig").checkFsPathAllowed(self.allocator, parsed.value.path) catch return BridgeError.PermissionDenied;
 
         const macos = @import("macos.zig");
         const AVAudioRecorder = macos.getClass("AVAudioRecorder");

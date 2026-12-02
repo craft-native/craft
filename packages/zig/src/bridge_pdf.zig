@@ -86,6 +86,7 @@ fn openPDF(allocator: std.mem.Allocator, data: []const u8) !?@import("macos.zig"
     }) catch return null;
     defer parsed.deinit();
     if (parsed.value.path.len == 0) return null;
+    @import("desktop_capabilities.zig").checkFsPathAllowed(allocator, parsed.value.path) catch return BridgeError.PermissionDenied;
 
     const macos = @import("macos.zig");
     const PDFDocument = macos.getClass("PDFDocument");

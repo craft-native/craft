@@ -443,6 +443,13 @@ pub const TrayBridge = struct {
             // template tinting the symbols get.
             const from_data = std.mem.startsWith(u8, resolved_name, "data:");
             const from_file = !from_data and std.mem.indexOfScalar(u8, resolved_name, '/') != null;
+            if (from_file) {
+                const desktop_capabilities = @import("desktop_capabilities.zig");
+                desktop_capabilities.checkFsPathAllowed(self.allocator, resolved_name) catch {
+                    _ = macos.msgSend0(ns_name, "release");
+                    return BridgeError.PermissionDenied;
+                };
+            }
             const image = if (from_data) blk: {
                 const marker = std.mem.indexOf(u8, resolved_name, ";base64,") orelse return BridgeError.InvalidJSON;
                 const encoded = try @import("memory.zig").dupeZ(self.allocator, u8, resolved_name[marker + 8 ..]);
@@ -528,22 +535,9 @@ pub const TrayBridge = struct {
             const app = macos.msgSend0(NSApplication, "sharedApplication");
             const dock_tile = macos.msgSend0(app, "dockTile");
 
-            // Create NSString for badge
-            const NSString = macos.getClass("NSString");
-            const str_alloc = macos.msgSend0(NSString, "alloc");
-
-            if (badge_text.len == 0) {
-                // Clear badge with empty string
-                const empty_cstr = @as([*:0]const u8, @ptrCast("".ptr));
-                const ns_badge = macos.msgSend1(str_alloc, "initWithUTF8String:", empty_cstr);
-                _ = macos.msgSend1(dock_tile, "setBadgeLabel:", ns_badge);
-            } else {
-                const badge_cstr = try @import("memory.zig").dupeZ(self.allocator, u8, badge_text);
-                defer self.allocator.free(badge_cstr);
-
-                const ns_badge = macos.msgSend1(str_alloc, "initWithUTF8String:", badge_cstr.ptr);
-                _ = macos.msgSend1(dock_tile, "setBadgeLabel:", ns_badge);
-            }
+            // Use autoreleased NSString to avoid leaking manual alloc/init on every badge update.
+            const ns_badge = macos.createNSString(badge_text);
+            _ = macos.msgSend1(dock_tile, "setBadgeLabel:", ns_badge);
 
             log.debug("Badge set to: {s}", .{badge_text});
         }

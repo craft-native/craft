@@ -57,6 +57,7 @@ pub const CoreMLBridge = struct {
         }) catch return BridgeError.InvalidJSON;
         defer parsed.deinit();
         if (parsed.value.id.len == 0 or parsed.value.path.len == 0) return BridgeError.MissingData;
+        @import("desktop_capabilities.zig").checkFsPathAllowed(self.allocator, parsed.value.path) catch return BridgeError.PermissionDenied;
 
         const macos = @import("macos.zig");
         const MLModel = macos.getClass("MLModel");
@@ -81,8 +82,15 @@ pub const CoreMLBridge = struct {
             return;
         }
         _ = macos.msgSend0(model, "retain");
+        errdefer _ = macos.msgSend0(model, "release");
+
+        if (self.models.fetchRemove(parsed.value.id)) |old_kv| {
+            _ = macos.msgSend0(old_kv.value, "release");
+            self.allocator.free(old_kv.key);
+        }
 
         const id_owned = try self.allocator.dupe(u8, parsed.value.id);
+        errdefer self.allocator.free(id_owned);
         try self.models.put(self.allocator, id_owned, model);
         bridge_error.sendResultToJS(self.allocator, "loadModel", "{\"loaded\":true}");
     }

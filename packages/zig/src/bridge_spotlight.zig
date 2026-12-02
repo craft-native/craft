@@ -171,11 +171,16 @@ fn stringArray(items: []const []const u8) !?*anyopaque {
 fn makeUrl(path_or_url: []const u8) ?*anyopaque {
     const macos = @import("macos.zig");
     const NSURL = macos.getClass("NSURL") orelse return null;
-    if (std.mem.startsWith(u8, path_or_url, "file://") or
-        std.mem.startsWith(u8, path_or_url, "http://") or
+    if (std.mem.startsWith(u8, path_or_url, "http://") or
         std.mem.startsWith(u8, path_or_url, "https://"))
     {
         return macos.msgSend1(NSURL, "URLWithString:", macos.createNSString(path_or_url));
     }
+    const desktop_capabilities = @import("desktop_capabilities.zig");
+    if (std.mem.startsWith(u8, path_or_url, "file://")) {
+        desktop_capabilities.checkFsPathAllowed(std.heap.c_allocator, path_or_url["file://".len..]) catch return null;
+        return macos.msgSend1(NSURL, "URLWithString:", macos.createNSString(path_or_url));
+    }
+    desktop_capabilities.checkFsPathAllowed(std.heap.c_allocator, path_or_url) catch return null;
     return macos.msgSend1(NSURL, "fileURLWithPath:", macos.createNSString(path_or_url));
 }

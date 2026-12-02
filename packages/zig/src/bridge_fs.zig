@@ -612,6 +612,7 @@ pub const FSBridge = struct {
         const recursive = parsed.value.recursive;
 
         if (id.len == 0 or path.len == 0) return BridgeError.MissingData;
+        try validateFsPath(self.allocator, path);
 
         if (comptime std.ascii.eqlIgnoreCase(@tagName(builtin.mode), "debug"))
             std.debug.print("[FSBridge] watch: {s} -> {s} (recursive={})\n", .{ id, path, recursive });
@@ -662,6 +663,9 @@ pub const FSBridge = struct {
         // stream evaluating into freed memory.
         const webview = macos.getMessageWebView();
         if (webview != null) _ = macos.msgSend0(webview, "retain");
+        errdefer if (webview != null) {
+            _ = macos.msgSend0(webview, "release");
+        };
 
         const stream = fs_watch.start(self.allocator, id, path, recursive, .{
             .context = webview,

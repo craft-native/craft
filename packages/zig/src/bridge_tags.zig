@@ -39,6 +39,7 @@ pub const TagsBridge = struct {
         }) catch return BridgeError.InvalidJSON;
         defer parsed.deinit();
         if (parsed.value.path.len == 0) return BridgeError.MissingData;
+        @import("desktop_capabilities.zig").checkFsPathAllowed(self.allocator, parsed.value.path) catch return BridgeError.PermissionDenied;
 
         const path_z = try @import("memory.zig").dupeZ(self.allocator, u8, parsed.value.path);
         defer self.allocator.free(path_z);
@@ -100,6 +101,7 @@ pub const TagsBridge = struct {
         }) catch return BridgeError.InvalidJSON;
         defer parsed.deinit();
         if (parsed.value.path.len == 0) return BridgeError.MissingData;
+        @import("desktop_capabilities.zig").checkFsPathAllowed(self.allocator, parsed.value.path) catch return BridgeError.PermissionDenied;
 
         if (builtin.os.tag != .macos) {
             bridge_error.sendResultToJS(self.allocator, "set", "{\"ok\":false}");
@@ -150,6 +152,7 @@ pub const TagsBridge = struct {
         }) catch return BridgeError.InvalidJSON;
         defer parsed.deinit();
         if (parsed.value.path.len == 0) return BridgeError.MissingData;
+        @import("desktop_capabilities.zig").checkFsPathAllowed(self.allocator, parsed.value.path) catch return BridgeError.PermissionDenied;
 
         const path_z = try @import("memory.zig").dupeZ(self.allocator, u8, parsed.value.path);
         defer self.allocator.free(path_z);
