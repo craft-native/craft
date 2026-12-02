@@ -68,7 +68,12 @@ try {
     },
     runtimeDir: null,
   })
-  await build({ output, nativeBundlePath: bundle, compile: false, runtimeDir: null })
+  const icons = join(workspace, 'icons.json')
+  const corner = '<rect x="2" y="2" width="4" height="4" fill="currentColor"/>'
+  writeFileSync(icons, JSON.stringify({ viewBox: 24, icons: {
+    'fixture-custom': corner, 'house': corner, 'message-circle': corner,
+  } }))
+  await build({ output, nativeBundlePath: bundle, iconsPath: icons, compile: false, runtimeDir: null })
 
   const testDirectory = join(output, 'app/src/androidTest/java', ...packageName.split('.'))
   mkdirSync(testDirectory, { recursive: true })

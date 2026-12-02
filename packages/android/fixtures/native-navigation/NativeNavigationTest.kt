@@ -64,6 +64,115 @@ class NativeNavigationTest {
     private var navigationSystemAppearance = "unchanged"
 
     @Test
+    fun compactTabLabelsEllipsizeWithoutLosingTheirAccessibleTitles() {
+        val scenario = androidx.test.core.app.ActivityScenario.launch(NativeViewTestActivity::class.java)
+        try {
+            scenario.onActivity { activity ->
+                for (scale in listOf(1f, 1.3f, 2f)) {
+                    val config = Configuration(activity.resources.configuration).apply { fontScale = scale }
+                    val context = activity.createConfigurationContext(config)
+                    for (title in listOf("Bestellungen", "Bestellingen")) {
+                        val tabs = listOf("Home", "Discover", "Saved", title, "Account").mapIndexed { index, label ->
+                            CraftNativeTab("/tab-$index", label, "house")
+                        }
+                        val chrome = CraftNativeChrome(context, tabs)
+                        activity.setContentView(chrome)
+                        chrome.selectTab(3)
+                        for (widthDp in listOf(320, 360, 480)) {
+                            val width = (widthDp * context.resources.displayMetrics.density).roundToInt()
+                            val height = (640 * context.resources.displayMetrics.density).roundToInt()
+                            chrome.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                                View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+                            chrome.layout(0, 0, width, height)
+                            val cell = find(chrome, "craft-tab-/tab-3") as LinearLayout
+                            val label = cell.getChildAt(1) as TextView
+                            assertEquals("tab titles need an explicit truncation policy", android.text.TextUtils.TruncateAt.END, label.ellipsize)
+                            assertTrue(label.width <= cell.width)
+                            assertTrue("$title exceeds the tab height at font scale $scale", label.top >= 0 && label.bottom <= cell.height)
+                            if (label.paint.measureText(title) > label.width - label.compoundPaddingLeft - label.compoundPaddingRight) {
+                                assertTrue("$title clips without an ellipsis at $widthDp dp / $scale", label.layout.getEllipsisCount(0) > 0)
+                            }
+                            assertEquals(title, cell.contentDescription.toString())
+                            assertTrue(cell.isSelected)
+                            assertEquals(5, (cell.parent as ViewGroup).childCount)
+                        }
+                    }
+                }
+            }
+        } finally { scenario.close() }
+    }
+
+    @Test
+    fun fallbackTabSymbolsDrawOnlyTheirSelectedOrInactiveTint() {
+        val scenario = androidx.test.core.app.ActivityScenario.launch(NativeViewTestActivity::class.java)
+        try {
+            scenario.onActivity { activity ->
+                val symbols = listOf("heart.fill", "bag.fill", "person.crop.circle.fill", "house", "magnifyingglass")
+                val tabs = symbols.mapIndexed { index, symbol -> CraftNativeTab("/icon-$index", "Tab $index", symbol) }
+                val chrome = CraftNativeChrome(activity, tabs, tintColor = Color.rgb(19, 123, 195))
+                activity.setContentView(chrome)
+                val width = (360 * activity.resources.displayMetrics.density).roundToInt()
+                val height = (640 * activity.resources.displayMetrics.density).roundToInt()
+                for (selected in symbols.indices) {
+                    chrome.selectTab(selected)
+                    chrome.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+                    chrome.layout(0, 0, width, height)
+                    for ((index, symbol) in symbols.withIndex()) {
+                        val cell = find(chrome, "craft-tab-/icon-$index") as LinearLayout
+                        val icon = cell.getChildAt(0) as TextView
+                        val bitmap = Bitmap.createBitmap(icon.width, icon.height, Bitmap.Config.ARGB_8888)
+                        icon.draw(Canvas(bitmap))
+                        val tint = icon.currentTextColor
+                        var ink = 0
+                        for (y in 0 until bitmap.height) for (x in 0 until bitmap.width) {
+                            val pixel = bitmap.getPixel(x, y)
+                            if (Color.alpha(pixel) < 192) continue
+                            ink++
+                            assertTrue("$symbol ignored its tint (selected=${index == selected}) at $x,$y",
+                                abs(Color.red(pixel) - Color.red(tint)) <= 2 &&
+                                abs(Color.green(pixel) - Color.green(tint)) <= 2 &&
+                                abs(Color.blue(pixel) - Color.blue(tint)) <= 2)
+                        }
+                        bitmap.recycle()
+                        assertTrue("$symbol drew no visible ink", ink > 0)
+                        assertEquals("Tab $index", cell.contentDescription.toString())
+                        assertEquals(index == selected, cell.isSelected)
+                    }
+                }
+                chrome.apply(JSONObject().put("tabItem", JSONObject().put("id", "/icon-0").put("iconText", "123")), 0, "Tab 0")
+                chrome.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+                chrome.layout(0, 0, width, height)
+                val reading = (find(chrome, "craft-tab-/icon-0") as LinearLayout).getChildAt(0) as TextView
+                assertNull(reading.foreground)
+                assertEquals("123", reading.text.toString())
+                assertTrue("live icon text must retain room for its digits", reading.width >= reading.paint.measureText("123"))
+            }
+        } finally { scenario.close() }
+    }
+
+    @Test
+    fun appIconVectorsTakePrecedenceOverBuiltInSymbols() {
+        val context = instrumentation.targetContext
+        val tint = Color.rgb(19, 123, 195)
+        for ((name, symbol) in listOf("i-lucide-fixture-custom" to "heart.fill", null to "house", null to "message")) {
+            val drawable = CraftNativeIcons.drawable(context, name, symbol, tint, fallbackSymbols = true)
+            assertTrue("Missing app vector for $name / $symbol", drawable != null)
+            val bitmap = Bitmap.createBitmap(24, 24, Bitmap.Config.ARGB_8888)
+            drawable!!.setBounds(0, 0, 24, 24)
+            drawable.draw(Canvas(bitmap))
+            // The fixture's app assets deliberately occupy only this corner.
+            assertEquals(tint, bitmap.getPixel(3, 3))
+            assertEquals(Color.TRANSPARENT, bitmap.getPixel(12, 12))
+            bitmap.recycle()
+        }
+        assertNull(CraftNativeIcons.drawable(context, "missing-icon", null, tint))
+        assertNull("non-tab callers retain their existing text fallback", CraftNativeIcons.drawable(context, null, "sun.max", tint))
+        assertTrue(CraftNativeIcons.drawable(context, null, "sun.max", tint, fallbackSymbols = true) != null)
+    }
+
+    @Test
     fun rowSwipeWinsOverTabNavigationAndDoesNotTap() {
         val context = instrumentation.targetContext
         val activity = instrumentation.startActivitySync(

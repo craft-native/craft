@@ -1333,8 +1333,9 @@ internal class CraftNativeChrome(
             label.fontFeatureSettings = "tnum"
             label.gravity = Gravity.CENTER
             label.isSingleLine = true
+            label.ellipsize = android.text.TextUtils.TruncateAt.END
             cell.addView(icon, LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-            cell.addView(label, LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            cell.addView(label, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             cell.setOnClickListener { onTab?.invoke(index) }
             tabBar.addView(cell, LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
             tabViews.add(icon to label)
@@ -2018,7 +2019,13 @@ internal class CraftNativeChrome(
             label.text = tabTitles[id] ?: tabs[index].title
             tabBar.getChildAt(index).contentDescription = tabAccessibilityLabels[id] ?: label.text
             label.setTextColor(color)
-            val vector = tabImages[id] ?: if (number == null) CraftNativeIcons.drawable(context, null, appearance.symbol, iconColor) else null
+            val vector = tabImages[id] ?: if (number == null) CraftNativeIcons.drawable(context, null, appearance.symbol, iconColor, fallbackSymbols = true) else null
+            // Empty text still measures a font line. Vector icons stay 26dp
+            // high at large font scales; live numeric readings keep text sizing.
+            val iconHeight = if (vector != null) dp(26) else ViewGroup.LayoutParams.WRAP_CONTENT
+            if (icon.layoutParams.height != iconHeight) {
+                icon.layoutParams = icon.layoutParams.apply { height = iconHeight }
+            }
             val pulse = appearance.pulse && number == null && tabImages[id] == null
             if (pulse && icon.animation == null) {
                 icon.startAnimation(android.view.animation.AlphaAnimation(1f, 0.55f).apply {
@@ -2752,7 +2759,7 @@ internal class CraftNativeChunks {
  * shows (the app's Iconify set, Lucide for HQ), keyed by its own name and by
  * the SF Symbol stx maps it to. Each entry is an SVG body on a 24-point
  * view box, stroked the way Lucide is (2 points, round caps and joins). An
- * icon the table lacks falls back to the glyph Android's fonts have.
+ * tab icon the table lacks can use a monochrome built-in symbol, independent of fonts.
  */
 internal object CraftNativeIcons {
     private data class Shape(val path: android.graphics.Path, val filled: Boolean)
@@ -2770,6 +2777,77 @@ internal object CraftNativeIcons {
             icons.keys().forEach { name -> parse(icons.optString(name))?.let { parsed[name] = Icon(it, size, stroke) } }
             parsed as Map<String, Icon>
         }.getOrElse { emptyMap() }.also { table = it }
+    }
+
+    // Font fallback may choose a color emoji even with a text presentation
+    // selector. Keep shell symbols in the same 24-point, tintable vector space.
+    // These small built-ins are fallbacks only; app assets always win.
+    private val fallbackIcons: Map<String, Icon> by lazy {
+        val bodies = mapOf(
+            "plus" to """<path d="M12 4v16M4 12h16"/>""",
+            "xmark" to """<path d="M5 5l14 14M19 5L5 19"/>""",
+            "checkmark" to """<path d="M4 12l5 5L20 6"/>""",
+            "ellipsis" to """<circle cx="5" cy="12" r="1" fill="currentColor"/><circle cx="12" cy="12" r="1" fill="currentColor"/><circle cx="19" cy="12" r="1" fill="currentColor"/>""",
+            "square.and.arrow.up" to """<path d="M5 10v10h14V10M12 15V3M8 7l4-4 4 4"/>""",
+            "magnifyingglass" to """<circle cx="10" cy="10" r="6"/><path d="M15 15l6 6"/>""",
+            "gear" to """<path d="M9 3h6l1 3 3 1 2 5-2 5-3 1-1 3H9l-1-3-3-1-2-5 2-5 3-1Z"/><circle cx="12" cy="12" r="3"/>""",
+            "bell" to """<path fill="none" d="M5 17l2-3V9a5 5 0 0 1 10 0v5l2 3Z"/><path d="M10 21h4"/>""",
+            "person" to """<circle fill="none" cx="12" cy="7" r="4"/><path fill="none" d="M4 21v-2a8 6 0 0 1 16 0v2Z"/>""",
+            "person.crop.circle" to """<circle cx="12" cy="12" r="10"/><circle fill="none" cx="12" cy="9" r="3"/><path fill="none" d="M6 19a6 5 0 0 1 12 0Z"/>""",
+            "person.2" to """<circle fill="none" cx="9" cy="8" r="3"/><path fill="none" d="M2 21v-3a7 5 0 0 1 14 0v3Z"/><path d="M16 5a3 3 0 0 1 0 6M18 14a4 4 0 0 1 4 4v3"/>""",
+            "message" to """<path fill="none" d="M3 4h18v13H9l-6 4Z"/>""",
+            "bubble.left.and.bubble.right" to """<path d="M3 3h14v11H8l-5 4ZM17 8h4v13l-5-3h-4"/>""",
+            "paperplane" to """<path fill="none" d="M2 11L22 2l-9 20-3-9Z"/><path d="M10 13L22 2"/>""",
+            "sun.max" to """<circle fill="none" cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1 1M18 18l1 1M5 19l1-1M18 6l1-1"/>""",
+            "moon" to """<path fill="none" d="M19 16A9 9 0 0 1 8 4a9 9 0 1 0 11 12Z"/>""",
+            "calendar" to """<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4M17 3v4M3 10h18M7 14h2M15 14h2M7 17h2"/>""",
+            "timer" to """<circle cx="12" cy="14" r="8"/><path d="M9 2h6M12 2v4M18 7l2-2M12 10v5l3 2"/>""",
+            "chart.line.uptrend.xyaxis" to """<path d="M3 3v18h18M6 16l5-6 4 3 6-8"/>""",
+            "chart.bar" to """<rect fill="none" x="3" y="13" width="4" height="8"/><rect fill="none" x="10" y="8" width="4" height="13"/><rect fill="none" x="17" y="3" width="4" height="18"/>""",
+            "heart" to """<path fill="none" d="M12 21L3 12C-2 4 7 0 12 6C17 0 26 4 21 12Z"/>""",
+            "bag" to """<path fill="none" d="M4 8h16l1 13H3Z"/><path d="M8 8V6a4 4 0 0 1 8 0v2"/>""",
+            "cart" to """<path d="M2 3h3l3 13h11l3-10H6"/><circle fill="currentColor" cx="9" cy="21" r="1"/><circle fill="currentColor" cx="18" cy="21" r="1"/>""",
+            "house" to """<path fill="none" d="M3 10l9-8 9 8v11h-6v-7H9v7H3Z"/>""",
+            "pencil" to """<path d="M3 21l1-6L17 2l5 5L9 20ZM14 5l5 5M4 15l5 5"/>""",
+            "trash" to """<path fill="none" d="M5 7h14l-1 14H6Z"/><path d="M3 7h18M9 7V3h6v4M10 10v7M14 10v7"/>""",
+            "arrow.clockwise" to """<path d="M20 9A8 8 0 1 0 20 16M20 3v6h-6"/>""",
+            "slider.horizontal.3" to """<path d="M3 5h18M3 12h18M3 19h18M7 3v4M16 10v4M10 17v4"/>""",
+            "list.bullet" to """<path d="M3 5h1M8 5h13M3 12h1M8 12h13M3 19h1M8 19h13"/>""",
+            "play" to """<path fill="none" d="M6 3l15 9-15 9Z"/>""",
+            "pause" to """<rect fill="none" x="5" y="3" width="4" height="18"/><rect fill="none" x="15" y="3" width="4" height="18"/>""",
+            "star" to """<path fill="none" d="M12 2l3 7 7 1-5 5 1 7-6-4-6 4 1-7-5-5 7-1Z"/>""",
+            "qrcode" to """<rect x="3" y="3" width="6" height="6"/><rect x="15" y="3" width="6" height="6"/><rect x="3" y="15" width="6" height="6"/><path d="M15 15h3v3h3v3h-6Z"/>""",
+            "info.circle" to """<circle cx="12" cy="12" r="10"/><path d="M12 11v6M12 7v1"/>""",
+            "chevron.left" to """<path d="M15 4l-8 8 8 8"/>""",
+            "chevron.right" to """<path d="M9 4l8 8-8 8"/>"""
+        )
+        buildMap {
+            for ((name, body) in bodies) {
+                put(name, Icon(parse(body)!!, 24f, 2f))
+                put("$name.fill", Icon(parse(body.replace("fill=\"none\"", "fill=\"currentColor\""))!!, 24f, 2f))
+            }
+        }
+    }
+
+    private fun fallbackSymbol(symbol: String): Icon? {
+        val filled = symbol.endsWith(".fill")
+        val base = symbol.removeSuffix(".fill")
+        val canonical = when (base) {
+            "plus.circle", "xmark.circle", "checkmark.circle", "ellipsis.circle" -> base.removeSuffix(".circle")
+            "gearshape" -> "gear"
+            "bell.badge" -> "bell"
+            "person.circle" -> "person.crop.circle"
+            "bubble.left" -> "message"
+            "moon.zzz" -> "moon"
+            "stopwatch" -> "timer"
+            "chart.xyaxis.line" -> "chart.line.uptrend.xyaxis"
+            "heart.text.square" -> "heart"
+            "square.and.pencil" -> "pencil"
+            "line.3.horizontal" -> "list.bullet"
+            "qrcode.viewfinder" -> "qrcode"
+            else -> base
+        }
+        return fallbackIcons[canonical + if (filled) ".fill" else ""]
     }
 
     private fun attributes(element: String): Map<String, String> =
@@ -2810,8 +2888,8 @@ internal object CraftNativeIcons {
         }.toList().takeIf { it.isNotEmpty() }
     }.getOrNull()
 
-    /** The icon for `name` (the Iconify name) or `symbol` (the SF Symbol), in `color`; null when the app has no vector for it. */
-    fun drawable(context: Context, name: String?, symbol: String?, color: Int): android.graphics.drawable.Drawable? {
+    /** App vectors take precedence; tab bars opt into font-independent fallback symbols. */
+    fun drawable(context: Context, name: String?, symbol: String?, color: Int, fallbackSymbols: Boolean = false): android.graphics.drawable.Drawable? {
         val icons = load(context)
         val bare = name?.removePrefix("i-lucide-")?.substringAfter("lucide:")
         val alias = when (symbol) {
@@ -2823,6 +2901,7 @@ internal object CraftNativeIcons {
         val icon = bare?.let(icons::get)
             ?: symbol?.let(icons::get)
             ?: alias?.let(icons::get)
+            ?: symbol?.takeIf { fallbackSymbols }?.let(::fallbackSymbol)
             ?: return null
         return Vector(icon, color)
     }
