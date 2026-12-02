@@ -27,7 +27,7 @@ const _envBacking: Record<string, string | undefined> = typeof process !== 'unde
   ? (process.env as Record<string, string | undefined>)
   : {}
 
-export const env: Record<string, string | undefined> = new Proxy(_envBacking, {
+export const env: Record<string, string | undefined> = /*#__PURE__*/ new Proxy(_envBacking, {
   get(_, key: string) {
     return _envBacking[key]
   },
@@ -390,7 +390,7 @@ export function argv(): string[] {
   return []
 }
 
-const ALLOWED_OPEN_URL_SCHEMES = new Set(['http:', 'https:', 'mailto:'])
+const ALLOWED_OPEN_URL_SCHEMES = /*#__PURE__*/ new Set(['http:', 'https:', 'mailto:'])
 
 function validateOpenTarget(target: string): { kind: 'url' | 'path'; value: string } {
   if (typeof target !== 'string' || target.length === 0) {

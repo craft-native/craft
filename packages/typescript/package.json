@@ -87,6 +87,66 @@
       "types": "./types/craft.d.ts",
       "default": "./types/window.js"
     },
+    "./window-api": {
+      "types": "./dist/api/window.d.ts",
+      "import": "./dist/api/window.js",
+      "default": "./dist/api/window.js"
+    },
+    "./runtime": {
+      "types": "./dist/api/runtime.d.ts",
+      "import": "./dist/api/runtime.js",
+      "default": "./dist/api/runtime.js"
+    },
+    "./clipboard": {
+      "types": "./dist/api/clipboard.d.ts",
+      "import": "./dist/api/clipboard.js",
+      "default": "./dist/api/clipboard.js"
+    },
+    "./dialog": {
+      "types": "./dist/api/dialog.d.ts",
+      "import": "./dist/api/dialog.js",
+      "default": "./dist/api/dialog.js"
+    },
+    "./tray": {
+      "types": "./dist/api/tray.d.ts",
+      "import": "./dist/api/tray.js",
+      "default": "./dist/api/tray.js"
+    },
+    "./db": {
+      "types": "./dist/api/db.d.ts",
+      "import": "./dist/api/db.js",
+      "default": "./dist/api/db.js"
+    },
+    "./fs": {
+      "types": "./dist/api/fs.d.ts",
+      "import": "./dist/api/fs.js",
+      "default": "./dist/api/fs.js"
+    },
+    "./notifications": {
+      "types": "./dist/api/notifications.d.ts",
+      "import": "./dist/api/notifications.js",
+      "default": "./dist/api/notifications.js"
+    },
+    "./http": {
+      "types": "./dist/api/http.d.ts",
+      "import": "./dist/api/http.js",
+      "default": "./dist/api/http.js"
+    },
+    "./crypto": {
+      "types": "./dist/api/crypto.d.ts",
+      "import": "./dist/api/crypto.js",
+      "default": "./dist/api/crypto.js"
+    },
+    "./viewport": {
+      "types": "./dist/api/viewport.d.ts",
+      "import": "./dist/api/viewport.js",
+      "default": "./dist/api/viewport.js"
+    },
+    "./store": {
+      "types": "./dist/api/store.d.ts",
+      "import": "./dist/api/store.js",
+      "default": "./dist/api/store.js"
+    },
     "./ios": {
       "browser": null,
       "types": "./dist/ios/src/index.d.ts",
@@ -128,6 +188,42 @@
       ],
       "window": [
         "./types/craft.d.ts"
+      ],
+      "window-api": [
+        "./dist/api/window.d.ts"
+      ],
+      "runtime": [
+        "./dist/api/runtime.d.ts"
+      ],
+      "clipboard": [
+        "./dist/api/clipboard.d.ts"
+      ],
+      "dialog": [
+        "./dist/api/dialog.d.ts"
+      ],
+      "tray": [
+        "./dist/api/tray.d.ts"
+      ],
+      "db": [
+        "./dist/api/db.d.ts"
+      ],
+      "fs": [
+        "./dist/api/fs.d.ts"
+      ],
+      "notifications": [
+        "./dist/api/notifications.d.ts"
+      ],
+      "http": [
+        "./dist/api/http.d.ts"
+      ],
+      "crypto": [
+        "./dist/api/crypto.d.ts"
+      ],
+      "viewport": [
+        "./dist/api/viewport.d.ts"
+      ],
+      "store": [
+        "./dist/api/store.d.ts"
       ],
       "ios": [
         "./dist/ios/src/index.d.ts"

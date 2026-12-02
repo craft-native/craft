@@ -17,6 +17,12 @@
     "src/__tests__/**",
     "src/**/*.test.ts",
     "src/**/*.spec.ts",
-    "src/fixtures/**"
+    "src/fixtures/**",
+    "src/dev/**",
+    "src/logging/**",
+    "src/plugins/**",
+    "src/signing/**",
+    "src/build/**",
+    "src/cli-helpers.ts"
   ]
 }

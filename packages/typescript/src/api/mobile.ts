@@ -1367,7 +1367,7 @@ let webLocationRecordingWatchId: number | null = null
  * ```
  */
 let desktopLocationWatchSeq = 100000
-const desktopLocationWatchers = new Map<number, () => void>()
+const desktopLocationWatchers = /*#__PURE__*/ new Map<number, () => void>()
 
 function normalizeDesktopLocation(raw: any): Location {
   return {
@@ -2048,7 +2048,7 @@ function getWebSpeech(): WebSpeech | undefined {
  * drop an utterance nothing references before it ends, and then never fire
  * `end`, which would leave its promise open for good.
  */
-const speakingOnTheWeb = new Set<unknown>()
+const speakingOnTheWeb = /*#__PURE__*/ new Set<unknown>()
 
 function speechRate(rate: number | undefined): number {
   return typeof rate === 'number' && Number.isFinite(rate) ? Math.min(Math.max(rate, 0.5), 2) : 1
@@ -2410,7 +2410,7 @@ interface MusicWatch {
   stop: (() => void) | null
 }
 
-const musicWatch: MusicWatch = { listeners: new Set(), stop: null }
+const musicWatch: MusicWatch = { listeners: /*#__PURE__*/ new Set(), stop: null }
 
 function startMusicWatch(native: any): void {
   if (musicWatch.stop || typeof window === 'undefined') return
@@ -2678,7 +2678,12 @@ interface HeartRateWatch {
   stop: (() => void) | null
 }
 
-const heartRateWatch: HeartRateWatch = { readings: new Set(), devices: new Set(), states: new Set(), stop: null }
+const heartRateWatch: HeartRateWatch = {
+  readings: /*#__PURE__*/ new Set(),
+  devices: /*#__PURE__*/ new Set(),
+  states: /*#__PURE__*/ new Set(),
+  stop: null,
+}
 
 function hrNotify<T>(listeners: Set<(value: T) => void>, value: T): void {
   for (const listener of [...listeners]) {
@@ -3051,7 +3056,7 @@ function normalizeDesktopNetworkType(raw: unknown): NetworkStatus['type'] {
 
 // Multiplex network status subscriptions so multiple callers share a single
 // native listener and unsubscribing one caller never tears down the rest.
-const networkChangeListeners = new Set<(status: NetworkStatus) => void>()
+const networkChangeListeners = /*#__PURE__*/ new Set<(status: NetworkStatus) => void>()
 let networkChangeTeardown: (() => void) | null = null
 let networkChangeSource: unknown = null
 
@@ -3984,7 +3989,7 @@ export interface HealthLiveWorkoutEvent {
 /** The health reads and writes a host may or may not have, depending on the app build it runs in. */
 export type HealthReadMethod = 'getWorkouts' | 'getDailyStatistics' | 'getHeartRateSamples' | 'getSamples' | 'getSleepIntervals' | 'saveData' | 'saveMindfulSession' | 'getMindfulSessions' | 'startHeartRateUpdates' | 'stopHeartRateUpdates' | 'onHeartRateError' | 'startWorkout' | 'pauseWorkout' | 'resumeWorkout' | 'endWorkout' | 'discardWorkout'
 
-const HEALTH_HEART_RATE_ERROR_CODES = new Set<string>(['DATABASE_INACCESSIBLE', 'AUTHORIZATION_DENIED', 'HEALTH_UNAVAILABLE', 'HEALTH_ERROR'])
+const HEALTH_HEART_RATE_ERROR_CODES = /*#__PURE__*/ new Set<string>(['DATABASE_INACCESSIBLE', 'AUTHORIZATION_DENIED', 'HEALTH_UNAVAILABLE', 'HEALTH_ERROR'])
 
 /** The samples of one `craftHealthHeartRate` event that look like heart-rate samples. */
 function healthHeartRateSamples(detail: unknown): HealthHeartRateSample[] {
