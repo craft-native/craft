@@ -1406,7 +1406,23 @@ export async function init(options: InitOptions): Promise<void> {
     const mutationTemplate = readFileSync(join(TEMPLATES_DIR, 'CraftNativeMutation.kt.template'), 'utf-8')
     const flatListTemplate = readFileSync(join(TEMPLATES_DIR, 'CraftNativeFlatList.kt.template'), 'utf-8')
     const refreshableFlatListTemplate = readFileSync(join(TEMPLATES_DIR, 'CraftNativeRefreshableFlatList.kt.template'), 'utf-8')
-    const capabilityTemplate = readFileSync(join(TEMPLATES_DIR, 'CraftNativeCapabilities.kt.template'), 'utf-8')
+    let capabilityTemplate = readFileSync(join(TEMPLATES_DIR, 'CraftNativeCapabilities.kt.template'), 'utf-8')
+      .replace(/\{\{PACKAGE_NAME\}\}/g, finalPackageName)
+    if (!config.enableBiometric) {
+      capabilityTemplate = capabilityTemplate
+        .replace(/^import androidx\.biometric\..*\n/gm, '')
+        .replace(/    \/\/ CRAFT_BIOMETRIC_FIELDS_START[\s\S]*?    \/\/ CRAFT_BIOMETRIC_FIELDS_END\n?/g, '')
+        .replace(/        \/\/ CRAFT_BIOMETRIC_CANCEL_START[\s\S]*?        \/\/ CRAFT_BIOMETRIC_CANCEL_END\n?/g, '')
+        .replace(/        \/\/ CRAFT_BIOMETRIC_CLOSE_START[\s\S]*?        \/\/ CRAFT_BIOMETRIC_CLOSE_END\n?/g, '')
+        .replace(/    \/\/ CRAFT_BIOMETRIC_METHODS_START[\s\S]*?    \/\/ CRAFT_BIOMETRIC_METHODS_END/, () => `    private fun biometrics(
+        requestToken: String,
+        method: String,
+        args: JSONArray,
+        completion: (CraftNativeCapabilityResult) -> Unit,
+    ) {
+        complete(requestToken, failure("CAPABILITY_DISABLED", "Biometric authentication is disabled"), completion)
+    }`)
+    }
     writeFileSync(
       join(output, 'app/src/main/java', packagePath, 'CraftNativeMutation.kt'),
       mutationTemplate.replace(/\{\{PACKAGE_NAME\}\}/g, finalPackageName),
@@ -1421,7 +1437,7 @@ export async function init(options: InitOptions): Promise<void> {
     )
     writeFileSync(
       join(output, 'app/src/main/java', packagePath, 'CraftNativeCapabilities.kt'),
-      capabilityTemplate.replace(/\{\{PACKAGE_NAME\}\}/g, finalPackageName),
+      capabilityTemplate,
     )
     // #595: the Media3 exporter only where the app asked for it.
     const videoExportTemplate = readFileSync(join(
@@ -1449,6 +1465,8 @@ export async function init(options: InitOptions): Promise<void> {
 
   const permissionPolicy = readFileSync(join(TEMPLATES_DIR, 'CraftPermissionPolicy.kt.template'), 'utf8')
   writeFileSync(join(output, 'app/src/main/java', packagePath, 'CraftPermissionPolicy.kt'), permissionPolicy.replace(/\{\{PACKAGE_NAME\}\}/g, finalPackageName))
+  const securePrefsTemplate = readFileSync(join(TEMPLATES_DIR, 'CraftSecurePreferences.kt.template'), 'utf8')
+  writeFileSync(join(output, 'app/src/main/java', packagePath, 'CraftSecurePreferences.kt'), securePrefsTemplate.replace(/\{\{PACKAGE_NAME\}\}/g, finalPackageName))
   // Biometric credential vault: emitted only when enableBiometric is enabled.
   const biometricVaultFile = join(output, 'app/src/main/java', packagePath, 'CraftBiometricVault.kt')
   if (config.enableBiometric) {
@@ -1461,16 +1479,22 @@ export async function init(options: InitOptions): Promise<void> {
     rmSync(biometricVaultFile, { force: true })
   }
 
+  const mlKitEnabled = config.renderer !== 'native' && Boolean(config.enableMLKit || config.enableQRScanner)
+  const locationEnabled = Boolean(config.enableGeolocation || config.enableBackgroundLocation)
+  const biometricEnabled = Boolean(config.enableBiometric)
+  const reviewEnabled = Boolean(config.enableAppReview)
+  const billingEnabled = Boolean(config.enableInAppPurchase)
+
   // Create CraftBridge.kt
   const craftBridgeTemplate = readFileSync(join(TEMPLATES_DIR, 'CraftBridge.kt.template'), 'utf-8')
-  const craftBridge = craftBridgeTemplate
+  let craftBridge = craftBridgeTemplate
     .replace(/\{\{PROMISE_RUNTIME\}\}/g, () => renderAndroidPromiseRuntime('            '))
     .replace(/\{\{PACKAGE_NAME\}\}/g, finalPackageName)
     .replace(/\{\{ENABLE_SPEECH\}\}/g, String(Boolean(config.enableSpeechRecognition)))
     .replace(/\{\{ENABLE_HAPTICS\}\}/g, String(Boolean(config.enableHaptics)))
     .replace(/\{\{ENABLE_SHARE\}\}/g, String(Boolean(config.enableShare)))
     .replace(/\{\{ENABLE_CAMERA\}\}/g, String(Boolean(config.enableCamera)))
-    .replace(/\{\{ENABLE_BIOMETRIC\}\}/g, String(Boolean(config.enableBiometric)))
+    .replace(/\{\{ENABLE_BIOMETRIC\}\}/g, String(biometricEnabled))
     .replace(/\{\{ENABLE_PUSH\}\}/g, String(Boolean(config.enablePushNotifications)))
     .replace(/\{\{ENABLE_LOCAL_NOTIFICATIONS\}\}/g, String(hasLocalNotifications))
     .replace(/\{\{ENABLE_SECURE_STORAGE\}\}/g, String(Boolean(config.enableSecureStorage)))
@@ -1504,6 +1528,85 @@ export async function init(options: InitOptions): Promise<void> {
       : `evaluatePromiseJavascript(
             "window._craftPushReject && window._craftPushReject('Push notifications are disabled')"
         )`)
+  if (!biometricEnabled) {
+    craftBridge = craftBridge
+      .replace(/^import androidx\.biometric\..*\n/gm, '')
+      .replace(/    \/\/ CRAFT_BIOMETRIC_FIELDS_START[\s\S]*?    \/\/ CRAFT_BIOMETRIC_FIELDS_END\n?/g, '')
+      .replace(/        \/\/ CRAFT_BIOMETRIC_CLOSE_START[\s\S]*?        \/\/ CRAFT_BIOMETRIC_CLOSE_END\n?/g, '')
+      .replace(/    \/\/ CRAFT_BIOMETRIC_METHODS_START[\s\S]*?    \/\/ CRAFT_BIOMETRIC_METHODS_END/, () => `    private fun isBiometricAvailable(): Boolean = false
+
+    @JavascriptInterface
+    fun authenticate(reason: String) {
+        evaluatePromiseJavascript("window._craftBiometricReject && window._craftBiometricReject(\${jsQuote("Biometric authentication is disabled")})")
+    }
+
+    @JavascriptInterface
+    fun biometricCredential(id: Int, method: String, key: String, value: String?, reason: String?) {
+        if (closed) return
+        val result = JSONObject().put("code", "CAPABILITY_DISABLED").put("message", "Biometric authentication is disabled")
+        evaluatePromiseJavascript("window.__craftCredentialResult && window.__craftCredentialResult($id, $result)")
+    }`)
+  }
+  if (!locationEnabled) {
+    craftBridge = craftBridge
+      .replace(/^import com\.google\.android\.gms\.(?:location|common)\..*\n/gm, '')
+      .replace(/^import com\.craft\.runtime\.(?:CraftLocationRecordingStore|LocationRecordingService)\n/gm, '')
+      .replace(/    \/\/ CRAFT_LOCATION_FIELDS_START[\s\S]*?    \/\/ CRAFT_LOCATION_FIELDS_END\n?/g, '')
+      .replace(/        \/\/ CRAFT_LOCATION_CLOSE_START[\s\S]*?        \/\/ CRAFT_LOCATION_CLOSE_END\n?/g, '')
+      .replace(/    \/\/ CRAFT_LOCATION_METHODS_START[\s\S]*?    \/\/ CRAFT_LOCATION_METHODS_END/, () => `    @JavascriptInterface
+    fun getCurrentPosition(optionsJson: String) {
+        evaluatePromiseJavascript("window._craftLocationReject && window._craftLocationReject({code: 1, message: \${jsQuote("Geolocation is disabled")}})")
+    }
+
+    @JavascriptInterface
+    fun watchPosition(optionsJson: String): Int = -1
+
+    @JavascriptInterface
+    fun clearWatch(watchId: Int) {}
+
+    @JavascriptInterface
+    fun recordingAction(method: String, optionsJson: String): String =
+        JSONObject().put("ok", false).put("code", "CAPABILITY_DISABLED").put("message", "Geolocation is disabled").toString()
+
+    private fun legacyRecordingAction(method: String, optionsJson: String = "{}"): String {
+        throw IllegalStateException("Geolocation is disabled")
+    }`)
+  }
+  if (!reviewEnabled) {
+    craftBridge = craftBridge
+      .replace(/^import com\.google\.android\.play\.core\.review\..*\n/gm, '')
+      .replace(/    \/\/ CRAFT_REVIEW_METHODS_START[\s\S]*?    \/\/ CRAFT_REVIEW_METHODS_END/, () => `    @JavascriptInterface
+    fun requestReview() {
+        evaluatePromiseJavascript("window._craftReviewReject && window._craftReviewReject(\${jsQuote("In-app review is disabled")})")
+    }`)
+  }
+  if (!billingEnabled) {
+    craftBridge = craftBridge
+      .replace(/^import com\.android\.billingclient\..*\n/gm, '')
+      .replace(/    \/\/ CRAFT_BILLING_FIELDS_START[\s\S]*?    \/\/ CRAFT_BILLING_FIELDS_END\n?/g, '')
+      .replace(/        \/\/ CRAFT_BILLING_CLOSE_START[\s\S]*?        \/\/ CRAFT_BILLING_CLOSE_END\n?/g, '')
+      .replace(/    \/\/ CRAFT_BILLING_METHODS_START[\s\S]*?    \/\/ CRAFT_BILLING_METHODS_END/, () => `    @JavascriptInterface
+    fun getProducts(productIdsJson: String) {
+        evaluatePromiseJavascript("window._craftProductsReject && window._craftProductsReject(\${jsQuote("In-app purchases are disabled")})")
+    }
+
+    @JavascriptInterface
+    fun purchase(productId: String) {
+        evaluatePromiseJavascript("window._craftPurchaseReject && window._craftPurchaseReject(\${jsQuote("In-app purchases are disabled")})")
+    }
+
+    @JavascriptInterface
+    fun restorePurchases() {
+        rejectRestore("In-app purchases are disabled")
+    }`)
+  }
+  if (!mlKitEnabled) {
+    craftBridge = craftBridge
+      .replace(/^import com\.google\.mlkit\..*\n/gm, '')
+      .replace(/    \/\/ CRAFT_WEB_ML_START[\s\S]*?    \/\/ CRAFT_WEB_ML_END/, () =>
+        ['classifyImage', 'detectObjects', 'recognizeText'].map(fn =>
+          `    @JavascriptInterface\n    fun ${fn}(imageBase64: String) {\n        val (_, reject) = createMlSettlement()\n        reject("Machine learning is disabled")\n    }`).join('\n\n'))
+  }
   // Typed native screens have no WebView bridge or ML surface. Shipping its
   // otherwise unreachable OCR models added ~100 MB of native libraries.
   const bridgeFile = join(output, 'app/src/main/java', packagePath, 'CraftBridge.kt')
@@ -1514,8 +1617,48 @@ export async function init(options: InitOptions): Promise<void> {
   // libcraft.so binds its natives by class name in JNI_OnLoad, and it cannot
   // know a name chosen here — so this one file is deliberately not templated
   // and deliberately not under packagePath.
-  const mlKitEnabled = config.renderer !== 'native' && Boolean(config.enableMLKit || config.enableQRScanner)
   let craftNative = readFileSync(join(TEMPLATES_DIR, 'CraftNative.kt.template'), 'utf-8')
+  if (!biometricEnabled) {
+    craftNative = craftNative
+      .replace(/^import androidx\.biometric\..*\n/gm, '')
+      .replace(/    \/\/ CRAFT_BIOMETRIC_FIELDS_START[\s\S]*?    \/\/ CRAFT_BIOMETRIC_FIELDS_END\n?/g, '')
+      .replace(/        \/\/ CRAFT_BIOMETRIC_CLOSE_START[\s\S]*?        \/\/ CRAFT_BIOMETRIC_CLOSE_END\n?/g, '')
+      .replace(/    \/\/ CRAFT_BIOMETRIC_START[\s\S]*?    \/\/ CRAFT_BIOMETRIC_END/, () => `    @JvmStatic
+    fun showBiometricPrompt(activity: Activity, reason: String) {
+        try { nativeBiometricError("Biometric authentication is disabled") } catch (_: UnsatisfiedLinkError) {}
+    }`)
+  }
+  if (!locationEnabled) {
+    craftNative = craftNative
+      .replace(/^import com\.google\.android\.gms\.(?:location|common)\..*\n/gm, '')
+      .replace(/        \/\/ CRAFT_LOCATION_CLOSE_START[\s\S]*?        \/\/ CRAFT_LOCATION_CLOSE_END\n?/g, '')
+      .replace(/    \/\/ CRAFT_LOCATION_START[\s\S]*?    \/\/ CRAFT_LOCATION_END/, () => `    @JvmStatic
+    fun requestCurrentPosition(activity: Activity) {
+        failLocation("Geolocation is disabled")
+    }`)
+  }
+  if (!reviewEnabled) {
+    craftNative = craftNative
+      .replace(/^import com\.google\.android\.play\.core\.review\..*\n/gm, '')
+      .replace(/    \/\/ CRAFT_REVIEW_START[\s\S]*?    \/\/ CRAFT_REVIEW_END/, () => `    @JvmStatic
+    fun startReviewFlow(activity: Activity) {
+        try { nativeReviewError("In-app review is disabled") } catch (_: UnsatisfiedLinkError) {}
+    }`)
+  }
+  if (!billingEnabled) {
+    craftNative = craftNative
+      .replace(/^import com\.android\.billingclient\..*\n/gm, '')
+      .replace(/        \/\/ CRAFT_BILLING_CLOSE_START[\s\S]*?        \/\/ CRAFT_BILLING_CLOSE_END\n?/g, '')
+      .replace(/    \/\/ CRAFT_BILLING_START[\s\S]*?    \/\/ CRAFT_BILLING_END/, () => `    @JvmStatic
+    fun queryProducts(activity: Activity, productIdsJson: String) {
+        try { nativeProductsError("In-app purchases are disabled") } catch (_: UnsatisfiedLinkError) {}
+    }
+
+    @JvmStatic
+    fun queryRestoredPurchases(activity: Activity) {
+        try { nativeRestoreError("In-app purchases are disabled") } catch (_: UnsatisfiedLinkError) {}
+    }`)
+  }
   if (!mlKitEnabled) {
     craftNative = craftNative.replace(/^import com\.google\.mlkit\..*\n/gm, '')
       .replace(/    \/\/ CRAFT_WEB_ML_START[\s\S]*?    \/\/ CRAFT_WEB_ML_END/, () =>
@@ -1557,6 +1700,62 @@ export async function init(options: InitOptions): Promise<void> {
       rmSync(target, { force: true })
     }
   }
+  // Write backup / data extraction exclusion rules (keeps secure storage out of cloud backups & D2D transfer)
+  const xmlResDir = join(output, 'app/src/main/res/xml')
+  mkdirSync(xmlResDir, { recursive: true })
+  writeFileSync(
+    join(xmlResDir, 'data_extraction_rules.xml'),
+    `<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="craft_secure_prefs.xml" />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="database" path="." />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="craft_secure_prefs.xml" />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="database" path="." />
+    </device-transfer>
+</data-extraction-rules>
+`,
+  )
+  writeFileSync(
+    join(xmlResDir, 'backup_rules.xml'),
+    `<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <exclude domain="sharedpref" path="." />
+    <exclude domain="database" path="." />
+</full-backup-content>
+`,
+  )
+  let networkSecurityConfigAttr = ''
+  if (config.devServerURL?.startsWith('http://')) {
+    let devHost = ''
+    try {
+      devHost = new URL(config.devServerURL).hostname
+    }
+    catch {
+      devHost = ''
+    }
+    const cleartextDomains = Array.from(new Set(['localhost', '127.0.0.1', '10.0.2.2', ...(devHost ? [devHost] : [])]))
+    writeFileSync(
+      join(xmlResDir, 'network_security_config.xml'),
+      `<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+${cleartextDomains.map(d => `        <domain includeSubdomains="false">${escapeXml(d)}</domain>`).join('\n')}
+    </domain-config>
+</network-security-config>
+`,
+    )
+    networkSecurityConfigAttr = '\n        android:networkSecurityConfig="@xml/network_security_config"'
+  }
+  else {
+    rmSync(join(xmlResDir, 'network_security_config.xml'), { force: true })
+  }
+
   // Create AndroidManifest.xml
   const manifestTemplate = readFileSync(join(TEMPLATES_DIR, 'AndroidManifest.xml.template'), 'utf-8')
   const manifest = manifestTemplate
@@ -1565,9 +1764,10 @@ export async function init(options: InitOptions): Promise<void> {
     .replace(/\{\{PERMISSIONS\}\}/g, renderAndroidPermissions(config))
     .replace(/\{\{QUERIES\}\}/g, renderAndroidQueries(config))
     .replace(/\{\{USES_FEATURES\}\}/g, renderAndroidUsesFeatures(config))
-    // Plain HTTP only for a local dev server, or an app that talks to the
-    // person's own devices on the LAN (which have no public certificate).
-    .replace(/\{\{USES_CLEARTEXT\}\}/g, config.devServerURL?.startsWith('http://') || config.enableLocalNetwork ? 'true' : 'false')
+    // Keep global cleartext off unless LAN access is explicitly opted in;
+    // HTTP devServerURL traffic is scoped narrowly via network_security_config.xml.
+    .replace(/\{\{USES_CLEARTEXT\}\}/g, config.enableLocalNetwork ? 'true' : 'false')
+    .replace(/\{\{NETWORK_SECURITY_CONFIG\}\}/g, networkSecurityConfigAttr)
     .replace(/\{\{DEEP_LINK_INTENT_FILTERS\}\}/g, renderAndroidDeepLinks(config))
     .replace(/\{\{BACKGROUND_SERVICE\}\}/g, config.enableBackgroundLocation
       ? '        <service android:name="com.craft.runtime.LocationRecordingService" android:exported="false" android:foregroundServiceType="location" android:stopWithTask="false" />'

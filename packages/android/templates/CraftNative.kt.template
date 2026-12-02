@@ -150,7 +150,9 @@ object CraftNative {
     private var deliverer: ((String) -> Unit)? = null
 
     private val lifecycleGeneration = java.util.concurrent.atomic.AtomicLong(0)
+    // CRAFT_BIOMETRIC_FIELDS_START
     private var biometricPrompt: BiometricPrompt? = null
+    // CRAFT_BIOMETRIC_FIELDS_END
 
     fun setDeliverer(deliver: ((String) -> Unit)?) {
         deliverer = deliver
@@ -164,8 +166,10 @@ object CraftNative {
         runCatching { speechRecognizer?.cancel() }
         runCatching { speechRecognizer?.destroy() }
         speechRecognizer = null
+        // CRAFT_BIOMETRIC_CLOSE_START
         runCatching { biometricPrompt?.cancelAuthentication() }
         biometricPrompt = null
+        // CRAFT_BIOMETRIC_CLOSE_END
 
         audioRecorder?.let { recorder ->
             runCatching { recorder.stop() }
@@ -175,10 +179,12 @@ object CraftNative {
         audioFile?.delete()
         audioFile = null
 
+        // CRAFT_BILLING_CLOSE_START
         runCatching { productBillingClient?.endConnection() }
         productBillingClient = null
         runCatching { restoreBillingClient?.endConnection() }
         restoreBillingClient = null
+        // CRAFT_BILLING_CLOSE_END
 
         networkWatch?.let { watch ->
             val manager = activity.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -199,6 +205,7 @@ object CraftNative {
         motionListener = null
         sensorManager = null
 
+        // CRAFT_LOCATION_CLOSE_START
         currentLocationCallbacks.forEach { (callback, client) ->
             runCatching { client.removeLocationUpdates(callback) }
         }
@@ -208,6 +215,7 @@ object CraftNative {
         }
         currentLocationTimeouts.clear()
         currentPositionSequence.incrementAndGet()
+        // CRAFT_LOCATION_CLOSE_END
     }
 
     /**
@@ -781,6 +789,7 @@ object CraftNative {
     // observable outcome crosses back into Zig; completing the launched flow
     // resolves regardless of whether Google Play displayed a review card.
 
+    // CRAFT_REVIEW_START
     @JvmStatic
     fun startReviewFlow(activity: Activity) {
         val requestGeneration = lifecycleGeneration.get()
@@ -825,6 +834,7 @@ object CraftNative {
             rejectReviewRequest(error.message ?: "Review flow failed")
         }
     }
+    // CRAFT_REVIEW_END
 
     fun requestReview(activity: Activity): Boolean {
         if (!isAvailable) return false
@@ -1063,6 +1073,7 @@ object CraftNative {
 
     // ==================== Play Billing ====================
 
+    // CRAFT_BILLING_START
     private var productBillingClient: BillingClient? = null
     private var restoreBillingClient: BillingClient? = null
 
@@ -1216,6 +1227,7 @@ object CraftNative {
             reject(error.message ?: "Restore failed")
         }
     }
+    // CRAFT_BILLING_END
 
     fun getProducts(activity: Activity, productIdsJson: String): Boolean {
         if (!isAvailable) return false
@@ -1440,6 +1452,7 @@ object CraftNative {
     // presented on the main thread. Those two Java-shaped pieces stay here;
     // the decision and both promise payloads are Zig's.
 
+    // CRAFT_BIOMETRIC_START
     @JvmStatic
     fun showBiometricPrompt(activity: Activity, reason: String) {
         val requestGeneration = lifecycleGeneration.get()
@@ -1501,6 +1514,7 @@ object CraftNative {
             }
         }
     }
+    // CRAFT_BIOMETRIC_END
 
     fun authenticate(activity: Activity, reason: String): Boolean {
         if (!isAvailable) return false
@@ -2348,11 +2362,29 @@ object CraftNative {
         val accelerometer = manager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
         val gyroscope = manager.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
 
+        val minIntervalMs = when (delay) {
+            SensorManager.SENSOR_DELAY_FASTEST -> 16L
+            SensorManager.SENSOR_DELAY_GAME -> 20L
+            SensorManager.SENSOR_DELAY_UI -> 60L
+            else -> 200L
+        }
         val listener = object : SensorEventListener {
+            private var lastAccelEmitMs = 0L
+            private var lastGyroEmitMs = 0L
+
             override fun onSensorChanged(event: SensorEvent) {
+                val nowMs = android.os.SystemClock.elapsedRealtime()
+                val isAccel = event.sensor.type == Sensor.TYPE_ACCELEROMETER
+                if (isAccel) {
+                    if (nowMs - lastAccelEmitMs < minIntervalMs) return
+                    lastAccelEmitMs = nowMs
+                } else {
+                    if (nowMs - lastGyroEmitMs < minIntervalMs) return
+                    lastGyroEmitMs = nowMs
+                }
                 try {
                     nativeMotionSample(
-                        event.sensor.type == Sensor.TYPE_ACCELEROMETER,
+                        isAccel,
                         event.values[0],
                         event.values[1],
                         event.values[2]
@@ -2421,6 +2453,7 @@ object CraftNative {
 
     /** `CraftBridge.REQUEST_LOCATION`, which this has to match. */
     private const val REQUEST_LOCATION = 1003
+    // CRAFT_LOCATION_START
     private val currentLocationCallbacks = mutableMapOf<LocationCallback, FusedLocationProviderClient>()
     private val currentLocationHandler = Handler(Looper.getMainLooper())
     private val currentLocationTimeouts = mutableMapOf<LocationCallback, Runnable>()
@@ -2541,6 +2574,7 @@ object CraftNative {
             currentLocationHandler.removeCallbacks(timeout)
         }
     }
+    // CRAFT_LOCATION_END
 
     private fun deliverLocation(location: Location) {
         try {

@@ -52,8 +52,6 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ProcessLifecycleOwner
-import androidx.security.crypto.EncryptedSharedPreferences
-import androidx.security.crypto.MasterKey
 import com.google.android.gms.location.FusedLocationProviderClient
 import com.google.android.gms.location.LocationCallback
 import com.google.android.gms.location.LocationRequest
@@ -143,7 +141,9 @@ class CraftBridge(
     private var pageTrusted = false
     private var nativeDeepLinks = CraftNative.resetDeepLinks()
     private var speechRecognizer: SpeechRecognizer? = null
+    // CRAFT_BIOMETRIC_FIELDS_START
     private var biometricPrompt: BiometricPrompt? = null
+    // CRAFT_BIOMETRIC_FIELDS_END
     private var isListening = false
     private val mainExecutor: Executor = ContextCompat.getMainExecutor(activity)
     @Volatile
@@ -263,13 +263,7 @@ class CraftBridge(
         if (group.isNotEmpty() && !validSharedGroupPattern.matches(group)) return null
         val prefsName = if (group.isNotEmpty()) "craft_shared_encrypted_$group" else "craft_shared_encrypted"
         return sharedEncryptedPrefsCache.computeIfAbsent(prefsName) { name ->
-            EncryptedSharedPreferences.create(
-                activity,
-                name,
-                masterKey,
-                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-            )
+            CraftSecurePreferences.create(activity, name)
         }
     }
 
@@ -287,6 +281,7 @@ class CraftBridge(
     private val pendingDeepLinks = mutableListOf<Pair<String, Boolean>>()
 
     // Location tracking
+    // CRAFT_LOCATION_FIELDS_START
     private var fusedLocationClient: FusedLocationProviderClient? = null
     private val locationCallbacks = mutableMapOf<Int, LocationCallback>()
     private val oneShotLocationCallbacks = mutableSetOf<LocationCallback>()
@@ -294,6 +289,7 @@ class CraftBridge(
     private val oneShotLocationTimeouts = mutableMapOf<LocationCallback, Runnable>()
     private val currentPositionSequence = java.util.concurrent.atomic.AtomicLong(0)
     private var watchId = 0
+    // CRAFT_LOCATION_FIELDS_END
     private val pendingPermissionRequests = mutableMapOf<Int, PendingPermissionRequest>()
     private var nextPermissionRequestCode = PERMISSION_REQUEST_START
 
@@ -323,8 +319,10 @@ class CraftBridge(
     private val speechHandler = Handler(Looper.getMainLooper())
 
     // Billing clients for in-app purchases
+    // CRAFT_BILLING_FIELDS_START
     private var productBillingClient: BillingClient? = null
     private var restoreBillingClient: BillingClient? = null
+    // CRAFT_BILLING_FIELDS_END
 
     // Notification channel ID
 
@@ -346,21 +344,9 @@ class CraftBridge(
     private var bluetoothScanner: BluetoothLeScanner? = null
     private var bleScanCallback: ScanCallback? = null
 
-    // Encrypted shared preferences for secure storage
-    private val masterKey by lazy {
-        MasterKey.Builder(activity)
-            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-            .build()
-    }
-
+    // Native Android Keystore AES-256-GCM shared preferences for secure storage
     private val securePrefs by lazy {
-        EncryptedSharedPreferences.create(
-            activity,
-            "craft_secure_prefs",
-            masterKey,
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-        )
+        CraftSecurePreferences.create(activity, "craft_secure_prefs")
     }
 
     /**
@@ -2479,6 +2465,7 @@ class CraftBridge(
 
     // ==================== Biometric Auth ====================
 
+    // CRAFT_BIOMETRIC_METHODS_START
     private fun isBiometricAvailable(): Boolean {
         val biometricManager = BiometricManager.from(activity)
         return biometricManager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
@@ -2596,6 +2583,7 @@ class CraftBridge(
             else -> refuse("UNKNOWN_ACTION", "Unsupported biometric credential method")
         }
     }
+    // CRAFT_BIOMETRIC_METHODS_END
 
     // ==================== Push Notifications ====================
 
@@ -2807,6 +2795,7 @@ class CraftBridge(
         }
     }
 
+    // CRAFT_LOCATION_METHODS_START
     @JavascriptInterface
     fun getCurrentPosition(optionsJson: String) {
         // The task listeners and the fresh-location callback are
@@ -3019,6 +3008,7 @@ class CraftBridge(
         if (!answer.optBoolean("ok")) throw com.craft.runtime.CraftRecordingException(answer.optString("code"), answer.optString("message"))
         return answer.get("data").toString()
     }
+    // CRAFT_LOCATION_METHODS_END
 
     @JavascriptInterface
     fun startLocationRecording(optionsJson: String): String {
@@ -3293,6 +3283,7 @@ class CraftBridge(
 
     // ==================== App Review ====================
 
+    // CRAFT_REVIEW_METHODS_START
     @JavascriptInterface
     fun requestReview() {
         if (CraftNative.requestReview(activity)) return
@@ -3331,6 +3322,7 @@ class CraftBridge(
             rejectReviewRequest(error.message ?: "Review flow failed")
         }
     }
+    // CRAFT_REVIEW_METHODS_END
 
     // ==================== Flashlight ====================
 
@@ -3798,6 +3790,7 @@ class CraftBridge(
 
     // ==================== In-App Purchase ====================
 
+    // CRAFT_BILLING_METHODS_START
     @JavascriptInterface
     fun getProducts(productIdsJson: String) {
         if (CraftNative.getProducts(activity, productIdsJson)) return
@@ -3962,6 +3955,7 @@ class CraftBridge(
             reject(error.message ?: "Restore failed")
         }
     }
+    // CRAFT_BILLING_METHODS_END
 
     private fun rejectRestore(message: String) {
         evaluatePromiseJavascript(
@@ -4501,15 +4495,21 @@ class CraftBridge(
         accelerometer = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
         gyroscope = sensorManager?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
 
+        val minEmitIntervalMs = intervalMs.coerceAtLeast(16).toLong()
         sensorListener = object : SensorEventListener {
             private var lastAccel: FloatArray? = null
             private var lastGyro: FloatArray? = null
+            private var lastEmitMs = 0L
 
             override fun onSensorChanged(event: SensorEvent) {
                 when (event.sensor.type) {
                     Sensor.TYPE_ACCELEROMETER -> lastAccel = event.values.clone()
                     Sensor.TYPE_GYROSCOPE -> lastGyro = event.values.clone()
                 }
+
+                val nowMs = android.os.SystemClock.elapsedRealtime()
+                if (nowMs - lastEmitMs < minEmitIntervalMs) return
+                lastEmitMs = nowMs
 
                 val accel = lastAccel ?: floatArrayOf(0f, 0f, 0f)
                 val gyro = lastGyro ?: floatArrayOf(0f, 0f, 0f)
@@ -4820,8 +4820,10 @@ class CraftBridge(
         runCatching { speechRecognizer?.cancel() }
         runCatching { speechRecognizer?.destroy() }
         speechRecognizer = null
+        // CRAFT_BIOMETRIC_CLOSE_START
         runCatching { biometricPrompt?.cancelAuthentication() }
         biometricPrompt = null
+        // CRAFT_BIOMETRIC_CLOSE_END
 
         mediaRecorder?.let { recorder ->
             runCatching { recorder.stop() }
@@ -4831,6 +4833,7 @@ class CraftBridge(
         audioFile?.delete()
         audioFile = null
 
+        // CRAFT_LOCATION_CLOSE_START
         locationCallbacks.values.forEach { callback ->
             runCatching { fusedLocationClient?.removeLocationUpdates(callback) }
         }
@@ -4843,6 +4846,7 @@ class CraftBridge(
             oneShotLocationHandler.removeCallbacks(timeout)
         }
         oneShotLocationTimeouts.clear()
+        // CRAFT_LOCATION_CLOSE_END
 
         networkCallback?.let { callback ->
             val manager = activity.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -4864,10 +4868,12 @@ class CraftBridge(
         bluetoothScanner = null
         bluetoothAdapter = null
 
+        // CRAFT_BILLING_CLOSE_START
         runCatching { productBillingClient?.endConnection() }
         productBillingClient = null
         runCatching { restoreBillingClient?.endConnection() }
         restoreBillingClient = null
+        // CRAFT_BILLING_CLOSE_END
         runCatching { database?.close() }
         database = null
 
@@ -5414,6 +5420,7 @@ class CraftBridge(
         return resolve to reject
     }
 
+    // CRAFT_WEB_ML_START
     @JavascriptInterface
     fun classifyImage(imageBase64: String) {
         if (CraftNative.classifyImage(imageBase64)) return
@@ -5554,6 +5561,7 @@ class CraftBridge(
             reject(e.message ?: "Text recognition failed")
         }
     }
+    // CRAFT_WEB_ML_END
 
     // ==================== Widget Support ====================
 

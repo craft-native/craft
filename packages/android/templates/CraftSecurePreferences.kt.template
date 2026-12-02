@@ -1,0 +1,197 @@
+package {{PACKAGE_NAME}}
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import java.security.KeyStore
+import java.security.MessageDigest
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+/**
+ * Native Android Keystore AES-256-GCM SharedPreferences implementation.
+ *
+ * Replaces deprecated `androidx.security:security-crypto` (`EncryptedSharedPreferences`)
+ * and eliminates the ~1.5 MB Tink/security-crypto dependency while preserving the exact
+ * `android.content.SharedPreferences` contract used by both Kotlin and Zig (`CraftNative`).
+ *
+ * Keys are hashed with SHA-256 (salted by preference file name) and values are encrypted
+ * with a hardware-backed 256-bit AES-GCM key in `AndroidKeyStore` using a fresh 12-byte
+ * random IV and 128-bit authentication tag per write.
+ */
+internal class CraftSecurePreferences private constructor(
+    private val delegate: SharedPreferences,
+    private val prefsName: String,
+    private val keyAlias: String,
+) : SharedPreferences {
+
+    private fun getOrCreateSecretKey(): SecretKey {
+        val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+        (keyStore.getKey(keyAlias, null) as? SecretKey)?.let { return it }
+        val keyGenerator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+        val spec = KeyGenParameterSpec.Builder(
+            keyAlias,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .setRandomizedEncryptionRequired(true)
+            .build()
+        keyGenerator.init(spec)
+        return keyGenerator.generateKey()
+    }
+
+    private fun storageKey(key: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest("$prefsName:$key".toByteArray(Charsets.UTF_8))
+        return KEY_PREFIX + Base64.encodeToString(digest, Base64.NO_WRAP or Base64.URL_SAFE)
+    }
+
+    private fun encrypt(plaintext: String): String {
+        val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateSecretKey())
+        val iv = cipher.iv
+        val ciphertext = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
+        val payload = ByteArray(iv.size + ciphertext.size)
+        System.arraycopy(iv, 0, payload, 0, iv.size)
+        System.arraycopy(ciphertext, 0, payload, iv.size, ciphertext.size)
+        return VALUE_PREFIX + Base64.encodeToString(payload, Base64.NO_WRAP)
+    }
+
+    private fun decrypt(encoded: String?): String? {
+        if (encoded == null || !encoded.startsWith(VALUE_PREFIX)) return null
+        val payload = Base64.decode(encoded.substring(VALUE_PREFIX.length), Base64.NO_WRAP)
+        if (payload.size <= GCM_IV_LENGTH + GCM_TAG_BYTES) {
+            throw SecurityException("Corrupted encrypted preference payload")
+        }
+        val iv = payload.copyOfRange(0, GCM_IV_LENGTH)
+        val ciphertext = payload.copyOfRange(GCM_IV_LENGTH, payload.size)
+        val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, getOrCreateSecretKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
+        val plaintext = cipher.doFinal(ciphertext)
+        return String(plaintext, Charsets.UTF_8)
+    }
+
+    override fun getAll(): MutableMap<String, *> {
+        val result = mutableMapOf<String, Any?>()
+        for ((k, v) in delegate.all) {
+            if (v is String && v.startsWith(VALUE_PREFIX)) {
+                runCatching { decrypt(v) }.getOrNull()?.let { result[k] = it }
+            }
+        }
+        return result
+    }
+
+    override fun getString(key: String?, defValue: String?): String? {
+        if (key == null) return defValue
+        val encoded = delegate.getString(storageKey(key), null) ?: return defValue
+        return decrypt(encoded) ?: defValue
+    }
+
+    override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? {
+        val raw = getString(key, null) ?: return defValues
+        val arr = org.json.JSONArray(raw)
+        val set = mutableSetOf<String>()
+        for (i in 0 until arr.length()) set.add(arr.getString(i))
+        return set
+    }
+
+    override fun getInt(key: String?, defValue: Int): Int =
+        getString(key, null)?.toIntOrNull() ?: defValue
+
+    override fun getLong(key: String?, defValue: Long): Long =
+        getString(key, null)?.toLongOrNull() ?: defValue
+
+    override fun getFloat(key: String?, defValue: Float): Float =
+        getString(key, null)?.toFloatOrNull() ?: defValue
+
+    override fun getBoolean(key: String?, defValue: Boolean): Boolean =
+        getString(key, null)?.toBooleanStrictOrNull() ?: defValue
+
+    override fun contains(key: String?): Boolean =
+        key != null && delegate.contains(storageKey(key))
+
+    override fun edit(): SharedPreferences.Editor = SecureEditor(delegate.edit())
+
+    override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) {
+        delegate.registerOnSharedPreferenceChangeListener(listener)
+    }
+
+    override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) {
+        delegate.unregisterOnSharedPreferenceChangeListener(listener)
+    }
+
+    private inner class SecureEditor(
+        private val inner: SharedPreferences.Editor,
+    ) : SharedPreferences.Editor {
+        override fun putString(key: String?, value: String?): SharedPreferences.Editor {
+            if (key != null) {
+                if (value == null) inner.remove(storageKey(key))
+                else inner.putString(storageKey(key), encrypt(value))
+            }
+            return this
+        }
+
+        override fun putStringSet(key: String?, values: MutableSet<String>?): SharedPreferences.Editor {
+            if (key != null) {
+                if (values == null) inner.remove(storageKey(key))
+                else {
+                    val arr = org.json.JSONArray()
+                    values.forEach { arr.put(it) }
+                    inner.putString(storageKey(key), encrypt(arr.toString()))
+                }
+            }
+            return this
+        }
+
+        override fun putInt(key: String?, value: Int): SharedPreferences.Editor =
+            putString(key, value.toString())
+
+        override fun putLong(key: String?, value: Long): SharedPreferences.Editor =
+            putString(key, value.toString())
+
+        override fun putFloat(key: String?, value: Float): SharedPreferences.Editor =
+            putString(key, value.toString())
+
+        override fun putBoolean(key: String?, value: Boolean): SharedPreferences.Editor =
+            putString(key, value.toString())
+
+        override fun remove(key: String?): SharedPreferences.Editor {
+            if (key != null) inner.remove(storageKey(key))
+            return this
+        }
+
+        override fun clear(): SharedPreferences.Editor {
+            inner.clear()
+            return this
+        }
+
+        override fun commit(): Boolean = inner.commit()
+
+        override fun apply() {
+            inner.apply()
+        }
+    }
+
+    companion object {
+        private const val ANDROID_KEYSTORE = "AndroidKeyStore"
+        private const val AES_GCM_TRANSFORMATION = "AES/GCM/NoPadding"
+        private const val GCM_IV_LENGTH = 12
+        private const val GCM_TAG_BITS = 128
+        private const val GCM_TAG_BYTES = 16
+        private const val KEY_PREFIX = "k1:"
+        private const val VALUE_PREFIX = "v1:"
+
+        fun create(context: Context, prefsName: String): SharedPreferences {
+            val appContext = context.applicationContext ?: context
+            val prefs = appContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+            val alias = "craft_aes256_gcm_${appContext.packageName}_$prefsName"
+            return CraftSecurePreferences(prefs, prefsName, alias)
+        }
+    }
+}

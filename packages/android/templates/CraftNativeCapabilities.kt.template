@@ -26,8 +26,6 @@ import androidx.core.app.ActivityCompat
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.fragment.app.FragmentActivity
-import androidx.security.crypto.EncryptedSharedPreferences
-import androidx.security.crypto.MasterKey
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -155,18 +153,9 @@ internal class CraftNativeCapabilities(
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val storage = context.getSharedPreferences("craft-native-storage", Context.MODE_PRIVATE)
     // The typed native renderer has no CraftNative Zig holder. Keep its
-    // values encrypted at rest with AndroidX's AES-256 GCM/SIV preferences.
+    // values encrypted at rest with native Android Keystore AES-256-GCM preferences.
     private val encryptedSecureStorage by lazy {
-        val masterKey = MasterKey.Builder(context)
-            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-            .build()
-        EncryptedSharedPreferences.create(
-            context,
-            "craft_secure_prefs",
-            masterKey,
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
-        )
+        CraftSecurePreferences.create(context, "craft_secure_prefs")
     }
     private val notificationStorage = context.getSharedPreferences("craft-native-notifications", Context.MODE_PRIVATE)
     private val databaseExecutor = Executors.newSingleThreadExecutor()
@@ -181,7 +170,9 @@ internal class CraftNativeCapabilities(
     private var pendingPedometerPermission: Pair<String, (CraftNativeCapabilityResult) -> Unit>? = null
     private var pedometerPermissionInFlight = false
     private var database: SQLiteDatabase? = null
+    // CRAFT_BIOMETRIC_FIELDS_START
     private val biometricPrompts = ConcurrentHashMap<String, BiometricPrompt>()
+    // CRAFT_BIOMETRIC_FIELDS_END
 
     /**
      * Hears each change to `Storage` and `SecureStorage` (store, key or null
@@ -373,7 +364,9 @@ internal class CraftNativeCapabilities(
                 cancelled.remove(requestToken)
             }
         }
+        // CRAFT_BIOMETRIC_CANCEL_START
         biometricPrompts.remove(requestToken)?.cancelAuthentication()
+        // CRAFT_BIOMETRIC_CANCEL_END
     }
 
     fun close() {
@@ -388,8 +381,10 @@ internal class CraftNativeCapabilities(
         videoExports.values.forEach { it.stop(failure("CANCELLED", "Video export cancelled")) }
         videoExports.clear()
         onMain { dismissFilePick(); pendingPedometerPermission = null; pedometerPermissionInFlight = false }
+        // CRAFT_BIOMETRIC_CLOSE_START
         biometricPrompts.values.forEach { it.cancelAuthentication() }
         biometricPrompts.clear()
+        // CRAFT_BIOMETRIC_CLOSE_END
     }
 
     /**
@@ -1384,6 +1379,7 @@ internal class CraftNativeCapabilities(
         }
     }
 
+    // CRAFT_BIOMETRIC_METHODS_START
     private fun biometrics(
         requestToken: String,
         method: String,
@@ -1495,6 +1491,7 @@ internal class CraftNativeCapabilities(
             }
         }
     }
+    // CRAFT_BIOMETRIC_METHODS_END
 
     /**
      * A screen has closed. A transaction it began and never finished is
