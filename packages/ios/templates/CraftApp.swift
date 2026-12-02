@@ -81,6 +81,54 @@ extension Notification.Name {
     static let craftColorSchemeChanged = Notification.Name("craftColorSchemeChanged")
 }
 
+/// Shared JS string/JSON serialization and event dispatch helper for WKWebView.
+enum CraftWebJS {
+    static func jsStringLiteral(_ value: String) -> String {
+        var out = "\""
+        out.reserveCapacity(value.utf8.count + 2)
+        for scalar in value.unicodeScalars {
+            switch scalar.value {
+            case 0x22: out += "\\\""
+            case 0x27: out += "\\u0027"
+            case 0x5C: out += "\\\\"
+            case 0x08: out += "\\b"
+            case 0x0C: out += "\\f"
+            case 0x0A: out += "\\n"
+            case 0x0D: out += "\\r"
+            case 0x09: out += "\\t"
+            case 0x2028: out += "\\u2028"
+            case 0x2029: out += "\\u2029"
+            case 0x00..<0x20:
+                out += String(format: "\\u%04x", scalar.value)
+            default:
+                out.unicodeScalars.append(scalar)
+            }
+        }
+        out += "\""
+        return out
+    }
+
+    static func jsonLiteral(_ value: Any, options: JSONSerialization.WritingOptions = []) -> String? {
+        guard let data = try? JSONSerialization.data(withJSONObject: value, options: options),
+              let raw = String(data: data, encoding: .utf8) else { return nil }
+        return raw
+            .replacingOccurrences(of: "\u{2028}", with: "\\u2028")
+            .replacingOccurrences(of: "\u{2029}", with: "\\u2029")
+    }
+
+    static func customEventScript(event: String, detail: Any) -> String? {
+        guard let json = jsonLiteral(detail) else { return nil }
+        return "window.dispatchEvent(new CustomEvent(\(jsStringLiteral(event)), {detail: \(json)}));"
+    }
+
+    static func dispatchEvent(_ event: String, detail: Any, in webView: WKWebView?) {
+        guard let webView, let script = customEventScript(event: event, detail: detail) else { return }
+        DispatchQueue.main.async {
+            webView.evaluateJavaScript(script, completionHandler: nil)
+        }
+    }
+}
+
 /// The reading and motion settings the page should match: text size, Reduce
 /// Motion, Reduce Transparency, Light or Dark.
 ///
@@ -380,7 +428,9 @@ final class CraftAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificatio
         CraftInterfaceStyleController.configure(config)
         CraftChromeFonts.configure(config)
         // First, so a crash anywhere in the rest of launch is reported too.
+        #if CRAFT_FEATURE_CRASH_REPORTING
         CraftCrashReporter.shared.start(config)
+        #endif
         CraftAnimationProbe.startIfAsked()
         UNUserNotificationCenter.current().delegate = self
         UNUserNotificationCenter.current().setNotificationCategories(CraftNotificationCategory.registered(config.notificationCategories ?? []))
@@ -391,6 +441,7 @@ final class CraftAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificatio
         // push, a refresh, a route recording's location) draws nothing, and
         // its events still need someone to hear them.
         CraftHybrid.shared.configure(config)
+        #if CRAFT_PERMISSION_HEALTH
         CraftHealthBackground.shared.emit = { type in
             let detail: [String: Any] = ["type": type]
             CraftEventManager.shared.sendToWeb("craftHealthBackground", data: detail)
@@ -399,6 +450,7 @@ final class CraftAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificatio
         }
         CraftHealthBackground.shared.configure(types: config.enableHealthKit && config.enableHealthKitBackground ? config.healthKitBackgroundTypes : [],
             frequency: config.healthKitBackgroundFrequency)
+        #endif
 
         if let shortcuts = config.appShortcuts {
             application.shortcutItems = shortcuts.prefix(4).map { shortcut in
@@ -673,13 +725,7 @@ class CraftEventManager {
     }
 
     private func dispatch(_ event: String, data: [String: Any]) {
-        guard let webView = webView,
-              let jsonData = try? JSONSerialization.data(withJSONObject: data),
-              let json = String(data: jsonData, encoding: .utf8) else { return }
-        let script = "window.dispatchEvent(new CustomEvent('\(event)', {detail: \(json)}));"
-        DispatchQueue.main.async {
-            webView.evaluateJavaScript(script, completionHandler: nil)
-        }
+        CraftWebJS.dispatchEvent(event, detail: data, in: webView)
     }
 }
 
@@ -743,6 +789,7 @@ final class CraftBackgroundWork {
     /// after each run, no sooner than `minimumIntervalMinutes` (15 by
     /// default). iOS decides when it actually runs.
     func registerRefresh(_ config: CraftConfig) {
+        #if CRAFT_FEATURE_BACKGROUND_TASKS
         guard let refresh = config.backgroundRefresh, refresh.enabled else { return }
         let identifier = refresh.identifier.flatMap { $0.isEmpty ? nil : $0 }
             ?? "\(Bundle.main.bundleIdentifier ?? config.bundleId).refresh"
@@ -758,9 +805,11 @@ final class CraftBackgroundWork {
         NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
             CraftBackgroundWork.shared.scheduleRefresh()
         }
+        #endif
     }
 
     func scheduleRefresh() {
+        #if CRAFT_FEATURE_BACKGROUND_TASKS
         guard let refreshIdentifier else { return }
         let request = BGAppRefreshTaskRequest(identifier: refreshIdentifier)
         request.earliestBeginDate = Date(timeIntervalSinceNow: refreshInterval)
@@ -771,8 +820,10 @@ final class CraftBackgroundWork {
             // with Background App Refresh off.
             print("Craft: background refresh not scheduled: \(error)")
         }
+        #endif
     }
 
+    #if CRAFT_FEATURE_BACKGROUND_TASKS
     private func run(_ task: BGTask) {
         scheduleRefresh()
         let id = hold { ok in
@@ -783,6 +834,7 @@ final class CraftBackgroundWork {
         }
         CraftEventManager.shared.sendToWeb("craftBackgroundRefresh", data: ["id": id])
     }
+    #endif
 }
 
 // MARK: - App Entry Point
@@ -811,6 +863,7 @@ struct CraftApp: App {
                     // up above it, over the field being typed in.
                     .ignoresSafeArea(.keyboard, edges: .bottom)
                 } else if appState.config.renderer == "native" {
+                    #if CRAFT_FEATURE_NATIVE_SCREENS
                     // One native screen and its stack: no paths, no tabs.
                     // The screen keeps itself out of the keyboard's way (its
                     // own bottom safe area, CraftNativeScreen.swift); SwiftUI
@@ -819,6 +872,9 @@ struct CraftApp: App {
                     // to nothing whenever the keyboard came up.
                     CraftNativeScreen(config: appState.config)
                         .ignoresSafeArea(.keyboard, edges: .bottom)
+                    #else
+                    EmptyView()
+                    #endif
                 } else {
                     // The page's own chrome, drawn natively over it: the tab
                     // bar the page asks for, and the splash until it is ready.
@@ -1403,10 +1459,7 @@ final class CraftChrome: ObservableObject {
     }
 
     private func emit(_ event: String, _ detail: [String: Any]) {
-        guard let data = try? JSONSerialization.data(withJSONObject: detail),
-              let json = String(data: data, encoding: .utf8) else { return }
-        let script = "window.dispatchEvent(new CustomEvent('\(event)',{detail:\(json)}));"
-        DispatchQueue.main.async { [weak self] in self?.webView?.evaluateJavaScript(script, completionHandler: nil) }
+        CraftWebJS.dispatchEvent(event, detail: detail, in: webView)
     }
 }
 
@@ -2469,6 +2522,12 @@ final class BundledAssetSchemeHandler: NSObject, WKURLSchemeHandler {
 #if DEBUG
 /// Relays the page's console and uncaught errors to NSLog in debug builds.
 final class PageConsoleRelay: NSObject, WKScriptMessageHandler {
+    private let trusts: (WKSecurityOrigin) -> Bool
+
+    init(trusts: @escaping (WKSecurityOrigin) -> Bool) {
+        self.trusts = trusts
+    }
+
     static let script = """
     (function() {
         var handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.craftLog;
@@ -2502,7 +2561,8 @@ final class PageConsoleRelay: NSObject, WKScriptMessageHandler {
     """
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard let body = message.body as? [String: Any] else { return }
+        guard message.frameInfo.isMainFrame, trusts(message.frameInfo.securityOrigin),
+              let body = message.body as? [String: Any] else { return }
         NSLog("[craft page] %@: %@", body["level"] as? String ?? "log", body["message"] as? String ?? "")
     }
 }
@@ -2544,7 +2604,7 @@ struct CraftWebView: UIViewRepresentable {
         // can be diagnosed from `log stream` or `simctl spawn … log show`
         // without attaching Safari. A separate handler, outside the bridge's
         // action dispatch. Never in a release build.
-        contentController.add(PageConsoleRelay(), name: "craftLog")
+        contentController.add(PageConsoleRelay(trusts: { [weak coordinator] origin in coordinator?.trusts(origin) ?? false }), name: "craftLog")
         #endif
         // The bridge and everything else the page gets from the first byte.
         coordinator.installUserScripts(into: contentController)
@@ -2621,9 +2681,18 @@ struct CraftWebView: UIViewRepresentable {
 
     /// The teardown half of `CraftZigRuntime.attach`, called by SwiftUI when
     /// this representable goes away. Without it Zig keeps an unretained
-    /// pointer to a deallocated webview and answers into freed memory.
+    /// pointer to a deallocated webview and WKUserContentController retains
+    /// the coordinator in a cycle.
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
         CraftZigRuntime.detach(uiView)
+        let controller = uiView.configuration.userContentController
+        controller.removeScriptMessageHandler(forName: "craft")
+        controller.removeScriptMessageHandler(forName: "craftChrome")
+        controller.removeScriptMessageHandler(forName: "craftHybrid")
+        controller.removeScriptMessageHandler(forName: "craftLog")
+        uiView.navigationDelegate = nil
+        uiView.uiDelegate = nil
+        coordinator.teardown()
     }
 
     func makeCoordinator() -> Coordinator {
@@ -2636,7 +2705,7 @@ struct CraftWebView: UIViewRepresentable {
     }
 
     // MARK: - Coordinator (Native Bridge)
-    class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler, UIImagePickerControllerDelegate, UINavigationControllerDelegate, CLLocationManagerDelegate, ARSCNViewDelegate {
+    class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler, UIImagePickerControllerDelegate, UINavigationControllerDelegate, CLLocationManagerDelegate {
         let config: CraftConfig
         #if CRAFT_PERMISSION_SPEECH
         private var speechRecognizer: SFSpeechRecognizer?
@@ -2733,10 +2802,14 @@ struct CraftWebView: UIViewRepresentable {
         private var connectionType = "unknown"
 
         // Contacts
+        #if CRAFT_PERMISSION_CONTACTS
         private var contactStore: CNContactStore?
+        #endif
 
         // Calendar
+        #if CRAFT_PERMISSION_CALENDAR
         private var eventStore: EKEventStore?
+        #endif
 
         // Keep awake
         private var isKeepingAwake = false
@@ -2774,17 +2847,32 @@ struct CraftWebView: UIViewRepresentable {
         private var pendingDeepLink: URL?
 
         // Motion sensors
+        #if CRAFT_PERMISSION_MOTION
         private var motionManager: CMMotionManager?
+        private lazy var motionQueue: OperationQueue = {
+            let queue = OperationQueue()
+            queue.name = "craft.motion"
+            queue.maxConcurrentOperationCount = 1
+            queue.qualityOfService = .utility
+            return queue
+        }()
+        private var motionIntervalMs: Double = 100.0
+        private var motionPausedForBackground = false
+        #endif
         private var isMotionUpdating = false
 
         // Shake gesture (enableShakeGesture), armed only while the app is in front
+        #if CRAFT_PERMISSION_MOTION
         private var shakeMotion: CMMotionManager?
         private var lastShakeAt: Date?
+        #endif
 
         // Bluetooth
+        #if CRAFT_PERMISSION_BLUETOOTH
         private var centralManager: CBCentralManager?
         private var peripheralManager: CBPeripheralManager?
         private var discoveredPeripherals: [CBPeripheral] = []
+        #endif
 
         // Audio recording
         private var audioRecorder: AVAudioRecorder?
@@ -2793,7 +2881,12 @@ struct CraftWebView: UIViewRepresentable {
         // Health
 
         // SQLite database
+        #if CRAFT_FEATURE_DATABASE
         private var db: OpaquePointer?
+        private let dbQueue = DispatchQueue(label: "craft.sqlite.serial", qos: .userInitiated)
+        private static let maxQueryRows = 10_000
+        private static let maxQueryBytes = 16 * 1024 * 1024
+        #endif
 
         init(config: CraftConfig, locationManager suppliedLocationManager: CLLocationManager? = nil, recordingDirectory: URL? = nil) {
             self.recordingDirectory = recordingDirectory
@@ -2836,6 +2929,7 @@ struct CraftWebView: UIViewRepresentable {
             // The app starts in front, so the gesture starts armed.
             armShakeGesture()
             #endif
+            #if CRAFT_PERMISSION_HEALTH
             if config.enableHealthKit {
                 // Apple Health's heart rate as it arrives
                 // (craft.health.startHeartRateUpdates) reaches the page, and
@@ -2857,6 +2951,8 @@ struct CraftWebView: UIViewRepresentable {
                     return true
                 }
             }
+            #endif
+            #if CRAFT_FEATURE_HEART_RATE
             if config.enableHeartRate {
                 // The strap's readings and connection changes reach the page,
                 // and through sendToWeb every native screen too. False once
@@ -2867,12 +2963,17 @@ struct CraftWebView: UIViewRepresentable {
                     return true
                 }
             }
+            #endif
+            #if CRAFT_FEATURE_WATCH
             if config.enableWatchApp {
                 setupWatchConnectivity()
             }
+            #endif
+            #if CRAFT_FEATURE_DATABASE
             if config.enableLocalDatabase {
                 setupDatabase()
             }
+            #endif
             NotificationCenter.default.addObserver(self, selector: #selector(receivePushToken(_:)), name: .craftPushToken, object: nil)
             NotificationCenter.default.addObserver(self, selector: #selector(receivePushRegistrationError(_:)), name: .craftPushRegistrationError, object: nil)
             NotificationCenter.default.addObserver(self, selector: #selector(appWillEnterForeground(_:)), name: UIApplication.willEnterForegroundNotification, object: nil)
@@ -2884,21 +2985,70 @@ struct CraftWebView: UIViewRepresentable {
             setupNetworkMonitoring()
         }
 
+        func teardown() {
+            NotificationCenter.default.removeObserver(self)
+            hiddenFallbackRetry?.cancel()
+            hiddenFallbackRetry = nil
+            networkMonitor?.cancel()
+            networkMonitor = nil
+            stopMotionUpdates()
+            disarmShakeGesture()
+            #if CRAFT_PERMISSION_LOCATION
+            locationManager?.stopUpdatingLocation()
+            locationManager?.delegate = nil
+            #endif
+            closeDatabase()
+            webView = nil
+        }
+
         deinit {
             NotificationCenter.default.removeObserver(self)
             networkMonitor?.cancel()
+            closeDatabase()
         }
+
+        private func closeDatabase() {
+            #if CRAFT_FEATURE_DATABASE
+            dbQueue.sync {
+                if let handle = db {
+                    sqlite3_close_v2(handle)
+                    db = nil
+                }
+            }
+            #endif
+        }
+
+        #if CRAFT_FEATURE_DATABASE
+        private static let sqliteDefensiveConfig: (@convention(c) (OpaquePointer?, Int32, Int32, UnsafeMutablePointer<Int32>?) -> Int32)? = {
+            guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "sqlite3_db_config") else { return nil }
+            return unsafeBitCast(sym, to: (@convention(c) (OpaquePointer?, Int32, Int32, UnsafeMutablePointer<Int32>?) -> Int32).self)
+        }()
 
         private func setupDatabase() {
             let documentsPath = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             let dbPath = documentsPath.appendingPathComponent("craft.db").path
-
-            if sqlite3_open(dbPath, &db) == SQLITE_OK {
-                print("Database opened at \(dbPath)")
-            } else {
-                print("Failed to open database")
+            dbQueue.async { [weak self] in
+                guard let self else { return }
+                var handle: OpaquePointer?
+                if sqlite3_open_v2(dbPath, &handle, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK, let handle {
+                    sqlite3_busy_timeout(handle, 5000)
+                    sqlite3_exec(handle, "PRAGMA journal_mode=WAL;", nil, nil, nil)
+                    _ = Self.sqliteDefensiveConfig?(handle, SQLITE_DBCONFIG_DEFENSIVE, 1, nil)
+                    sqlite3_limit(handle, SQLITE_LIMIT_ATTACHED, 0)
+                    sqlite3_limit(handle, SQLITE_LIMIT_LENGTH, 16 * 1024 * 1024)
+                    sqlite3_limit(handle, SQLITE_LIMIT_EXPR_DEPTH, 128)
+                    sqlite3_set_authorizer(handle, { _, actionCode, _, _, _, _ in
+                        (actionCode == SQLITE_ATTACH || actionCode == SQLITE_DETACH) ? SQLITE_DENY : SQLITE_OK
+                    }, nil)
+                    self.db = handle
+                    print("Database opened at \(dbPath)")
+                } else {
+                    if let handle { sqlite3_close_v2(handle) }
+                    print("Failed to open database")
+                }
             }
         }
+        #endif
 
         private func setupNetworkMonitoring() {
             networkMonitor = NWPathMonitor()
@@ -2936,6 +3086,10 @@ struct CraftWebView: UIViewRepresentable {
 
         // CRAFT_IOS_PAGE_BRIDGE_DISPATCHER
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard message.frameInfo.isMainFrame else {
+                print("Blocked Craft bridge message from subframe")
+                return
+            }
             let securityOrigin = message.frameInfo.securityOrigin
             guard isTrustedOrigin(scheme: securityOrigin.protocol, host: securityOrigin.host, port: securityOrigin.port) else {
                 print("Blocked Craft bridge message from untrusted origin: \(securityOrigin.protocol)://\(securityOrigin.host)")
@@ -3491,6 +3645,7 @@ struct CraftWebView: UIViewRepresentable {
                 if !config.enableHeartRate {
                     rejectCallback(callbackId, error: "Heart rate is disabled", code: "CAPABILITY_DISABLED")
                 } else {
+                    #if CRAFT_FEATURE_HEART_RATE
                     let method = action == "heartRate" ? body["method"] as? String ?? "" : "requestAuthorization"
                     CraftHeartRate.shared.perform(method: method, args: [body["options"] as? [String: Any] ?? [:]]) { [weak self] result in
                         switch result {
@@ -3498,6 +3653,9 @@ struct CraftWebView: UIViewRepresentable {
                         case .failure(let failure): self?.rejectCallback(callbackId, error: failure.message, code: failure.code)
                         }
                     }
+                    #else
+                    rejectCallback(callbackId, error: "Heart rate was not enabled when this app was built", code: "CAPABILITY_DISABLED")
+                    #endif
                 }
             // MARK: - Scheduled workouts (CraftScheduledWorkouts.swift)
             // Gated on enableScheduledWorkouts. One action for every method,
@@ -3642,12 +3800,16 @@ struct CraftWebView: UIViewRepresentable {
                     rejectCallback(callbackId, error: "Bluetooth is disabled", code: "CAPABILITY_DISABLED")
                     break
                 }
+                #if CRAFT_PERMISSION_BLUETOOTH
                 CraftBluetooth.shared.perform(method: body["method"] as? String ?? "", args: [body["options"] as? [String: Any] ?? [:]]) { [weak self] result in
                     switch result {
                     case .success(let value): self?.resolveCallback(callbackId, result: value)
                     case .failure(let error): self?.rejectCallback(callbackId, error: error.message, code: error.code)
                     }
                 }
+                #else
+                rejectCallback(callbackId, error: "Bluetooth was not enabled when this app was built", code: "CAPABILITY_DISABLED")
+                #endif
             case "startBluetoothScan":
                 if config.enableBluetooth {
                     startBluetoothScan(callbackId: callbackId)
@@ -3688,6 +3850,7 @@ struct CraftWebView: UIViewRepresentable {
                 }
             case "saveHealthData":
                 if config.enableHealthKit {
+                    #if CRAFT_PERMISSION_HEALTH
                     guard let dataType = body["type"] as? String,
                           let value = (body["value"] as? NSNumber)?.doubleValue else {
                         rejectCallback(callbackId, error: "saveHealthData was called without a type and numeric value", code: "INVALID_ARGUMENT")
@@ -3698,6 +3861,9 @@ struct CraftWebView: UIViewRepresentable {
                         value: value,
                         options: body
                     ) { [weak self] in self?.answer(callbackId, $0) }
+                    #else
+                    rejectCallback(callbackId, error: "HealthKit was not enabled when this app was built", code: "CAPABILITY_DISABLED")
+                    #endif
                 } else {
                     rejectCallback(callbackId, error: "HealthKit is disabled", code: "CAPABILITY_DISABLED")
                 }
@@ -3747,6 +3913,7 @@ struct CraftWebView: UIViewRepresentable {
             // Glucose, insulin and carbs, one sample at a time (CraftHealth.swift).
             case "getHealthSamples":
                 if config.enableHealthKit {
+                    #if CRAFT_PERMISSION_HEALTH
                     if let dataType = body["type"] as? String {
                         CraftHealth.shared.getSamples(
                             type: dataType,
@@ -3757,6 +3924,9 @@ struct CraftWebView: UIViewRepresentable {
                     } else {
                         rejectCallback(callbackId, error: "getHealthSamples was called without a type", code: "INVALID_ARGUMENT")
                     }
+                    #else
+                    rejectCallback(callbackId, error: "HealthKit was not enabled when this app was built", code: "CAPABILITY_DISABLED")
+                    #endif
                 } else {
                     rejectCallback(callbackId, error: "HealthKit is disabled", code: "CAPABILITY_DISABLED")
                 }
@@ -3772,17 +3942,25 @@ struct CraftWebView: UIViewRepresentable {
                 }
             case "saveHealthMindfulSession":
                 if config.enableHealthKit {
+                    #if CRAFT_PERMISSION_HEALTH
                     CraftHealth.shared.saveMindfulSession(body: body) { [weak self] in self?.answer(callbackId, $0) }
+                    #else
+                    rejectCallback(callbackId, error: "HealthKit was not enabled when this app was built", code: "CAPABILITY_DISABLED")
+                    #endif
                 } else {
                     rejectCallback(callbackId, error: "HealthKit is disabled", code: "CAPABILITY_DISABLED")
                 }
             case "getHealthMindfulSessions":
                 if config.enableHealthKit {
+                    #if CRAFT_PERMISSION_HEALTH
                     CraftHealth.shared.getMindfulSessions(
                         startDate: body["startDate"] as? Double,
                         endDate: body["endDate"] as? Double,
                         limit: body["limit"] as? Int
                     ) { [weak self] in self?.answer(callbackId, $0) }
+                    #else
+                    rejectCallback(callbackId, error: "HealthKit was not enabled when this app was built", code: "CAPABILITY_DISABLED")
+                    #endif
                 } else {
                     rejectCallback(callbackId, error: "HealthKit is disabled", code: "CAPABILITY_DISABLED")
                 }
@@ -3790,43 +3968,71 @@ struct CraftWebView: UIViewRepresentable {
             // events until stopped (CraftHealth.swift).
             case "startHealthHeartRateUpdates":
                 if config.enableHealthKit {
+                    #if CRAFT_PERMISSION_HEALTH
                     CraftHealth.shared.startHeartRateUpdates(since: body["since"] as? Double) { [weak self] in self?.answer(callbackId, $0) }
+                    #else
+                    rejectCallback(callbackId, error: "HealthKit was not enabled when this app was built", code: "CAPABILITY_DISABLED")
+                    #endif
                 } else {
                     rejectCallback(callbackId, error: "HealthKit is disabled", code: "CAPABILITY_DISABLED")
                 }
             case "stopHealthHeartRateUpdates":
                 if config.enableHealthKit {
+                    #if CRAFT_PERMISSION_HEALTH
                     CraftHealth.shared.stopHeartRateUpdates { [weak self] in self?.answer(callbackId, $0) }
+                    #else
+                    rejectCallback(callbackId, error: "HealthKit was not enabled when this app was built", code: "CAPABILITY_DISABLED")
+                    #endif
                 } else {
                     rejectCallback(callbackId, error: "HealthKit is disabled", code: "CAPABILITY_DISABLED")
                 }
             case "startHealthWorkout":
                 if config.enableHealthKit {
+                    #if CRAFT_PERMISSION_HEALTH
                     CraftHealth.shared.startWorkout(body: body) { [weak self] in self?.answer(callbackId, $0) }
+                    #else
+                    rejectCallback(callbackId, error: "HealthKit was not enabled when this app was built", code: "CAPABILITY_DISABLED")
+                    #endif
                 } else {
                     rejectCallback(callbackId, error: "HealthKit is disabled", code: "CAPABILITY_DISABLED")
                 }
             case "pauseHealthWorkout":
                 if config.enableHealthKit {
+                    #if CRAFT_PERMISSION_HEALTH
                     CraftHealth.shared.pauseWorkout { [weak self] in self?.answer(callbackId, $0) }
+                    #else
+                    rejectCallback(callbackId, error: "HealthKit was not enabled when this app was built", code: "CAPABILITY_DISABLED")
+                    #endif
                 } else {
                     rejectCallback(callbackId, error: "HealthKit is disabled", code: "CAPABILITY_DISABLED")
                 }
             case "resumeHealthWorkout":
                 if config.enableHealthKit {
+                    #if CRAFT_PERMISSION_HEALTH
                     CraftHealth.shared.resumeWorkout { [weak self] in self?.answer(callbackId, $0) }
+                    #else
+                    rejectCallback(callbackId, error: "HealthKit was not enabled when this app was built", code: "CAPABILITY_DISABLED")
+                    #endif
                 } else {
                     rejectCallback(callbackId, error: "HealthKit is disabled", code: "CAPABILITY_DISABLED")
                 }
             case "endHealthWorkout":
                 if config.enableHealthKit {
+                    #if CRAFT_PERMISSION_HEALTH
                     CraftHealth.shared.endWorkout { [weak self] in self?.answer(callbackId, $0) }
+                    #else
+                    rejectCallback(callbackId, error: "HealthKit was not enabled when this app was built", code: "CAPABILITY_DISABLED")
+                    #endif
                 } else {
                     rejectCallback(callbackId, error: "HealthKit is disabled", code: "CAPABILITY_DISABLED")
                 }
             case "discardHealthWorkout":
                 if config.enableHealthKit {
+                    #if CRAFT_PERMISSION_HEALTH
                     CraftHealth.shared.discardWorkout { [weak self] in self?.answer(callbackId, $0) }
+                    #else
+                    rejectCallback(callbackId, error: "HealthKit was not enabled when this app was built", code: "CAPABILITY_DISABLED")
+                    #endif
                 } else {
                     rejectCallback(callbackId, error: "HealthKit is disabled", code: "CAPABILITY_DISABLED")
                 }
@@ -3934,26 +4140,38 @@ struct CraftWebView: UIViewRepresentable {
 
             // MARK: - Keychain Sharing
             case "setSharedItem":
-                if let key = body["key"] as? String,
-                   let value = body["value"] as? String {
-                    let group = body["group"] as? String
-                    setSharedKeychainItem(key: key, value: value, group: group, callbackId: callbackId)
+                if config.enableSecureStorage {
+                    if let key = body["key"] as? String,
+                       let value = body["value"] as? String {
+                        let group = body["group"] as? String
+                        setSharedKeychainItem(key: key, value: value, group: group, callbackId: callbackId)
+                    } else {
+                        rejectCallback(callbackId, error: "setSharedItem needs both a key and a value", code: "INVALID_ARGUMENT")
+                    }
                 } else {
-                    rejectCallback(callbackId, error: "setSharedItem needs both a key and a value", code: "INVALID_ARGUMENT")
+                    rejectCallback(callbackId, error: "Secure storage is disabled", code: "CAPABILITY_DISABLED")
                 }
             case "getSharedItem":
-                if let key = body["key"] as? String {
-                    let group = body["group"] as? String
-                    getSharedKeychainItem(key: key, group: group, callbackId: callbackId)
+                if config.enableSecureStorage {
+                    if let key = body["key"] as? String {
+                        let group = body["group"] as? String
+                        getSharedKeychainItem(key: key, group: group, callbackId: callbackId)
+                    } else {
+                        rejectCallback(callbackId, error: "getSharedItem needs a key", code: "INVALID_ARGUMENT")
+                    }
                 } else {
-                    rejectCallback(callbackId, error: "getSharedItem needs a key", code: "INVALID_ARGUMENT")
+                    rejectCallback(callbackId, error: "Secure storage is disabled", code: "CAPABILITY_DISABLED")
                 }
             case "removeSharedItem":
-                if let key = body["key"] as? String {
-                    let group = body["group"] as? String
-                    removeSharedKeychainItem(key: key, group: group, callbackId: callbackId)
+                if config.enableSecureStorage {
+                    if let key = body["key"] as? String {
+                        let group = body["group"] as? String
+                        removeSharedKeychainItem(key: key, group: group, callbackId: callbackId)
+                    } else {
+                        rejectCallback(callbackId, error: "removeSharedItem needs a key", code: "INVALID_ARGUMENT")
+                    }
                 } else {
-                    rejectCallback(callbackId, error: "removeSharedItem needs a key", code: "INVALID_ARGUMENT")
+                    rejectCallback(callbackId, error: "Secure storage is disabled", code: "CAPABILITY_DISABLED")
                 }
 
             // MARK: - Local Auth Persistence
@@ -4289,6 +4507,12 @@ struct CraftWebView: UIViewRepresentable {
             backgroundedAt = Date()
             saveInteractionState()
             disarmShakeGesture()
+            #if CRAFT_PERMISSION_MOTION
+            if isMotionUpdating {
+                motionManager?.stopDeviceMotionUpdates()
+                motionPausedForBackground = true
+            }
+            #endif
         }
 
         @objc private func appDidReceiveMemoryWarning(_ notification: Notification) {
@@ -4421,6 +4645,14 @@ struct CraftWebView: UIViewRepresentable {
 
         @objc private func appWillEnterForeground(_ notification: Notification) {
             armShakeGesture()
+            #if CRAFT_PERMISSION_MOTION
+            if motionPausedForBackground {
+                motionPausedForBackground = false
+                if isMotionUpdating {
+                    beginMotionUpdates(intervalMs: motionIntervalMs)
+                }
+            }
+            #endif
             if recoverOnForeground, let webView {
                 // The page is about to be rebuilt; there is no one to resume.
                 backgroundedAt = nil
@@ -4618,6 +4850,11 @@ struct CraftWebView: UIViewRepresentable {
             }
             #endif
 
+            #if CRAFT_FEATURE_CRASH_REPORTING
+            let crashReporterEnabled = CraftCrashReporter.shared.enabled
+            #else
+            let crashReporterEnabled = false
+            #endif
             let script = """
             window.craft = {
                 platform: 'ios',
@@ -4657,7 +4894,7 @@ struct CraftWebView: UIViewRepresentable {
                     heartRateRecordingIntentIdentity: \(config.enableHeartRate),
                     scheduledWorkouts: \(config.enableScheduledWorkouts),
                     speech: true,
-                    crashReporter: \(CraftCrashReporter.shared.enabled),
+                    crashReporter: \(crashReporterEnabled),
                     network: true,
                     deviceInfo: true,
                     badge: true,
@@ -6829,28 +7066,7 @@ struct CraftWebView: UIViewRepresentable {
         }
 
         static func jsStringLiteral(_ value: String) -> String {
-            var out = "\""
-            out.reserveCapacity(value.utf8.count + 2)
-            for scalar in value.unicodeScalars {
-                switch scalar.value {
-                case 0x22: out += "\\\""
-                case 0x27: out += "\\u0027"
-                case 0x5C: out += "\\\\"
-                case 0x08: out += "\\b"
-                case 0x0C: out += "\\f"
-                case 0x0A: out += "\\n"
-                case 0x0D: out += "\\r"
-                case 0x09: out += "\\t"
-                case 0x2028: out += "\\u2028"
-                case 0x2029: out += "\\u2029"
-                case 0x00..<0x20:
-                    out += String(format: "\\u%04x", scalar.value)
-                default:
-                    out.unicodeScalars.append(scalar)
-                }
-            }
-            out += "\""
-            return out
+            CraftWebJS.jsStringLiteral(value)
         }
 
         private func resolveCallback(_ callbackId: String?, result: Any) {
@@ -7230,17 +7446,55 @@ struct CraftWebView: UIViewRepresentable {
         }
 
         // MARK: - Secure Storage (Keychain)
+        private static var secureStorageService: String {
+            "\(Bundle.main.bundleIdentifier ?? "craft").secure"
+        }
+
+        private static var sharedKeychainService: String {
+            "\(Bundle.main.bundleIdentifier ?? "craft").shared"
+        }
+
+        private static func readLegacyUnservicedKeychainItem(account: String, accessGroup: String? = nil) -> String? {
+            var query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrAccount as String: account,
+                kSecReturnAttributes as String: true,
+                kSecReturnData as String: true,
+                kSecMatchLimit as String: kSecMatchLimitAll
+            ]
+            if let accessGroup {
+                query[kSecAttrAccessGroup as String] = accessGroup
+            }
+            var result: AnyObject?
+            let status = SecItemCopyMatching(query as CFDictionary, &result)
+            guard status == errSecSuccess, let items = result as? [[String: Any]] else { return nil }
+            for item in items {
+                let service = item[kSecAttrService as String] as? String
+                if service == nil || service?.isEmpty == true,
+                   let data = item[kSecValueData as String] as? Data {
+                    return String(data: data, encoding: .utf8)
+                }
+            }
+            return nil
+        }
+
         private func secureStore(key: String, value: String) -> Bool {
             let data = value.data(using: .utf8)!
-            let query: [String: Any] = [
+            let deleteQuery: [String: Any] = [
                 kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: Self.secureStorageService,
+                kSecAttrAccount as String: key
+            ]
+            SecItemDelete(deleteQuery as CFDictionary)
+
+            let addQuery: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: Self.secureStorageService,
                 kSecAttrAccount as String: key,
                 kSecValueData as String: data,
                 kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
             ]
-
-            SecItemDelete(query as CFDictionary)
-            let status = SecItemAdd(query as CFDictionary, nil)
+            let status = SecItemAdd(addQuery as CFDictionary, nil)
             CraftKeychain.forget(account: key)
             return status == errSecSuccess
         }
@@ -7248,6 +7502,7 @@ struct CraftWebView: UIViewRepresentable {
         private func secureRetrieve(key: String) -> String? {
             let query: [String: Any] = [
                 kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: Self.secureStorageService,
                 kSecAttrAccount as String: key,
                 kSecReturnData as String: true,
                 kSecMatchLimit as String: kSecMatchLimitOne
@@ -7259,12 +7514,16 @@ struct CraftWebView: UIViewRepresentable {
             if status == errSecSuccess, let data = result as? Data {
                 return String(data: data, encoding: .utf8)
             }
+            if status == errSecItemNotFound {
+                return Self.readLegacyUnservicedKeychainItem(account: key)
+            }
             return nil
         }
 
         private func secureRemove(key: String) -> Bool {
             let query: [String: Any] = [
                 kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: Self.secureStorageService,
                 kSecAttrAccount as String: key
             ]
             let status = SecItemDelete(query as CFDictionary)
@@ -7273,7 +7532,10 @@ struct CraftWebView: UIViewRepresentable {
         }
 
         private func secureClear() -> Bool {
-            let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword]
+            let query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: Self.secureStorageService
+            ]
             let status = SecItemDelete(query as CFDictionary)
             CraftKeychain.forget(account: nil)
             return status == errSecSuccess || status == errSecItemNotFound
@@ -8207,11 +8469,13 @@ struct CraftWebView: UIViewRepresentable {
 
         // MARK: - App Review
         private func requestAppReview() {
+            #if CRAFT_FEATURE_STOREKIT
             DispatchQueue.main.async {
                 if let windowScene = UIApplication.shared.connectedScenes.first as? UIWindowScene {
                     SKStoreReviewController.requestReview(in: windowScene)
                 }
             }
+            #endif
         }
 
         // MARK: - Flashlight
@@ -8513,6 +8777,7 @@ struct CraftWebView: UIViewRepresentable {
 
         // MARK: - In-App Purchase
         private func getProducts(_ productIds: [String], callbackId: String?) {
+            #if CRAFT_FEATURE_STOREKIT
             // Nobody is in front of a StoreKit fetch, and it reaches the
             // network: a request that never returns leaves the page waiting.
             let token = armDeadline(
@@ -8543,9 +8808,13 @@ struct CraftWebView: UIViewRepresentable {
                     }
                 }
             }
+            #else
+            rejectCallback(callbackId, error: "In-app purchases were not enabled when this app was built", code: "CAPABILITY_DISABLED")
+            #endif
         }
 
         private func purchaseProduct(_ productId: String, callbackId: String?) {
+            #if CRAFT_FEATURE_STOREKIT
             Task {
                 do {
                     let products = try await Product.products(for: [productId])
@@ -8575,9 +8844,13 @@ struct CraftWebView: UIViewRepresentable {
                     rejectCallback(callbackId, error: error.localizedDescription)
                 }
             }
+            #else
+            rejectCallback(callbackId, error: "In-app purchases were not enabled when this app was built", code: "CAPABILITY_DISABLED")
+            #endif
         }
 
         private func restorePurchases(callbackId: String?) {
+            #if CRAFT_FEATURE_STOREKIT
             Task {
                 do {
                     try await AppStore.sync()
@@ -8595,6 +8868,9 @@ struct CraftWebView: UIViewRepresentable {
                     rejectCallback(callbackId, error: error.localizedDescription)
                 }
             }
+            #else
+            rejectCallback(callbackId, error: "In-app purchases were not enabled when this app was built", code: "CAPABILITY_DISABLED")
+            #endif
         }
 
         // MARK: - Keep Awake
@@ -8842,7 +9118,7 @@ struct CraftWebView: UIViewRepresentable {
 
         // MARK: - QR/Barcode Scanner
         private func scanQRCode(callbackId: String?) {
-            #if CRAFT_PERMISSION_CAMERA
+            #if CRAFT_PERMISSION_CAMERA && CRAFT_FEATURE_ML
             DispatchQueue.main.async {
                 guard let rootVC = CraftPresenter.topViewController() else { return }
 
@@ -9126,19 +9402,14 @@ struct CraftWebView: UIViewRepresentable {
         #endif
 
         // MARK: - Motion Sensors
-        private func startMotionUpdates(interval: Double, callbackId: String?) {
-            #if CRAFT_PERMISSION_MOTION
-            guard let motionManager = motionManager, motionManager.isDeviceMotionAvailable else {
-                rejectCallback(callbackId, error: "Motion sensors not available")
-                return
-            }
-
-            let updateInterval = interval / 1000.0 // Convert ms to seconds
-            motionManager.deviceMotionUpdateInterval = updateInterval
-
-            motionManager.startDeviceMotionUpdates(to: .main) { [weak self] motion, error in
+        #if CRAFT_PERMISSION_MOTION
+        private func beginMotionUpdates(intervalMs: Double) {
+            guard let motionManager = motionManager, motionManager.isDeviceMotionAvailable else { return }
+            let clampedMs = max(16.0, intervalMs.isFinite ? intervalMs : 100.0)
+            motionIntervalMs = clampedMs
+            motionManager.deviceMotionUpdateInterval = clampedMs / 1000.0
+            motionManager.startDeviceMotionUpdates(to: motionQueue) { [weak self] motion, _ in
                 guard let motion = motion else { return }
-
                 self?.sendToWeb("craftMotionUpdate", data: [
                     "acceleration": [
                         "x": motion.userAcceleration.x,
@@ -9157,8 +9428,19 @@ struct CraftWebView: UIViewRepresentable {
                     ]
                 ])
             }
+        }
+        #endif
 
+        private func startMotionUpdates(interval: Double, callbackId: String?) {
+            #if CRAFT_PERMISSION_MOTION
+            guard let motionManager = motionManager, motionManager.isDeviceMotionAvailable else {
+                rejectCallback(callbackId, error: "Motion sensors not available")
+                return
+            }
+
+            motionPausedForBackground = false
             isMotionUpdating = true
+            beginMotionUpdates(intervalMs: interval)
             resolveCallback(callbackId, result: true)
 
             #else
@@ -9169,6 +9451,7 @@ struct CraftWebView: UIViewRepresentable {
         private func stopMotionUpdates() {
             #if CRAFT_PERMISSION_MOTION
             motionManager?.stopDeviceMotionUpdates()
+            motionPausedForBackground = false
             isMotionUpdating = false
 
             #else
@@ -9177,6 +9460,7 @@ struct CraftWebView: UIViewRepresentable {
         }
 
         // MARK: - Local Database (SQLite)
+        #if CRAFT_FEATURE_DATABASE
         /// SQLite copies what it is given only when told to (SQLITE_TRANSIENT);
         /// with a nil destructor it keeps a pointer to a Swift string that is
         /// freed as soon as the bind call returns, and stores whatever is there
@@ -9205,82 +9489,134 @@ struct CraftWebView: UIViewRepresentable {
             }
         }
 
-        private func dbExecute(sql: String, params: [Any]?, callbackId: String?) {
-            guard let db = db else {
-                rejectCallback(callbackId, error: "Database not initialized")
-                return
-            }
+        private static func hasTrailingSQL(_ tail: UnsafePointer<CChar>?) -> Bool {
+            guard let tail else { return false }
+            return !String(cString: tail).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        #endif
 
-            var statement: OpaquePointer?
-            if sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK {
-                // Bind parameters
-                if let params = params {
-                    bindParameters(statement, params)
+        private func dbExecute(sql: String, params: [Any]?, callbackId: String?) {
+            #if CRAFT_FEATURE_DATABASE
+            dbQueue.async { [weak self] in
+                guard let self else { return }
+                guard let db = self.db else {
+                    self.rejectCallback(callbackId, error: "Database not initialized")
+                    return
                 }
 
-                if sqlite3_step(statement) == SQLITE_DONE {
-                    let rowsAffected = sqlite3_changes(db)
-                    let lastInsertId = sqlite3_last_insert_rowid(db)
-                    resolveCallback(callbackId, result: ["rowsAffected": rowsAffected, "lastInsertId": lastInsertId])
+                var statement: OpaquePointer?
+                var tail: UnsafePointer<CChar>?
+                defer { if statement != nil { sqlite3_finalize(statement) } }
+                if sqlite3_prepare_v2(db, sql, -1, &statement, &tail) == SQLITE_OK {
+                    if Self.hasTrailingSQL(tail) {
+                        self.rejectCallback(callbackId, error: "Multiple SQL statements are not allowed", code: "INVALID_SQL")
+                        return
+                    }
+                    guard statement != nil else {
+                        self.rejectCallback(callbackId, error: "Empty SQL statement", code: "INVALID_SQL")
+                        return
+                    }
+                    if let params = params {
+                        self.bindParameters(statement, params)
+                    }
+
+                    if sqlite3_step(statement) == SQLITE_DONE {
+                        let rowsAffected = sqlite3_changes(db)
+                        let lastInsertId = sqlite3_last_insert_rowid(db)
+                        self.resolveCallback(callbackId, result: ["rowsAffected": rowsAffected, "lastInsertId": lastInsertId])
+                    } else {
+                        let error = String(cString: sqlite3_errmsg(db))
+                        self.rejectCallback(callbackId, error: error)
+                    }
                 } else {
                     let error = String(cString: sqlite3_errmsg(db))
-                    rejectCallback(callbackId, error: error)
+                    self.rejectCallback(callbackId, error: error)
                 }
-            } else {
-                let error = String(cString: sqlite3_errmsg(db))
-                rejectCallback(callbackId, error: error)
             }
-            sqlite3_finalize(statement)
+            #else
+            rejectCallback(callbackId, error: "Local database was not enabled when this app was built", code: "CAPABILITY_DISABLED")
+            #endif
         }
 
         private func dbQuery(sql: String, params: [Any]?, callbackId: String?) {
-            guard let db = db else {
-                rejectCallback(callbackId, error: "Database not initialized")
-                return
-            }
-
-            var statement: OpaquePointer?
-            var results: [[String: Any]] = []
-
-            if sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK {
-                // Bind parameters
-                if let params = params {
-                    bindParameters(statement, params)
+            #if CRAFT_FEATURE_DATABASE
+            dbQueue.async { [weak self] in
+                guard let self else { return }
+                guard let db = self.db else {
+                    self.rejectCallback(callbackId, error: "Database not initialized")
+                    return
                 }
 
-                let columnCount = sqlite3_column_count(statement)
+                var statement: OpaquePointer?
+                var tail: UnsafePointer<CChar>?
+                defer { if statement != nil { sqlite3_finalize(statement) } }
+                var results: [[String: Any]] = []
 
-                while sqlite3_step(statement) == SQLITE_ROW {
-                    var row: [String: Any] = [:]
-                    for i in 0..<columnCount {
-                        let columnName = String(cString: sqlite3_column_name(statement, i))
-                        let type = sqlite3_column_type(statement, i)
-
-                        switch type {
-                        case SQLITE_INTEGER:
-                            // 64-bit: millisecond timestamps overflow Int32.
-                            row[columnName] = sqlite3_column_int64(statement, i)
-                        case SQLITE_FLOAT:
-                            row[columnName] = sqlite3_column_double(statement, i)
-                        case SQLITE_TEXT:
-                            if let text = sqlite3_column_text(statement, i) {
-                                row[columnName] = String(cString: text)
-                            }
-                        case SQLITE_NULL:
-                            row[columnName] = NSNull()
-                        default:
-                            break
-                        }
+                if sqlite3_prepare_v2(db, sql, -1, &statement, &tail) == SQLITE_OK {
+                    if Self.hasTrailingSQL(tail) {
+                        self.rejectCallback(callbackId, error: "Multiple SQL statements are not allowed", code: "INVALID_SQL")
+                        return
                     }
-                    results.append(row)
-                }
+                    guard let statement else {
+                        self.rejectCallback(callbackId, error: "Empty SQL statement", code: "INVALID_SQL")
+                        return
+                    }
+                    guard sqlite3_stmt_readonly(statement) != 0 else {
+                        self.rejectCallback(callbackId, error: "dbQuery only allows read-only statements", code: "READONLY_VIOLATION")
+                        return
+                    }
+                    if let params = params {
+                        self.bindParameters(statement, params)
+                    }
 
-                resolveCallback(callbackId, result: results)
-            } else {
-                let error = String(cString: sqlite3_errmsg(db))
-                rejectCallback(callbackId, error: error)
+                    let columnCount = sqlite3_column_count(statement)
+                    var totalBytes = 0
+
+                    while results.count < Self.maxQueryRows, totalBytes < Self.maxQueryBytes, sqlite3_step(statement) == SQLITE_ROW {
+                        var row: [String: Any] = [:]
+                        for i in 0..<columnCount {
+                            let columnName = String(cString: sqlite3_column_name(statement, i))
+                            let type = sqlite3_column_type(statement, i)
+                            totalBytes += columnName.utf8.count
+
+                            switch type {
+                            case SQLITE_INTEGER:
+                                // 64-bit: millisecond timestamps overflow Int32.
+                                row[columnName] = sqlite3_column_int64(statement, i)
+                                totalBytes += 8
+                            case SQLITE_FLOAT:
+                                row[columnName] = sqlite3_column_double(statement, i)
+                                totalBytes += 8
+                            case SQLITE_TEXT:
+                                if let text = sqlite3_column_text(statement, i) {
+                                    let str = String(cString: text)
+                                    totalBytes += str.utf8.count
+                                    row[columnName] = str
+                                }
+                            case SQLITE_BLOB:
+                                if let bytes = sqlite3_column_blob(statement, i) {
+                                    let count = Int(sqlite3_column_bytes(statement, i))
+                                    totalBytes += count
+                                    row[columnName] = Data(bytes: bytes, count: count).base64EncodedString()
+                                }
+                            case SQLITE_NULL:
+                                row[columnName] = NSNull()
+                            default:
+                                break
+                            }
+                        }
+                        results.append(row)
+                    }
+
+                    self.resolveCallback(callbackId, result: results)
+                } else {
+                    let error = String(cString: sqlite3_errmsg(db))
+                    self.rejectCallback(callbackId, error: error)
+                }
             }
-            sqlite3_finalize(statement)
+            #else
+            rejectCallback(callbackId, error: "Local database was not enabled when this app was built", code: "CAPABILITY_DISABLED")
+            #endif
         }
 
         // MARK: - Bluetooth
@@ -9326,39 +9662,69 @@ struct CraftWebView: UIViewRepresentable {
 
         // MARK: - Health
         // HealthKit itself is CraftHealth.swift, shared with native screens.
+        #if CRAFT_PERMISSION_HEALTH
         private func answer(_ callbackId: String?, _ result: Result<Any, CraftHealthError>) {
             switch result {
             case .success(let value): resolveCallback(callbackId, result: value)
             case .failure(let failure): rejectCallback(callbackId, error: failure.message, code: failure.code)
             }
         }
+        #endif
 
         private func requestHealthAuthorization(types: [String], readOnly: Bool = false, callbackId: String?) {
+            #if CRAFT_PERMISSION_HEALTH
             CraftHealth.shared.requestAuthorization(types: types, readOnly: readOnly) { [weak self] in self?.answer(callbackId, $0) }
+            #else
+            rejectCallback(callbackId, error: "HealthKit was not enabled when this app was built", code: "CAPABILITY_DISABLED")
+            #endif
         }
 
         private func getHealthData(type: String, startDate: Double?, endDate: Double?, callbackId: String?) {
+            #if CRAFT_PERMISSION_HEALTH
             CraftHealth.shared.getData(type: type, startDate: startDate, endDate: endDate) { [weak self] in self?.answer(callbackId, $0) }
+            #else
+            rejectCallback(callbackId, error: "HealthKit was not enabled when this app was built", code: "CAPABILITY_DISABLED")
+            #endif
         }
 
         private func saveHealthWorkout(body: [String: Any], callbackId: String?) {
+            #if CRAFT_PERMISSION_HEALTH
             CraftHealth.shared.saveWorkout(body: body) { [weak self] in self?.answer(callbackId, $0) }
+            #else
+            rejectCallback(callbackId, error: "HealthKit was not enabled when this app was built", code: "CAPABILITY_DISABLED")
+            #endif
         }
 
         private func getHealthWorkouts(startDate: Double?, endDate: Double?, limit: Int?, callbackId: String?) {
+            #if CRAFT_PERMISSION_HEALTH
             CraftHealth.shared.getWorkouts(startDate: startDate, endDate: endDate, limit: limit) { [weak self] in self?.answer(callbackId, $0) }
+            #else
+            rejectCallback(callbackId, error: "HealthKit was not enabled when this app was built", code: "CAPABILITY_DISABLED")
+            #endif
         }
 
         private func getHealthDailyStatistics(type: String, startDate: Double?, endDate: Double?, callbackId: String?) {
+            #if CRAFT_PERMISSION_HEALTH
             CraftHealth.shared.getDailyStatistics(type: type, startDate: startDate, endDate: endDate) { [weak self] in self?.answer(callbackId, $0) }
+            #else
+            rejectCallback(callbackId, error: "HealthKit was not enabled when this app was built", code: "CAPABILITY_DISABLED")
+            #endif
         }
 
         private func getHealthHeartRateSamples(startDate: Double?, endDate: Double?, limit: Int?, callbackId: String?) {
+            #if CRAFT_PERMISSION_HEALTH
             CraftHealth.shared.getHeartRateSamples(startDate: startDate, endDate: endDate, limit: limit) { [weak self] in self?.answer(callbackId, $0) }
+            #else
+            rejectCallback(callbackId, error: "HealthKit was not enabled when this app was built", code: "CAPABILITY_DISABLED")
+            #endif
         }
 
         private func getHealthSleepIntervals(startDate: Double?, endDate: Double?, callbackId: String?) {
+            #if CRAFT_PERMISSION_HEALTH
             CraftHealth.shared.getSleepIntervals(startDate: startDate, endDate: endDate) { [weak self] in self?.answer(callbackId, $0) }
+            #else
+            rejectCallback(callbackId, error: "HealthKit was not enabled when this app was built", code: "CAPABILITY_DISABLED")
+            #endif
         }
 
         // MARK: - Apple Music
@@ -9386,6 +9752,7 @@ struct CraftWebView: UIViewRepresentable {
 
         // MARK: - Live Activities
         private func liveActivity(method: String, args: [Any], callbackId: String?) {
+            #if CRAFT_FEATURE_LIVE_ACTIVITIES
             let token = armDeadline(Coordinator.liveActivityDeadline, callbackId: callbackId, error: "Live Activity request timed out")
             CraftLiveActivities.perform(method: method, args: args, enabled: config.enableLiveActivities, appName: config.appName, healthEnabled: config.enableHealthKit, pushEnabled: config.enablePushNotifications) { [weak self] result in
                 guard let self, self.claimDeadline(token) else { return }
@@ -9394,6 +9761,9 @@ struct CraftWebView: UIViewRepresentable {
                 case .failure(let error): self.rejectCallback(callbackId, error: error.message)
                 }
             }
+            #else
+            rejectCallback(callbackId, error: "Live Activities were not enabled when this app was built", code: "CAPABILITY_DISABLED")
+            #endif
         }
 
         private func startLiveActivity(body: [String: Any], callbackId: String?) {
@@ -9439,6 +9809,7 @@ struct CraftWebView: UIViewRepresentable {
         }
 
         private func scheduleBackgroundTask(taskId: String, delay: Double, requiresNetwork: Bool, requiresCharging: Bool, callbackId: String?) {
+            #if CRAFT_FEATURE_BACKGROUND_TASKS
             let fullTaskId = "\(Bundle.main.bundleIdentifier ?? "com.craft.app").\(taskId)"
 
             // Use BGAppRefreshTaskRequest for short tasks (default)
@@ -9451,23 +9822,35 @@ struct CraftWebView: UIViewRepresentable {
             } catch {
                 rejectCallback(callbackId, error: error.localizedDescription)
             }
+            #else
+            rejectCallback(callbackId, error: "Background tasks were not enabled when this app was built", code: "CAPABILITY_DISABLED")
+            #endif
         }
 
         private func cancelBackgroundTask(taskId: String, callbackId: String?) {
+            #if CRAFT_FEATURE_BACKGROUND_TASKS
             let fullTaskId = "\(Bundle.main.bundleIdentifier ?? "com.craft.app").\(taskId)"
             BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: fullTaskId)
             resolveCallback(callbackId, result: ["taskId": fullTaskId, "cancelled": true])
+            #else
+            rejectCallback(callbackId, error: "Background tasks were not enabled when this app was built", code: "CAPABILITY_DISABLED")
+            #endif
         }
 
         private func cancelAllBackgroundTasks(callbackId: String?) {
+            #if CRAFT_FEATURE_BACKGROUND_TASKS
             BGTaskScheduler.shared.cancelAllTaskRequests()
             resolveCallback(callbackId, result: ["cancelled": true])
+            #else
+            rejectCallback(callbackId, error: "Background tasks were not enabled when this app was built", code: "CAPABILITY_DISABLED")
+            #endif
         }
 
         // MARK: - PDF Viewer
         private var pdfViewController: UIViewController?
 
         private func openPDF(source: String, page: Int, callbackId: String?) {
+            #if CRAFT_FEATURE_PDF
             DispatchQueue.main.async {
                 guard let rootVC = CraftPresenter.topViewController() else {
                     self.rejectCallback(callbackId, error: "No root view controller")
@@ -9528,6 +9911,9 @@ struct CraftWebView: UIViewRepresentable {
                 rootVC.present(vc, animated: true)
                 self.resolveCallback(callbackId, result: ["opened": true, "pageCount": document.pageCount])
             }
+            #else
+            rejectCallback(callbackId, error: "PDF viewer was not enabled when this app was built", code: "CAPABILITY_DISABLED")
+            #endif
         }
 
         @objc private func dismissPDF() {
@@ -9615,22 +10001,29 @@ struct CraftWebView: UIViewRepresentable {
         private func setSharedKeychainItem(key: String, value: String, group: String?, callbackId: String?) {
             let data = value.data(using: .utf8)!
 
-            var query: [String: Any] = [
+            var deleteQuery: [String: Any] = [
                 kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: Self.sharedKeychainService,
+                kSecAttrAccount as String: key
+            ]
+            if let accessGroup = group {
+                deleteQuery[kSecAttrAccessGroup as String] = accessGroup
+            }
+            SecItemDelete(deleteQuery as CFDictionary)
+
+            var addQuery: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: Self.sharedKeychainService,
                 kSecAttrAccount as String: key,
                 kSecValueData as String: data,
                 kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
             ]
-
             // Add access group if specified (requires Keychain Sharing entitlement)
             if let accessGroup = group {
-                query[kSecAttrAccessGroup as String] = accessGroup
+                addQuery[kSecAttrAccessGroup as String] = accessGroup
             }
 
-            // Delete existing item first
-            SecItemDelete(query as CFDictionary)
-
-            let status = SecItemAdd(query as CFDictionary, nil)
+            let status = SecItemAdd(addQuery as CFDictionary, nil)
             CraftKeychain.forget(account: key)
             if status == errSecSuccess {
                 resolveCallback(callbackId, result: ["success": true, "key": key])
@@ -9642,6 +10035,7 @@ struct CraftWebView: UIViewRepresentable {
         private func getSharedKeychainItem(key: String, group: String?, callbackId: String?) {
             var query: [String: Any] = [
                 kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: Self.sharedKeychainService,
                 kSecAttrAccount as String: key,
                 kSecReturnData as String: true,
                 kSecMatchLimit as String: kSecMatchLimitOne
@@ -9657,7 +10051,11 @@ struct CraftWebView: UIViewRepresentable {
             if status == errSecSuccess, let data = result as? Data, let value = String(data: data, encoding: .utf8) {
                 resolveCallback(callbackId, result: ["value": value, "key": key])
             } else if status == errSecItemNotFound {
-                resolveCallback(callbackId, result: ["value": NSNull(), "key": key])
+                if let legacy = Self.readLegacyUnservicedKeychainItem(account: key, accessGroup: group) {
+                    resolveCallback(callbackId, result: ["value": legacy, "key": key])
+                } else {
+                    resolveCallback(callbackId, result: ["value": NSNull(), "key": key])
+                }
             } else {
                 rejectCallback(callbackId, error: "Keychain error: \(status)")
             }
@@ -9666,6 +10064,7 @@ struct CraftWebView: UIViewRepresentable {
         private func removeSharedKeychainItem(key: String, group: String?, callbackId: String?) {
             var query: [String: Any] = [
                 kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: Self.sharedKeychainService,
                 kSecAttrAccount as String: key
             ]
 
@@ -9713,13 +10112,15 @@ struct CraftWebView: UIViewRepresentable {
         }
 
         // MARK: - AR (ARKit)
+        #if CRAFT_FEATURE_AR
         private var arSession: ARSession?
         private var arView: ARSCNView?
         private var arObjects: [String: SCNNode] = [:]
         private var detectedPlanes: [UUID: ARPlaneAnchor] = [:]
+        #endif
 
         private func startAR(options: [String: Any], callbackId: String?) {
-            #if CRAFT_PERMISSION_CAMERA
+            #if CRAFT_FEATURE_AR && CRAFT_PERMISSION_CAMERA
             guard ARWorldTrackingConfiguration.isSupported else {
                 rejectCallback(callbackId, error: "AR not supported on this device")
                 return
@@ -9758,7 +10159,7 @@ struct CraftWebView: UIViewRepresentable {
         }
 
         private func stopAR(callbackId: String?) {
-            #if CRAFT_PERMISSION_CAMERA
+            #if CRAFT_FEATURE_AR && CRAFT_PERMISSION_CAMERA
             DispatchQueue.main.async { [weak self] in
                 guard let self = self else { return }
 
@@ -9778,7 +10179,7 @@ struct CraftWebView: UIViewRepresentable {
         }
 
         private func placeARObject(model: String, position: [String: Double]?, callbackId: String?) {
-            #if CRAFT_PERMISSION_CAMERA
+            #if CRAFT_FEATURE_AR && CRAFT_PERMISSION_CAMERA
             DispatchQueue.main.async { [weak self] in
                 guard let self = self, let arView = self.arView else {
                     self?.rejectCallback(callbackId, error: "AR not started")
@@ -9849,7 +10250,7 @@ struct CraftWebView: UIViewRepresentable {
         }
 
         private func removeARObject(objectId: String, callbackId: String?) {
-            #if CRAFT_PERMISSION_CAMERA
+            #if CRAFT_FEATURE_AR && CRAFT_PERMISSION_CAMERA
             DispatchQueue.main.async { [weak self] in
                 guard let self = self else { return }
 
@@ -9868,7 +10269,7 @@ struct CraftWebView: UIViewRepresentable {
         }
 
         private func getARPlanes(callbackId: String?) {
-            #if CRAFT_PERMISSION_CAMERA
+            #if CRAFT_FEATURE_AR && CRAFT_PERMISSION_CAMERA
             var planes: [[String: Any]] = []
             for (_, anchor) in detectedPlanes {
                 planes.append([
@@ -9887,6 +10288,7 @@ struct CraftWebView: UIViewRepresentable {
 
         // MARK: - ML (Core ML / Vision)
         private func classifyImage(imageBase64: String, callbackId: String?) {
+            #if CRAFT_FEATURE_ML
             guard let imageData = Data(base64Encoded: imageBase64),
                   let image = UIImage(data: imageData),
                   let cgImage = image.cgImage else {
@@ -9920,9 +10322,13 @@ struct CraftWebView: UIViewRepresentable {
                     self.rejectCallback(callbackId, error: error.localizedDescription)
                 }
             }
+            #else
+            rejectCallback(callbackId, error: "Vision was not enabled when this app was built", code: "CAPABILITY_DISABLED")
+            #endif
         }
 
         private func detectObjects(imageBase64: String, callbackId: String?) {
+            #if CRAFT_FEATURE_ML
             guard let imageData = Data(base64Encoded: imageBase64),
                   let image = UIImage(data: imageData),
                   let cgImage = image.cgImage else {
@@ -9965,9 +10371,13 @@ struct CraftWebView: UIViewRepresentable {
                     self.rejectCallback(callbackId, error: error.localizedDescription)
                 }
             }
+            #else
+            rejectCallback(callbackId, error: "Vision was not enabled when this app was built", code: "CAPABILITY_DISABLED")
+            #endif
         }
 
         private func recognizeText(imageBase64: String, callbackId: String?) {
+            #if CRAFT_FEATURE_ML
             guard let imageData = Data(base64Encoded: imageBase64),
                   let image = UIImage(data: imageData),
                   let cgImage = image.cgImage else {
@@ -10013,12 +10423,16 @@ struct CraftWebView: UIViewRepresentable {
                     self.rejectCallback(callbackId, error: error.localizedDescription)
                 }
             }
+            #else
+            rejectCallback(callbackId, error: "Vision was not enabled when this app was built", code: "CAPABILITY_DISABLED")
+            #endif
         }
 
         // MARK: - Widget
         private let widgetDefaults = UserDefaults(suiteName: "group.{{BUNDLE_ID}}.widget")
 
         private func updateWidget(data: [String: Any], callbackId: String?) {
+            #if CRAFT_FEATURE_WIDGETS
             if let title = data["title"] as? String {
                 widgetDefaults?.set(title, forKey: "widget_title")
             }
@@ -10035,11 +10449,18 @@ struct CraftWebView: UIViewRepresentable {
             // Reload widgets
             WidgetCenter.shared.reloadAllTimelines()
             resolveCallback(callbackId, result: ["updated": true])
+            #else
+            rejectCallback(callbackId, error: "Widgets were not enabled when this app was built", code: "CAPABILITY_DISABLED")
+            #endif
         }
 
         private func reloadAllWidgets(callbackId: String?) {
+            #if CRAFT_FEATURE_WIDGETS
             WidgetCenter.shared.reloadAllTimelines()
             resolveCallback(callbackId, result: ["reloaded": true])
+            #else
+            rejectCallback(callbackId, error: "Widgets were not enabled when this app was built", code: "CAPABILITY_DISABLED")
+            #endif
         }
 
         // MARK: - Siri Shortcuts
@@ -10049,7 +10470,9 @@ struct CraftWebView: UIViewRepresentable {
             activity.isEligibleForSearch = true
             activity.isEligibleForPrediction = true
             activity.persistentIdentifier = NSUserActivityPersistentIdentifier(action)
+            #if CRAFT_FEATURE_INTENTS
             activity.suggestedInvocationPhrase = phrase
+            #endif
 
             activity.userInfo = ["action": action]
 
@@ -10147,6 +10570,7 @@ struct CraftWebView: UIViewRepresentable {
         }
 
         // MARK: - Watch Connectivity
+        #if CRAFT_FEATURE_WATCH
         private var wcSession: WCSession?
 
         private func setupWatchConnectivity() {
@@ -10156,8 +10580,10 @@ struct CraftWebView: UIViewRepresentable {
                 wcSession?.activate()
             }
         }
+        #endif
 
         private func sendMessageToWatch(message: [String: Any], callbackId: String?) {
+            #if CRAFT_FEATURE_WATCH
             guard let session = wcSession, session.isReachable else {
                 rejectCallback(callbackId, error: "Watch not reachable")
                 return
@@ -10168,9 +10594,13 @@ struct CraftWebView: UIViewRepresentable {
             }, errorHandler: { error in
                 self.rejectCallback(callbackId, error: error.localizedDescription)
             })
+            #else
+            rejectCallback(callbackId, error: "Watch connectivity was not enabled when this app was built", code: "CAPABILITY_DISABLED")
+            #endif
         }
 
         private func updateWatchContext(context: [String: Any], callbackId: String?) {
+            #if CRAFT_FEATURE_WATCH
             guard let session = wcSession else {
                 rejectCallback(callbackId, error: "Watch session not available")
                 return
@@ -10182,26 +10612,24 @@ struct CraftWebView: UIViewRepresentable {
             } catch {
                 rejectCallback(callbackId, error: error.localizedDescription)
             }
+            #else
+            rejectCallback(callbackId, error: "Watch connectivity was not enabled when this app was built", code: "CAPABILITY_DISABLED")
+            #endif
         }
 
         private func isWatchReachable(callbackId: String?) {
+            #if CRAFT_FEATURE_WATCH
             let reachable = wcSession?.isReachable ?? false
             resolveCallback(callbackId, result: ["reachable": reachable])
+            #else
+            resolveCallback(callbackId, result: ["reachable": false])
+            #endif
         }
 
         // MARK: - Web Communication
         private func sendToWeb(_ event: String, data: [String: Any]) {
             CraftWebServices.forward(event, data: data)
-            guard let webView = webView else { return }
-            do {
-                let jsonData = try JSONSerialization.data(withJSONObject: data)
-                if let jsonString = String(data: jsonData, encoding: .utf8) {
-                    let script = "window.dispatchEvent(new CustomEvent('\(event)', {detail: \(jsonString)}));"
-                    DispatchQueue.main.async { webView.evaluateJavaScript(script, completionHandler: nil) }
-                }
-            } catch {
-                print("Failed to serialize: \(error)")
-            }
+            CraftWebJS.dispatchEvent(event, detail: data, in: webView)
         }
     }
 }
@@ -10228,6 +10656,7 @@ extension UIColor {
 }
 
 // MARK: - DataScanner Delegate (QR/Barcode)
+#if CRAFT_FEATURE_ML
 @available(iOS 16.0, *)
 extension CraftWebView.Coordinator: DataScannerViewControllerDelegate {
     func dataScanner(_ dataScanner: DataScannerViewController, didTapOn item: RecognizedItem) {
@@ -10244,6 +10673,7 @@ extension CraftWebView.Coordinator: DataScannerViewControllerDelegate {
         }
     }
 }
+#endif
 
 // MARK: - Document Picker Delegate
 extension CraftWebView.Coordinator: UIDocumentPickerDelegate {
@@ -10338,7 +10768,8 @@ extension CraftWebView.Coordinator: NFCNDEFReaderSessionDelegate {
 #endif
 
 // MARK: - ARSCNViewDelegate Extension
-extension CraftWebView.Coordinator {
+#if CRAFT_FEATURE_AR
+extension CraftWebView.Coordinator: ARSCNViewDelegate {
     func renderer(_ renderer: SCNSceneRenderer, didAdd node: SCNNode, for anchor: ARAnchor) {
         guard let planeAnchor = anchor as? ARPlaneAnchor else { return }
 
@@ -10396,6 +10827,7 @@ extension CraftWebView.Coordinator {
         }
     }
 }
+#endif
 
 // MARK: - URL Extension for MIME types
 extension URL {
@@ -10459,9 +10891,13 @@ extension CraftWebView.Coordinator: WKUIDelegate {
         if isTrustedURL(url) {
             webView.load(navigationAction.request)
         } else if url.scheme == "https" || url.scheme == "http" {
+            #if CRAFT_FEATURE_SAFARI
             let safari = SFSafariViewController(url: url)
             safari.dismissButtonStyle = .close
             if !CraftPresenter.present(safari, from: webView) { UIApplication.shared.open(url) }
+            #else
+            UIApplication.shared.open(url)
+            #endif
         } else if navigationAction.sourceFrame.isMainFrame && isAllowedExternalURL(url) {
             UIApplication.shared.open(url)
         }
@@ -10559,6 +10995,7 @@ extension CraftWebView.Coordinator: CNContactPickerDelegate {
 #endif
 
 // MARK: - Watch Connectivity Delegate
+#if CRAFT_FEATURE_WATCH
 extension CraftWebView.Coordinator: WCSessionDelegate {
     func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {
         if let error = error {
@@ -10612,6 +11049,7 @@ extension CraftWebView.Coordinator: WCSessionDelegate {
         }
     }
 }
+#endif
 
 
 // MARK: - Zig hand-off shim

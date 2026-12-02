@@ -90,10 +90,12 @@ enum CraftLiveActivities {
                     } else {
                         await activity.update(ActivityContent(state: state, staleDate: staleDate(body)))
                         schedule(activity, plan: plan(body))
+                        #if CRAFT_PERMISSION_HEALTH
                         if let owner = workoutOwner, owner.key == activity.attributes.activityId, previous.paused != state.paused {
                             if state.paused == true { CraftHealth.shared.pauseWorkout { _ in } }
                             else { CraftHealth.shared.resumeWorkout { _ in } }
                         }
+                        #endif
                         completion(.success(["updated": true]))
                     }
                 default: throw CraftNativeActionError(code: "UNKNOWN_ACTION", message: "Unsupported Live Activities method")
@@ -171,9 +173,11 @@ enum CraftLiveActivities {
     }
 
     @MainActor private static func stopWorkout(_ key: String) {
+        #if CRAFT_PERMISSION_HEALTH
         guard let owner = workoutOwner, owner.key == key else { return }
         workoutOwner = nil
         CraftHealth.shared.discardActivityWorkout(expectedID: owner.id)
+        #endif
     }
 
     /// Step boundaries, independently of a retained screen or JS timer.

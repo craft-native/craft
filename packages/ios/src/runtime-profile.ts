@@ -46,7 +46,7 @@ export function iosFeatures(config: Partial<CraftConfig>): IOSFeature[] {
     auth: config.enableSocialAuth || config.enablePasskeys,
     background_tasks: config.enableBackgroundTasks || Boolean(config.backgroundRefresh?.enabled),
     ar: config.enableAR,
-    ml: config.enableMLKit,
+    ml: config.enableMLKit || config.enableQRScanner,
     widgets: config.enableWidgets || config.enableLiveActivities,
     intents: Boolean(config.appShortcuts?.length),
     watch: config.enableWatchApp,
@@ -111,8 +111,11 @@ export function renderPermissionSource(source: string, config: Partial<CraftConf
     (match, permission, feature, music) => (isEnabled(permission, feature, music) ? match : ''),
   )
 
-  return withoutDisabledImports.replace(/#if CRAFT_(?:PERMISSION_([A-Z]+)|FEATURE_([A-Z0-9_]+)|APPLE_(MUSIC))\b/g, (_match, permission, feature, music) => {
-    return `#if ${isEnabled(permission, feature, music) ? 'true' : 'false'}`
+  return withoutDisabledImports.replace(/^([ \t]*#if[ \t]+)(.+)$/gm, (_line, prefix: string, expr: string) => {
+    const rewritten = expr.replace(/\bCRAFT_(?:PERMISSION_([A-Z]+)|FEATURE_([A-Z0-9_]+)|APPLE_(MUSIC))\b/g, (_tok, permission, feature, music) => {
+      return isEnabled(permission, feature, music) ? 'true' : 'false'
+    })
+    return `${prefix}${rewritten}`
   })
 }
 

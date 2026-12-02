@@ -312,6 +312,7 @@ enum CraftHybridKeychain {
     }
 }
 
+#if CRAFT_FEATURE_NATIVE_SCREENS
 /// What a native screen tells the hybrid shell. `CraftNativeScreenController`
 /// calls these when the shell set itself as its `hybridEvents`.
 protocol CraftHybridScreenEvents: AnyObject {
@@ -407,8 +408,7 @@ final class CraftHybrid: NSObject {
 
     private func flushShared() {
         guard pageReady, let webView, !pendingShared.isEmpty,
-              let data = try? JSONSerialization.data(withJSONObject: pendingShared),
-              let json = String(data: data, encoding: .utf8) else { return }
+              let json = CraftWebJS.jsonLiteral(pendingShared) else { return }
         webView.evaluateJavaScript("window.__craftHybrid && window.__craftHybrid.adopt && window.__craftHybrid.adopt(\(json))")
     }
 
@@ -1144,8 +1144,8 @@ final class CraftHybrid: NSObject {
     }
 
     func pageReset(to path: String) {
-        guard hasWeb, let data = try? JSONSerialization.data(withJSONObject: [path]), let json = String(data: data, encoding: .utf8) else { return }
-        webView?.evaluateJavaScript("window.__craftHybrid && window.__craftHybrid.reset && window.__craftHybrid.reset(\(json)[0])", completionHandler: nil)
+        guard hasWeb else { return }
+        webView?.evaluateJavaScript("window.__craftHybrid && window.__craftHybrid.reset && window.__craftHybrid.reset(\(CraftWebJS.jsStringLiteral(path)))", completionHandler: nil)
     }
 
     func pageBack(to depth: Int) {
@@ -3337,6 +3337,49 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
         #endif
     }
 }
+
+#else
+final class CraftHybrid: NSObject {
+    static let shared = CraftHybrid()
+    private(set) var isEnabled = false
+    private(set) var hasWeb = true
+    private(set) var startsNative = false
+    var webIsVisible: Bool { true }
+    weak var webView: WKWebView?
+    private var isConfigured = false
+
+    private override init() {}
+
+    func configure(_ config: CraftConfig) {
+        guard !isConfigured else { return }
+        isConfigured = true
+        CraftChrome.shared.configure(tabs: config.tabs ?? [], selected: nil, splash: true, appearance: config.tabBar)
+        CraftEventManager.shared.configure(appScript: false, page: true)
+    }
+
+    func backgroundWorkWaiting() {}
+    func pageSelectedTab(_ id: String) {}
+    func mountTabBeforeSelecting(_ id: String) {}
+    func tabTapped(_ id: String, reselect: Bool) -> Bool { true }
+    func tabBarCovers(_ height: CGFloat) {}
+    func open(_ path: String, props: [String: Any] = [:], presentation: String? = nil) {}
+    func prepareInitialDeepLink(_ url: URL) {}
+    func handleDeepLink(_ url: URL, initial: Bool = false) -> Bool { false }
+    func pageScript() -> String { "" }
+    func nativeWroteShared(nativeKey: String, value: String?) {}
+    func nativeRedirect(forInitialLink url: URL) -> String? { nil }
+}
+
+final class CraftHybridRelay: NSObject, WKScriptMessageHandler {
+    init(trusts: @escaping (WKSecurityOrigin) -> Bool) {}
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {}
+}
+
+struct CraftHybridRoot: View {
+    let config: CraftConfig
+    var body: some View { EmptyView() }
+}
+#endif
 
 // MARK: - Frame pacing
 
