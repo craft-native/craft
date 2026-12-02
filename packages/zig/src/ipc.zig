@@ -58,15 +58,16 @@ pub const IPC = struct {
     /// previous implementation borrowed the slice and crashed on `off()` /
     /// iteration if the caller's buffer was freed first.
     pub fn on(self: *IPC, channel: []const u8, handler: MessageHandler) !void {
-        const result = try self.channels.getOrPut(channel);
-        if (!result.found_existing) {
-            // First insertion — replace the borrowed key with a duped copy.
-            const owned = try self.allocator.dupe(u8, channel);
-            errdefer self.allocator.free(owned);
-            result.key_ptr.* = owned;
-            result.value_ptr.* = .empty;
+        if (self.channels.getPtr(channel)) |existing| {
+            try existing.append(self.allocator, handler);
+            return;
         }
-        try result.value_ptr.append(self.allocator, handler);
+        const owned = try self.allocator.dupe(u8, channel);
+        errdefer self.allocator.free(owned);
+        var list: std.ArrayList(MessageHandler) = .empty;
+        errdefer list.deinit(self.allocator);
+        try list.append(self.allocator, handler);
+        try self.channels.put(owned, list);
     }
 
     /// Unsubscribe from a channel
@@ -228,25 +229,27 @@ pub const SharedMemory = struct {
     }
 
     pub fn write(self: *SharedMemory, offset: usize, data: []const u8) !void {
-        if (offset + data.len > self.size) return error.OutOfBounds;
+        if (offset > self.size or data.len > self.size - offset) return error.OutOfBounds;
         @memcpy(self.data[offset .. offset + data.len], data);
     }
 
     pub fn read(self: *SharedMemory, offset: usize, len: usize) ![]const u8 {
-        if (offset + len > self.size) return error.OutOfBounds;
+        if (offset > self.size or len > self.size - offset) return error.OutOfBounds;
         return self.data[offset .. offset + len];
     }
 };
 
-/// Message queue for async IPC
+/// Message queue for async IPC (O(1) amortized FIFO via head cursor)
 pub const MessageQueue = struct {
     messages: std.ArrayList(Message),
+    head: usize = 0,
     mutex: compat_mutex.Mutex,
     allocator: std.mem.Allocator,
 
     pub fn init(allocator: std.mem.Allocator) MessageQueue {
         return MessageQueue{
             .messages = .empty,
+            .head = 0,
             .mutex = compat_mutex.Mutex{},
             .allocator = allocator,
         };
@@ -266,22 +269,33 @@ pub const MessageQueue = struct {
         self.mutex.lock();
         defer self.mutex.unlock();
 
-        if (self.messages.items.len == 0) return null;
-        return self.messages.orderedRemove(0);
+        if (self.head >= self.messages.items.len) return null;
+        const msg = self.messages.items[self.head];
+        self.head += 1;
+        if (self.head == self.messages.items.len) {
+            self.messages.clearRetainingCapacity();
+            self.head = 0;
+        } else if (self.head >= 64 and self.head * 2 >= self.messages.items.len) {
+            const remaining = self.messages.items.len - self.head;
+            std.mem.copyForwards(Message, self.messages.items[0..remaining], self.messages.items[self.head..]);
+            self.messages.items.len = remaining;
+            self.head = 0;
+        }
+        return msg;
     }
 
     pub fn peek(self: *MessageQueue) ?Message {
         self.mutex.lock();
         defer self.mutex.unlock();
 
-        if (self.messages.items.len == 0) return null;
-        return self.messages.items[0];
+        if (self.head >= self.messages.items.len) return null;
+        return self.messages.items[self.head];
     }
 
     pub fn size(self: *MessageQueue) usize {
         self.mutex.lock();
         defer self.mutex.unlock();
-        return self.messages.items.len;
+        return self.messages.items.len - self.head;
     }
 
     pub fn clear(self: *MessageQueue) void {

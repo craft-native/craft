@@ -216,35 +216,19 @@ pub const NotificationBridge = struct {
         // Create UNMutableNotificationContent
         const UNMutableNotificationContent = macos.getClass("UNMutableNotificationContent");
         const content = macos.msgSend0(macos.msgSend0(UNMutableNotificationContent, "alloc"), "init");
+        defer _ = macos.msgSend0(content, "release");
 
-        // Set title
+        // Set title, body, subtitle using autoreleased NSStrings (no manual-retain leaks)
         if (title.len > 0) {
-            const title_cstr = try @import("memory.zig").dupeZ(self.allocator, u8, title);
-            defer self.allocator.free(title_cstr);
-            const NSString = macos.getClass("NSString");
-            const str_alloc = macos.msgSend0(NSString, "alloc");
-            const ns_title = macos.msgSend1(str_alloc, "initWithUTF8String:", title_cstr.ptr);
-            _ = macos.msgSend1(content, "setTitle:", ns_title);
+            _ = macos.msgSend1(content, "setTitle:", macos.createNSString(title));
         }
 
-        // Set body
         if (body.len > 0) {
-            const body_cstr = try @import("memory.zig").dupeZ(self.allocator, u8, body);
-            defer self.allocator.free(body_cstr);
-            const NSString = macos.getClass("NSString");
-            const str_alloc = macos.msgSend0(NSString, "alloc");
-            const ns_body = macos.msgSend1(str_alloc, "initWithUTF8String:", body_cstr.ptr);
-            _ = macos.msgSend1(content, "setBody:", ns_body);
+            _ = macos.msgSend1(content, "setBody:", macos.createNSString(body));
         }
 
-        // Set subtitle
         if (subtitle.len > 0) {
-            const subtitle_cstr = try @import("memory.zig").dupeZ(self.allocator, u8, subtitle);
-            defer self.allocator.free(subtitle_cstr);
-            const NSString = macos.getClass("NSString");
-            const str_alloc = macos.msgSend0(NSString, "alloc");
-            const ns_subtitle = macos.msgSend1(str_alloc, "initWithUTF8String:", subtitle_cstr.ptr);
-            _ = macos.msgSend1(content, "setSubtitle:", ns_subtitle);
+            _ = macos.msgSend1(content, "setSubtitle:", macos.createNSString(subtitle));
         }
 
         // Set sound
@@ -260,11 +244,7 @@ pub const NotificationBridge = struct {
         const trigger: ?*anyopaque = null;
 
         // Create request
-        const id_cstr = try @import("memory.zig").dupeZ(self.allocator, u8, id);
-        defer self.allocator.free(id_cstr);
-        const NSString = macos.getClass("NSString");
-        const str_alloc = macos.msgSend0(NSString, "alloc");
-        const ns_id = macos.msgSend1(str_alloc, "initWithUTF8String:", id_cstr.ptr);
+        const ns_id = macos.createNSString(id);
 
         const UNNotificationRequest = macos.getClass("UNNotificationRequest");
         const request = macos.msgSend3(UNNotificationRequest, "requestWithIdentifier:content:trigger:", ns_id, content, trigger);

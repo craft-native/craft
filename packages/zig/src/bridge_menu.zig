@@ -190,12 +190,11 @@ pub const MenuBridge = struct {
 
             const menu = try self.createMenuFromItems(menu_label, items);
             if (menu) |m| {
+                defer _ = macos.msgSend0(m, "release");
                 const menu_item = macos.msgSend0(macos.msgSend0(macos.getClass("NSMenuItem"), "alloc"), "init");
+                defer _ = macos.msgSend0(menu_item, "release");
 
-                const label_cstr = try @import("memory.zig").dupeZ(self.allocator, u8, menu_label);
-                defer self.allocator.free(label_cstr);
-                const NSString = macos.getClass("NSString");
-                const ns_label = macos.msgSend1(macos.msgSend0(NSString, "alloc"), "initWithUTF8String:", label_cstr.ptr);
+                const ns_label = macos.createNSString(menu_label);
                 _ = macos.msgSend1(menu_item, "setTitle:", ns_label);
                 _ = macos.msgSend1(m, "setTitle:", ns_label);
 
@@ -206,6 +205,9 @@ pub const MenuBridge = struct {
         }
 
         _ = macos.msgSend1(app, "setMainMenu:", main_menu);
+        if (self.app_menu) |old_menu| {
+            _ = macos.msgSend0(old_menu, "release");
+        }
         self.app_menu = main_menu;
 
         log.debug("Created app menu with {} menus", .{menu_count});
@@ -223,10 +225,7 @@ pub const MenuBridge = struct {
         const NSMenu = macos.getClass("NSMenu");
         const menu = macos.msgSend0(macos.msgSend0(NSMenu, "alloc"), "init");
 
-        const title_cstr = try @import("memory.zig").dupeZ(self.allocator, u8, title);
-        defer self.allocator.free(title_cstr);
-        const NSString = macos.getClass("NSString");
-        const ns_title = macos.msgSend1(macos.msgSend0(NSString, "alloc"), "initWithUTF8String:", title_cstr.ptr);
+        const ns_title = macos.createNSString(title);
         _ = macos.msgSend1(menu, "setTitle:", ns_title);
 
         for (items) |it| {
