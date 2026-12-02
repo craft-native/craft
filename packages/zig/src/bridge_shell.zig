@@ -224,8 +224,8 @@ pub const ShellBridge = struct {
         }
         for (path) |c| {
             switch (c) {
-                ';', '|', '&', '>', '<', '\n' => {
-                    std.log.warn("bridge_shell: blocked unsafe path metacharacter '{c}': {s}", .{ c, path });
+                ';', '|', '&', '>', '<', '\n', '\r', '%', '^', '"', '!', 0 => {
+                    std.log.warn("bridge_shell: blocked unsafe path metacharacter: {s}", .{path});
                     return BridgeError.UnsafeCommand;
                 },
                 else => {},
@@ -276,19 +276,36 @@ pub const ShellBridge = struct {
             return;
         };
 
-        // Drain stdout/stderr BEFORE waiting. A child that writes more than
-        // the pipe buffer (~64KB on macOS/Linux) blocks on its next write
-        // until a reader drains it — so `wait()` before reading would
-        // deadlock on any non-trivial command output.
+        // Drain stdout and stderr concurrently BEFORE waiting. Draining
+        // stdout sequentially before stderr deadlocks whenever a child fills
+        // the ~64 KiB stderr pipe buffer before closing stdout.
         var stdout_list = std.ArrayListUnmanaged(u8).empty;
         defer stdout_list.deinit(self.allocator);
         var stderr_list = std.ArrayListUnmanaged(u8).empty;
         defer stderr_list.deinit(self.allocator);
 
+        const DrainCtx = struct {
+            io: std.Io,
+            file: std.Io.File,
+            list: *std.ArrayListUnmanaged(u8),
+            allocator: std.mem.Allocator,
+            fn run(ctx: *@This()) void {
+                drainInto(ctx.io, ctx.file, ctx.list, ctx.allocator) catch {};
+            }
+        };
+
+        var stderr_ctx: DrainCtx = undefined;
+        var stderr_thread: ?std.Thread = null;
+        if (child.stderr) |stderr_file| {
+            stderr_ctx = .{ .io = io, .file = stderr_file, .list = &stderr_list, .allocator = self.allocator };
+            stderr_thread = std.Thread.spawn(.{}, DrainCtx.run, .{&stderr_ctx}) catch null;
+        }
         if (child.stdout) |stdout_file| {
             drainInto(io, stdout_file, &stdout_list, self.allocator) catch {};
         }
-        if (child.stderr) |stderr_file| {
+        if (stderr_thread) |t| {
+            t.join();
+        } else if (child.stderr) |stderr_file| {
             drainInto(io, stderr_file, &stderr_list, self.allocator) catch {};
         }
 
@@ -388,8 +405,18 @@ pub const ShellBridge = struct {
             return;
         };
 
+        // Reap any prior child using the same id so we never leak zombies or keys.
+        if (self.processes.fetchRemove(id)) |old_kv| {
+            if (old_kv.value.child) |old_child| {
+                var child_to_kill = old_child;
+                child_to_kill.kill(io);
+            }
+            self.allocator.free(old_kv.key);
+        }
+
         // Store process reference
         const id_owned = try self.allocator.dupe(u8, id);
+        errdefer self.allocator.free(id_owned);
         try self.processes.put(id_owned, ProcessEntry{
             .id = id_owned,
             .child = child,
@@ -558,12 +585,8 @@ pub const ShellBridge = struct {
             const argv = [_][]const u8{ "xdg-open", path };
             self.fireAndForget(&argv);
         } else if (comptime builtin.os.tag == .windows) {
-            // `cmd /c start "" <path>` — the empty `""` is `start`'s title
-            // argument, needed so that `start` doesn't treat a quoted path as
-            // a window title. `validatePath` already rejects `&`, `|`, `;`,
-            // `<`, `>` and newline, so the remaining characters are safe to
-            // pass via cmd's argv.
-            const argv = [_][]const u8{ "cmd", "/c", "start", "", path };
+            // Never invoke `cmd /c start`: cmd re-parses metacharacters.
+            const argv = shell_url.windowsArgv(path);
             self.fireAndForget(&argv);
         }
     }
@@ -607,16 +630,19 @@ pub const ShellBridge = struct {
             const NSURL = macos.getClass("NSURL");
             const file_url = macos.msgSend1(NSURL, "fileURLWithPath:", path_str);
 
-            // selectFile:inFileViewerRootedAtPath: - selects file and reveals in Finder
-            _ = macos.msgSend1(workspace, "activateFileViewerSelectingURLs:", file_url);
+            const NSArray = macos.getClass("NSArray");
+            const urls = macos.msgSend1(NSArray, "arrayWithObject:", file_url);
+            _ = macos.msgSend1(workspace, "activateFileViewerSelectingURLs:", urls);
         } else if (comptime builtin.os.tag == .linux) {
             // Linux: use dbus or xdg-open on the parent directory
             // nautilus/dolphin/thunar have different "reveal" APIs, so open parent dir
             const argv = [_][]const u8{ "xdg-open", path };
             self.fireAndForget(&argv);
         } else if (comptime builtin.os.tag == .windows) {
-            // Windows: explorer /select,path
-            const argv = [_][]const u8{ "explorer", "/select,", path };
+            // Windows: explorer expects `/select,<path>` as one single argument.
+            const select_arg = std.fmt.allocPrint(self.allocator, "/select,{s}", .{path}) catch return;
+            defer self.allocator.free(select_arg);
+            const argv = [_][]const u8{ "explorer", select_arg };
             self.fireAndForget(&argv);
         }
     }
@@ -712,102 +738,29 @@ pub const ShellBridge = struct {
     /// handled by the per-byte loops below; only the prefix IDs were
     /// missing escaping, which meant a crafted callback id or action could
     /// break out of the JS string literal and execute arbitrary code.
-    fn sendShellResult(_: *Self, callback_id: []const u8, action: []const u8, exit_code: i32, stdout: []const u8, stderr: []const u8) void {
+    fn sendShellResult(self: *Self, callback_id: []const u8, action: []const u8, exit_code: i32, stdout: []const u8, stderr: []const u8) void {
         const bridge = @import("bridge.zig");
 
-        var cb_buf: [128]u8 = undefined;
-        var act_buf: [64]u8 = undefined;
-        const cb_esc = bridge_error.escapeJsSingleQuoted(&cb_buf, callback_id) catch return;
-        const act_esc = bridge_error.escapeJsSingleQuoted(&act_buf, action) catch return;
+        var js: std.ArrayListUnmanaged(u8) = .empty;
+        defer js.deinit(self.allocator);
+        js.ensureTotalCapacity(self.allocator, stdout.len + stderr.len + 192) catch return;
 
-        // Escape stdout and stderr for JS
-        var buf: [65536]u8 = undefined;
-        var pos: usize = 0;
+        var code_buf: [24]u8 = undefined;
+        const code_str = std.fmt.bufPrint(&code_buf, "{d}", .{exit_code}) catch return;
 
-        const prefix = std.fmt.bufPrint(buf[pos..],
-            \\if(window.__craftShellCallback)window.__craftShellCallback('{s}','{s}',{{exitCode:{d},stdout:'
-        , .{ cb_esc, act_esc, exit_code }) catch return;
-        pos += prefix.len;
+        js.appendSlice(self.allocator, "if(window.__craftShellCallback)window.__craftShellCallback('") catch return;
+        bridge_error.appendJsSingleQuoted(self.allocator, &js, callback_id) catch return;
+        js.appendSlice(self.allocator, "','") catch return;
+        bridge_error.appendJsSingleQuoted(self.allocator, &js, action) catch return;
+        js.appendSlice(self.allocator, "',{exitCode:") catch return;
+        js.appendSlice(self.allocator, code_str) catch return;
+        js.appendSlice(self.allocator, ",stdout:'") catch return;
+        bridge_error.appendJsSingleQuoted(self.allocator, &js, stdout) catch return;
+        js.appendSlice(self.allocator, "',stderr:'") catch return;
+        bridge_error.appendJsSingleQuoted(self.allocator, &js, stderr) catch return;
+        js.appendSlice(self.allocator, "'});") catch return;
 
-        // Escape stdout
-        for (stdout) |c| {
-            if (pos >= buf.len - 100) break;
-            switch (c) {
-                '\n' => {
-                    buf[pos] = '\\';
-                    pos += 1;
-                    buf[pos] = 'n';
-                    pos += 1;
-                },
-                '\r' => {
-                    buf[pos] = '\\';
-                    pos += 1;
-                    buf[pos] = 'r';
-                    pos += 1;
-                },
-                '\'' => {
-                    buf[pos] = '\\';
-                    pos += 1;
-                    buf[pos] = '\'';
-                    pos += 1;
-                },
-                '\\' => {
-                    buf[pos] = '\\';
-                    pos += 1;
-                    buf[pos] = '\\';
-                    pos += 1;
-                },
-                else => {
-                    buf[pos] = c;
-                    pos += 1;
-                },
-            }
-        }
-
-        const mid = "',stderr:'";
-        @memcpy(buf[pos .. pos + mid.len], mid);
-        pos += mid.len;
-
-        // Escape stderr
-        for (stderr) |c| {
-            if (pos >= buf.len - 20) break;
-            switch (c) {
-                '\n' => {
-                    buf[pos] = '\\';
-                    pos += 1;
-                    buf[pos] = 'n';
-                    pos += 1;
-                },
-                '\r' => {
-                    buf[pos] = '\\';
-                    pos += 1;
-                    buf[pos] = 'r';
-                    pos += 1;
-                },
-                '\'' => {
-                    buf[pos] = '\\';
-                    pos += 1;
-                    buf[pos] = '\'';
-                    pos += 1;
-                },
-                '\\' => {
-                    buf[pos] = '\\';
-                    pos += 1;
-                    buf[pos] = '\\';
-                    pos += 1;
-                },
-                else => {
-                    buf[pos] = c;
-                    pos += 1;
-                },
-            }
-        }
-
-        const suffix = "'});";
-        @memcpy(buf[pos .. pos + suffix.len], suffix);
-        pos += suffix.len;
-
-        bridge.evalJS(buf[0..pos]) catch |eval_err| {
+        bridge.evalJS(js.items) catch |eval_err| {
             std.log.debug("JS eval failed for shell result callback: {}", .{eval_err});
         };
     }

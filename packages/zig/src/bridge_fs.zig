@@ -1,10 +1,21 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const bridge_error = @import("bridge_error.zig");
+const desktop_capabilities = @import("desktop_capabilities.zig");
 const io_context = @import("io_context.zig");
 const fs_watch = @import("fs_watch.zig");
 
 const BridgeError = bridge_error.BridgeError;
+const max_fs_read_bytes: usize = 32 * 1024 * 1024;
+
+fn validateFsPath(allocator: std.mem.Allocator, path: []const u8) BridgeError!void {
+    if (path.len == 0) return BridgeError.MissingData;
+    desktop_capabilities.checkFsPathAllowed(allocator, path) catch |err| switch (err) {
+        error.PermissionDenied => return BridgeError.PermissionDenied,
+        error.InvalidPath => return BridgeError.InvalidParameter,
+        else => return BridgeError.PermissionDenied,
+    };
+}
 
 /// Parse one action's payload into `T`, the fields that handler reads.
 ///
@@ -166,6 +177,7 @@ pub const FSBridge = struct {
         const callback_id = parsed.value.callbackId;
 
         if (path.len == 0) return BridgeError.MissingData;
+        try validateFsPath(self.allocator, path);
 
         if (comptime std.ascii.eqlIgnoreCase(@tagName(builtin.mode), "debug"))
             std.debug.print("[FSBridge] readFile: {s}\n", .{path});
@@ -177,12 +189,20 @@ pub const FSBridge = struct {
         };
         defer file.close(io_context.get());
 
-        // Get file size
+        // Get file size and verify it is a regular file within the size cap
         const file_stat = file.stat(io_context.get()) catch |err| {
             self.sendFSError(callback_id, "readFile", path, err);
             return;
         };
-        const size = file_stat.size;
+        if (file_stat.kind != .file) {
+            self.sendFSError(callback_id, "readFile", path, error.IsDir);
+            return;
+        }
+        if (file_stat.size > max_fs_read_bytes) {
+            self.sendFSError(callback_id, "readFile", path, error.FileTooBig);
+            return;
+        }
+        const size: usize = @intCast(file_stat.size);
 
         // Allocate and read using readPositional
         const content = self.allocator.alloc(u8, size) catch |err| {
@@ -221,6 +241,7 @@ pub const FSBridge = struct {
         const callback_id = parsed.value.callbackId;
 
         if (path.len == 0) return BridgeError.MissingData;
+        try validateFsPath(self.allocator, path);
 
         if (comptime std.ascii.eqlIgnoreCase(@tagName(builtin.mode), "debug"))
             std.debug.print("[FSBridge] writeFile: {s} ({d} bytes)\n", .{ path, content.len });
@@ -257,6 +278,7 @@ pub const FSBridge = struct {
         const callback_id = parsed.value.callbackId;
 
         if (path.len == 0) return BridgeError.MissingData;
+        try validateFsPath(self.allocator, path);
 
         if (comptime std.ascii.eqlIgnoreCase(@tagName(builtin.mode), "debug"))
             std.debug.print("[FSBridge] appendFile: {s}\n", .{path});
@@ -294,6 +316,7 @@ pub const FSBridge = struct {
         const callback_id = parsed.value.callbackId;
 
         if (path.len == 0) return BridgeError.MissingData;
+        try validateFsPath(self.allocator, path);
 
         if (comptime std.ascii.eqlIgnoreCase(@tagName(builtin.mode), "debug"))
             std.debug.print("[FSBridge] deleteFile: {s}\n", .{path});
@@ -318,6 +341,7 @@ pub const FSBridge = struct {
         const callback_id = parsed.value.callbackId;
 
         if (path.len == 0) return BridgeError.MissingData;
+        try validateFsPath(self.allocator, path);
 
         // Only treat `FileNotFound` as "does not exist". Previously ANY error
         // (permissions, IO, etc.) was reported as non-existent, which mis-led
@@ -347,6 +371,7 @@ pub const FSBridge = struct {
         const callback_id = parsed.value.callbackId;
 
         if (path.len == 0) return BridgeError.MissingData;
+        try validateFsPath(self.allocator, path);
 
         const file_stat = std.Io.Dir.cwd().statFile(io_context.get(), path, .{}) catch |err| {
             self.sendFSError(callback_id, "stat", path, err);
@@ -392,6 +417,7 @@ pub const FSBridge = struct {
         const callback_id = parsed.value.callbackId;
 
         if (path.len == 0) return BridgeError.MissingData;
+        try validateFsPath(self.allocator, path);
 
         if (comptime std.ascii.eqlIgnoreCase(@tagName(builtin.mode), "debug"))
             std.debug.print("[FSBridge] readDir: {s}\n", .{path});
@@ -402,96 +428,30 @@ pub const FSBridge = struct {
         };
         defer dir.close(io_context.get());
 
-        // Build JSON array of entries. Filenames are escaped inline so that
-        // names containing `"`, `\`, or control bytes don't produce invalid
-        // JSON the webview then fails to parse.
-        var buf: [8192]u8 = undefined;
-        var pos: usize = 0;
-        if (pos + 1 > buf.len) return;
-        buf[pos] = '[';
-        pos += 1;
+        // Dynamic buffer prevents silent truncation and malformed JSON on large dirs.
+        var js: std.ArrayListUnmanaged(u8) = .empty;
+        defer js.deinit(self.allocator);
+        try js.appendSlice(self.allocator, "if(window.__craftFSCallback)window.__craftFSCallback('");
+        try bridge_error.appendJsSingleQuoted(self.allocator, &js, callback_id);
+        try js.appendSlice(self.allocator, "','readDir',[");
 
         var first = true;
         var iter = dir.iterate();
         while (iter.next(io_context.get()) catch null) |entry| {
-            if (!first) {
-                if (pos + 1 > buf.len) break;
-                buf[pos] = ',';
-                pos += 1;
-            }
+            if (js.items.len > 4 * 1024 * 1024) break;
+            if (!first) try js.append(self.allocator, ',');
             first = false;
-
-            const is_dir = entry.kind == .directory;
-            // Emit the `{"name":"` prefix, then the escaped filename, then
-            // the closing `","isDirectory":…}` suffix — all with bounds
-            // checks so a long name aborts the entry rather than overflowing.
-            const prefix = "{\"name\":\"";
-            if (pos + prefix.len > buf.len) break;
-            @memcpy(buf[pos..][0..prefix.len], prefix);
-            pos += prefix.len;
-
-            var name_overflowed = false;
-            for (entry.name) |c| {
-                const esc: []const u8 = switch (c) {
-                    '"' => "\\\"",
-                    '\\' => "\\\\",
-                    '\n' => "\\n",
-                    '\r' => "\\r",
-                    '\t' => "\\t",
-                    else => blk: {
-                        if (c < 0x20) {
-                            // Control byte → \u00XX
-                            var hex_tmp: [6]u8 = undefined;
-                            const hex_slice = std.fmt.bufPrint(&hex_tmp, "\\u{x:0>4}", .{c}) catch {
-                                name_overflowed = true;
-                                break :blk "";
-                            };
-                            // Write the formatted bytes through the block.
-                            if (pos + hex_slice.len > buf.len) {
-                                name_overflowed = true;
-                                break :blk "";
-                            }
-                            @memcpy(buf[pos..][0..hex_slice.len], hex_slice);
-                            pos += hex_slice.len;
-                            break :blk "";
-                        }
-                        break :blk &[_]u8{c};
-                    },
-                };
-                if (esc.len == 0) {
-                    if (name_overflowed) break;
-                    continue;
-                }
-                if (pos + esc.len > buf.len) {
-                    name_overflowed = true;
-                    break;
-                }
-                @memcpy(buf[pos..][0..esc.len], esc);
-                pos += esc.len;
-            }
-            if (name_overflowed) break;
-
-            const suffix = if (is_dir) "\",\"isDirectory\":true}" else "\",\"isDirectory\":false}";
-            if (pos + suffix.len > buf.len) break;
-            @memcpy(buf[pos..][0..suffix.len], suffix);
-            pos += suffix.len;
+            try js.appendSlice(self.allocator, "{\"name\":\"");
+            try bridge_error.appendJsonEscaped(self.allocator, &js, entry.name);
+            try js.appendSlice(
+                self.allocator,
+                if (entry.kind == .directory) "\",\"isDirectory\":true}" else "\",\"isDirectory\":false}",
+            );
         }
-
-        if (pos + 1 > buf.len) return;
-        buf[pos] = ']';
-        pos += 1;
+        try js.appendSlice(self.allocator, "]);");
 
         const bridge = @import("bridge.zig");
-
-        var cb_buf: [128]u8 = undefined;
-        const cb_esc = bridge_error.escapeJsSingleQuoted(&cb_buf, callback_id) catch return;
-
-        var js_buf: [8500]u8 = undefined;
-        const js = std.fmt.bufPrint(&js_buf,
-            \\if(window.__craftFSCallback)window.__craftFSCallback('{s}','readDir',{s});
-        , .{ cb_esc, buf[0..pos] }) catch return;
-
-        bridge.evalJS(js) catch |err| {
+        bridge.evalJS(js.items) catch |err| {
             std.log.debug("JS eval failed for readDir callback: {}", .{err});
         };
     }
@@ -510,6 +470,7 @@ pub const FSBridge = struct {
         const recursive = parsed.value.recursive;
 
         if (path.len == 0) return BridgeError.MissingData;
+        try validateFsPath(self.allocator, path);
 
         if (comptime std.ascii.eqlIgnoreCase(@tagName(builtin.mode), "debug"))
             std.debug.print("[FSBridge] mkdir: {s} (recursive={})\n", .{ path, recursive });
@@ -541,6 +502,7 @@ pub const FSBridge = struct {
         const callback_id = parsed.value.callbackId;
 
         if (path.len == 0) return BridgeError.MissingData;
+        try validateFsPath(self.allocator, path);
 
         if (comptime std.ascii.eqlIgnoreCase(@tagName(builtin.mode), "debug"))
             std.debug.print("[FSBridge] rmdir: {s}\n", .{path});
@@ -572,6 +534,8 @@ pub const FSBridge = struct {
         const callback_id = parsed.value.callbackId;
 
         if (src.len == 0 or dest.len == 0) return BridgeError.MissingData;
+        try validateFsPath(self.allocator, src);
+        try validateFsPath(self.allocator, dest);
 
         if (comptime std.ascii.eqlIgnoreCase(@tagName(builtin.mode), "debug"))
             std.debug.print("[FSBridge] copy: {s} -> {s}\n", .{ src, dest });
@@ -605,6 +569,8 @@ pub const FSBridge = struct {
         const callback_id = parsed.value.callbackId;
 
         if (src.len == 0 or dest.len == 0) return BridgeError.MissingData;
+        try validateFsPath(self.allocator, src);
+        try validateFsPath(self.allocator, dest);
 
         if (comptime std.ascii.eqlIgnoreCase(@tagName(builtin.mode), "debug"))
             std.debug.print("[FSBridge] move: {s} -> {s}\n", .{ src, dest });
@@ -1005,74 +971,23 @@ pub const FSBridge = struct {
         };
     }
 
-    /// Send file content result (base64 encoded for safety)
-    fn sendFSResult(_: *Self, callback_id: []const u8, action: []const u8, content: []const u8) void {
+    /// Send file content result dynamically (no silent 64 KiB stack truncation).
+    fn sendFSResult(self: *Self, callback_id: []const u8, action: []const u8, content: []const u8) void {
         const bridge = @import("bridge.zig");
 
-        // For text content, escape and send directly
-        // In production, would want to base64 encode binary files
-        var buf: [65536]u8 = undefined;
-        var pos: usize = 0;
+        var js: std.ArrayListUnmanaged(u8) = .empty;
+        defer js.deinit(self.allocator);
+        js.ensureTotalCapacity(self.allocator, content.len + 128) catch return;
 
-        // Escape callback_id and action before placing them in the JS
-        // prefix — previously only the content payload was escaped, which
-        // left the prefix vulnerable to injection via crafted IDs.
-        var cb_buf: [128]u8 = undefined;
-        var act_buf: [64]u8 = undefined;
-        const cb_esc = bridge_error.escapeJsSingleQuoted(&cb_buf, callback_id) catch return;
-        const act_esc = bridge_error.escapeJsSingleQuoted(&act_buf, action) catch return;
+        js.appendSlice(self.allocator, "if(window.__craftFSCallback)window.__craftFSCallback('") catch return;
+        bridge_error.appendJsSingleQuoted(self.allocator, &js, callback_id) catch return;
+        js.appendSlice(self.allocator, "','") catch return;
+        bridge_error.appendJsSingleQuoted(self.allocator, &js, action) catch return;
+        js.appendSlice(self.allocator, "','") catch return;
+        bridge_error.appendJsSingleQuoted(self.allocator, &js, content) catch return;
+        js.appendSlice(self.allocator, "');") catch return;
 
-        const prefix = std.fmt.bufPrint(buf[pos..],
-            \\if(window.__craftFSCallback)window.__craftFSCallback('{s}','{s}','
-        , .{ cb_esc, act_esc }) catch return;
-        pos += prefix.len;
-
-        // Escape content for JS string
-        for (content) |c| {
-            if (pos >= buf.len - 10) break;
-            switch (c) {
-                '\n' => {
-                    buf[pos] = '\\';
-                    pos += 1;
-                    buf[pos] = 'n';
-                    pos += 1;
-                },
-                '\r' => {
-                    buf[pos] = '\\';
-                    pos += 1;
-                    buf[pos] = 'r';
-                    pos += 1;
-                },
-                '\t' => {
-                    buf[pos] = '\\';
-                    pos += 1;
-                    buf[pos] = 't';
-                    pos += 1;
-                },
-                '\\' => {
-                    buf[pos] = '\\';
-                    pos += 1;
-                    buf[pos] = '\\';
-                    pos += 1;
-                },
-                '\'' => {
-                    buf[pos] = '\\';
-                    pos += 1;
-                    buf[pos] = '\'';
-                    pos += 1;
-                },
-                else => {
-                    buf[pos] = c;
-                    pos += 1;
-                },
-            }
-        }
-
-        const suffix = "');";
-        @memcpy(buf[pos .. pos + suffix.len], suffix);
-        pos += suffix.len;
-
-        bridge.evalJS(buf[0..pos]) catch |eval_err| {
+        bridge.evalJS(js.items) catch |eval_err| {
             std.log.debug("JS eval failed for FS result callback: {}", .{eval_err});
         };
     }

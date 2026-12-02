@@ -4,21 +4,45 @@ const bridge_error = @import("bridge_error.zig");
 
 const BridgeError = bridge_error.BridgeError;
 
-// libc dirent — see comment in `list()`. Layout is platform-specific
-// but the d_name field is at a stable offset on macOS and Linux for
-// our usage pattern (read filename, ignore the rest).
-const Dirent = extern struct {
+// Platform-accurate libc `dirent` layout for `/dev` enumeration.
+const Dirent = if (builtin.os.tag == .macos) extern struct {
     d_ino: u64,
     d_seekoff: u64,
     d_reclen: u16,
     d_namlen: u16,
     d_type: u8,
     d_name: [1024]u8,
+} else extern struct {
+    d_ino: u64,
+    d_off: i64,
+    d_reclen: u16,
+    d_type: u8,
+    d_name: [256]u8,
 };
 
 extern "c" fn opendir(name: [*:0]const u8) ?*anyopaque;
 extern "c" fn readdir(dirp: ?*anyopaque) ?*Dirent;
 extern "c" fn closedir(dirp: ?*anyopaque) c_int;
+extern "c" fn isatty(fd: c_int) c_int;
+
+const max_open_ports: usize = 32;
+
+fn isValidSerialDevicePath(path: []const u8) bool {
+    if (!std.mem.startsWith(u8, path, "/dev/")) return false;
+    const base = path["/dev/".len..];
+    if (base.len == 0) return false;
+    // Reject traversal, nested subdirectories, and control/NUL bytes.
+    for (base) |c| {
+        if (c == '/' or c == '\\' or c == 0 or c < 0x20) return false;
+    }
+    if (std.mem.indexOf(u8, base, "..") != null) return false;
+    return if (builtin.os.tag == .macos)
+        std.mem.startsWith(u8, base, "cu.") or std.mem.startsWith(u8, base, "tty.")
+    else
+        std.mem.startsWith(u8, base, "ttyUSB") or
+            std.mem.startsWith(u8, base, "ttyACM") or
+            std.mem.startsWith(u8, base, "ttyS");
+}
 
 /// Serial-port I/O for IoT / Arduino / printer apps.
 ///
@@ -130,15 +154,17 @@ pub const SerialBridge = struct {
         defer parsed.deinit();
 
         if (parsed.value.path.len == 0) return BridgeError.MissingData;
-        if (!std.mem.startsWith(u8, parsed.value.path, "/dev/")) return BridgeError.InvalidParameter;
+        if (!isValidSerialDevicePath(parsed.value.path)) return BridgeError.InvalidParameter;
+        if (self.ports.count() >= max_open_ports) return BridgeError.Busy;
 
         const path_z = try @import("memory.zig").dupeZ(self.allocator, u8, parsed.value.path);
         defer self.allocator.free(path_z);
 
         _ = parsed.value.baud;
-        const fd = std.c.open(path_z.ptr, .{ .ACCMODE = .RDWR, .NONBLOCK = true });
+        const fd = std.c.open(path_z.ptr, .{ .ACCMODE = .RDWR, .NONBLOCK = true, .NOCTTY = true, .CLOEXEC = true });
         if (fd < 0) return BridgeError.NativeCallFailed;
         errdefer _ = std.c.close(fd);
+        if (isatty(fd) != 1) return BridgeError.InvalidParameter;
 
         const id = self.next_id;
         self.next_id +%= 1;

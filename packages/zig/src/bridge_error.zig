@@ -298,11 +298,16 @@ pub fn formatResultJS(
     else
         "null";
 
-    return std.fmt.allocPrint(
-        allocator,
-        "if(window.__craftBridgeResult)window.__craftBridgeResult('{s}',{s},{s});",
-        .{ action, result_json, id_text },
-    );
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    errdefer out.deinit(allocator);
+    try out.appendSlice(allocator, "if(window.__craftBridgeResult)window.__craftBridgeResult('");
+    try appendJsSingleQuoted(allocator, &out, action);
+    try out.appendSlice(allocator, "',");
+    try out.appendSlice(allocator, result_json);
+    try out.append(allocator, ',');
+    try out.appendSlice(allocator, id_text);
+    try out.appendSlice(allocator, ");");
+    return out.toOwnedSlice(allocator);
 }
 
 /// Send success result to JavaScript
@@ -377,22 +382,72 @@ pub fn escapeJsonString(out: []u8, s: []const u8) ![]const u8 {
 /// (and several forgot to escape at all, creating JS-injection vectors).
 pub fn escapeJsSingleQuoted(out: []u8, s: []const u8) ![]const u8 {
     var pos: usize = 0;
-    for (s) |c| {
+    var i: usize = 0;
+    while (i < s.len) {
+        // Escape UTF-8 U+2028 (LS) and U+2029 (PS) which terminate JS strings in older engines.
+        if (i + 2 < s.len and s[i] == 0xE2 and s[i + 1] == 0x80 and (s[i + 2] == 0xA8 or s[i + 2] == 0xA9)) {
+            const repl = if (s[i + 2] == 0xA8) "\\u2028" else "\\u2029";
+            if (pos + repl.len > out.len) return error.BufferTooSmall;
+            @memcpy(out[pos..][0..repl.len], repl);
+            pos += repl.len;
+            i += 3;
+            continue;
+        }
+        const c = s[i];
+        i += 1;
         const repl: []const u8 = switch (c) {
             '\\' => "\\\\",
             '\'' => "\\'",
             '\n' => "\\n",
             '\r' => "\\r",
+            '\t' => "\\t",
             // Escaping `<` keeps the string from prematurely closing an
             // inline `</script>` if the JS is ever rendered into HTML.
             '<' => "\\x3c",
+            0x00...0x08, 0x0B, 0x0C, 0x0E...0x1F => blk: {
+                var hex: [6]u8 = undefined;
+                const slice = std.fmt.bufPrint(&hex, "\\u{x:0>4}", .{c}) catch return error.BufferTooSmall;
+                if (pos + slice.len > out.len) return error.BufferTooSmall;
+                @memcpy(out[pos..][0..slice.len], slice);
+                pos += slice.len;
+                break :blk "";
+            },
             else => &[_]u8{c},
         };
+        if (repl.len == 0) continue;
         if (pos + repl.len > out.len) return error.BufferTooSmall;
         @memcpy(out[pos..][0..repl.len], repl);
         pos += repl.len;
     }
     return out[0..pos];
+}
+
+/// Dynamic variant of `escapeJsSingleQuoted` that never fails with `BufferTooSmall`.
+pub fn appendJsSingleQuoted(allocator: std.mem.Allocator, out: *std.ArrayListUnmanaged(u8), s: []const u8) !void {
+    var i: usize = 0;
+    while (i < s.len) {
+        if (i + 2 < s.len and s[i] == 0xE2 and s[i + 1] == 0x80 and (s[i + 2] == 0xA8 or s[i + 2] == 0xA9)) {
+            try out.appendSlice(allocator, if (s[i + 2] == 0xA8) "\\u2028" else "\\u2029");
+            i += 3;
+            continue;
+        }
+        const c = s[i];
+        i += 1;
+        switch (c) {
+            '\\' => try out.appendSlice(allocator, "\\\\"),
+            '\'' => try out.appendSlice(allocator, "\\'"),
+            '\n' => try out.appendSlice(allocator, "\\n"),
+            '\r' => try out.appendSlice(allocator, "\\r"),
+            '\t' => try out.appendSlice(allocator, "\\t"),
+            '<' => try out.appendSlice(allocator, "\\x3c"),
+            0x00...0x08, 0x0B, 0x0C, 0x0E...0x1F => {
+                var hex: [6]u8 = undefined;
+                const slice = std.fmt.bufPrint(&hex, "\\u{x:0>4}", .{c}) catch unreachable;
+                try out.appendSlice(allocator, slice);
+            },
+            else => try out.append(allocator, c),
+        }
+    }
 }
 
 /// Helper to validate required handle
@@ -649,4 +704,14 @@ test "a dialog's reply is not stamped with the call it dispatched while it waite
     const outer = try formatResultJS(allocator, "showOpenDialog", "{}", request_context.current());
     defer allocator.free(outer);
     try std.testing.expect(std.mem.endsWith(u8, outer, ",4);"));
+}
+
+test "formatResultJS escapes hostile action names" {
+    const allocator = std.testing.allocator;
+    const js = try formatResultJS(allocator, "a',alert(1);//\n\x00", "{}", 7);
+    defer allocator.free(js);
+    try std.testing.expectEqualStrings(
+        "if(window.__craftBridgeResult)window.__craftBridgeResult('a\\',alert(1);//\\n\\u0000',{},7);",
+        js,
+    );
 }
