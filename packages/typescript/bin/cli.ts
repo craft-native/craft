@@ -109,7 +109,8 @@ cli
   .option('--transparent', 'Transparent window')
   .option('--always-on-top', 'Always on top')
   .option('--fullscreen', 'Start in fullscreen')
-  .option('--dark-mode', 'Enable dark mode')
+  .option('--dark', 'Enable dark mode')
+  .option('--dark-mode', 'Alias for --dark')
   .option('--hot-reload', 'Enable hot reload')
   .option('--dev-tools', 'Enable developer tools')
   .option('--no-resize', 'Disable window resizing')
@@ -142,7 +143,7 @@ cli
       if (options?.transparent) args.push('--transparent')
       if (options?.alwaysOnTop) args.push('--always-on-top')
       if (options?.fullscreen) args.push('--fullscreen')
-      if (options?.darkMode) args.push('--dark-mode')
+      if (options?.dark || options?.darkMode) args.push('--dark')
       if (options?.hotReload) args.push('--hot-reload')
       if (options?.devTools) args.push('--dev-tools')
       if (options?.noResize) args.push('--no-resize')
@@ -168,12 +169,192 @@ cli
     console.log(`v${version}`)
   })
 
+// Helpers shared by `craft dev` and `craft build`
+interface LoadedProjectConfig {
+  name?: string
+  version?: string
+  identifier?: string
+  entry?: string
+  outDir?: string
+  craftPath?: string
+  runtimeProfile?: 'full' | 'webview'
+  window?: {
+    title?: string
+    width?: number
+    height?: number
+    resizable?: boolean
+    frameless?: boolean
+    transparent?: boolean
+    alwaysOnTop?: boolean
+    fullscreen?: boolean
+    darkMode?: boolean
+    devTools?: boolean
+    systemTray?: boolean
+    hideDockIcon?: boolean
+    menubarOnly?: boolean
+    trayPopover?: boolean
+    titlebarHidden?: boolean
+    keepRunning?: boolean
+    frameAutosave?: string
+    icon?: string
+  }
+  capabilities?: Record<string, boolean | string[]> | string[]
+  fsRoots?: string[]
+}
+
+async function loadProjectConfig(explicitPath?: string): Promise<LoadedProjectConfig> {
+  const { resolve } = await import('node:path')
+  const { pathToFileURL } = await import('node:url')
+  const candidates = explicitPath
+    ? [resolve(process.cwd(), explicitPath)]
+    : [
+        resolve(process.cwd(), 'craft.config.ts'),
+        resolve(process.cwd(), 'craft.config.js'),
+        resolve(process.cwd(), 'craft.config.mjs'),
+        resolve(process.cwd(), 'craft.config.json'),
+      ]
+
+  for (const candidate of candidates) {
+    if (!existsSync(candidate)) {
+      if (explicitPath) throw new Error(`Config file not found: ${explicitPath}`)
+      continue
+    }
+    if (candidate.endsWith('.json')) {
+      return JSON.parse(await Bun.file(candidate).text()) as LoadedProjectConfig
+    }
+    const mod = await import(pathToFileURL(candidate).href)
+    return (mod.default ?? mod) as LoadedProjectConfig
+  }
+  return {}
+}
+
+function normalizeCapabilities(
+  capabilities?: Record<string, boolean | string[]> | string[],
+  fsRoots?: string[],
+): { caps: string[]; roots: string[] } {
+  const caps: string[] = []
+  const roots = new Set<string>((fsRoots ?? []).filter(r => typeof r === 'string' && r.trim().length > 0))
+  if (Array.isArray(capabilities)) {
+    for (const c of capabilities) {
+      const trimmed = c.trim()
+      if (trimmed) caps.push(trimmed)
+    }
+  }
+  else if (capabilities && typeof capabilities === 'object') {
+    for (const [key, value] of Object.entries(capabilities)) {
+      if (value === true) {
+        caps.push(key)
+      }
+      else if (Array.isArray(value) && value.length > 0) {
+        caps.push(key)
+        if (key === 'fs') {
+          for (const entry of value) {
+            if (typeof entry === 'string' && entry.trim().length > 0) roots.add(entry)
+          }
+        }
+      }
+    }
+  }
+  return { caps, roots: [...roots] }
+}
+
+const MIME_TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.htm': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.wasm': 'application/wasm',
+}
+
+async function bundleWebEntryToHtml(entryPath: string, projectDir: string, minify: boolean): Promise<string> {
+  const { dirname, extname, resolve } = await import('node:path')
+  const { readFileSync } = await import('node:fs')
+  const absEntry = resolve(projectDir, entryPath)
+  if (!existsSync(absEntry)) {
+    throw new Error(`Entry file not found: ${absEntry}`)
+  }
+
+  const ext = extname(absEntry).toLowerCase()
+  if (ext === '.ts' || ext === '.tsx' || ext === '.js' || ext === '.jsx') {
+    const built = await Bun.build({
+      entrypoints: [absEntry],
+      target: 'browser',
+      format: 'esm',
+      minify,
+    })
+    if (!built.success) {
+      throw new Error(built.logs.map(l => l.message).join('\n') || `Failed to bundle ${absEntry}`)
+    }
+    const js = await built.outputs[0]!.text()
+    return `<!DOCTYPE html>\n<html lang="en">\n<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"></head>\n<body><div id="app"></div><script type="module">${js.replace(/<\/script>/gi, '<\\/script>')}</script></body>\n</html>\n`
+  }
+
+  const entryDir = dirname(absEntry)
+  let html = readFileSync(absEntry, 'utf-8')
+
+  // Inline local <script src="..."> tags by bundling & minifying via Bun.build.
+  const scriptMatches = [...html.matchAll(/<script\b([^>]*)src=["']([^"']+)["']([^>]*)>\s*<\/script>/gi)]
+  for (const match of scriptMatches) {
+    const [fullMatch, before, src, after] = match
+    if (/^(?:https?:|data:|\/\/)/i.test(src)) continue
+    const cleanSrc = src.replace(/^\//, '')
+    const scriptFile = existsSync(resolve(entryDir, src))
+      ? resolve(entryDir, src)
+      : resolve(projectDir, cleanSrc)
+    if (!existsSync(scriptFile)) continue
+    const built = await Bun.build({
+      entrypoints: [scriptFile],
+      target: 'browser',
+      format: 'esm',
+      minify,
+    })
+    if (!built.success) {
+      throw new Error(built.logs.map(l => l.message).join('\n') || `Failed to bundle ${scriptFile}`)
+    }
+    const code = (await built.outputs[0]!.text()).replace(/<\/script>/gi, '<\\/script>')
+    const isModule = /\btype=["']module["']/i.test(`${before} ${after}`)
+    html = html.replace(fullMatch, `<script${isModule ? ' type="module"' : ''}>${code}</script>`)
+  }
+
+  // Inline local <link rel="stylesheet" href="..."> tags.
+  const linkMatches = [...html.matchAll(/<link\b([^>]*)href=["']([^"']+)["']([^>]*)>/gi)]
+  for (const match of linkMatches) {
+    const [fullMatch, before, href, after] = match
+    if (!/\brel=["']stylesheet["']/i.test(`${before} ${after}`)) continue
+    if (/^(?:https?:|data:|\/\/)/i.test(href)) continue
+    const cleanHref = href.replace(/^\//, '')
+    const cssFile = existsSync(resolve(entryDir, href))
+      ? resolve(entryDir, href)
+      : resolve(projectDir, cleanHref)
+    if (!existsSync(cssFile)) continue
+    let css = readFileSync(cssFile, 'utf-8')
+    if (minify) {
+      css = css.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\s+/g, ' ').trim()
+    }
+    html = html.replace(fullMatch, `<style>${css.replace(/<\/style>/gi, '<\\/style>')}</style>`)
+  }
+
+  return html
+}
+
 // Build command
 cli
   .command('build', 'Build the Craft application')
   .option('--release', 'Build in release mode', { default: false })
   .option('--platform <platforms>', 'Target platforms (ios,android,macos,windows,linux)', { default: 'current' })
   .option('--config <path>', 'Path to craft.config.ts')
+  .option('--out <dir>', 'Output directory')
   .example('craft build')
   .example('craft build --release')
   .example('craft build --platform ios,android')
@@ -187,8 +368,24 @@ cli
     console.log(`Platforms: ${platforms.join(', ')}`)
     console.log(`Mode: ${options?.release ? 'Release' : 'Debug'}\n`)
 
-    const { existsSync } = await import('node:fs')
-    const { spawn } = await import('node:child_process')
+    const { chmodSync, copyFileSync, mkdirSync, writeFileSync } = await import('node:fs')
+    const { basename, join, resolve } = await import('node:path')
+    const { macOSInfoPlist, validatePackageName } = await import('../src/package.js')
+
+    let config: LoadedProjectConfig
+    try {
+      config = await loadProjectConfig(options?.config)
+    }
+    catch (error: any) {
+      console.error(`❌ Failed to load config: ${error.message}`)
+      process.exit(1)
+    }
+
+    const projectDir = process.cwd()
+    const appName = config.name || config.window?.title || basename(projectDir) || 'CraftApp'
+    const appVersion = config.version || '1.0.0'
+    const bundleId = config.identifier || `com.example.${appName.toLowerCase().replace(/[^a-z0-9]/g, '') || 'craftapp'}`
+    const outRoot = resolve(projectDir, options?.out || config.outDir || 'dist')
 
     for (const platform of platforms) {
       console.log(`📦 Building for ${platform}...`)
@@ -202,89 +399,240 @@ cli
           const iosDir = './ios'
           if (existsSync(iosDir)) {
             const buildType = options?.release ? 'Release' : 'Debug'
-            await new Promise<void>((resolve, reject) => {
+            await new Promise<void>((resolveProc, rejectProc) => {
               const proc = spawn('xcodebuild', [
                 '-project', `${iosDir}/App.xcodeproj`,
                 '-scheme', 'App',
                 '-configuration', buildType,
                 '-sdk', 'iphoneos',
-                'build'
+                'build',
               ], { stdio: 'inherit' })
-              proc.on('exit', (code) => code === 0 ? resolve() : reject(new Error(`Exit ${code}`)))
-              proc.on('error', reject)
+              proc.on('exit', code => code === 0 ? resolveProc() : rejectProc(new Error(`Exit ${code}`)))
+              proc.on('error', rejectProc)
             })
             console.log(`   ✅ iOS ${buildType} build complete`)
           }
-else {
+          else {
             console.log(`   ⚠️  No iOS project found. Run: craft ios init`)
           }
         }
-
         else if (platform === 'android') {
           const androidDir = './android'
           if (existsSync(androidDir)) {
             const task = options?.release ? 'assembleRelease' : 'assembleDebug'
-            await new Promise<void>((resolve, reject) => {
+            await new Promise<void>((resolveProc, rejectProc) => {
               const proc = spawn('./gradlew', [task], {
                 cwd: androidDir,
-                stdio: 'inherit'
+                stdio: 'inherit',
               })
-              proc.on('exit', (code) => code === 0 ? resolve() : reject(new Error(`Exit ${code}`)))
-              proc.on('error', reject)
+              proc.on('exit', code => code === 0 ? resolveProc() : rejectProc(new Error(`Exit ${code}`)))
+              proc.on('error', rejectProc)
             })
             console.log(`   ✅ Android ${options?.release ? 'Release' : 'Debug'} build complete`)
           }
-else {
+          else {
             console.log(`   ⚠️  No Android project found. Run: craft android init`)
           }
         }
-
         else if (platform === 'macos' || platform === 'windows' || platform === 'linux') {
-          const zigDir = existsSync('./packages/zig') ? './packages/zig' : '.'
-          const optimizeFlag = options?.release ? '-Doptimize=ReleaseSafe' : ''
-          await new Promise<void>((resolve, reject) => {
-            const args = ['build']
-            if (optimizeFlag) args.push(optimizeFlag)
-            const proc = spawn('zig', args, {
-              cwd: zigDir,
-              stdio: 'inherit'
-            })
-            proc.on('exit', (code) => code === 0 ? resolve() : reject(new Error(`Exit ${code}`)))
-            proc.on('error', reject)
-          })
-          console.log(`   ✅ ${platform} build complete`)
-        }
+          validatePackageName(appName, 'Application name')
+          const entry = config.entry || './index.html'
+          const bundledHtml = await bundleWebEntryToHtml(entry, projectDir, Boolean(options?.release))
 
+          const { caps, roots } = normalizeCapabilities(config.capabilities, config.fsRoots)
+          const craftManifest: Record<string, unknown> = {
+            title: config.window?.title || appName,
+            appName,
+            html: 'index.html',
+            width: config.window?.width ?? 1200,
+            height: config.window?.height ?? 800,
+            resizable: config.window?.resizable ?? true,
+            frameless: config.window?.frameless ?? false,
+            transparent: config.window?.transparent ?? false,
+            alwaysOnTop: config.window?.alwaysOnTop ?? false,
+            fullscreen: config.window?.fullscreen ?? false,
+            darkMode: config.window?.darkMode ?? false,
+            systemTray: config.window?.systemTray ?? false,
+            hideDockIcon: config.window?.hideDockIcon ?? false,
+            menubarOnly: config.window?.menubarOnly ?? false,
+            trayPopover: config.window?.trayPopover ?? false,
+            titlebarHidden: config.window?.titlebarHidden ?? false,
+            // Production bundles always enforce least-privilege: DevTools off + explicit capabilities.
+            devTools: false,
+            capabilities: caps,
+            ...(roots.length > 0 ? { fsRoots: roots } : {}),
+            ...(config.window?.keepRunning !== undefined ? { keepRunning: config.window.keepRunning } : {}),
+            ...(config.window?.frameAutosave ? { frameAutosave: config.window.frameAutosave } : {}),
+          }
+
+          const craftBinary = resolveCraftBinary(config.craftPath, config.runtimeProfile)
+          const resolvedBin = existsSync(craftBinary) ? craftBinary : Bun.which(craftBinary)
+          if (!resolvedBin) {
+            throw new Error(craftBinaryNotFoundMessage(craftBinary))
+          }
+
+          mkdirSync(outRoot, { recursive: true })
+          if (platform === 'macos') {
+            const appBundle = join(outRoot, `${appName}.app`)
+            const contents = join(appBundle, 'Contents')
+            const macOSDir = join(contents, 'MacOS')
+            const resourcesDir = join(contents, 'Resources')
+            mkdirSync(macOSDir, { recursive: true })
+            mkdirSync(resourcesDir, { recursive: true })
+
+            const destBin = join(macOSDir, appName)
+            copyFileSync(resolvedBin, destBin)
+            chmodSync(destBin, 0o755)
+            writeFileSync(join(resourcesDir, 'index.html'), bundledHtml, 'utf-8')
+            writeFileSync(join(resourcesDir, 'craft.json'), `${JSON.stringify(craftManifest, null, 2)}\n`, 'utf-8')
+            writeFileSync(
+              join(contents, 'Info.plist'),
+              macOSInfoPlist({
+                name: appName,
+                version: appVersion,
+                bundleId,
+                menuBarOnly: config.window?.hideDockIcon || config.window?.menubarOnly,
+              }),
+              'utf-8',
+            )
+            console.log(`   ✅ Built macOS app bundle: ${appBundle}`)
+          }
+          else {
+            const targetDir = join(outRoot, platform)
+            mkdirSync(targetDir, { recursive: true })
+            const binName = platform === 'windows' ? `${appName}.exe` : appName.toLowerCase().replace(/\s+/g, '-')
+            const destBin = join(targetDir, binName)
+            copyFileSync(resolvedBin, destBin)
+            if (platform !== 'windows') chmodSync(destBin, 0o755)
+            writeFileSync(join(targetDir, 'index.html'), bundledHtml, 'utf-8')
+            writeFileSync(join(targetDir, 'craft.json'), `${JSON.stringify(craftManifest, null, 2)}\n`, 'utf-8')
+            console.log(`   ✅ Built ${platform} desktop app: ${targetDir}`)
+          }
+        }
       }
-catch (error: any) {
+      catch (error: any) {
         console.error(`   ❌ ${platform} build failed: ${error.message}`)
+        process.exitCode = 1
       }
     }
 
     console.log('\n✨ Build complete\n')
   })
 
-// Dev command - launch with hot reload and dev tools enabled
+// Dev command - start built-in Bun HTTP dev server (or load URL) with hot reload and dev tools
 cli
-  .command('dev [url]', 'Launch in development mode with hot reload')
-  .option('--title <title>', 'Window title', { default: 'Craft Dev' })
-  .option('--width <width>', 'Window width', { default: 1200 })
-  .option('--height <height>', 'Window height', { default: 800 })
+  .command('dev [url]', 'Launch in development mode with built-in dev server and hot reload')
+  .option('--title <title>', 'Window title')
+  .option('--width <width>', 'Window width')
+  .option('--height <height>', 'Window height')
+  .option('--port <port>', 'Dev server port (default: random free port)')
+  .option('--entry <path>', 'Entry HTML file (default: ./index.html)')
+  .option('--config <path>', 'Path to craft.config.ts')
+  .option('--dark', 'Enable dark mode')
+  .example('craft dev')
   .example('craft dev http://localhost:3000')
   .action(async (url?: string, options?: any) => {
+    const config = await loadProjectConfig(options?.config).catch(() => ({} as LoadedProjectConfig))
+    const title = options?.title || config.window?.title || config.name || 'Craft Dev'
+    const width = options?.width ?? config.window?.width ?? 1200
+    const height = options?.height ?? config.window?.height ?? 800
+    const dark = options?.dark ?? config.window?.darkMode ?? false
+
+    let server: ReturnType<typeof Bun.serve> | null = null
+    let targetUrl: string
+
+    if (url && /^https?:\/\//i.test(url)) {
+      targetUrl = validateUrl(url)
+    }
+    else {
+      const { extname, resolve, sep } = await import('node:path')
+      const projectDir = resolve(process.cwd(), url || '.')
+      const entryFile = resolve(projectDir, options?.entry || config.entry || 'index.html')
+      const port = options?.port !== undefined ? parseIntInRange('port', options.port, 0, 65535) : 0
+
+      server = Bun.serve({
+        hostname: '127.0.0.1',
+        port,
+        async fetch(request) {
+          const reqUrl = new URL(request.url)
+          let pathname: string
+          try {
+            pathname = decodeURIComponent(reqUrl.pathname)
+          }
+          catch {
+            return new Response('Bad Request', { status: 400 })
+          }
+
+          let filePath = pathname === '/' || pathname === ''
+            ? entryFile
+            : resolve(projectDir, `.${pathname}`)
+
+          // Prevent directory traversal outside projectDir.
+          const rootPrefix = projectDir.endsWith(sep) ? projectDir : `${projectDir}${sep}`
+          if (filePath !== projectDir && !filePath.startsWith(rootPrefix)) {
+            return new Response('Forbidden', { status: 403 })
+          }
+
+          // Resolve extensionless or .js imports to .ts/.tsx sources on the fly.
+          if (!existsSync(filePath)) {
+            const base = filePath.endsWith('.js') ? filePath.slice(0, -3) : filePath
+            const tsCandidate = ['.ts', '.tsx', '.jsx', '.mts'].map(e => `${base}${e}`).find(p => existsSync(p))
+            if (tsCandidate) filePath = tsCandidate
+          }
+
+          if (!existsSync(filePath)) {
+            return new Response('Not Found', { status: 404 })
+          }
+
+          const ext = extname(filePath).toLowerCase()
+          if (ext === '.ts' || ext === '.tsx' || ext === '.jsx' || ext === '.mts') {
+            const built = await Bun.build({
+              entrypoints: [filePath],
+              target: 'browser',
+              format: 'esm',
+              sourcemap: 'inline',
+            })
+            if (!built.success) {
+              const details = built.logs.map(l => l.message).join('\n')
+              return new Response(`console.error(${JSON.stringify(details)});`, {
+                status: 500,
+                headers: { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' },
+              })
+            }
+            const js = await built.outputs[0]!.text()
+            return new Response(js, {
+              headers: { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' },
+            })
+          }
+
+          const contentType = MIME_TYPES[ext] || 'application/octet-stream'
+          return new Response(Bun.file(filePath), {
+            headers: { 'Content-Type': contentType, 'Cache-Control': 'no-store' },
+          })
+        },
+      })
+
+      targetUrl = `http://127.0.0.1:${server.port}`
+      console.log(`⚡ Craft dev server listening on ${targetUrl}`)
+    }
+
     const args = [
-      '--url',
-      url || 'http://localhost:3000',
-      '--title',
-      options?.title || 'Craft Dev',
-      '--width',
-      String(options?.width || 1200),
-      '--height',
-      String(options?.height || 800),
+      '--url', targetUrl,
+      '--title', String(title),
+      '--width', String(parseIntInRange('width', width, 100, 10_000)),
+      '--height', String(parseIntInRange('height', height, 100, 10_000)),
       '--hot-reload',
       '--dev-tools',
-      '--dark-mode',
     ]
+    if (dark) args.push('--dark')
+
+    const { caps, roots } = normalizeCapabilities(config.capabilities, config.fsRoots)
+    if (config.capabilities !== undefined) {
+      args.push('--capabilities', caps.length > 0 ? caps.join(',') : 'none')
+    }
+    for (const root of roots) {
+      args.push('--fs-root', root)
+    }
 
     try {
       await runCraftBinary(args)
@@ -292,6 +640,9 @@ cli
     catch (error: any) {
       console.error('Error:', error.message)
       process.exit(1)
+    }
+    finally {
+      server?.stop(true)
     }
   })
 
@@ -737,15 +1088,17 @@ catch (error) {
 // Init command - initialize a new Craft project
 cli
   .command('init <name>', 'Initialize a new Craft project')
-  .option('--template <type>', 'Project template (blank, tabs, drawer, dashboard, desktop, ios, android, all)', { default: 'blank' })
+  .option('--template <type>', 'Project template (blank, tabs, drawer, dashboard, ecommerce, social, desktop, ios, android, all)', { default: 'blank' })
   .option('--bundle-id <id>', 'Bundle identifier for mobile')
   .example('craft init MyApp')
   .example('craft init MyApp --template tabs')
   .example('craft init MyApp --template dashboard')
+  .example('craft init MyApp --template ecommerce')
+  .example('craft init MyApp --template social')
   .example('craft init MyApp --template all')
   .action(async (name: string, options?: any) => {
     const template = options?.template || 'blank'
-    const templates = ['blank', 'tabs', 'drawer', 'dashboard', 'desktop', 'ios', 'android', 'all']
+    const templates = ['blank', 'tabs', 'drawer', 'dashboard', 'ecommerce', 'social', 'desktop', 'ios', 'android', 'all']
     if (!templates.includes(template)) {
       console.error(`Error: Unknown template "${template}"`)
       console.error(`Available templates: ${templates.join(', ')}`)
@@ -756,16 +1109,21 @@ cli
     const bundleId = options?.bundleId || `com.example.${name.toLowerCase().replace(/[^a-z0-9]/g, '')}`
     const appNameSlug = name.toLowerCase().replace(/[^a-z0-9]/g, '-')
 
-    const { mkdirSync, writeFileSync, existsSync, readdirSync, readFileSync, cpSync } = await import('node:fs')
-    const { join, dirname } = await import('node:path')
+    const { mkdirSync, writeFileSync, existsSync, readdirSync, readFileSync } = await import('node:fs')
+    const { join } = await import('node:path')
 
-    // Helper to replace template variables
+    // Helper to replace both {{UPPER_SNAKE}} and {{camelCase}} template placeholders
     const replaceVars = (content: string): string => {
       return content
         .replace(/\{\{APP_NAME\}\}/g, name)
         .replace(/\{\{APP_NAME_SLUG\}\}/g, appNameSlug)
         .replace(/\{\{BUNDLE_ID\}\}/g, bundleId)
         .replace(/\{\{AUTHOR\}\}/g, 'Developer')
+        .replace(/\{\{appName\}\}/g, name)
+        .replace(/\{\{projectName\}\}/g, appNameSlug)
+        .replace(/\{\{bundleId\}\}/g, bundleId)
+        .replace(/\{\{packageName\}\}/g, bundleId)
+        .replace(/\{\{author\}\}/g, 'Developer')
     }
 
     // Helper to copy template directory
@@ -791,7 +1149,7 @@ cli
           if (entry.isDirectory()) {
             copyRecursive(srcPath, destPath)
           }
-else {
+          else {
             const content = readFileSync(srcPath, 'utf-8')
             const processedContent = replaceVars(content)
             writeFileSync(destPath, processedContent)
@@ -804,7 +1162,7 @@ else {
     }
 
     // Create project from template
-    if (['blank', 'tabs', 'drawer', 'dashboard'].includes(template)) {
+    if (['blank', 'tabs', 'drawer', 'dashboard', 'ecommerce', 'social'].includes(template)) {
       console.log(`📁 Creating ${template} project from template...`)
 
       if (!existsSync(name)) {
@@ -913,7 +1271,7 @@ export default {
         version: '0.1.0',
         private: true,
         scripts: {
-          dev: 'craft dev http://localhost:3000',
+          dev: 'craft dev',
           build: 'craft build',
           'ios:init': 'craft ios init ' + name,
           'ios:build': 'craft ios build',

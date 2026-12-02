@@ -2,6 +2,7 @@
   "name": "craft-native",
   "version": "0.0.565",
   "type": "module",
+  "sideEffects": false,
   "description": "Build desktop apps with web languages - TypeScript SDK for Craft",
   "author": "Chris Breuer <chris@stacksjs.org>",
   "license": "MIT",
@@ -59,6 +60,29 @@
       "import": "./dist/browser.js",
       "default": "./dist/browser.js"
     },
+    "./security": {
+      "browser": {
+        "types": "./dist/security/browser.d.ts",
+        "default": "./dist/security/browser.js"
+      },
+      "import": {
+        "types": "./dist/security/index.d.ts",
+        "default": "./dist/security/index.js"
+      },
+      "default": "./dist/security/index.js"
+    },
+    "./package": {
+      "browser": null,
+      "types": "./dist/package.d.ts",
+      "import": "./dist/package.js",
+      "default": "./dist/package.js"
+    },
+    "./updater": {
+      "browser": null,
+      "types": "./dist/updater/index.d.ts",
+      "import": "./dist/updater/index.js",
+      "default": "./dist/updater/index.js"
+    },
     "./window": {
       "types": "./types/craft.d.ts",
       "default": "./types/window.js"
@@ -92,6 +116,15 @@
       ],
       "browser": [
         "./dist/browser.d.ts"
+      ],
+      "security": [
+        "./dist/security/index.d.ts"
+      ],
+      "package": [
+        "./dist/package.d.ts"
+      ],
+      "updater": [
+        "./dist/updater/index.d.ts"
       ],
       "window": [
         "./types/craft.d.ts"

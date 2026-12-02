@@ -310,38 +310,40 @@ export type {
 } from './updater/index.js'
 
 /**
- * Decide whether to enable dev defaults (hot-reload + devtools). The
- * previous default keyed exclusively off `NODE_ENV === 'development'`,
- * which Bun scripts and packaged CLIs almost never set; the result was
- * that you had to opt into devtools manually even when running from
- * source. The order of precedence is:
+ * Decide whether to enable dev defaults (hot-reload + devtools).
  *
- *   1. `CRAFT_ENV` env var, if set (`development`/`production` win).
- *   2. `NODE_ENV` env var, if set.
- *   3. Heuristic: enabled when not running inside a packaged binary
- *      (i.e. `process.pkg` / `import.meta.main` are absent or true).
- *      Keeps "just clone and run" working out of the box.
+ * Defaults to `false` (secure production posture) unless `CRAFT_ENV` or
+ * `NODE_ENV` explicitly requests development (`development` / `dev`).
+ * Standalone compiled binaries (`$bunfs`, `process.pkg`, `process.isPackaged`)
+ * are always treated as production unless `CRAFT_ENV` explicitly overrides.
  */
 function detectDevMode(): boolean {
   if (typeof process === 'undefined') return false
   const craftEnv = (process.env.CRAFT_ENV || '').toLowerCase()
   if (craftEnv === 'development' || craftEnv === 'dev') return true
   if (craftEnv === 'production' || craftEnv === 'prod') return false
+
+  // Treat Bun `--compile` virtual filesystem (`$bunfs` / `~BUN`), pkg, and Electron packaged apps as production.
+  const proc = process as unknown as { pkg?: unknown; isPackaged?: boolean; argv?: string[] }
+  const isBunCompiled = Array.isArray(proc.argv)
+    && proc.argv.some(arg => typeof arg === 'string' && (arg.includes('$bunfs') || arg.includes('~BUN')))
+  if (isBunCompiled || proc.pkg || proc.isPackaged) return false
+
   const nodeEnv = (process.env.NODE_ENV || '').toLowerCase()
   if (nodeEnv === 'development' || nodeEnv === 'dev') return true
-  if (nodeEnv === 'production' || nodeEnv === 'prod') return false
-  // Packaged-binary heuristic. `process.pkg` (pkg/Bun-compile),
-  // `process.isPackaged` (Electron) → not dev. Otherwise default to dev.
-  const proc = process as unknown as { pkg?: unknown; isPackaged?: boolean }
-  if (proc.pkg || proc.isPackaged) return false
-  return true
+  return false
 }
+
+/** Maximum UTF-8 byte length for inline `--html` argv before spilling to `--html-file`. */
+const HTML_INLINE_ARGV_LIMIT = 32 * 1024
 
 export class CraftApp {
   private process?: ChildProcess
   private config: AppConfig
   /** The spilled sidebar config's directory, removed when the window process ends. */
   private sidebarConfigDir?: string
+  /** The spilled HTML document's directory, removed when the window process ends. */
+  private htmlSpillDir?: string
 
   constructor(config: AppConfig = {}) {
     // Validate window dimensions
@@ -393,20 +395,32 @@ export class CraftApp {
     }
 
     this.removeSidebarConfig()
-    const args = this.buildArgs()
+    this.removeHtmlSpill()
+    let htmlFilePath: string | undefined
+    if (!this.config.window?.menubarOnly && !this.config.url && this.config.html) {
+      if (Buffer.byteLength(this.config.html, 'utf8') > HTML_INLINE_ARGV_LIMIT || this.config.html.includes('\0')) {
+        const dir = createTempDir('craft-html-')
+        this.htmlSpillDir = dir
+        htmlFilePath = join(dir, 'index.html')
+        writeFileSync(htmlFilePath, this.config.html, { encoding: 'utf-8', mode: 0o600 })
+      }
+    }
+    const args = this.buildArgs({ htmlFilePath })
     let craftPath: string
     try {
       craftPath = await this.findCraftBinary()
     }
     catch (error) {
       this.removeSidebarConfig()
+      this.removeHtmlSpill()
       throw error
     }
 
-    // Probe the binary's reported version and warn if the SDK and native
-    // halves drift. Fire-and-forget — the warning isn't load-bearing and
-    // shouldn't gate startup.
-    void probeBinaryVersion(craftPath)
+    // Probe the binary's reported version only in dev/debug mode so production
+    // cold startup does not spawn `craft` twice.
+    if (this.config.window?.devTools || process.env.CRAFT_DEBUG) {
+      void probeBinaryVersion(craftPath)
+    }
 
     // Two things beyond the plain spawn, both from #236:
     //
@@ -432,6 +446,7 @@ export class CraftApp {
     return new Promise((resolve, reject) => {
       this.process?.on('error', (error: Error & { code?: string }) => {
         this.removeSidebarConfig()
+        this.removeHtmlSpill()
         if (error.code === 'ENOENT') {
           // Single canonical message — we no longer probe a matrix of
           // "we tried these locations" since pantry is the install
@@ -461,6 +476,7 @@ export class CraftApp {
       // together.
       this.process?.on('close', (code) => {
         this.removeSidebarConfig()
+        this.removeHtmlSpill()
         if (code === 0 || code === null) {
           resolve()
         }
@@ -495,9 +511,16 @@ export class CraftApp {
     this.sidebarConfigDir = undefined
   }
 
-  private buildArgs(): string[] {
+  /** The window process has read its spilled HTML document, or never will. */
+  private removeHtmlSpill(): void {
+    if (!this.htmlSpillDir) return
+    removeTempDir(this.htmlSpillDir)
+    this.htmlSpillDir = undefined
+  }
+
+  private buildArgs(options?: { htmlFilePath?: string }): string[] {
     const args: string[] = []
-    const { window, html, url, appName } = this.config
+    const { window, html, url, appName, capabilities, fsRoots } = this.config
 
     // Before the window options: this names the *app*, not the window, and
     // the two are independent — a note-taking app is "Notes" in the menu bar
@@ -510,6 +533,9 @@ export class CraftApp {
       // URL takes precedence over HTML
       if (url) {
         args.push('--url', url)
+      }
+      else if (options?.htmlFilePath) {
+        args.push('--html-file', options.htmlFilePath)
       }
       else if (html) {
         args.push('--html', html)
@@ -638,10 +664,45 @@ export class CraftApp {
           const dir = createTempDir('craft-sidebar-')
           this.sidebarConfigDir = dir
           const path = join(dir, 'sidebar-config.json')
-          writeFileSync(path, json, 'utf-8')
+          writeFileSync(path, json, { encoding: 'utf-8', mode: 0o600 })
           args.push('--sidebar-config-file', path)
         }
       }
+    }
+
+    const extraFsRoots: string[] = []
+    if (capabilities !== undefined) {
+      const enabled: string[] = []
+      if (Array.isArray(capabilities)) {
+        for (const cap of capabilities) {
+          const trimmed = cap.trim()
+          if (trimmed) enabled.push(trimmed)
+        }
+      }
+      else {
+        for (const [cap, setting] of Object.entries(capabilities)) {
+          if (setting === true) {
+            enabled.push(cap)
+          }
+          else if (Array.isArray(setting) && setting.length > 0) {
+            enabled.push(cap)
+            if (cap === 'fs') {
+              for (const root of setting) {
+                if (typeof root === 'string' && root.trim().length > 0) extraFsRoots.push(root)
+              }
+            }
+          }
+        }
+      }
+      args.push('--capabilities', enabled.length > 0 ? enabled.join(',') : 'none')
+    }
+
+    const allFsRoots = new Set<string>([
+      ...(fsRoots ?? []).filter(root => typeof root === 'string' && root.trim().length > 0),
+      ...extraFsRoots,
+    ])
+    for (const root of allFsRoots) {
+      args.push('--fs-root', root)
     }
 
     if (this.config.quiet)
@@ -738,4 +799,5 @@ export type {
   WindowsConfig,
   LinuxConfig,
   CraftAppConfig,
+  CraftConfig,
 } from './types.js'

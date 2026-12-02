@@ -658,6 +658,20 @@ export interface AppConfig {
    * @default false
    */
   quiet?: boolean
+
+  /**
+   * Explicit desktop capability allowlist forwarded as `--capabilities`.
+   * Accepts either a list of capability names (e.g. `['fs', 'clipboard']`)
+   * or a map of capability names to `true`/`false`/scoped arrays
+   * (e.g. `{ fs: ['/Users/me/Documents'], clipboard: true }`).
+   */
+  capabilities?: Record<string, boolean | string[]> | string[]
+
+  /**
+   * Filesystem root directories allowed for `fs` operations, forwarded as
+   * repeatable `--fs-root` flags.
+   */
+  fsRoots?: string[]
 }
 
 
@@ -2958,6 +2972,16 @@ export interface LinuxConfig {
  * Complete app configuration with platform-specific options
  */
 export interface CraftAppConfig extends AppConfig {
+  /** Application display name (used by `craft.config.ts` and `craft build`) */
+  name?: string
+  /** Application semantic version */
+  version?: string
+  /** Reverse-DNS application identifier (e.g. `com.example.myapp`) */
+  identifier?: string
+  /** Entry HTML file path (e.g. `./index.html`) */
+  entry?: string
+  /** Output directory for `craft build` */
+  outDir?: string
   /** iOS configuration */
   ios?: IOSConfig
   /** Android configuration */
@@ -2969,6 +2993,9 @@ export interface CraftAppConfig extends AppConfig {
   /** Linux configuration */
   linux?: LinuxConfig
 }
+
+/** Alias for `CraftAppConfig`, used by `craft.config.ts` project files. */
+export type CraftConfig = CraftAppConfig
 
 /**
  * Augment the Window interface to include the Craft bridge
