@@ -16,7 +16,7 @@ pub const WindowConfig = struct {
 };
 
 pub const WebViewConfig = struct {
-    dev_tools: bool = true,
+    dev_tools: bool = false,
     user_agent: ?[]const u8 = null,
 };
 

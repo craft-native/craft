@@ -158,7 +158,7 @@ pub const WindowOptions = struct {
     always_on_top: bool = false,
     fullscreen: bool = false,
     dark_mode: ?bool = null,
-    dev_tools: bool = true,
+    dev_tools: bool = (@import("builtin").mode == .debug),
     /// Internal Win32 owner handle for a runtime-created top-level window.
     native_owner: ?*anyopaque = null,
     titlebar_hidden: bool = false,
@@ -219,6 +219,7 @@ pub const App = struct {
                     .titlebar_hidden = options.titlebar_hidden,
                     .frameless = options.frameless,
                     .transparent = options.transparent,
+                    .dev_tools = options.dev_tools,
                     .x = options.x,
                     .y = options.y,
                 };
@@ -266,6 +267,7 @@ pub const App = struct {
                     .titlebar_hidden = options.titlebar_hidden,
                     .frameless = options.frameless,
                     .transparent = options.transparent,
+                    .dev_tools = options.dev_tools,
                     .x = options.x,
                     .y = options.y,
                 };
@@ -443,7 +445,7 @@ pub const WindowBuilder = struct {
     always_on_top: bool = false,
     is_fullscreen: bool = false,
     dark_mode: ?bool = null,
-    dev_tools: bool = true,
+    dev_tools: bool = (@import("builtin").mode == .debug),
     min_width: ?u32 = null,
     min_height: ?u32 = null,
     max_width: ?u32 = null,

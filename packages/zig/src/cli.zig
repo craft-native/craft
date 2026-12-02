@@ -60,6 +60,7 @@ pub const WindowOptions = struct {
     sidebar_config: ?[]const u8 = null,
     quiet: bool = false,
     benchmark: bool = false,
+    benchmark_load: bool = false,
     // Print where startup time went. Unlike --benchmark, which exits at window
     // creation, this keeps running and reports the phases a real launch pays.
     timing: bool = false,
@@ -98,6 +99,16 @@ pub const WindowOptions = struct {
     // Name AppKit remembers this window's size and position under, so the app
     // opens where the user last left it. Null means it forgets every launch.
     frame_autosave: ?[]const u8 = null,
+    // Fail-closed desktop capability allowlist (comma-separated namespaces or
+    // "core"/"all"). Automatically enforced when loaded from `craft.json` or
+    // passed via `--capabilities`.
+    capabilities: ?[]const u8 = null,
+    capabilities_enforced: bool = false,
+    // Canonical filesystem root directories allowed for `bridge_fs`.
+    fs_roots: []const []const u8 = &.{},
+    // Tracks whether `title` was heap-allocated so passing `--title "Craft App"`
+    // still frees cleanly without relying on string comparison.
+    title_owned: bool = false,
 };
 
 /// The same bound `desktop_instance.zig` puts on a forwarded launch.
@@ -133,16 +144,25 @@ pub fn freeOptionStrings(allocator: std.mem.Allocator, options: *WindowOptions) 
     for (options.instance_args) |s| allocator.free(s);
     if (options.instance_args.len > 0) allocator.free(options.instance_args);
     if (options.html) |s| allocator.free(s);
-    if (!std.mem.eql(u8, options.title, "Craft App")) allocator.free(options.title);
+    if (options.title_owned) allocator.free(options.title);
     if (options.sidebar_config) |s| allocator.free(s);
     if (options.icon) |s| allocator.free(s);
     if (options.app_name) |s| allocator.free(s);
     if (options.frame_autosave) |s| allocator.free(s);
+    if (options.capabilities) |s| allocator.free(s);
+    for (options.fs_roots) |s| allocator.free(s);
+    if (options.fs_roots.len > 0) allocator.free(options.fs_roots);
     if (options.log_file) |s| allocator.free(s);
     if (options.log_level) |s| allocator.free(s);
     if (options.eval_source) |s| allocator.free(s);
     if (options.eval_file) |s| allocator.free(s);
     options.* = WindowOptions{};
+}
+
+fn replaceOwned(allocator: std.mem.Allocator, slot: *?[]const u8, value: []const u8) !void {
+    const duped = try allocator.dupe(u8, value);
+    if (slot.*) |prev| allocator.free(prev);
+    slot.* = duped;
 }
 
 /// Largest document `--html-file` will load. Generous for a bundled app shell
@@ -231,6 +251,8 @@ const BundleConfig = struct {
     logFile: ?[]const u8 = null,
     logJson: ?bool = null,
     logLevel: ?[]const u8 = null,
+    capabilities: ?[]const []const u8 = null,
+    fsRoots: ?[]const []const u8 = null,
 };
 
 /// Absolute path of the running executable's directory.
@@ -265,6 +287,9 @@ fn loadBundleConfig(allocator: std.mem.Allocator) ?WindowOptions {
 
     const exe_dir = selfExeDir(allocator) orelse return null;
     defer allocator.free(exe_dir);
+
+    // Avoid initializing Io / probing the filesystem on non-bundled CLI runs.
+    if (!std.mem.endsWith(u8, exe_dir, "/Contents/MacOS")) return null;
 
     const resources = std.fs.path.join(allocator, &.{ exe_dir, "..", "Resources" }) catch return null;
     defer allocator.free(resources);
@@ -303,12 +328,44 @@ fn loadBundleConfig(allocator: std.mem.Allocator) ?WindowOptions {
     }
     if (cfg.backend) |backend| options.backend_executable = allocator.dupe(u8, backend.executable) catch return null;
     if (cfg.url) |v| options.url = allocator.dupe(u8, v) catch null;
-    if (cfg.title) |v| options.title = allocator.dupe(u8, v) catch options.title;
+    if (cfg.title) |v| {
+        if (allocator.dupe(u8, v)) |duped| {
+            options.title = duped;
+            options.title_owned = true;
+        } else |_| {}
+    }
     if (cfg.appName) |v| options.app_name = allocator.dupe(u8, v) catch null;
     if (cfg.frameAutosave) |v| options.frame_autosave = allocator.dupe(u8, v) catch null;
     if (cfg.logFile) |v| options.log_file = allocator.dupe(u8, v) catch null;
     if (cfg.logLevel) |v| options.log_level = allocator.dupe(u8, v) catch null;
     if (cfg.icon) |v| options.icon = allocator.dupe(u8, v) catch null;
+    // Packaged bundles (`craft.json`) enforce fail-closed capabilities by default.
+    options.capabilities_enforced = true;
+    if (cfg.capabilities) |caps| {
+        var joined: std.ArrayListUnmanaged(u8) = .empty;
+        for (caps, 0..) |cap, idx| {
+            if (idx > 0) joined.append(allocator, ',') catch break;
+            joined.appendSlice(allocator, cap) catch break;
+        }
+        options.capabilities = joined.toOwnedSlice(allocator) catch null;
+    }
+    if (cfg.fsRoots) |roots| {
+        if (roots.len > 0) {
+            if (allocator.alloc([]const u8, roots.len)) |owned_roots| {
+                var count: usize = 0;
+                for (roots) |r| {
+                    owned_roots[count] = allocator.dupe(u8, r) catch break;
+                    count += 1;
+                }
+                if (count == roots.len) {
+                    options.fs_roots = owned_roots;
+                } else {
+                    for (owned_roots[0..count]) |s| allocator.free(s);
+                    allocator.free(owned_roots);
+                }
+            } else |_| {}
+        }
+    }
     applyScalarConfig(cfg, &options);
 
     return options;
@@ -494,20 +551,9 @@ pub fn parseArgs(allocator: std.mem.Allocator, args: []const [:0]const u8) !Wind
     }
     debugPrint("\n", .{});
 
-    // The bundle manifest is the base; every argument below layers on top, so
-    // a command line always wins over what the packaged app declares.
-    var options = loadBundleConfig(allocator) orelse WindowOptions{};
-    // If we return an error partway through parsing, free any strings we've
-    // already duped. Previously these allocations leaked on the error path
-    // (e.g. `--width abc` triggers InvalidNumber with a duped `--title` value
-    // still held by `options`).
-    errdefer freeOptionStrings(allocator, &options);
-
-    var i: usize = 1; // Skip program name
-
-    while (i < args.len) : (i += 1) {
-        const arg = args[i];
-
+    // Handle fast-exit informational flags before touching bundle config or
+    // spawning any IO runtime.
+    for (args[1..]) |arg| {
         if (std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-h")) {
             printHelp();
             std.process.exit(0);
@@ -524,21 +570,37 @@ pub fn parseArgs(allocator: std.mem.Allocator, args: []const [:0]const u8) !Wind
             const private_apis = if (@hasDecl(opts, "private_apis")) opts.private_apis else true;
             writeStdout("{s}\n", .{if (private_apis) "direct" else "app-store"});
             std.process.exit(0);
-        } else if (std.mem.eql(u8, arg, "--url") or std.mem.eql(u8, arg, "-u")) {
+        }
+    }
+
+    // The bundle manifest is the base; every argument below layers on top, so
+    // a command line always wins over what the packaged app declares.
+    var options = loadBundleConfig(allocator) orelse WindowOptions{};
+    // If we return an error partway through parsing, free any strings we've
+    // already duped. Previously these allocations leaked on the error path
+    // (e.g. `--width abc` triggers InvalidNumber with a duped `--title` value
+    // still held by `options`).
+    errdefer freeOptionStrings(allocator, &options);
+
+    var i: usize = 1; // Skip program name
+
+    while (i < args.len) : (i += 1) {
+        const arg = args[i];
+
+        if (std.mem.eql(u8, arg, "--url") or std.mem.eql(u8, arg, "-u")) {
             i += 1;
             if (i >= args.len) return CliError.MissingValue;
-            options.url = try allocator.dupe(u8, args[i]);
+            try replaceOwned(allocator, &options.url, args[i]);
         } else if (std.mem.eql(u8, arg, "--deep-link")) {
             i += 1;
             if (i >= args.len) return CliError.MissingValue;
             if (args[i].len == 0) return CliError.InvalidArgument;
-            options.deep_link = try allocator.dupe(u8, args[i]);
+            try replaceOwned(allocator, &options.deep_link, args[i]);
         } else if (std.mem.eql(u8, arg, "--single-instance")) {
             i += 1;
             if (i >= args.len) return CliError.MissingValue;
             if (args[i].len == 0 or args[i].len > 200) return CliError.InvalidArgument;
-            if (options.single_instance) |previous| allocator.free(previous);
-            options.single_instance = try allocator.dupe(u8, args[i]);
+            try replaceOwned(allocator, &options.single_instance, args[i]);
         } else if (std.mem.eql(u8, arg, "--instance-arg")) {
             i += 1;
             if (i >= args.len) return CliError.MissingValue;
@@ -556,7 +618,7 @@ pub fn parseArgs(allocator: std.mem.Allocator, args: []const [:0]const u8) !Wind
         } else if (std.mem.eql(u8, arg, "--html")) {
             i += 1;
             if (i >= args.len) return CliError.MissingValue;
-            options.html = try allocator.dupe(u8, args[i]);
+            try replaceOwned(allocator, &options.html, args[i]);
         } else if (std.mem.eql(u8, arg, "--html-file")) {
             // Packaged apps ship their document as a file inside the bundle.
             // Passing it through `--html` means the whole document travels as
@@ -565,14 +627,19 @@ pub fn parseArgs(allocator: std.mem.Allocator, args: []const [:0]const u8) !Wind
             // it here instead.
             i += 1;
             if (i >= args.len) return CliError.MissingValue;
-            options.html = readHtmlFile(allocator, args[i]) catch |err| {
+            const loaded_html = readHtmlFile(allocator, args[i]) catch |err| {
                 std.debug.print("Error: could not read --html-file '{s}': {t}\n", .{ args[i], err });
                 return CliError.InvalidArgument;
             };
+            if (options.html) |prev| allocator.free(prev);
+            options.html = loaded_html;
         } else if (std.mem.eql(u8, arg, "--title") or std.mem.eql(u8, arg, "-t")) {
             i += 1;
             if (i >= args.len) return CliError.MissingValue;
-            options.title = try allocator.dupe(u8, args[i]);
+            const duped = try allocator.dupe(u8, args[i]);
+            if (options.title_owned) allocator.free(options.title);
+            options.title = duped;
+            options.title_owned = true;
         } else if (std.mem.eql(u8, arg, "--width") or std.mem.eql(u8, arg, "-w")) {
             i += 1;
             if (i >= args.len) return CliError.MissingValue;
@@ -696,6 +763,8 @@ pub fn parseArgs(allocator: std.mem.Allocator, args: []const [:0]const u8) !Wind
             options.timing = true;
         } else if (std.mem.eql(u8, arg, "--benchmark")) {
             options.benchmark = true;
+        } else if (std.mem.eql(u8, arg, "--benchmark-load")) {
+            options.benchmark_load = true;
         } else if (std.mem.eql(u8, arg, "--sidebar-config")) {
             i += 1;
             if (i >= args.len) return CliError.MissingValue;
@@ -734,15 +803,30 @@ pub fn parseArgs(allocator: std.mem.Allocator, args: []const [:0]const u8) !Wind
         } else if (std.mem.eql(u8, arg, "--icon")) {
             i += 1;
             if (i >= args.len) return CliError.MissingValue;
-            options.icon = try allocator.dupe(u8, args[i]);
+            try replaceOwned(allocator, &options.icon, args[i]);
         } else if (std.mem.eql(u8, arg, "--app-name")) {
             i += 1;
             if (i >= args.len) return CliError.MissingValue;
-            options.app_name = try allocator.dupe(u8, args[i]);
+            try replaceOwned(allocator, &options.app_name, args[i]);
         } else if (std.mem.eql(u8, arg, "--frame-autosave")) {
             i += 1;
             if (i >= args.len) return CliError.MissingValue;
-            options.frame_autosave = try allocator.dupe(u8, args[i]);
+            try replaceOwned(allocator, &options.frame_autosave, args[i]);
+        } else if (std.mem.eql(u8, arg, "--capabilities")) {
+            i += 1;
+            if (i >= args.len) return CliError.MissingValue;
+            options.capabilities_enforced = true;
+            try replaceOwned(allocator, &options.capabilities, args[i]);
+        } else if (std.mem.eql(u8, arg, "--fs-root")) {
+            i += 1;
+            if (i >= args.len) return CliError.MissingValue;
+            if (args[i].len == 0 or options.fs_roots.len >= 16) return CliError.InvalidArgument;
+            const grown = try allocator.alloc([]const u8, options.fs_roots.len + 1);
+            errdefer allocator.free(grown);
+            @memcpy(grown[0..options.fs_roots.len], options.fs_roots);
+            grown[options.fs_roots.len] = try allocator.dupe(u8, args[i]);
+            if (options.fs_roots.len > 0) allocator.free(options.fs_roots);
+            options.fs_roots = grown;
         } else if (!std.mem.startsWith(u8, arg, "--")) {
             // Treat as positional URL argument
             if (options.url == null) {
@@ -763,7 +847,7 @@ pub fn parseArgs(allocator: std.mem.Allocator, args: []const [:0]const u8) !Wind
             return CliError.InvalidArgument;
         if (!is_web or uri.host == null or uri.user != null or uri.password != null or
             options.html != null or options.backend_executable != null or options.native_sidebar or
-            options.system_tray or options.hot_reload or options.benchmark or
+            options.system_tray or options.hot_reload or options.benchmark or options.benchmark_load or
             options.eval_source != null or options.eval_file != null)
             return CliError.InvalidArgument;
     }
@@ -886,6 +970,7 @@ fn printHelp() void {
         \\Debugging:
         \\      --debug              Enable debug output
         \\      --benchmark          Benchmark mode: create window, print "ready", exit
+        \\      --benchmark-load     Full load benchmark: install bridge, wait for didFinishNavigation, print "ready", exit
         \\
         \\Information:
         \\      --eval <SOURCE>      Run JavaScript on craft's own runtime and exit (no window)
@@ -941,6 +1026,16 @@ fn writeStdout(comptime format: []const u8, args: anytype) void {
         std.debug.print("craft: output exceeded the CLI buffer\n", .{});
         return;
     };
+
+    if (comptime builtin.os.tag != .windows) {
+        var written: usize = 0;
+        while (written < output.len) {
+            const n = std.c.write(1, output[written..].ptr, output.len - written);
+            if (n <= 0) break;
+            written += @intCast(n);
+        }
+        return;
+    }
 
     var threaded: std.Io.Threaded = .init(std.heap.page_allocator, .{ .environ = .empty });
     defer threaded.deinit();

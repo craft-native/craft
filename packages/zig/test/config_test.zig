@@ -49,7 +49,7 @@ test "WindowConfig - custom values" {
 test "WebViewConfig - default values" {
     const webview = config.WebViewConfig{};
 
-    try testing.expect(webview.dev_tools);
+    try testing.expect(!webview.dev_tools);
     try testing.expect(webview.user_agent == null);
 }
 
@@ -90,7 +90,7 @@ test "Config - default initialization" {
     const cfg = config.Config{};
 
     try testing.expectEqualStrings("Craft App", cfg.window.title);
-    try testing.expect(cfg.webview.dev_tools);
+    try testing.expect(!cfg.webview.dev_tools);
     try testing.expect(!cfg.app.hot_reload);
 }
 

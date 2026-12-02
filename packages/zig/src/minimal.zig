@@ -57,7 +57,10 @@ comptime {
 /// rather than left for someone to work out from a log file that is quieter
 /// than they expected.
 pub const std_options: std.Options = .{
-    .log_level = .debug,
+    .log_level = blk: {
+        const opts = @import("build_options");
+        break :blk if (@hasDecl(opts, "debug_logs") and !opts.debug_logs) .info else .debug;
+    },
     .logFn = craftLogFn,
 };
 
@@ -190,16 +193,40 @@ pub fn main(init: std.process.Init) !void {
         }));
     }
 
+    // Apply desktop capability policy and filesystem roots before any window
+    // or WebView is created. Packaged `craft.json` apps and `--capabilities`
+    // launches run fail-closed.
+    craft.desktop_capabilities.clearFsRoots();
+    if (options.capabilities_enforced) {
+        const csv = options.capabilities orelse "core";
+        const policy = craft.desktop_capabilities.Policy.parseCsv(csv) catch {
+            std.debug.print("Error: invalid capability in --capabilities '{s}'\n", .{csv});
+            std.process.exit(1);
+        };
+        craft.desktop_capabilities.setPolicy(policy);
+    } else {
+        craft.desktop_capabilities.setPolicy(.{ .enforced = false });
+    }
+    for (options.fs_roots) |root| {
+        craft.desktop_capabilities.addFsRoot(root) catch {
+            std.debug.print("Error: invalid --fs-root '{s}'\n", .{root});
+            std.process.exit(1);
+        };
+    }
+
     // In benchmark mode, disable dev_tools for lower overhead
-    const effective_dev_tools = if (options.benchmark) false else options.dev_tools;
+    const effective_dev_tools = if (options.benchmark or options.benchmark_load) false else options.dev_tools;
+    if (builtin.os.tag == .macos) {
+        craft.macos.setBenchmarkLoadExit(options.benchmark_load);
+    }
+
+    timing.mark(.args_parsed);
 
     // Special handling for system tray apps - use direct approach like minimal test
     if (options.system_tray) {
         try runWithSystemTray(allocator, options);
         return;
     }
-
-    timing.mark(.args_parsed);
 
     // Evaluate and exit, before any AppKit or WebKit setup. That ordering is
     // the feature: running a script costs a process, not a window and a
@@ -252,7 +279,7 @@ pub fn main(init: std.process.Init) !void {
     if (options.native_sidebar and options.url != null) {
         // Create window with native macOS sidebar loading a URL
         const url = options.url.?;
-        if (!options.benchmark and !options.quiet) {
+        if (!options.benchmark and !options.benchmark_load and !options.quiet) {
             std.debug.print("\n⚡ Creating window with native macOS sidebar (URL mode)\n", .{});
             std.debug.print("   Title: {s}\n", .{options.title});
             std.debug.print("   URL: {s}\n", .{url});
@@ -293,7 +320,7 @@ pub fn main(init: std.process.Init) !void {
     } else if (options.native_sidebar and options.html != null) {
         // Create window with native macOS sidebar (inline HTML mode)
         const html = options.html.?;
-        if (!options.benchmark and !options.quiet) {
+        if (!options.benchmark and !options.benchmark_load and !options.quiet) {
             std.debug.print("\n⚡ Creating window with native macOS sidebar (HTML mode)\n", .{});
             std.debug.print("   Title: {s}\n", .{options.title});
             std.debug.print("   Size: {d}x{d}\n", .{ options.width, options.height });
@@ -332,7 +359,7 @@ pub fn main(init: std.process.Init) !void {
         );
     } else if (options.url) |url| {
         // Load URL directly (no iframe!)
-        if (!options.benchmark and !options.quiet) {
+        if (!options.benchmark and !options.benchmark_load and !options.quiet) {
             std.debug.print("\n⚡ Loading URL in native window: {s}\n", .{url});
             std.debug.print("   Title: {s}\n", .{options.title});
             std.debug.print("   Size: {d}x{d}\n", .{ options.width, options.height });
@@ -356,7 +383,7 @@ pub fn main(init: std.process.Init) !void {
         );
     } else if (options.html) |html| {
         // Load HTML content
-        if (!options.benchmark and !options.quiet) {
+        if (!options.benchmark and !options.benchmark_load and !options.quiet) {
             std.debug.print("\n⚡ Loading HTML content in native window\n", .{});
             std.debug.print("   Title: {s}\n", .{options.title});
             std.debug.print("   Size: {d}x{d}\n\n", .{ options.width, options.height });
@@ -371,7 +398,7 @@ pub fn main(init: std.process.Init) !void {
         );
     } else {
         // Show default demo app
-        if (!options.benchmark and !options.quiet) {
+        if (!options.benchmark and !options.benchmark_load and !options.quiet) {
             std.debug.print("\n⚡ Launching Craft demo app\n", .{});
             std.debug.print("   Run with --help to see available options\n\n", .{});
         }

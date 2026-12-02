@@ -21,6 +21,7 @@ pub const Log = @import("log.zig");
 pub const Logging = @import("logging.zig");
 pub const io_context = @import("io_context.zig");
 pub const startup_timing = @import("startup_timing.zig");
+pub const desktop_capabilities = @import("desktop_capabilities.zig");
 pub const desktop_deep_link = @import("desktop_deep_link.zig");
 pub const desktop_instance = @import("desktop_instance.zig");
 pub const desktop_linux = if (builtin.os.tag == .linux) @import("linux.zig") else struct {};
@@ -140,7 +141,7 @@ pub const PortableWindowStyle = struct {
     titlebar_hidden: bool = false,
     system_tray: bool = false,
     system_tray_title: ?[]const u8 = null,
-    dev_tools: bool = true,
+    dev_tools: bool = (builtin.mode == .debug),
     native_sidebar: bool = false,
     web_sidebar_material: bool = false,
     web_window_material: bool = false,
