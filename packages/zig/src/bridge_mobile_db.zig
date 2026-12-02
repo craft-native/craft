@@ -142,8 +142,23 @@ const SQLITE_TEXT = 3;
 const SQLITE_BLOB = 4;
 const SQLITE_NULL = 5;
 
+const SQLITE_DENY = 1;
+const SQLITE_ATTACH = 24;
+const SQLITE_DETACH = 25;
+const SQLITE_LIMIT_LENGTH = 0;
+const SQLITE_LIMIT_EXPR_DEPTH = 3;
+const SQLITE_LIMIT_ATTACHED = 7;
+
+const max_query_rows: usize = 10_000;
+const max_query_output_bytes: usize = 16 * 1024 * 1024;
+
+const AuthorizerFn = *const fn (?*anyopaque, c_int, ?[*:0]const u8, ?[*:0]const u8, ?[*:0]const u8, ?[*:0]const u8) callconv(.c) c_int;
+
 extern fn sqlite3_open(filename: [*:0]const u8, ppDb: *?*sqlite3) c_int;
 extern fn sqlite3_close(db: ?*sqlite3) c_int;
+extern fn sqlite3_busy_timeout(db: ?*sqlite3, ms: c_int) c_int;
+extern fn sqlite3_limit(db: ?*sqlite3, id: c_int, new_val: c_int) c_int;
+extern fn sqlite3_set_authorizer(db: ?*sqlite3, xAuth: ?AuthorizerFn, pUserData: ?*anyopaque) c_int;
 extern fn sqlite3_errmsg(db: ?*sqlite3) ?[*:0]const u8;
 extern fn sqlite3_changes(db: ?*sqlite3) c_int;
 extern fn sqlite3_last_insert_rowid(db: ?*sqlite3) i64;
@@ -515,6 +530,7 @@ fn runQuery(allocator: std.mem.Allocator, db: *sqlite3, request: Request) !RunOu
 
     const column_count = sqlite3_column_count(stmt);
     var first_row = true;
+    var row_count: usize = 0;
     while (true) {
         const rc = sqlite3_step(stmt);
         if (rc == SQLITE_DONE) break;
@@ -527,6 +543,12 @@ fn runQuery(allocator: std.mem.Allocator, db: *sqlite3, request: Request) !RunOu
             out.deinit(allocator);
             return .{ .failed = message };
         }
+        if (row_count >= max_query_rows or out.items.len >= max_query_output_bytes) {
+            const message = try allocator.dupe(u8, "Query result exceeded safety limit");
+            out.deinit(allocator);
+            return .{ .failed = message };
+        }
+        row_count += 1;
 
         if (!first_row) try out.append(allocator, ',');
         first_row = false;
@@ -675,9 +697,13 @@ fn documentsPath(allocator: std.mem.Allocator) ![]u8 {
     return allocator.dupe(u8, std.mem.span(cstr));
 }
 
-/// Plain `sqlite3_open` — RW|CREATE, no pragmas — matching Swift; see the
-/// module comment for why `database.zig`'s pragma-applying `Database` would be
-/// wrong here.
+fn mobileDbAuthorizer(_: ?*anyopaque, action_code: c_int, _: ?[*:0]const u8, _: ?[*:0]const u8, _: ?[*:0]const u8, _: ?[*:0]const u8) callconv(.c) c_int {
+    if (action_code == SQLITE_ATTACH or action_code == SQLITE_DETACH) return SQLITE_DENY;
+    return SQLITE_OK;
+}
+
+/// Open `craft.db` with busy timeout, ATTACH/DETACH authorizer block, and
+/// safety limits against memory-exhaustion queries.
 fn openDatabaseFile(allocator: std.mem.Allocator, path: []const u8) !*sqlite3 {
     if (!builtin.target.os.tag.isDarwin()) return error.UnsupportedPlatform;
 
@@ -697,7 +723,13 @@ fn openDatabaseFile(allocator: std.mem.Allocator, path: []const u8) !*sqlite3 {
         }
         return error.NativeCallFailed;
     }
-    return handle orelse error.NativeCallFailed;
+    const db = handle orelse return error.NativeCallFailed;
+    _ = sqlite3_busy_timeout(db, 5000);
+    _ = sqlite3_limit(db, SQLITE_LIMIT_ATTACHED, 0);
+    _ = sqlite3_limit(db, SQLITE_LIMIT_LENGTH, 16 * 1024 * 1024);
+    _ = sqlite3_limit(db, SQLITE_LIMIT_EXPR_DEPTH, 128);
+    _ = sqlite3_set_authorizer(db, mobileDbAuthorizer, null);
+    return db;
 }
 
 // =============================================================================

@@ -211,11 +211,17 @@ pub fn query(
     const values = try allocator.alloc(?[]const u8, column_count);
     defer allocator.free(values);
 
+    const max_rows: usize = 10_000;
+    const max_output_bytes: usize = 16 * 1024 * 1024;
+    const frame_slots: jni.jint = @intCast(@max(@as(usize, 8), column_count + 4));
+
     var row_count: usize = 0;
     while (try j.callBooleanMethodA(cursor, move_to_next, &.{})) {
-        // Sixteen local slots is all the JVM guarantees, and a wide table
-        // makes one reference per column.
-        try j.pushLocalFrame(8);
+        if (row_count >= max_rows or out.items.len >= max_output_bytes) {
+            return error.ResultLimitExceeded;
+        }
+        // Size the local frame to hold every column reference plus scratch slots.
+        try j.pushLocalFrame(frame_slots);
         defer _ = j.popLocalFrame(null);
 
         for (values, 0..) |*slot, i| {

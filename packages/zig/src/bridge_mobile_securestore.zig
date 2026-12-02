@@ -138,6 +138,7 @@ extern "c" fn CFRelease(cf: CFTypeRef) void;
 extern "c" const kSecClass: CFTypeRef;
 extern "c" const kSecClassGenericPassword: CFTypeRef;
 extern "c" const kSecAttrAccount: CFTypeRef;
+extern "c" const kSecAttrService: CFTypeRef;
 extern "c" const kSecAttrAccessible: CFTypeRef;
 extern "c" const kSecAttrAccessibleWhenUnlockedThisDeviceOnly: CFTypeRef;
 extern "c" const kSecValueData: CFTypeRef;
@@ -234,10 +235,16 @@ pub const SecureStoreBridge = struct {
 
         const key = try parseKey(parsed.value);
         const found = try keychainRetrieve(self.allocator, key);
-        defer if (found) |bytes| self.allocator.free(bytes);
+        defer if (found) |bytes| {
+            std.crypto.secureZero(u8, bytes);
+            self.allocator.free(bytes);
+        };
 
         const json = try valueFragment(self.allocator, found);
-        defer self.allocator.free(json);
+        defer {
+            std.crypto.secureZero(u8, json);
+            self.allocator.free(json);
+        }
         bridge_error.sendResultToJS(self.allocator, A.secure_get, json);
     }
 
@@ -256,7 +263,7 @@ pub const SecureStoreBridge = struct {
     /// only caller is `craft._invoke('secureClear')`, which sends none, and
     /// `ios_dispatch.payloadOf` hands this `"{}"` for an absent `d`.
     fn secureClear(self: *Self) !void {
-        const cleared = try keychainClear();
+        const cleared = try keychainClear(self.allocator);
         bridge_error.sendResultToJS(self.allocator, A.secure_clear, boolFragment(cleared));
     }
 };
@@ -365,7 +372,31 @@ fn logStatus(op: []const u8, key: []const u8, status: OSStatus) void {
 /// The dictionary is an autoreleased `NSMutableDictionary`, alive for the
 /// run-loop turn the `WKScriptMessageHandler` callback runs inside, handed to
 /// `SecItem*` via toll-free bridging.
-fn newQuery(allocator: std.mem.Allocator, key: []const u8) !Id {
+fn secureServiceName(allocator: std.mem.Allocator) !Id {
+    if (!builtin.target.os.tag.isDarwin()) return error.UnsupportedPlatform;
+    const NSBundle = objc.objc_getClass("NSBundle");
+    if (NSBundle) |cls| {
+        if (objc.sel_registerName("mainBundle")) |sel_main| {
+            if (objc.msgSendId(cls, sel_main)) |bundle| {
+                if (objc.sel_registerName("bundleIdentifier")) |sel_bid| {
+                    if (objc.msgSendId(bundle, sel_bid)) |bid| {
+                        if (objc.getNSStringUTF8(bid)) |cstr| {
+                            const bundle_id = std.mem.span(cstr);
+                            if (bundle_id.len > 0) {
+                                const svc = try std.fmt.allocPrint(allocator, "{s}.secure", .{bundle_id});
+                                defer allocator.free(svc);
+                                return objc.createNSString(svc, allocator);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return objc.createNSString("craft.secure", allocator);
+}
+
+fn newScopedQuery(allocator: std.mem.Allocator, key: []const u8, include_service: bool) !Id {
     if (!builtin.target.os.tag.isDarwin()) return error.UnsupportedPlatform;
 
     const NSMutableDictionary = objc.objc_getClass("NSMutableDictionary") orelse return error.ClassNotFound;
@@ -374,17 +405,18 @@ fn newQuery(allocator: std.mem.Allocator, key: []const u8) !Id {
     if (query == null) return error.QueryAllocationFailed;
 
     try setQueryValue(query, kSecClass, kSecClassGenericPassword);
+    if (include_service) {
+        try setQueryValue(query, kSecAttrService, try secureServiceName(allocator));
+    }
 
-    // `createNSString` can hand back nil (its `stringWithUTF8String:` returns
-    // nil for bytes it rejects). `std.json` already validated UTF-8 and the
-    // NUL check ran, so this should not fire — but an unchecked nil into
-    // `setObject:forKey:` is an uncatchable NSInvalidArgumentException, so it
-    // is named rather than assumed away.
     const account = try objc.createNSString(key, allocator);
-    if (account == null) return error.StringCreationFailed;
     try setQueryValue(query, kSecAttrAccount, account);
 
     return query;
+}
+
+fn newQuery(allocator: std.mem.Allocator, key: []const u8) !Id {
+    return newScopedQuery(allocator, key, true);
 }
 
 /// `-[NSMutableDictionary setObject:forKey:]` with the nil checks that keep a
@@ -454,14 +486,23 @@ fn keychainStore(allocator: std.mem.Allocator, key: []const u8, value: []const u
 fn keychainRetrieve(allocator: std.mem.Allocator, key: []const u8) !?[]u8 {
     if (!builtin.target.os.tag.isDarwin()) return error.UnsupportedPlatform;
 
-    const query = try newQuery(allocator, key);
+    var query = try newScopedQuery(allocator, key, true);
     // `kCFBooleanTrue`, not an NSNumber built here — Swift's `true` bridges to
     // the `__NSCFBoolean` singleton.
     try setQueryValue(query, kSecReturnData, kCFBooleanTrue);
     try setQueryValue(query, kSecMatchLimit, kSecMatchLimitOne);
 
     var result: CFTypeRef = null;
-    const status = SecItemCopyMatching(query, &result);
+    var status = SecItemCopyMatching(query, &result);
+
+    // Upgrade compatibility: fall back to legacy un-serviced keychain items if
+    // not yet migrated to the scoped `<bundleId>.secure` service.
+    if (status == errSecItemNotFound) {
+        query = try newScopedQuery(allocator, key, false);
+        try setQueryValue(query, kSecReturnData, kCFBooleanTrue);
+        try setQueryValue(query, kSecMatchLimit, kSecMatchLimitOne);
+        status = SecItemCopyMatching(query, &result);
+    }
 
     if (status == errSecItemNotFound) return null;
     if (status != errSecSuccess) {
@@ -517,10 +558,9 @@ fn keychainDelete(allocator: std.mem.Allocator, key: []const u8) !bool {
     return false;
 }
 
-/// Delete every generic-password item the app can see — the class-only query
-/// is the entire scope, and the module comment names what that includes. An
-/// already-empty store is `true`, as in Swift.
-fn keychainClear() !bool {
+/// Delete all `secureStorage` items scoped strictly to `<bundleId>.secure` so
+/// `secureClear` never wipes `sharedItem` entries or third-party SDK tokens.
+fn keychainClear(allocator: std.mem.Allocator) !bool {
     if (!builtin.target.os.tag.isDarwin()) return error.UnsupportedPlatform;
 
     const NSMutableDictionary = objc.objc_getClass("NSMutableDictionary") orelse return error.ClassNotFound;
@@ -529,6 +569,7 @@ fn keychainClear() !bool {
     if (query == null) return error.QueryAllocationFailed;
 
     try setQueryValue(query, kSecClass, kSecClassGenericPassword);
+    try setQueryValue(query, kSecAttrService, try secureServiceName(allocator));
 
     const status = SecItemDelete(query);
     if (status == errSecSuccess or status == errSecItemNotFound) return true;

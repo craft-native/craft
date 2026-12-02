@@ -67,6 +67,7 @@
 //! promise than the page was given.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const capabilities = @import("capabilities.zig");
 const bridge_error = @import("bridge_error.zig");
 const compat = @import("compat.zig");
@@ -115,7 +116,26 @@ fn routeFor(action: []const u8) ?Route {
 /// dispatch chain constructs a fresh bridge per message, and an `init` that
 /// reset this would wipe the session between the `set` that stored it and the
 /// `check` that reads it. Tests reset it explicitly for the same reason.
+/// Maximum permitted biometric session duration (1 hour).
+const max_duration_seconds: f64 = 3600.0;
+
+fn monotonicMs() f64 {
+    if (comptime builtin.target.os.tag.isDarwin()) {
+        const c = struct {
+            const timespec = extern struct { tv_sec: isize, tv_nsec: isize };
+            extern "c" fn clock_gettime(clk_id: c_int, tp: *timespec) c_int;
+        };
+        // CLOCK_UPTIME_RAW = 8 on Apple platforms (monotonic, unaffected by wall-clock changes).
+        var ts: c.timespec = undefined;
+        if (c.clock_gettime(8, &ts) == 0) {
+            return @as(f64, @floatFromInt(ts.tv_sec)) * 1000.0 + @as(f64, @floatFromInt(ts.tv_nsec)) / 1_000_000.0;
+        }
+    }
+    return @floatFromInt(compat.milliTimestamp());
+}
+
 var session_expiry_ms: ?f64 = null;
+var session_mono_expiry_ms: ?f64 = null;
 
 pub const BiometricStoreBridge = struct {
     allocator: std.mem.Allocator,
@@ -157,27 +177,33 @@ pub const BiometricStoreBridge = struct {
 
         var buf: [768]u8 = undefined;
         const json: []const u8 = if (request.enabled) blk: {
+            if (request.duration_seconds > max_duration_seconds) return bridge_error.BridgeError.InvalidParameter;
             const now: f64 = @floatFromInt(compat.milliTimestamp());
             const expiry = try expiryFor(now, request.duration_seconds);
+            const mono_expiry = try expiryFor(monotonicMs(), request.duration_seconds);
             // Reply built *before* the state is committed: `enableReply` is
             // fallible in type (`bufPrint` can refuse), and a failure after
             // the write would enable a session while telling the page it
             // failed — the half-applied outcome this ordering rules out.
             const reply = try enableReply(&buf, request.duration_seconds, expiry);
             session_expiry_ms = expiry;
+            session_mono_expiry_ms = mono_expiry;
             break :blk reply;
         } else blk: {
             session_expiry_ms = null;
+            session_mono_expiry_ms = null;
             break :blk disable_reply;
         };
         bridge_error.sendResultToJS(self.allocator, A.set_biometric_persistence, json);
     }
 
-    /// Is there a live session, and for how much longer.
+    /// Is there a live session, and for how much longer (checked against monotonic clock).
     fn checkBiometricPersistence(self: *Self) !void {
         var buf: [512]u8 = undefined;
-        const now: f64 = @floatFromInt(compat.milliTimestamp());
-        const json = try checkReply(&buf, session_expiry_ms, now);
+        const json = if (session_mono_expiry_ms) |mono_exp|
+            try checkReply(&buf, mono_exp, monotonicMs())
+        else
+            try checkReply(&buf, session_expiry_ms, @floatFromInt(compat.milliTimestamp()));
         bridge_error.sendResultToJS(self.allocator, A.check_biometric_persistence, json);
     }
 
@@ -186,6 +212,7 @@ pub const BiometricStoreBridge = struct {
     /// act on, and `clear` is idempotent the way `removeSharedItem` is.
     fn clearBiometricPersistence(self: *Self) !void {
         session_expiry_ms = null;
+        session_mono_expiry_ms = null;
         bridge_error.sendResultToJS(self.allocator, A.clear_biometric_persistence, clear_reply);
     }
 };

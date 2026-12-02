@@ -102,6 +102,22 @@ const Jni = jni.Jni;
 /// arena bulk-free on exit.
 const backing = std.heap.c_allocator;
 
+/// Reusable per-thread scratch arena for hot JNI layout/grid entry points.
+/// Retains up to 64 KiB across frames so 60–120 Hz layout calls avoid repeated
+/// heap alloc/free churn while bounding peak idle memory per thread.
+threadlocal var scratch_arena: ?std.heap.ArenaAllocator = null;
+
+fn borrowScratchArena() *std.heap.ArenaAllocator {
+    if (scratch_arena == null) {
+        scratch_arena = std.heap.ArenaAllocator.init(backing);
+    }
+    return &scratch_arena.?;
+}
+
+fn resetScratchArena(arena: *std.heap.ArenaAllocator) void {
+    _ = arena.reset(.{ .retain_with_limit = 64 * 1024 });
+}
+
 // =============================================================================
 // Declines, said out loud
 // =============================================================================
@@ -914,8 +930,8 @@ fn nativeFlexRow(
     margins_array: jni.jobject,
 ) callconv(.c) jni.jobject {
     const j = Jni.init(env);
-    var arena = std.heap.ArenaAllocator.init(backing);
-    defer arena.deinit();
+    const arena = borrowScratchArena();
+    defer resetScratchArena(arena);
     const allocator = arena.allocator();
 
     const basis = j.floatArrayToOwned(allocator, basis_array) catch |err| return fellThrough("flexRow", err, @as(jni.jobject, null));
@@ -952,6 +968,56 @@ fn nativeFlexRow(
     return j.newFloatArray(flattened) catch |err| fellThrough("flexRow", err, @as(jni.jobject, null));
 }
 
+/// Shared comptime implementation for `nativeLayoutTree`..`nativeLayoutTreeV5`,
+/// avoiding duplicated JNI marshaling across layout schema versions while
+/// reusing the per-thread scratch arena on every frame.
+fn nativeLayoutTreeImpl(
+    comptime tag: []const u8,
+    comptime StyleType: type,
+    comptime NodeType: type,
+    comptime expected_floats: usize,
+    comptime layoutFn: anytype,
+    env: jni.JNIEnv,
+    width: jni.jfloat,
+    height: jni.jfloat,
+    node_data_array: jni.jobject,
+    tree_meta_array: jni.jobject,
+) jni.jobject {
+    const j = Jni.init(env);
+    const arena = borrowScratchArena();
+    defer resetScratchArena(arena);
+    const allocator = arena.allocator();
+
+    const node_data = j.floatArrayToOwned(allocator, node_data_array) catch |err| return fellThrough(tag, err, @as(jni.jobject, null));
+    const tree_meta = j.floatArrayToOwned(allocator, tree_meta_array) catch |err| return fellThrough(tag, err, @as(jni.jobject, null));
+    const style_float_count = @sizeOf(StyleType) / @sizeOf(jni.jfloat);
+    if (style_float_count != expected_floats or tree_meta.len == 0 or tree_meta.len % 2 != 0 or node_data.len != (tree_meta.len / 2) * style_float_count) {
+        return fellThrough(tag, error.InvalidArgument, @as(jni.jobject, null));
+    }
+    const count = tree_meta.len / 2;
+    const nodes = allocator.alloc(NodeType, count) catch |err| return fellThrough(tag, err, @as(jni.jobject, null));
+    for (nodes, 0..) |*node, index| {
+        var style = std.mem.zeroes(StyleType);
+        const style_bytes = std.mem.bytesAsSlice(jni.jfloat, std.mem.asBytes(&style));
+        const start = index * style_float_count;
+        @memcpy(style_bytes, node_data[start .. start + style_float_count]);
+        const first = nativeLayoutIndex(tree_meta[index * 2], count) orelse return fellThrough(tag, error.InvalidArgument, @as(jni.jobject, null));
+        const children = nativeLayoutIndex(tree_meta[index * 2 + 1], count) orelse return fellThrough(tag, error.InvalidArgument, @as(jni.jobject, null));
+        node.* = .{ .style = style, .first_child = first, .child_count = children };
+    }
+    const frames = allocator.alloc(native_layout.Frame, count) catch |err| return fellThrough(tag, err, @as(jni.jobject, null));
+    if (layoutFn(width, height, nodes.ptr, count, frames.ptr, count) != 0) return null;
+    const flattened = allocator.alloc(jni.jfloat, count * 4) catch |err| return fellThrough(tag, err, @as(jni.jobject, null));
+    for (frames, 0..) |frame, index| {
+        const offset = index * 4;
+        flattened[offset] = frame.x;
+        flattened[offset + 1] = frame.y;
+        flattened[offset + 2] = frame.width;
+        flattened[offset + 3] = frame.height;
+    }
+    return j.newFloatArray(flattened) catch |err| fellThrough(tag, err, @as(jni.jobject, null));
+}
+
 /// `nativeLayoutTree(...)` — the Android entry point for the guarded
 /// host-neutral tree layout path. Kotlin keeps the platform measurements and
 /// serializes each node's C-compatible style into a flat float array; a
@@ -965,39 +1031,7 @@ fn nativeLayoutTree(
     node_data_array: jni.jobject,
     tree_meta_array: jni.jobject,
 ) callconv(.c) jni.jobject {
-    const j = Jni.init(env);
-    var arena = std.heap.ArenaAllocator.init(backing);
-    defer arena.deinit();
-    const allocator = arena.allocator();
-
-    const node_data = j.floatArrayToOwned(allocator, node_data_array) catch |err| return fellThrough("layoutTree", err, @as(jni.jobject, null));
-    const tree_meta = j.floatArrayToOwned(allocator, tree_meta_array) catch |err| return fellThrough("layoutTree", err, @as(jni.jobject, null));
-    const style_float_count = @sizeOf(native_layout.LayoutStyleInput) / @sizeOf(jni.jfloat);
-    if (style_float_count != 32 or tree_meta.len == 0 or tree_meta.len % 2 != 0 or node_data.len != (tree_meta.len / 2) * style_float_count) {
-        return fellThrough("layoutTree", error.InvalidArgument, @as(jni.jobject, null));
-    }
-    const count = tree_meta.len / 2;
-    const nodes = allocator.alloc(native_layout.LayoutNodeInput, count) catch |err| return fellThrough("layoutTree", err, @as(jni.jobject, null));
-    for (nodes, 0..) |*node, index| {
-        var style = std.mem.zeroes(native_layout.LayoutStyleInput);
-        const style_bytes = std.mem.bytesAsSlice(jni.jfloat, std.mem.asBytes(&style));
-        const start = index * style_float_count;
-        @memcpy(style_bytes, node_data[start .. start + style_float_count]);
-        const first = nativeLayoutIndex(tree_meta[index * 2], count) orelse return fellThrough("layoutTree", error.InvalidArgument, @as(jni.jobject, null));
-        const children = nativeLayoutIndex(tree_meta[index * 2 + 1], count) orelse return fellThrough("layoutTree", error.InvalidArgument, @as(jni.jobject, null));
-        node.* = .{ .style = style, .first_child = first, .child_count = children };
-    }
-    const frames = allocator.alloc(native_layout.Frame, count) catch |err| return fellThrough("layoutTree", err, @as(jni.jobject, null));
-    if (native_layout.craft_native_layout_tree(width, height, nodes.ptr, count, frames.ptr, count) != 0) return null;
-    const flattened = allocator.alloc(jni.jfloat, count * 4) catch |err| return fellThrough("layoutTree", err, @as(jni.jobject, null));
-    for (frames, 0..) |frame, index| {
-        const offset = index * 4;
-        flattened[offset] = frame.x;
-        flattened[offset + 1] = frame.y;
-        flattened[offset + 2] = frame.width;
-        flattened[offset + 3] = frame.height;
-    }
-    return j.newFloatArray(flattened) catch |err| fellThrough("layoutTree", err, @as(jni.jobject, null));
+    return nativeLayoutTreeImpl("layoutTree", native_layout.LayoutStyleInput, native_layout.LayoutNodeInput, 32, native_layout.craft_native_layout_tree, env, width, height, node_data_array, tree_meta_array);
 }
 
 /// `nativeLayoutTreeV2(...)` — reverse-aware counterpart to the original
@@ -1011,39 +1045,7 @@ fn nativeLayoutTreeV2(
     node_data_array: jni.jobject,
     tree_meta_array: jni.jobject,
 ) callconv(.c) jni.jobject {
-    const j = Jni.init(env);
-    var arena = std.heap.ArenaAllocator.init(backing);
-    defer arena.deinit();
-    const allocator = arena.allocator();
-
-    const node_data = j.floatArrayToOwned(allocator, node_data_array) catch |err| return fellThrough("layoutTreeV2", err, @as(jni.jobject, null));
-    const tree_meta = j.floatArrayToOwned(allocator, tree_meta_array) catch |err| return fellThrough("layoutTreeV2", err, @as(jni.jobject, null));
-    const style_float_count = @sizeOf(native_layout.LayoutStyleInputV2) / @sizeOf(jni.jfloat);
-    if (style_float_count != 33 or tree_meta.len == 0 or tree_meta.len % 2 != 0 or node_data.len != (tree_meta.len / 2) * style_float_count) {
-        return fellThrough("layoutTreeV2", error.InvalidArgument, @as(jni.jobject, null));
-    }
-    const count = tree_meta.len / 2;
-    const nodes = allocator.alloc(native_layout.LayoutNodeInputV2, count) catch |err| return fellThrough("layoutTreeV2", err, @as(jni.jobject, null));
-    for (nodes, 0..) |*node, index| {
-        var style = std.mem.zeroes(native_layout.LayoutStyleInputV2);
-        const style_bytes = std.mem.bytesAsSlice(jni.jfloat, std.mem.asBytes(&style));
-        const start = index * style_float_count;
-        @memcpy(style_bytes, node_data[start .. start + style_float_count]);
-        const first = nativeLayoutIndex(tree_meta[index * 2], count) orelse return fellThrough("layoutTreeV2", error.InvalidArgument, @as(jni.jobject, null));
-        const children = nativeLayoutIndex(tree_meta[index * 2 + 1], count) orelse return fellThrough("layoutTreeV2", error.InvalidArgument, @as(jni.jobject, null));
-        node.* = .{ .style = style, .first_child = first, .child_count = children };
-    }
-    const frames = allocator.alloc(native_layout.Frame, count) catch |err| return fellThrough("layoutTreeV2", err, @as(jni.jobject, null));
-    if (native_layout.craft_native_layout_tree_v2(width, height, nodes.ptr, count, frames.ptr, count) != 0) return null;
-    const flattened = allocator.alloc(jni.jfloat, count * 4) catch |err| return fellThrough("layoutTreeV2", err, @as(jni.jobject, null));
-    for (frames, 0..) |frame, index| {
-        const offset = index * 4;
-        flattened[offset] = frame.x;
-        flattened[offset + 1] = frame.y;
-        flattened[offset + 2] = frame.width;
-        flattened[offset + 3] = frame.height;
-    }
-    return j.newFloatArray(flattened) catch |err| fellThrough("layoutTreeV2", err, @as(jni.jobject, null));
+    return nativeLayoutTreeImpl("layoutTreeV2", native_layout.LayoutStyleInputV2, native_layout.LayoutNodeInputV2, 33, native_layout.craft_native_layout_tree_v2, env, width, height, node_data_array, tree_meta_array);
 }
 
 /// `nativeLayoutTreeV3(...)` — wrap-reverse-aware counterpart to v2. It
@@ -1057,39 +1059,7 @@ fn nativeLayoutTreeV3(
     node_data_array: jni.jobject,
     tree_meta_array: jni.jobject,
 ) callconv(.c) jni.jobject {
-    const j = Jni.init(env);
-    var arena = std.heap.ArenaAllocator.init(backing);
-    defer arena.deinit();
-    const allocator = arena.allocator();
-
-    const node_data = j.floatArrayToOwned(allocator, node_data_array) catch |err| return fellThrough("layoutTreeV3", err, @as(jni.jobject, null));
-    const tree_meta = j.floatArrayToOwned(allocator, tree_meta_array) catch |err| return fellThrough("layoutTreeV3", err, @as(jni.jobject, null));
-    const style_float_count = @sizeOf(native_layout.LayoutStyleInputV2) / @sizeOf(jni.jfloat);
-    if (style_float_count != 33 or tree_meta.len == 0 or tree_meta.len % 2 != 0 or node_data.len != (tree_meta.len / 2) * style_float_count) {
-        return fellThrough("layoutTreeV3", error.InvalidArgument, @as(jni.jobject, null));
-    }
-    const count = tree_meta.len / 2;
-    const nodes = allocator.alloc(native_layout.LayoutNodeInputV2, count) catch |err| return fellThrough("layoutTreeV3", err, @as(jni.jobject, null));
-    for (nodes, 0..) |*node, index| {
-        var style = std.mem.zeroes(native_layout.LayoutStyleInputV2);
-        const style_bytes = std.mem.bytesAsSlice(jni.jfloat, std.mem.asBytes(&style));
-        const start = index * style_float_count;
-        @memcpy(style_bytes, node_data[start .. start + style_float_count]);
-        const first = nativeLayoutIndex(tree_meta[index * 2], count) orelse return fellThrough("layoutTreeV3", error.InvalidArgument, @as(jni.jobject, null));
-        const children = nativeLayoutIndex(tree_meta[index * 2 + 1], count) orelse return fellThrough("layoutTreeV3", error.InvalidArgument, @as(jni.jobject, null));
-        node.* = .{ .style = style, .first_child = first, .child_count = children };
-    }
-    const frames = allocator.alloc(native_layout.Frame, count) catch |err| return fellThrough("layoutTreeV3", err, @as(jni.jobject, null));
-    if (native_layout.craft_native_layout_tree_v3(width, height, nodes.ptr, count, frames.ptr, count) != 0) return null;
-    const flattened = allocator.alloc(jni.jfloat, count * 4) catch |err| return fellThrough("layoutTreeV3", err, @as(jni.jobject, null));
-    for (frames, 0..) |frame, index| {
-        const offset = index * 4;
-        flattened[offset] = frame.x;
-        flattened[offset + 1] = frame.y;
-        flattened[offset + 2] = frame.width;
-        flattened[offset + 3] = frame.height;
-    }
-    return j.newFloatArray(flattened) catch |err| fellThrough("layoutTreeV3", err, @as(jni.jobject, null));
+    return nativeLayoutTreeImpl("layoutTreeV3", native_layout.LayoutStyleInputV2, native_layout.LayoutNodeInputV2, 33, native_layout.craft_native_layout_tree_v3, env, width, height, node_data_array, tree_meta_array);
 }
 
 /// `nativeLayoutTreeV4(...)` — v3's reverse-aware tree payload plus the
@@ -1102,39 +1072,7 @@ fn nativeLayoutTreeV4(
     node_data_array: jni.jobject,
     tree_meta_array: jni.jobject,
 ) callconv(.c) jni.jobject {
-    const j = Jni.init(env);
-    var arena = std.heap.ArenaAllocator.init(backing);
-    defer arena.deinit();
-    const allocator = arena.allocator();
-
-    const node_data = j.floatArrayToOwned(allocator, node_data_array) catch |err| return fellThrough("layoutTreeV4", err, @as(jni.jobject, null));
-    const tree_meta = j.floatArrayToOwned(allocator, tree_meta_array) catch |err| return fellThrough("layoutTreeV4", err, @as(jni.jobject, null));
-    const style_float_count = @sizeOf(native_layout.LayoutStyleInputV4) / @sizeOf(jni.jfloat);
-    if (style_float_count != 34 or tree_meta.len == 0 or tree_meta.len % 2 != 0 or node_data.len != (tree_meta.len / 2) * style_float_count) {
-        return fellThrough("layoutTreeV4", error.InvalidArgument, @as(jni.jobject, null));
-    }
-    const count = tree_meta.len / 2;
-    const nodes = allocator.alloc(native_layout.LayoutNodeInputV4, count) catch |err| return fellThrough("layoutTreeV4", err, @as(jni.jobject, null));
-    for (nodes, 0..) |*node, index| {
-        var style = std.mem.zeroes(native_layout.LayoutStyleInputV4);
-        const style_bytes = std.mem.bytesAsSlice(jni.jfloat, std.mem.asBytes(&style));
-        const start = index * style_float_count;
-        @memcpy(style_bytes, node_data[start .. start + style_float_count]);
-        const first = nativeLayoutIndex(tree_meta[index * 2], count) orelse return fellThrough("layoutTreeV4", error.InvalidArgument, @as(jni.jobject, null));
-        const children = nativeLayoutIndex(tree_meta[index * 2 + 1], count) orelse return fellThrough("layoutTreeV4", error.InvalidArgument, @as(jni.jobject, null));
-        node.* = .{ .style = style, .first_child = first, .child_count = children };
-    }
-    const frames = allocator.alloc(native_layout.Frame, count) catch |err| return fellThrough("layoutTreeV4", err, @as(jni.jobject, null));
-    if (native_layout.craft_native_layout_tree_v4(width, height, nodes.ptr, count, frames.ptr, count) != 0) return null;
-    const flattened = allocator.alloc(jni.jfloat, count * 4) catch |err| return fellThrough("layoutTreeV4", err, @as(jni.jobject, null));
-    for (frames, 0..) |frame, index| {
-        const offset = index * 4;
-        flattened[offset] = frame.x;
-        flattened[offset + 1] = frame.y;
-        flattened[offset + 2] = frame.width;
-        flattened[offset + 3] = frame.height;
-    }
-    return j.newFloatArray(flattened) catch |err| fellThrough("layoutTreeV4", err, @as(jni.jobject, null));
+    return nativeLayoutTreeImpl("layoutTreeV4", native_layout.LayoutStyleInputV4, native_layout.LayoutNodeInputV4, 34, native_layout.craft_native_layout_tree_v4, env, width, height, node_data_array, tree_meta_array);
 }
 
 /// `nativeLayoutTreeV5(...)` — v4's auto-row payload plus an explicit
@@ -1147,39 +1085,7 @@ fn nativeLayoutTreeV5(
     node_data_array: jni.jobject,
     tree_meta_array: jni.jobject,
 ) callconv(.c) jni.jobject {
-    const j = Jni.init(env);
-    var arena = std.heap.ArenaAllocator.init(backing);
-    defer arena.deinit();
-    const allocator = arena.allocator();
-
-    const node_data = j.floatArrayToOwned(allocator, node_data_array) catch |err| return fellThrough("layoutTreeV5", err, @as(jni.jobject, null));
-    const tree_meta = j.floatArrayToOwned(allocator, tree_meta_array) catch |err| return fellThrough("layoutTreeV5", err, @as(jni.jobject, null));
-    const style_float_count = @sizeOf(native_layout.LayoutStyleInputV5) / @sizeOf(jni.jfloat);
-    if (style_float_count != 35 or tree_meta.len == 0 or tree_meta.len % 2 != 0 or node_data.len != (tree_meta.len / 2) * style_float_count) {
-        return fellThrough("layoutTreeV5", error.InvalidArgument, @as(jni.jobject, null));
-    }
-    const count = tree_meta.len / 2;
-    const nodes = allocator.alloc(native_layout.LayoutNodeInputV5, count) catch |err| return fellThrough("layoutTreeV5", err, @as(jni.jobject, null));
-    for (nodes, 0..) |*node, index| {
-        var style = std.mem.zeroes(native_layout.LayoutStyleInputV5);
-        const style_bytes = std.mem.bytesAsSlice(jni.jfloat, std.mem.asBytes(&style));
-        const start = index * style_float_count;
-        @memcpy(style_bytes, node_data[start .. start + style_float_count]);
-        const first = nativeLayoutIndex(tree_meta[index * 2], count) orelse return fellThrough("layoutTreeV5", error.InvalidArgument, @as(jni.jobject, null));
-        const children = nativeLayoutIndex(tree_meta[index * 2 + 1], count) orelse return fellThrough("layoutTreeV5", error.InvalidArgument, @as(jni.jobject, null));
-        node.* = .{ .style = style, .first_child = first, .child_count = children };
-    }
-    const frames = allocator.alloc(native_layout.Frame, count) catch |err| return fellThrough("layoutTreeV5", err, @as(jni.jobject, null));
-    if (native_layout.craft_native_layout_tree_v5(width, height, nodes.ptr, count, frames.ptr, count) != 0) return null;
-    const flattened = allocator.alloc(jni.jfloat, count * 4) catch |err| return fellThrough("layoutTreeV5", err, @as(jni.jobject, null));
-    for (frames, 0..) |frame, index| {
-        const offset = index * 4;
-        flattened[offset] = frame.x;
-        flattened[offset + 1] = frame.y;
-        flattened[offset + 2] = frame.width;
-        flattened[offset + 3] = frame.height;
-    }
-    return j.newFloatArray(flattened) catch |err| fellThrough("layoutTreeV5", err, @as(jni.jobject, null));
+    return nativeLayoutTreeImpl("layoutTreeV5", native_layout.LayoutStyleInputV5, native_layout.LayoutNodeInputV5, 35, native_layout.craft_native_layout_tree_v5, env, width, height, node_data_array, tree_meta_array);
 }
 
 fn nativeLayoutIndex(value: jni.jfloat, limit: usize) ?u32 {
@@ -1200,8 +1106,8 @@ fn nativeFlexLineBreaks(
     margins_array: jni.jobject,
 ) callconv(.c) jni.jobject {
     const j = Jni.init(env);
-    var arena = std.heap.ArenaAllocator.init(backing);
-    defer arena.deinit();
+    const arena = borrowScratchArena();
+    defer resetScratchArena(arena);
     const allocator = arena.allocator();
     const basis = j.floatArrayToOwned(allocator, basis_array) catch |err| return fellThrough("flexLineBreaks", err, @as(jni.jobject, null));
     const margins = j.floatArrayToOwned(allocator, margins_array) catch |err| return fellThrough("flexLineBreaks", err, @as(jni.jobject, null));
@@ -1233,8 +1139,8 @@ fn nativeFlexLineDistribution(
     line_crosses_array: jni.jobject,
 ) callconv(.c) jni.jobject {
     const j = Jni.init(env);
-    var arena = std.heap.ArenaAllocator.init(backing);
-    defer arena.deinit();
+    const arena = borrowScratchArena();
+    defer resetScratchArena(arena);
     const allocator = arena.allocator();
     const line_crosses = j.floatArrayToOwned(allocator, line_crosses_array) catch |err| return fellThrough("flexLineDistribution", err, @as(jni.jobject, null));
     if (line_crosses.len == 0) return fellThrough("flexLineDistribution", error.InvalidArgument, @as(jni.jobject, null));
@@ -1385,8 +1291,8 @@ fn nativeGridImpl(
     flags_array: jni.jobject,
 ) callconv(.c) jni.jobject {
     const j = Jni.init(env);
-    var arena = std.heap.ArenaAllocator.init(backing);
-    defer arena.deinit();
+    const arena = borrowScratchArena();
+    defer resetScratchArena(arena);
     const allocator = arena.allocator();
     const null_object = @as(jni.jobject, null);
     const intrinsic_width = j.floatArrayToOwned(allocator, intrinsic_width_array) catch |err| return fellThrough("grid", err, null_object);
@@ -2084,6 +1990,7 @@ fn nativeSecureSet(
 
     const k = j.stringToUtf8(allocator, key) catch |err| return fellThrough("secureSet", err, jni.JNI_FALSE);
     const v = j.stringToUtf8(allocator, value) catch |err| return fellThrough("secureSet", err, jni.JNI_FALSE);
+    defer std.crypto.secureZero(u8, v);
 
     securestore.set(j, allocator, prefs, k, v) catch |err| {
         std.log.warn("craft: secureSet fell through to the shim ({s})", .{@errorName(err)});
@@ -2113,8 +2020,10 @@ fn nativeSecureGet(
         std.log.warn("craft: secureGet fell through to the shim ({s})", .{@errorName(err)});
         return null;
     };
+    defer if (value) |v| std.crypto.secureZero(u8, v);
 
     const json = securestore.renderRead(allocator, value) catch |err| return fellThrough("secureGet", err, @as(jni.jstring, null));
+    defer std.crypto.secureZero(u8, json);
     return j.newStringUtf8(allocator, json) catch |err| fellThrough("secureGet", err, @as(jni.jstring, null));
 }
 

@@ -120,6 +120,7 @@ extern "c" fn CFRelease(cf: CFTypeRef) void;
 extern "c" const kSecClass: CFTypeRef;
 extern "c" const kSecClassGenericPassword: CFTypeRef;
 extern "c" const kSecAttrAccount: CFTypeRef;
+extern "c" const kSecAttrService: CFTypeRef;
 extern "c" const kSecAttrAccessGroup: CFTypeRef;
 extern "c" const kSecAttrAccessible: CFTypeRef;
 extern "c" const kSecAttrAccessibleWhenUnlockedThisDeviceOnly: CFTypeRef;
@@ -235,10 +236,16 @@ pub const StorageBridge = struct {
         const request = try parseRequest(parsed.value, .value_absent);
 
         const found = try keychainGet(self.allocator, request.key, request.group);
-        defer if (found) |bytes| self.allocator.free(bytes);
+        defer if (found) |bytes| {
+            std.crypto.secureZero(u8, bytes);
+            self.allocator.free(bytes);
+        };
 
         const json = try valueReply(self.allocator, request.key, found);
-        defer self.allocator.free(json);
+        defer {
+            std.crypto.secureZero(u8, json);
+            self.allocator.free(json);
+        }
         bridge_error.sendResultToJS(self.allocator, A.get_shared_item, json);
     }
 
@@ -438,7 +445,31 @@ fn failStatus(op: []const u8, key: []const u8, group: ?[]const u8, status: OSSta
 /// `WKScriptMessageHandler` callback, so there is always a pool. It is handed to
 /// `SecItem*` as a `CFDictionaryRef` — toll-free bridging, which is what
 /// `query as CFDictionary` does in Swift.
-fn newQuery(allocator: std.mem.Allocator, key: []const u8, group: ?[]const u8) !Id {
+fn sharedServiceName(allocator: std.mem.Allocator) !Id {
+    if (!builtin.target.os.tag.isDarwin()) return error.UnsupportedPlatform;
+    const NSBundle = objc.objc_getClass("NSBundle");
+    if (NSBundle) |cls| {
+        if (objc.sel_registerName("mainBundle")) |sel_main| {
+            if (objc.msgSendId(cls, sel_main)) |bundle| {
+                if (objc.sel_registerName("bundleIdentifier")) |sel_bid| {
+                    if (objc.msgSendId(bundle, sel_bid)) |bid| {
+                        if (objc.getNSStringUTF8(bid)) |cstr| {
+                            const bundle_id = std.mem.span(cstr);
+                            if (bundle_id.len > 0) {
+                                const svc = try std.fmt.allocPrint(allocator, "{s}.shared", .{bundle_id});
+                                defer allocator.free(svc);
+                                return objc.createNSString(svc, allocator);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return objc.createNSString("craft.shared", allocator);
+}
+
+fn newScopedQuery(allocator: std.mem.Allocator, key: []const u8, group: ?[]const u8, include_service: bool) !Id {
     if (!builtin.target.os.tag.isDarwin()) return error.UnsupportedPlatform;
 
     const NSMutableDictionary = objc.objc_getClass("NSMutableDictionary") orelse return error.ClassNotFound;
@@ -447,6 +478,9 @@ fn newQuery(allocator: std.mem.Allocator, key: []const u8, group: ?[]const u8) !
     if (query == null) return error.QueryAllocationFailed;
 
     try setQueryValue(query, kSecClass, kSecClassGenericPassword);
+    if (include_service) {
+        try setQueryValue(query, kSecAttrService, try sharedServiceName(allocator));
+    }
 
     const account = try objc.createNSString(key, allocator);
     try setQueryValue(query, kSecAttrAccount, account);
@@ -457,6 +491,10 @@ fn newQuery(allocator: std.mem.Allocator, key: []const u8, group: ?[]const u8) !
     }
 
     return query;
+}
+
+fn newQuery(allocator: std.mem.Allocator, key: []const u8, group: ?[]const u8) !Id {
+    return newScopedQuery(allocator, key, group, true);
 }
 
 /// `-[NSMutableDictionary setObject:forKey:]`, with the nil check that keeps a
@@ -529,7 +567,7 @@ fn keychainSet(allocator: std.mem.Allocator, key: []const u8, value: []const u8,
 fn keychainGet(allocator: std.mem.Allocator, key: []const u8, group: ?[]const u8) !?[]u8 {
     if (!builtin.target.os.tag.isDarwin()) return error.UnsupportedPlatform;
 
-    const query = try newQuery(allocator, key, group);
+    var query = try newScopedQuery(allocator, key, group, true);
     // `kCFBooleanTrue`, not an `NSNumber` built here. Swift's `true` bridges to
     // the `__NSCFBoolean` singleton, and `prefs_macos.zig` already records what
     // confusing the two costs.
@@ -537,7 +575,14 @@ fn keychainGet(allocator: std.mem.Allocator, key: []const u8, group: ?[]const u8
     try setQueryValue(query, kSecMatchLimit, kSecMatchLimitOne);
 
     var result: CFTypeRef = null;
-    const status = SecItemCopyMatching(query, &result);
+    var status = SecItemCopyMatching(query, &result);
+
+    if (status == errSecItemNotFound) {
+        query = try newScopedQuery(allocator, key, group, false);
+        try setQueryValue(query, kSecReturnData, kCFBooleanTrue);
+        try setQueryValue(query, kSecMatchLimit, kSecMatchLimitOne);
+        status = SecItemCopyMatching(query, &result);
+    }
 
     if (status == errSecItemNotFound) return null;
     if (status != errSecSuccess) return failStatus("get", key, group, status);
