@@ -97,14 +97,10 @@ const Jni = jni.Jni;
 /// state; the mobile E2E suite is what finally said so out loud.
 ///
 /// So the library links bionic now and `build-android` requires the NDK
-/// (`build.zig`'s -Dandroid-ndk). The allocator is free to be whichever one
-/// suits; it stays `page_allocator` because the arena below wants pages
-/// anyway.
-///
-/// Every native call wraps this in an arena, so the page granularity costs one
-/// page per call rather than one per allocation, and nothing has to be freed
-/// individually on the way out.
-const backing = std.heap.page_allocator;
+/// (`build.zig`'s -Dandroid-ndk). Using `c_allocator` avoids an `mmap`/`munmap`
+/// syscall pair on every short-lived JNI arena call while still letting the
+/// arena bulk-free on exit.
+const backing = std.heap.c_allocator;
 
 // =============================================================================
 // Declines, said out loud
@@ -822,6 +818,7 @@ pub fn bindNatives(vm_handle: jni.JavaVM) LoadOutcome {
     const j = Jni.init(env);
     const cls = j.findClass(holder_class) catch return .class_not_found;
     jni.registerNatives(env, cls, &natives) catch return .register_failed;
+    events.cacheClass(env, cls);
     return .registered;
 }
 

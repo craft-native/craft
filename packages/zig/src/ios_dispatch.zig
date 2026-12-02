@@ -296,35 +296,29 @@ fn offerToModules(allocator: std.mem.Allocator, action: []const u8, data: []cons
         }
     }
 
-    // First module that recognises the action wins. UnknownAction means
-    // "not mine, ask the next"; any other error means a handler ran and
-    // failed, and its answer is final — retrying the same action against
-    // another module (or the shim) would replace a specific failure with
-    // whatever the next thing happens to say.
-    //
-    // `test/ios_conformance_test.zig` fails the build if one action is
-    // declared by two modules, so first-match is deterministic rather than
-    // dependent on the order of this tuple. That check was claimed here
-    // before it existed; it exists now.
-    inline for (mobile_bridges) |Bridge| {
-        // A runtime flag alone leaves selectors/classes in the archive. This
-        // comptime branch prevents disabled handler bodies being analyzed.
-        if (comptime !compiledBridge(Bridge)) continue;
-        var bridge = Bridge.init(allocator);
-        defer bridge.deinit();
+    // Direct O(1) lookup from action name to owning compiled bridge via the
+    // comptime StaticStringMap built from `mobile_manifests`. Eliminates the
+    // linear probe across all 36 bridges on every message.
+    const bridge_idx = action_to_bridge.get(action) orelse return .not_ours;
+    switch (bridge_idx) {
+        inline 0...mobile_bridges.len - 1 => |idx| {
+            const Bridge = mobile_bridges[idx];
+            if (comptime !compiledBridge(Bridge)) return .not_ours;
+            var bridge = Bridge.init(allocator);
+            defer bridge.deinit();
 
-        if (bridge.handleMessage(action, data)) |_| {
-            return .answered;
-        } else |err| switch (err) {
-            bridge_error.BridgeError.UnknownAction => {},
-            else => {
-                bridge_error.sendErrorToJS(allocator, action, asBridgeError(err));
-                return err;
-            },
-        }
+            if (bridge.handleMessage(action, data)) |_| {
+                return .answered;
+            } else |err| switch (err) {
+                bridge_error.BridgeError.UnknownAction => return .not_ours,
+                else => {
+                    bridge_error.sendErrorToJS(allocator, action, asBridgeError(err));
+                    return err;
+                },
+            }
+        },
+        else => return .not_ours,
     }
-
-    return .not_ours;
 }
 
 /// Every Zig module serving the `mobile` namespace, in dispatch order.
@@ -442,6 +436,29 @@ comptime {
         @compileError("mobile_manifests and mobile_bridges must list the same modules");
     }
 }
+
+/// Comptime O(1) map from action name to the index of the compiled bridge in
+/// `mobile_bridges` that owns it.
+const action_to_bridge = blk: {
+    @setEvalBranchQuota(100_000);
+    var count: usize = 0;
+    for (mobile_manifests, 0..) |manifest, idx| {
+        if (compiledBridge(mobile_bridges[idx])) {
+            count += manifest.len;
+        }
+    }
+    var entries: [count]struct { []const u8, usize } = undefined;
+    var pos: usize = 0;
+    for (mobile_manifests, 0..) |manifest, idx| {
+        if (compiledBridge(mobile_bridges[idx])) {
+            for (manifest) |decl| {
+                entries[pos] = .{ decl.name, idx };
+                pos += 1;
+            }
+        }
+    }
+    break :blk std.StaticStringMap(usize).initComptime(entries);
+};
 
 /// Whether a host that offered this action has to serve it itself.
 ///

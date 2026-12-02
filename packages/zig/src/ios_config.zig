@@ -175,7 +175,7 @@ pub const Flags = std.EnumSet(Feature);
 /// the bundled object on its defaults. Missing and null values keep defaults.
 const string_keys = [_][]const u8{ "appName", "bundleId", "renderer", "backgroundColor", "healthKitBackgroundFrequency" };
 const extra_bool_keys = [_][]const u8{ "darkMode", "enableShakeGesture", "enableBarometer", "enablePedometer", "enableHealthKitBackground" };
-const array_of_string_keys = [_][]const u8{ "associatedDomains", "trustedOrigins", "healthKitBackgroundTypes" };
+const array_of_string_keys = [_][]const u8{ "associatedDomains", "trustedOrigins", "healthKitBackgroundTypes", "urlSchemes" };
 const optional_string_keys = [_][]const u8{ "appearance", "backgroundColorDark", "tintColor", "fontFamily", "headingFontFamily", "devServerURL", "nativeApp", "nativeScriptThread", "sessionTokenKey" };
 const optional_bool_keys = [_][]const u8{ "swipeNavigation", "limitNavigationsToAppBoundDomains", "allowsLinkPreview", "keyboardAccessory", "disableZoom" };
 /// Swift `Double`s with a default. Any JSON number decodes; a string or a

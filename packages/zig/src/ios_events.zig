@@ -108,7 +108,6 @@ pub const Event = enum {
 
 /// A queued event, owned until the main queue drains it.
 const Pending = struct {
-    in_use: bool = false,
     /// The channel, not its name: an enum is a fixed vocabulary, and the
     /// formatter reads the literal from it rather than accepting a string that
     /// could carry a quote into a JS source position.
@@ -125,6 +124,9 @@ const Pending = struct {
 const max_queued = 16;
 
 var queue: [max_queued]Pending = @splat(.{});
+var queue_head: usize = 0;
+var queue_count: usize = 0;
+var drain_scheduled: bool = false;
 var queue_mutex: compat_mutex.Mutex = .{};
 
 /// How many events were dropped because the queue was full.
@@ -150,8 +152,9 @@ extern var _dispatch_main_q: anyopaque;
 /// an object literal is the convention — and is copied, because the caller is
 /// typically a delegate callback whose buffer dies on return.
 ///
-/// A full queue drops the *oldest* pending event rather than refusing the new
-/// one. For a stream, stale data is worse than a gap.
+/// A full ring drops the *oldest* pending event (`queue[queue_head]`) rather
+/// than refusing the new one, and coalesces main-queue hops so a burst of
+/// events schedules at most one active `dispatch_async_f` drain.
 pub fn emit(event: Event, detail_json: []const u8) void {
     if (!builtin.target.os.tag.isDarwin()) return;
 
@@ -166,70 +169,79 @@ pub fn emit(event: Event, detail_json: []const u8) void {
         return;
     };
 
-    var index: usize = undefined;
+    var should_schedule = false;
+    var evicted: ?[]u8 = null;
     {
         queue_mutex.lock();
         defer queue_mutex.unlock();
 
-        index = findFreeSlot() orelse blk: {
-            // Evict the oldest. Slot 0 is as good as any: the queue is drained
-            // in index order, so it holds the least recently delivered.
-            if (queue[0].detail) |old| allocator.free(old);
-            queue[0] = .{};
+        if (queue_count == max_queued) {
+            evicted = queue[queue_head].detail;
+            queue[queue_head] = .{};
+            queue_head = (queue_head + 1) % max_queued;
+            queue_count -= 1;
             dropped += 1;
-            break :blk 0;
-        };
+        }
 
-        queue[index] = .{ .in_use = true, .event = event, .detail = copy };
+        const tail = (queue_head + queue_count) % max_queued;
+        queue[tail] = .{ .event = event, .detail = copy };
+        queue_count += 1;
+
+        if (!drain_scheduled) {
+            drain_scheduled = true;
+            should_schedule = true;
+        }
     }
 
-    dispatch_async_f(&_dispatch_main_q, @ptrFromInt(index + 1), deliverOnMain);
+    if (evicted) |old| allocator.free(old);
+    if (should_schedule) {
+        dispatch_async_f(&_dispatch_main_q, null, drainOnMain);
+    }
 }
 
-fn findFreeSlot() ?usize {
-    for (&queue, 0..) |*slot, i| {
-        if (!slot.in_use) return i;
+fn popNextLocked() ?Pending {
+    if (queue_count == 0) {
+        drain_scheduled = false;
+        return null;
     }
-    return null;
+    const item = queue[queue_head];
+    queue[queue_head] = .{};
+    queue_head = (queue_head + 1) % max_queued;
+    queue_count -= 1;
+    return item;
 }
 
-fn deliverOnMain(context: ?*anyopaque) callconv(.c) void {
-    const index: usize = @intFromPtr(context orelse return) - 1;
-    if (index >= max_queued) return;
-
-    var event: Event = undefined;
-    var detail: ?[]u8 = null;
-    {
-        queue_mutex.lock();
-        defer queue_mutex.unlock();
-        const slot = &queue[index];
-        if (!slot.in_use) return; // evicted before this hop ran
-        event = slot.event;
-        detail = slot.detail;
-        slot.* = .{};
-    }
-
+fn drainOnMain(_: ?*anyopaque) callconv(.c) void {
     const allocator = std.heap.c_allocator;
-    const payload = detail orelse return;
-    defer allocator.free(payload);
 
-    // The same native event reaches STX screens and a native app script even
-    // when no WebView exists. The shim never repeats the page delivery below.
-    const objc = @import("objc_runtime.zig").objc;
-    if (objc.objc_getClass("CraftSwiftShim")) |shim| {
-        _ = forwardNativeEventToShim(shim, allocator, event, payload) catch |err| blk: {
-            std.log.warn("ios events: could not forward native {s}: {}", .{ event.eventName(), err });
-            break :blk false;
+    while (true) {
+        const item = blk: {
+            queue_mutex.lock();
+            defer queue_mutex.unlock();
+            break :blk popNextLocked();
+        } orelse return;
+
+        const payload = item.detail orelse continue;
+        defer allocator.free(payload);
+
+        // The same native event reaches STX screens and a native app script even
+        // when no WebView exists. The shim never repeats the page delivery below.
+        const objc = @import("objc_runtime.zig").objc;
+        if (objc.objc_getClass("CraftSwiftShim")) |shim| {
+            _ = forwardNativeEventToShim(shim, allocator, item.event, payload) catch |err| blk: {
+                std.log.warn("ios events: could not forward native {s}: {}", .{ item.event.eventName(), err });
+                break :blk false;
+            };
+        }
+
+        const js = formatEvent(allocator, item.event, payload) catch continue;
+        defer allocator.free(js);
+
+        const ios_dispatch = @import("ios_dispatch.zig");
+        ios_dispatch.evalJS(js) catch |err| {
+            std.log.warn("ios events: could not emit {s}: {}", .{ item.event.eventName(), err });
         };
     }
-
-    const js = formatEvent(allocator, event, payload) catch return;
-    defer allocator.free(js);
-
-    const ios_dispatch = @import("ios_dispatch.zig");
-    ios_dispatch.evalJS(js) catch |err| {
-        std.log.warn("ios events: could not emit {s}: {}", .{ event.eventName(), err });
-    };
 }
 
 /// Optional host integration must not prevent the independent page delivery.
@@ -346,18 +358,33 @@ test "a full queue drops the oldest event and counts it" {
     const before = droppedCount();
 
     queue_mutex.lock();
-    for (&queue) |*slot| {
-        if (!slot.in_use) slot.* = .{ .in_use = true, .event = .location_update, .detail = null };
+    queue_head = 0;
+    queue_count = max_queued;
+    // Mark drain_scheduled so emit() does not schedule a live main-queue drain during the test.
+    drain_scheduled = true;
+    for (&queue, 0..) |*slot, i| {
+        slot.* = .{
+            .event = if (i == 0) .location_error else .location_update,
+            .detail = null,
+        };
     }
     queue_mutex.unlock();
 
-    emit(.location_update, "{\"n\":1}");
-    try testing.expect(droppedCount() > before);
+    emit(.speech_result, "{\"n\":1}");
+    try testing.expectEqual(before + 1, droppedCount());
 
     queue_mutex.lock();
     defer queue_mutex.unlock();
+    // FIFO ring: oldest entry (index 0, .location_error) was evicted and head advanced to 1.
+    try testing.expectEqual(@as(usize, 1), queue_head);
+    try testing.expectEqual(@as(usize, max_queued), queue_count);
+    try testing.expectEqual(Event.location_update, queue[queue_head].event);
+    try testing.expectEqual(Event.speech_result, queue[0].event);
     for (&queue) |*slot| {
         if (slot.detail) |owned| std.heap.c_allocator.free(owned);
         slot.* = .{};
     }
+    queue_head = 0;
+    queue_count = 0;
+    drain_scheduled = false;
 }

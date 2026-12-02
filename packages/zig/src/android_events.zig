@@ -45,12 +45,46 @@ pub const holder_class = "com/craft/runtime/CraftNative";
 /// The process-wide VM, captured at `JNI_OnLoad`.
 var java_vm: ?jni.JavaVM = null;
 
+/// Global reference to `com/craft/runtime/CraftNative` and its `deliver` method
+/// ID, cached once during `JNI_OnLoad` / `bindNatives`. Caching avoids calling
+/// `FindClass` on native background threads (where ART uses the system
+/// classloader and cannot find app classes) and skips two JNI lookups per event.
+var cached_holder_cls: jni.jclass = null;
+var cached_deliver_id: jni.jmethodID = null;
+
 pub fn setVm(vm: jni.JavaVM) void {
     java_vm = vm;
 }
 
 pub fn clearVm() void {
+    if (java_vm) |vm| {
+        if (cached_holder_cls) |cls| {
+            if (jni.envForThisThread(vm)) |env| {
+                jni.Jni.init(env).deleteGlobalRef(cls);
+            }
+        }
+    }
+    cached_holder_cls = null;
+    cached_deliver_id = null;
     java_vm = null;
+}
+
+/// Promote `cls` (`com/craft/runtime/CraftNative`) to a global reference and
+/// resolve `deliver(Ljava/lang/String;)Z` once at library load time.
+pub fn cacheClass(env: jni.JNIEnv, cls: jni.jclass) void {
+    const j = jni.Jni.init(env);
+    if (cached_holder_cls) |old| {
+        j.deleteGlobalRef(old);
+        cached_holder_cls = null;
+        cached_deliver_id = null;
+    }
+    const global_cls = j.newGlobalRef(cls) catch return;
+    const method_id = j.staticMethodId(global_cls, "deliver", "(Ljava/lang/String;)Z") catch {
+        j.deleteGlobalRef(global_cls);
+        return;
+    };
+    cached_holder_cls = global_cls;
+    cached_deliver_id = method_id;
 }
 
 /// How many scripts were dropped, and why the count exists.
@@ -127,7 +161,7 @@ fn deliverThrough(allocator: std.mem.Allocator, env: jni.JNIEnv, script: []const
     try j.pushLocalFrame(8);
     defer _ = j.popLocalFrame(null);
 
-    const cls = try j.findClass(holder_class);
+    const cls = cached_holder_cls orelse try j.findClass(holder_class);
     // Re-encoded rather than handed over: a reply carries page and device
     // text — a contact's name, an event's title, an error message — and
     // `NewStringUTF` reads modified UTF-8, in which an emoji is two three-byte
@@ -137,7 +171,7 @@ fn deliverThrough(allocator: std.mem.Allocator, env: jni.JNIEnv, script: []const
     // `Z`, not `V`: the answer is whether a deliverer took the script. It
     // returned void until #231, so a script handed over before the WebView
     // existed was dropped by Kotlin and reported as delivered here.
-    const deliver = try j.staticMethodId(cls, "deliver", "(Ljava/lang/String;)Z");
+    const deliver = cached_deliver_id orelse try j.staticMethodId(cls, "deliver", "(Ljava/lang/String;)Z");
     const took = try j.callStaticBooleanMethodA(cls, deliver, &.{.{ .l = text }});
     if (took == jni.JNI_FALSE) return error.NoDeliverer;
 }
@@ -254,6 +288,10 @@ fn eCallStaticBooleanMethodA(_: jni.JNIEnv, _: jni.jclass, _: jni.jmethodID, _: 
 fn eExceptionOccurred(_: jni.JNIEnv) callconv(.c) jni.jobject {
     return null;
 }
+fn eNewGlobalRef(_: jni.JNIEnv, obj: jni.jobject) callconv(.c) jni.jobject {
+    return obj;
+}
+fn eDeleteGlobalRef(_: jni.JNIEnv, _: jni.jobject) callconv(.c) void {}
 fn ePush(_: jni.JNIEnv, _: jni.jint) callconv(.c) jni.jint {
     return 0;
 }
@@ -270,6 +308,8 @@ fn fakeVm(invoke: *jni.JNIInvokeInterface) void {
     fake_env_table.ExceptionOccurred = @ptrCast(&eExceptionOccurred);
     fake_env_table.PushLocalFrame = @ptrCast(&ePush);
     fake_env_table.PopLocalFrame = @ptrCast(&ePop);
+    fake_env_table.NewGlobalRef = @ptrCast(&eNewGlobalRef);
+    fake_env_table.DeleteGlobalRef = @ptrCast(&eDeleteGlobalRef);
     fake_env_ptr = &fake_env_table;
 
     invoke.* = std.mem.zeroes(jni.JNIInvokeInterface);
@@ -482,4 +522,23 @@ test "a NUL in a reply does not truncate it" {
             "\xC0\x80" ++ "b\"]);",
         delivered(),
     );
+}
+
+test "cached holder class and method ID deliver even when FindClass fails on a native thread" {
+    var invoke: jni.JNIInvokeInterface = undefined;
+    fakeVm(&invoke);
+    const ptr: *const jni.JNIInvokeInterface = &invoke;
+    setVm(&ptr);
+    defer clearVm();
+
+    cacheClass(&fake_env_ptr, eobj(0));
+
+    // Native background threads attached via AttachCurrentThread see the system
+    // classloader and cannot resolve app classes via FindClass.
+    fake_already_attached = false;
+    fake_find_class_succeeds = false;
+    evaluate(testing.allocator, "window.cached = 1;");
+
+    try testing.expectEqualStrings("window.cached = 1;", delivered());
+    try testing.expectEqual(@as(usize, 0), droppedCount());
 }

@@ -36,17 +36,17 @@ fn unlock() void {
 pub fn reset() void {
     lock();
     defer unlock();
-    if (initial_url) |old| std.heap.page_allocator.free(old);
+    if (initial_url) |old| std.heap.c_allocator.free(old);
     initial_url = null;
 }
 
 pub fn set(url: ?[]const u8) !void {
-    const replacement = if (url) |text| try std.heap.page_allocator.dupe(u8, text) else null;
+    const replacement = if (url) |text| try std.heap.c_allocator.dupe(u8, text) else null;
     lock();
     const old = initial_url;
     initial_url = replacement;
     unlock();
-    if (old) |bytes| std.heap.page_allocator.free(bytes);
+    if (old) |bytes| std.heap.c_allocator.free(bytes);
 }
 
 pub fn snapshot(allocator: std.mem.Allocator) !?[]u8 {
@@ -55,11 +55,11 @@ pub fn snapshot(allocator: std.mem.Allocator) !?[]u8 {
     return if (initial_url) |url| try allocator.dupe(u8, url) else null;
 }
 
-fn jsonPut(j: Jni, object: jobject, key: []const u8, value: jobject) !void {
+fn jsonPut(j: Jni, allocator: std.mem.Allocator, object: jobject, key: []const u8, value: jobject) !void {
     const result = try j.callObjectMethodA(
         object,
         try j.methodId(try j.objectClass(object), "put", "(Ljava/lang/String;Ljava/lang/Object;)Lorg/json/JSONObject;"),
-        &.{ .{ .l = try j.newStringUtf8(std.heap.page_allocator, key) }, .{ .l = value } },
+        &.{ .{ .l = try j.newStringUtf8(allocator, key) }, .{ .l = value } },
     );
     j.deleteLocalRef(result);
 }
@@ -90,7 +90,7 @@ pub fn payload(j: Jni, allocator: std.mem.Allocator, url: []const u8, initial: ?
     const json_cls = try j.findClass("org/json/JSONObject");
     const init = try j.methodId(json_cls, "<init>", "()V");
     const root = try j.newObjectA(json_cls, init, &.{});
-    try jsonPut(j, root, "url", url_string);
+    try jsonPut(j, allocator, root, "url", url_string);
 
     const fields = [_]struct { key: []const u8, method: [*:0]const u8 }{
         .{ .key = "scheme", .method = "getScheme" },
@@ -100,7 +100,7 @@ pub fn payload(j: Jni, allocator: std.mem.Allocator, url: []const u8, initial: ?
     };
     for (fields) |field| {
         const value = try j.callObjectMethod(uri, try j.methodId(uri_object_cls, field.method, "()Ljava/lang/String;"));
-        try jsonPut(j, root, field.key, try stringOrEmpty(j, value));
+        try jsonPut(j, allocator, root, field.key, try stringOrEmpty(j, value));
     }
 
     const query_params = try j.newObjectA(json_cls, init, &.{});
@@ -128,7 +128,7 @@ pub fn payload(j: Jni, allocator: std.mem.Allocator, url: []const u8, initial: ?
         j.deleteLocalRef(name);
         j.deleteLocalRef(value);
     }
-    try jsonPut(j, root, "queryParams", query_params);
+    try jsonPut(j, allocator, root, "queryParams", query_params);
 
     if (initial) |flag| {
         const put_result = try j.callObjectMethodA(

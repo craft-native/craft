@@ -41,8 +41,23 @@ pub const reject_global = "_craftSharedKeychainReject";
 
 const prefix = "craft_shared";
 
+/// Validate a shared-preferences group identifier: empty (default) or
+/// `^[A-Za-z0-9._-]{1,64}$` without `..` so `getSharedPreferences` can never
+/// escape the app's `shared_prefs` directory.
+pub fn validateGroup(group: []const u8) error{InvalidGroup}!void {
+    if (group.len == 0) return;
+    if (group.len > 64) return error.InvalidGroup;
+    if (group[0] == '.') return error.InvalidGroup;
+    if (std.mem.indexOf(u8, group, "..") != null) return error.InvalidGroup;
+    for (group) |ch| {
+        const ok = std.ascii.isAlphanumeric(ch) or ch == '.' or ch == '_' or ch == '-';
+        if (!ok) return error.InvalidGroup;
+    }
+}
+
 /// `if (group.isNotEmpty()) "craft_shared_$group" else "craft_shared"`.
 pub fn prefsName(allocator: std.mem.Allocator, group: []const u8) ![:0]u8 {
+    try validateGroup(group);
     if (group.len == 0) {
         const name = try allocator.allocSentinel(u8, prefix.len, 0);
         @memcpy(name, prefix);
@@ -159,20 +174,22 @@ pub fn get(
 
 const testing = std.testing;
 
-test "the preferences file is named the way the shim names it" {
+test "the preferences file is named the way the shim names it and rejects unsafe groups" {
     const plain = try prefsName(testing.allocator, "");
     defer testing.allocator.free(plain);
     try testing.expectEqualStrings("craft_shared", plain);
 
-    const grouped = try prefsName(testing.allocator, "team");
+    const grouped = try prefsName(testing.allocator, "team.alpha_1-prod");
     defer testing.allocator.free(grouped);
-    try testing.expectEqualStrings("craft_shared_team", grouped);
+    try testing.expectEqualStrings("craft_shared_team.alpha_1-prod", grouped);
 
-    // `isNotEmpty()` is a length check, not a blank check — a group of one
-    // space is a group, and its file is named with the space in it.
-    const spaced = try prefsName(testing.allocator, " ");
-    defer testing.allocator.free(spaced);
-    try testing.expectEqualStrings("craft_shared_ ", spaced);
+    try testing.expectError(error.InvalidGroup, prefsName(testing.allocator, "../escape"));
+    try testing.expectError(error.InvalidGroup, prefsName(testing.allocator, "a/b"));
+    try testing.expectError(error.InvalidGroup, prefsName(testing.allocator, "a\\b"));
+    try testing.expectError(error.InvalidGroup, prefsName(testing.allocator, " "));
+    try testing.expectError(error.InvalidGroup, prefsName(testing.allocator, ".hidden"));
+    const too_long: [65]u8 = @splat('a');
+    try testing.expectError(error.InvalidGroup, prefsName(testing.allocator, &too_long));
 }
 
 test "the name is NUL-terminated, because FindClass's neighbour needs it" {

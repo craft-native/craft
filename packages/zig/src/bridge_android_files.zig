@@ -72,6 +72,35 @@ pub fn planFor(data: []const u8) error{MalformedDataUrl}!Plan {
     return .{ .base64 = data[first + 1 ..] };
 }
 
+/// Reject path traversal, path separators, hidden dotfiles, and control
+/// characters so `download` and `save` can only target a single file inside
+/// the intended public/app directory.
+pub fn validateFilename(filename: []const u8) error{InvalidFilename}!void {
+    if (filename.len == 0 or filename.len > 255) return error.InvalidFilename;
+    if (filename[0] == '.') return error.InvalidFilename;
+    for (filename) |ch| {
+        if (ch == '/' or ch == '\\' or ch < 0x20 or ch == 0x7f) return error.InvalidFilename;
+    }
+    if (std.mem.indexOf(u8, filename, "..") != null) return error.InvalidFilename;
+}
+
+/// Only allow `https://` downloads, plus loopback `http://` for local dev.
+pub fn validateDownloadUrl(url: []const u8) error{UnsupportedScheme}!void {
+    if (url.len >= 8 and std.ascii.eqlIgnoreCase(url[0..8], "https://")) return;
+    if (url.len >= 7 and std.ascii.eqlIgnoreCase(url[0..7], "http://")) {
+        const rest = url[7..];
+        const host_end = std.mem.indexOfAny(u8, rest, "/:?#") orelse rest.len;
+        const host = rest[0..host_end];
+        if (std.ascii.eqlIgnoreCase(host, "localhost") or
+            std.mem.eql(u8, host, "127.0.0.1") or
+            std.mem.eql(u8, host, "[::1]"))
+        {
+            return;
+        }
+    }
+    return error.UnsupportedScheme;
+}
+
 /// `downloadManager.enqueue(request)`, and the id it returns.
 pub fn download(
     j: Jni,
@@ -80,6 +109,9 @@ pub fn download(
     url: []const u8,
     filename: []const u8,
 ) !i64 {
+    try validateDownloadUrl(url);
+    try validateFilename(filename);
+
     try j.pushLocalFrame(32);
     defer _ = j.popLocalFrame(null);
 
@@ -178,6 +210,8 @@ pub fn save(
     filename: []const u8,
     plan: Plan,
 ) ![]u8 {
+    try validateFilename(filename);
+
     try j.pushLocalFrame(32);
     defer _ = j.popLocalFrame(null);
 
@@ -353,4 +387,24 @@ test "a path carrying a quote comes back as JSON" {
     var parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, payload, .{});
     defer parsed.deinit();
     try testing.expectEqualStrings("/sdcard/it's \"here\".txt", parsed.value.string);
+}
+
+test "validateFilename rejects traversal, separators, hidden names, and control chars" {
+    try validateFilename("report.pdf");
+    try validateFilename("photo 2026-01.png");
+    try testing.expectError(error.InvalidFilename, validateFilename(""));
+    try testing.expectError(error.InvalidFilename, validateFilename("../secret.txt"));
+    try testing.expectError(error.InvalidFilename, validateFilename("a/b.txt"));
+    try testing.expectError(error.InvalidFilename, validateFilename("a\\b.txt"));
+    try testing.expectError(error.InvalidFilename, validateFilename(".hidden"));
+    try testing.expectError(error.InvalidFilename, validateFilename("bad\x00name.txt"));
+}
+
+test "validateDownloadUrl allows https and loopback http only" {
+    try validateDownloadUrl("https://example.com/file.bin");
+    try validateDownloadUrl("http://localhost:8080/file.bin");
+    try validateDownloadUrl("http://127.0.0.1/file.bin");
+    try testing.expectError(error.UnsupportedScheme, validateDownloadUrl("http://example.com/file.bin"));
+    try testing.expectError(error.UnsupportedScheme, validateDownloadUrl("file:///etc/passwd"));
+    try testing.expectError(error.UnsupportedScheme, validateDownloadUrl("content://media/external/file"));
 }

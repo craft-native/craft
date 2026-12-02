@@ -65,13 +65,28 @@ fn startActivity(j: Jni, activity: jobject, intent: jobject) !void {
     );
 }
 
+/// Allowlist schemes that a web page may launch externally via `ACTION_VIEW`.
+/// Rejects `file:`, `content:`, `intent:`, `javascript:`, and arbitrary schemes.
+pub fn validateOpenUrl(url: []const u8) error{UnsupportedScheme}!void {
+    const colon = std.mem.indexOfScalar(u8, url, ':') orelse return error.UnsupportedScheme;
+    const scheme = url[0..colon];
+    if (std.ascii.eqlIgnoreCase(scheme, "https") or
+        std.ascii.eqlIgnoreCase(scheme, "http") or
+        std.ascii.eqlIgnoreCase(scheme, "mailto") or
+        std.ascii.eqlIgnoreCase(scheme, "tel"))
+    {
+        return;
+    }
+    return error.UnsupportedScheme;
+}
+
 /// `startActivity(Intent(ACTION_VIEW, Uri.parse(url)))`.
 ///
-/// `Uri.parse` does not validate and does not throw — it accepts anything and
-/// produces a Uri with a null scheme for nonsense. The failure that matters
-/// comes later, from `startActivity` finding nothing to handle the result, and
-/// that arrives here as `JavaException` from the `check` after the call.
+/// Validates the URL scheme against the external-navigation allowlist before
+/// invoking Android's `ACTION_VIEW` intent.
 pub fn openUrl(j: Jni, allocator: std.mem.Allocator, activity: jobject, url: []const u8) !void {
+    try validateOpenUrl(url);
+
     try j.pushLocalFrame(16);
     defer _ = j.popLocalFrame(null);
 
@@ -328,9 +343,6 @@ test "openURL parses the url and hands the intent to the activity" {
 }
 
 test "a URL nothing can open reports the exception rather than success" {
-    // `Uri.parse` accepts anything, so the only failure either action sees is
-    // startActivity finding no handler — ActivityNotFoundException, which the
-    // Kotlin catches and answers false for.
     resetFakes();
     defer freeFakes();
     var table: jni.JNINativeInterface = undefined;
@@ -340,8 +352,30 @@ test "a URL nothing can open reports the exception rather than success" {
     fake_throw_on_start = true;
     try testing.expectError(
         jni.JniError.JavaException,
-        openUrl(Jni.init(&ptr), testing.allocator, obj(8), "definitely-not-a-scheme://x"),
+        openUrl(Jni.init(&ptr), testing.allocator, obj(8), "https://no-handler.example/x"),
     );
+}
+
+test "openURL rejects dangerous and unknown schemes before touching JNI" {
+    resetFakes();
+    defer freeFakes();
+    var table: jni.JNINativeInterface = undefined;
+    fakeEnv(&table);
+    const ptr: *const jni.JNINativeInterface = &table;
+
+    inline for (.{
+        "file:///etc/passwd",
+        "content://com.example.provider/secret",
+        "intent:#Intent;package=com.android.settings;end",
+        "javascript:alert(1)",
+        "definitely-not-a-scheme://x",
+    }) |bad_url| {
+        try testing.expectError(
+            error.UnsupportedScheme,
+            openUrl(Jni.init(&ptr), testing.allocator, obj(8), bad_url),
+        );
+    }
+    try testing.expect(!sawCall("startActivity"));
 }
 
 test "share sets the text extra and the chooser" {
