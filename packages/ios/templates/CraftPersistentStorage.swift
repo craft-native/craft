@@ -1,10 +1,29 @@
 import CryptoKit
+import Darwin
 import Foundation
 import CoreFoundation
 
 /// The existing Storage API's durable, process-wide serialized backing store.
 /// Tombstones prevent an old UserDefaults value from reappearing after removal.
 enum CraftPersistentStorage {
+    typealias Writer = (Data, URL) throws -> Void
+
+    static func writeAtomically(_ data: Data, _ url: URL) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let temporary = url.deletingLastPathComponent().appendingPathComponent(".craft-atomic-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        try data.write(to: temporary, options: .withoutOverwriting)
+        let file = try FileHandle(forWritingTo: temporary)
+        do { try file.synchronize(); try file.close() }
+        catch { try? file.close(); throw error }
+        try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: temporary.path)
+        var protected = temporary
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try protected.setResourceValues(values)
+        let result = temporary.path.withCString { source in url.path.withCString { destination in Darwin.rename(source, destination) } }
+        if result != 0 { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+    }
     private static let lock = NSRecursiveLock()
     private static var directory: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("craft-native-storage")
@@ -47,7 +66,7 @@ enum CraftPersistentStorage {
         catch { print("Unable to migrate an existing storage value: \(error)") }
         return legacy
     }
-    static func set(_ key: String, data: Data?, prefix: String, storageDirectory: URL? = nil, writer: CraftRecordingArchive.Writer = CraftRecordingArchive.writeAtomically) throws {
+    static func set(_ key: String, data: Data?, prefix: String, storageDirectory: URL? = nil, writer: Writer = writeAtomically) throws {
         lock.lock(); defer { lock.unlock() }
         var entry: [String: Any] = ["key": key, "deleted": data == nil]
         if let data { entry["value"] = try JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed) }
@@ -75,7 +94,7 @@ enum CraftPersistentStorage {
 
     /// An existing-key conditional checkpoint, serialized with every reader
     /// and writer. A deletion that reached this store first can never recreate.
-    static func compareAndSet(_ key: String, expected: Any, value: Any, prefix: String, storageDirectory: URL? = nil, writer: CraftRecordingArchive.Writer = CraftRecordingArchive.writeAtomically) throws -> Bool {
+    static func compareAndSet(_ key: String, expected: Any, value: Any, prefix: String, storageDirectory: URL? = nil, writer: Writer = writeAtomically) throws -> Bool {
         lock.lock(); defer { lock.unlock() }
         guard let data = try get(key, prefix: prefix, storageDirectory: storageDirectory) else { return false }
         let current = try JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed)
@@ -85,7 +104,7 @@ enum CraftPersistentStorage {
         return true
     }
 
-    static func setIfAbsent(_ key: String, value: Any, prefix: String, storageDirectory: URL? = nil, writer: CraftRecordingArchive.Writer = CraftRecordingArchive.writeAtomically) throws -> Bool {
+    static func setIfAbsent(_ key: String, value: Any, prefix: String, storageDirectory: URL? = nil, writer: Writer = writeAtomically) throws -> Bool {
         lock.lock(); defer { lock.unlock() }
         guard try get(key, prefix: prefix, storageDirectory: storageDirectory) == nil else { return false }
         let next = try JSONSerialization.data(withJSONObject: value, options: .fragmentsAllowed)

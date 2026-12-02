@@ -970,10 +970,17 @@ final class CraftCrashReporter: NSObject, MXMetricManagerSubscriber {
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
     }
 
-    static func iso(_ date: Date) -> String {
+    private static let isoFormatterLock = NSLock()
+    private static let isoFormatter: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter.string(from: date)
+        return formatter
+    }()
+
+    static func iso(_ date: Date) -> String {
+        isoFormatterLock.lock()
+        defer { isoFormatterLock.unlock() }
+        return isoFormatter.string(from: date)
     }
 
     static var isSimulator: Bool {

@@ -683,7 +683,8 @@ writeFileSync(join(dir, 'ios-permissions.json'), JSON.stringify({ version: 1, ma
     // Credentials only a face or finger releases (#564): their own Keychain
     // service, written behind the enrolled biometry, never cached.
     expect(actionsSwift).toContain('case ("Biometrics", "storeCredential"), ("Biometrics", "getCredential"), ("Biometrics", "hasCredential"), ("Biometrics", "deleteCredential"):')
-    expect(actionsSwift).toContain('static let service = "dev.craft.native.biometric"')
+    expect(actionsSwift).toContain('"\\(Bundle.main.bundleIdentifier ?? "dev.craft.native").biometric"')
+    expect(actionsSwift).toContain('private static let legacyService = "dev.craft.native.biometric"')
     expect(actionsSwift).toContain('kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly, .biometryCurrentSet')
     expect(actionsSwift).not.toContain('CraftKeychain.value(account: key, service: CraftBiometricVault')
     // A web page reaches the same store, with the same codes, and its read
@@ -996,10 +997,18 @@ writeFileSync(join(dir, 'ios-permissions.json'), JSON.stringify({ version: 1, ma
       const plist = readFileSync(join(output, 'Info.plist'), 'utf8')
       expect(settings.includes('CRAFT_APPLE_MUSIC')).toBe(enabled)
       expect(plist.includes('NSAppleMusicUsageDescription')).toBe(enabled)
-      const source = readFileSync(join(output, 'Sources', 'CraftMusic.swift'), 'utf8')
-      expect(source.startsWith(`#if ${enabled}\n`)).toBe(true)
-      restoreShell(output)
-      expect(readFileSync(join(output, 'Sources', 'CraftMusic.swift'), 'utf8')).toBe(source)
+      const musicPath = join(output, 'Sources', 'CraftMusic.swift')
+      expect(existsSync(musicPath)).toBe(enabled)
+      if (enabled) {
+        const source = readFileSync(musicPath, 'utf8')
+        expect(source.startsWith('#if true\n')).toBe(true)
+        restoreShell(output)
+        expect(readFileSync(musicPath, 'utf8')).toBe(source)
+      }
+      else {
+        restoreShell(output)
+        expect(existsSync(musicPath)).toBe(false)
+      }
     }
     const config = { appName: 'MusicGate', bundleId: 'dev.craft.musicgate', enableAppleMusic: false,
       usageDescriptions: { NSAppleMusicUsageDescription: '  A custom player reads my library.  ' } }
@@ -2865,8 +2874,8 @@ writeFileSync(join(dir, 'ios-permissions.json'), JSON.stringify({ version: 1, ma
 
     const plain = createTempDir('craft-ios-no-scheduled-workouts-')
     await init({ runtimeDir: null, name: 'Gate', bundleId: 'com.example.gate', output: plain })
-    // Still copied, compiled to the stub that answers unsupported.
-    expect(existsSync(join(plain, 'Sources', 'CraftScheduledWorkouts.swift'))).toBe(true)
+    // Omitted when enableScheduledWorkouts is disabled.
+    expect(existsSync(join(plain, 'Sources', 'CraftScheduledWorkouts.swift'))).toBe(false)
     expect(readFileSync(join(plain, 'project.yml'), 'utf8')).not.toContain('CRAFT_SCHEDULED_WORKOUTS')
   })
 
@@ -2985,7 +2994,8 @@ writeFileSync(join(dir, 'ios-permissions.json'), JSON.stringify({ version: 1, ma
     // until it settles, so a slow uplink or a lock does not fail it at once.
     expect(actions).toContain('let craftNativeUploadResourceTimeoutSeconds: TimeInterval = 6 * 60 * 60')
     expect(actions).toContain('configuration.timeoutIntervalForResource = craftNativeUploadResourceTimeoutSeconds')
-    expect(actions).toContain('uploadSession.uploadTask(with: request, fromFile: $0, completionHandler: responseHandler)')
+    expect(actions).toContain('uploadSession.uploadTask(with: request, fromFile: $0)')
+    expect(actions).toContain('fetchDelegate.register(task: task, maxBytes: craftNativeFetchMaxResponseBytes, completion: responseHandler)')
     expect(actions).not.toContain('fetchSession.uploadTask(')
     expect(actions).toContain('let backgroundTime = uploadFile.map { _ in CraftUploadBackgroundTime(name: "craft.upload") }')
     expect(actions).toContain('UIApplication.shared.beginBackgroundTask(withName: name, expirationHandler: expired)')

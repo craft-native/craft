@@ -1712,14 +1712,16 @@ function writeShell(output: string, config: CraftConfig): void {
   syncOptionalSource(hasNative, join(output, 'Sources', 'CraftNativePedometer.swift'), 'CraftNativePedometer.swift')
   syncOptionalSource(Boolean(config.enableHealthKit), join(output, 'Sources', 'CraftHealthBackground.swift'), 'CraftHealthBackground.swift')
   syncOptionalSource(Boolean(config.enableHealthKit), join(output, 'Sources', 'CraftHealth.swift'), 'CraftHealth.swift')
-  writeSource(join(output, 'Sources', 'CraftMusic.swift'), readFileSync(join(TEMPLATES_DIR, 'CraftMusic.swift'), 'utf8'))
+  syncOptionalSource(Boolean(config.enableAppleMusic), join(output, 'Sources', 'CraftMusic.swift'), 'CraftMusic.swift')
   syncOptionalSource(Boolean(config.enableBluetooth || config.enableHeartRate), join(output, 'Sources', 'CraftBluetooth.swift'), 'CraftBluetooth.swift')
   syncOptionalSource(Boolean(config.enableHeartRate), join(output, 'Sources', 'CraftHeartRate.swift'), 'CraftHeartRate.swift')
-  writeSource(join(output, 'Sources', 'CraftRecordingArchive.swift'), readFileSync(join(TEMPLATES_DIR, 'CraftRecordingArchive.swift'), 'utf8'))
+  syncOptionalSource(
+    Boolean(config.enableGeolocation || config.enableBackgroundLocation || config.enableHeartRate),
+    join(output, 'Sources', 'CraftRecordingArchive.swift'),
+    'CraftRecordingArchive.swift',
+  )
   writeSource(join(output, 'Sources', 'CraftPersistentStorage.swift'), readFileSync(join(TEMPLATES_DIR, 'CraftPersistentStorage.swift'), 'utf8'))
-  // Always copied: without enableScheduledWorkouts it compiles to a stub
-  // that answers unsupported, and WorkoutKit is not linked.
-  writeSource(join(output, 'Sources', 'CraftScheduledWorkouts.swift'), readFileSync(join(TEMPLATES_DIR, 'CraftScheduledWorkouts.swift'), 'utf8'))
+  syncOptionalSource(Boolean(config.enableScheduledWorkouts), join(output, 'Sources', 'CraftScheduledWorkouts.swift'), 'CraftScheduledWorkouts.swift')
   syncOptionalSource(hasNative, join(output, 'Sources', 'CraftNativeMutation.swift'), 'CraftNativeMutation.swift')
   writeSource(join(output, 'Sources', 'CraftNativeUI.swift'), readFileSync(join(TEMPLATES_DIR, 'CraftNativeUI.swift'), 'utf8'))
   writeSource(join(output, 'Sources', 'CraftNativeServices.swift'), readFileSync(join(TEMPLATES_DIR, 'CraftNativeServices.swift'), 'utf8'))
@@ -1728,7 +1730,7 @@ function writeShell(output: string, config: CraftConfig): void {
   syncOptionalSource(hasNative, join(output, 'Sources', 'CraftVoiceRecording.swift'), 'CraftVoiceRecording.swift')
   syncOptionalSource(hasNative, join(output, 'Sources', 'CraftWebAudio.swift'), 'CraftWebAudio.swift')
   writeSource(join(output, 'Sources', 'CraftHybrid.swift'), readFileSync(join(TEMPLATES_DIR, 'CraftHybrid.swift'), 'utf8'))
-  writeSource(join(output, 'Sources', 'CraftFramePacingLog.swift'), readFileSync(join(TEMPLATES_DIR, 'CraftFramePacingLog.swift'), 'utf8'))
+  syncOptionalSource(hasNative, join(output, 'Sources', 'CraftFramePacingLog.swift'), 'CraftFramePacingLog.swift')
   syncOptionalSource(
     Boolean(config.crashReporting?.key),
     join(output, 'Sources', 'CraftCrashReporter.swift'),

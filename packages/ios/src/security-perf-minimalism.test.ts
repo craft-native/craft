@@ -217,8 +217,93 @@ describe('iOS minimalism', () => {
     expect(projectYml).toContain('DEPLOYMENT_POSTPROCESSING: YES')
   })
 
-  it.skipIf(process.platform !== 'darwin')('typechecks pruned minimal web, minimal native, and live-activities-only iOS builds with swiftc', async () => {
-    const sdkProbe = Bun.spawnSync(['xcrun', '--sdk', 'iphonesimulator', '--show-sdk-path'], { stdout: 'pipe', stderr: 'pipe' })
+  it('enforces Pass 3 SQLite, Keychain, Share, Fetch/Download/Wallet/BarImage, Formatter, and File Pruning hardening', async () => {
+    const output = makeTempDir('craft-ios-pass3-full-')
+    await init({
+      runtimeDir: null,
+      name: 'Pass3App',
+      bundleId: 'dev.craft.pass3',
+      output,
+      config: {
+        renderer: 'native',
+        enableLocalDatabase: true,
+        enableSecureStorage: true,
+        enableWallet: true,
+        enableBiometric: true,
+        crashReporting: { key: 'bughq_test' },
+      },
+    })
+    const appSwift = readFileSync(join(output, 'Sources', 'Pass3AppApp.swift'), 'utf8')
+    const actions = readFileSync(join(output, 'Sources', 'CraftNativeActions.swift'), 'utf8')
+    const hybrid = readFileSync(join(output, 'Sources', 'CraftHybrid.swift'), 'utf8')
+    const services = readFileSync(join(output, 'Sources', 'CraftNativeServices.swift'), 'utf8')
+    const screen = readFileSync(join(output, 'Sources', 'CraftNativeScreen.swift'), 'utf8')
+    const crash = readFileSync(join(output, 'Sources', 'CraftCrashReporter.swift'), 'utf8')
+    const files = readFileSync(join(output, 'Sources', 'CraftNativeFiles.swift'), 'utf8')
+
+    // SQLite hardening & iCloud backup exclusion on both craft-native.sqlite and craft.db
+    expect(actions).toContain('SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX')
+    expect(actions).toContain('PRAGMA journal_mode=WAL;')
+    expect(actions).toContain('sqlite3_busy_timeout(handle, 5_000)')
+    expect(actions).toContain('SQLITE_DBCONFIG_DEFENSIVE')
+    expect(actions).toContain('sqlite3_limit(handle, SQLITE_LIMIT_ATTACHED, 0)')
+    expect(actions).toContain('sqlite3_limit(handle, SQLITE_LIMIT_LENGTH, 16 * 1024 * 1024)')
+    expect(actions).toContain('sqlite3_limit(handle, SQLITE_LIMIT_EXPR_DEPTH, 128)')
+    expect(actions).toContain('SQLITE_ATTACH || actionCode == SQLITE_DETACH')
+    expect(actions).toContain('let maxQueryRows = 10_000')
+    expect(actions).toContain('let maxQueryBytes = 16 * 1024 * 1024')
+    expect(actions).toContain('resourceValues.isExcludedFromBackup = true')
+    expect(actions).toContain('FileProtectionType.completeUntilFirstUserAuthentication')
+    expect(appSwift).toContain('resourceValues.isExcludedFromBackup = true')
+    expect(appSwift).toContain('FileProtectionType.completeUntilFirstUserAuthentication')
+
+    // Keychain scoping & CraftKeychain cache clearing on background/lock
+    expect(hybrid).toContain('static var webService: String { "\\(Bundle.main.bundleIdentifier ?? "craft").secure" }')
+    expect(hybrid).toContain('static var nativeService: String { "\\(Bundle.main.bundleIdentifier ?? "craft").native.secure" }')
+    expect(hybrid).not.toContain('SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrAccount as String: key] as CFDictionary)')
+    expect(actions).toContain('"\\(Bundle.main.bundleIdentifier ?? "dev.craft.native").native.secure"')
+    expect(actions).toContain('legacySecureStorageService = "dev.craft.native.secure"')
+    expect(actions).toContain('"\\(Bundle.main.bundleIdentifier ?? "dev.craft.native").biometric"')
+    expect(actions).toContain('legacyService = "dev.craft.native.biometric"')
+    expect(actions).toContain('UIApplication.didEnterBackgroundNotification')
+    expect(actions).toContain('UIApplication.protectedDataWillBecomeUnavailableNotification')
+
+    // CraftNativeShare hardening
+    expect(services).toContain('private static func allowedShareFile(_ raw: String) -> URL?')
+    expect(services).toContain('CraftNativeFiles.owned(path)')
+    expect(services).toContain('/library/preferences/')
+    expect(services).toContain('private static let maxImageBytes = 16 * 1024 * 1024')
+    expect(services).toContain('DispatchQueue.global(qos: .userInitiated).async')
+
+    // Fetch delegate incremental cap, redirect stripping, CRLF validation, download cancel fix, Wallet & barImage bounds
+    expect(actions).toContain('private final class CraftNativeFetchDelegate: NSObject, URLSessionDataDelegate')
+    expect(actions).toContain('willPerformHTTPRedirection')
+    expect(actions).toContain('if lower == "authorization" || lower == "cookie" || lower == "proxy-authorization"')
+    expect(actions).toContain('if state.buffer.count + data.count > state.maxBytes')
+    expect(actions).toContain('private static func validateHTTPHeader(name: String, value: String) -> String?')
+    expect(actions).toContain('else { complete(requestToken, failure("CANCELLED", "Download cancelled"), completion) }')
+    expect(actions).toContain('private static let walletPassMaxBytes = 10 * 1024 * 1024')
+    expect(screen).toContain('cache.countLimit = 64')
+    expect(screen).toContain('cache.totalCostLimit = 16 * 1024 * 1024')
+    expect(screen).toContain('private static let barImageMaxBytes = 4 * 1024 * 1024')
+    expect(screen).toContain('guard let scheme = url.scheme?.lowercased(), (scheme == "https" || scheme == "http")')
+
+    // Cached formatters
+    expect(screen).toContain('private static var cachedLocalDateFormatters: [String: DateFormatter] = [:]')
+    expect(crash).toContain('private static let isoFormatterLock = NSLock()')
+    expect(files).toContain('private static let photoDateFormatterLock = NSLock()')
+
+    // Pruned optional Swift files in minimal web app
+    const minWeb = makeTempDir('craft-ios-pass3-minweb-')
+    await init({ runtimeDir: null, name: 'MinWeb', bundleId: 'dev.craft.minweb', output: minWeb })
+    expect(existsSync(join(minWeb, 'Sources', 'CraftMusic.swift'))).toBe(false)
+    expect(existsSync(join(minWeb, 'Sources', 'CraftScheduledWorkouts.swift'))).toBe(false)
+    expect(existsSync(join(minWeb, 'Sources', 'CraftRecordingArchive.swift'))).toBe(false)
+    expect(existsSync(join(minWeb, 'Sources', 'CraftFramePacingLog.swift'))).toBe(false)
+  })
+
+  it.skipIf(process.platform !== 'darwin')('typechecks pruned minimal web, minimal native, live-activities-only, and full Pass 3 iOS builds with swiftc', async () => {
+    const sdkProbe = Bun.spawnSync(['xcrun', '--sdk', 'iphonesimulator', '--show-sdk-path'], { stdout: 'pipe', stderr: 'pipe', timeout: 30_000 })
     if (sdkProbe.exitCode !== 0) return
     const sdk = sdkProbe.stdout.toString().trim()
 
@@ -226,6 +311,17 @@ describe('iOS minimalism', () => {
       ['min-web', {}],
       ['min-native', { renderer: 'native' as const }],
       ['live-activities-no-health', { enableLiveActivities: true }],
+      ['full-pass3', {
+        renderer: 'native' as const,
+        enableLocalDatabase: true,
+        enableSecureStorage: true,
+        enableWallet: true,
+        enableBiometric: true,
+        enableGeolocation: true,
+        enableAppleMusic: true,
+        enableScheduledWorkouts: true,
+        crashReporting: { key: 'bughq_test' },
+      }],
     ] as const) {
       const dir = makeTempDir(`craft-ios-typecheck-${label}-`)
       await init({ runtimeDir: null, name: 'CheckApp', bundleId: 'com.craft.check', output: dir, config })
@@ -235,11 +331,14 @@ describe('iOS minimalism', () => {
       if ('enableLiveActivities' in config && config.enableLiveActivities) {
         sources.push(join(dir, 'Shared', 'CraftActivityAttributes.swift'))
       }
+      const extraDefines: string[] = []
+      if ('enableAppleMusic' in config && config.enableAppleMusic) extraDefines.push('-D', 'CRAFT_APPLE_MUSIC')
+      if ('enableScheduledWorkouts' in config && config.enableScheduledWorkouts) extraDefines.push('-D', 'CRAFT_SCHEDULED_WORKOUTS')
       const check = Bun.spawnSync(
-        ['xcrun', '--sdk', 'iphonesimulator', 'swiftc', '-typecheck', '-suppress-warnings', '-sdk', sdk, '-target', 'arm64-apple-ios17.0-simulator', '-parse-as-library', ...sources],
+        ['xcrun', '--sdk', 'iphonesimulator', 'swiftc', '-typecheck', '-suppress-warnings', '-sdk', sdk, '-target', 'arm64-apple-ios17.0-simulator', '-parse-as-library', ...extraDefines, ...sources],
         { stdout: 'pipe', stderr: 'pipe', timeout: 120_000 },
       )
       expect(check.exitCode, `${label} failed swiftc -typecheck:\n${check.stderr.toString()}`).toBe(0)
     }
-  }, 180_000)
+  }, 240_000)
 })

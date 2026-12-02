@@ -10217,13 +10217,41 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
     }
 
     /// A bar picture, kept for the app's life so each screen does not fetch it again.
-    private static let barImages = NSCache<NSURL, UIImage>()
+    private static let barImages: NSCache<NSURL, UIImage> = {
+        let cache = NSCache<NSURL, UIImage>()
+        cache.countLimit = 64
+        cache.totalCostLimit = 16 * 1024 * 1024
+        return cache
+    }()
+    private static let barImageMaxBytes = 4 * 1024 * 1024
+    private static let barImageSession: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 15
+        config.timeoutIntervalForResource = 15
+        return URLSession(configuration: config)
+    }()
 
     private func loadBarImage(_ url: URL, _ done: @escaping (UIImage?) -> Void) {
+        guard let scheme = url.scheme?.lowercased(), (scheme == "https" || scheme == "http"), url.host?.isEmpty == false else {
+            DispatchQueue.main.async { done(nil) }
+            return
+        }
         if let cached = Self.barImages.object(forKey: url as NSURL) { done(cached); return }
-        URLSession.shared.dataTask(with: url) { data, _, _ in
-            let image = data.flatMap(UIImage.init(data:)).map { $0.preparingForDisplay() ?? $0 }
-            if let image { Self.barImages.setObject(image, forKey: url as NSURL) }
+        var request = URLRequest(url: url, timeoutInterval: 15)
+        request.httpMethod = "GET"
+        Self.barImageSession.dataTask(with: request) { data, response, error in
+            guard error == nil,
+                  let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                  http.expectedContentLength <= Int64(Self.barImageMaxBytes),
+                  let data, data.count <= Self.barImageMaxBytes else {
+                DispatchQueue.main.async { done(nil) }
+                return
+            }
+            let image = UIImage(data: data).map { $0.preparingForDisplay() ?? $0 }
+            if let image {
+                let cost = Int(image.size.width * image.scale * image.size.height * image.scale * 4)
+                Self.barImages.setObject(image, forKey: url as NSURL, cost: max(1, cost))
+            }
             DispatchQueue.main.async { done(image) }
         }.resume()
     }
@@ -14554,17 +14582,42 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         ]
     }
 
+    private static let dateFormatterLock = NSLock()
+    private static var cachedLocalDateFormatters: [String: DateFormatter] = [:]
+    private static let cachedISOFractionalFormatter: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }()
+    private static let cachedISOPlainFormatter: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter
+    }()
+
+    private static func localDateFormatter(format: String) -> DateFormatter {
+        if let existing = cachedLocalDateFormatters[format] {
+            existing.timeZone = .current
+            return existing
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.timeZone = .current
+        formatter.dateFormat = format
+        cachedLocalDateFormatters[format] = formatter
+        return formatter
+    }
+
     static func datePickerEvent(_ date: Date, mode: UIDatePicker.Mode) -> [String: Any] {
-        let local = DateFormatter()
-        local.locale = Locale(identifier: "en_US_POSIX")
-        local.calendar = Calendar(identifier: .gregorian)
-        local.timeZone = .current
-        local.dateFormat = mode == .date ? "yyyy-MM-dd" : mode == .time ? "HH:mm" : "yyyy-MM-dd'T'HH:mm"
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let format = mode == .date ? "yyyy-MM-dd" : mode == .time ? "HH:mm" : "yyyy-MM-dd'T'HH:mm"
+        dateFormatterLock.lock()
+        let localValue = localDateFormatter(format: format).string(from: date)
+        let isoValue = cachedISOFractionalFormatter.string(from: date)
+        dateFormatterLock.unlock()
         return [
-            "value": local.string(from: date),
-            "iso": iso.string(from: date),
+            "value": localValue,
+            "iso": isoValue,
             "timestamp": (date.timeIntervalSince1970 * 1000).rounded(),
         ]
     }
@@ -14608,26 +14661,19 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
             return Date(timeIntervalSince1970: milliseconds / 1000)
         }
         guard let text = (value as? String)?.trimmingCharacters(in: .whitespaces), !text.isEmpty else { return nil }
-        let local = DateFormatter()
-        local.locale = Locale(identifier: "en_US_POSIX")
-        local.calendar = Calendar(identifier: .gregorian)
-        local.timeZone = .current
+        dateFormatterLock.lock()
+        defer { dateFormatterLock.unlock() }
         for format in ["HH:mm", "HH:mm:ss"] {
-            local.dateFormat = format
-            if let time = local.date(from: text) {
+            if let time = localDateFormatter(format: format).date(from: text) {
                 let parts = Calendar.current.dateComponents([.hour, .minute, .second], from: time)
                 return Calendar.current.date(bySettingHour: parts.hour ?? 0, minute: parts.minute ?? 0, second: parts.second ?? 0, of: Date())
             }
         }
         for format in ["yyyy-MM-dd", "yyyy-MM-dd'T'HH:mm", "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mm:ss.SSS"] {
-            local.dateFormat = format
-            if let date = local.date(from: text) { return date }
+            if let date = localDateFormatter(format: format).date(from: text) { return date }
         }
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = iso.date(from: text) { return date }
-        iso.formatOptions = [.withInternetDateTime]
-        return iso.date(from: text)
+        if let date = cachedISOFractionalFormatter.date(from: text) { return date }
+        return cachedISOPlainFormatter.date(from: text)
     }
 
     @objc private func sliderFinished(_ sender: UISlider) {

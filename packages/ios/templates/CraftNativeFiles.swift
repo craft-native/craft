@@ -577,6 +577,20 @@ enum CraftNativeFiles {
             }
         }
 
+        private static let photoDateFormatterLock = NSLock()
+        private static let photoDateFormatter: DateFormatter = {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.dateFormat = "yyyyMMdd_HHmmss"
+            return formatter
+        }()
+
+        private static func photoTimestamp() -> String {
+            photoDateFormatterLock.lock()
+            defer { photoDateFormatterLock.unlock() }
+            return photoDateFormatter.string(from: Date())
+        }
+
         func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
             guard !answered else { return }
             answered = true
@@ -598,9 +612,7 @@ enum CraftNativeFiles {
                 finish(.failure(CraftNativeActionError(code: "DECODE_ERROR", message: "The photo could not be read")))
                 return
             }
-            let formatter = DateFormatter()
-            formatter.dateFormat = "yyyyMMdd_HHmmss"
-            finish(CraftNativeFiles.writeJPEG(cgImage, quality: quality, name: "IMG_\(formatter.string(from: Date())).jpg"))
+            finish(CraftNativeFiles.writeJPEG(cgImage, quality: quality, name: "IMG_\(Self.photoTimestamp()).jpg"))
         }
 
         func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
