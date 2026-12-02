@@ -993,6 +993,15 @@ Options:
 - Gradle 8.11.1 (the generator creates a wrapper pinned to this version)
 - ADB (for device deployment)
 
+If the project has no `gradlew`, the builder runs `gradle wrapper` using Gradle
+on PATH. A missing executable produces installation guidance. If Gradle runs
+and fails, the error includes the command, working directory, exit code, and
+captured stdout/stderr; API callers can also inspect the original shell error
+through `cause`. For example, a Kotlin plugin resolution failure remains
+visible instead of being reported as a missing Gradle installation.
+Projects with an existing wrapper do not require a separate Gradle executable
+on PATH. Passing `compile: false` skips both wrapper generation and compilation.
+
 ## Permissions
 
 The generator adds manifest permissions from enabled capabilities:

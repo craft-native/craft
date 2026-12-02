@@ -2489,11 +2489,20 @@ export async function build(options: BuildOptions): Promise<void> {
   const gradlewPath = join(output, 'gradlew')
   if (!existsSync(gradlewPath)) {
     console.log('   Generating Gradle wrapper...')
+    const gradle = Bun.which('gradle', { cwd: output })
+    if (!gradle) {
+      throw new Error('Gradle is unavailable. Install Android Studio or Gradle before building Android.')
+    }
     try {
-      await $`cd ${output} && gradle wrapper`.quiet()
+      await $`${gradle} wrapper`.cwd(output).quiet()
     }
     catch (error) {
-      throw new Error('Gradle is unavailable. Install Android Studio or Gradle before building Android.', { cause: error })
+      // Exit 127 can come from a command Gradle ran, so it is not evidence
+      // that Gradle itself is missing. Keep diagnostics visible even when a
+      // caller prints only error.message instead of traversing the cause.
+      if (!(error instanceof $.ShellError)) throw error
+      const diagnostics = [error.stdout.toString(), error.stderr.toString()].filter(Boolean).join('\n')
+      throw new Error(`Gradle wrapper generation failed (exit code ${error.exitCode}).\nCommand: gradle wrapper\nWorking directory: ${output}${diagnostics ? `\n${diagnostics}` : ''}`, { cause: error })
     }
   }
 
