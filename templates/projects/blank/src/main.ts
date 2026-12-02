@@ -2,19 +2,30 @@
  * {{APP_NAME}} - Built with Craft
  */
 
-import { getPlatform, isDesktop, isMobile } from 'craft-native'
+import { runtime } from 'craft-native/client'
 
 // Initialize app
-function init() {
-  const app = document.getElementById('app')!
+function init(): void {
+  const app = document.getElementById('app')
+  if (!app) return
 
-  app.innerHTML = `
-    <div style="display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100vh; padding: 2rem;">
-      <h1 style="font-size: 2.5rem; margin-bottom: 1rem;">{{APP_NAME}}</h1>
-      <p style="opacity: 0.7; margin-bottom: 2rem;">Built with Craft</p>
-      <p style="font-size: 0.875rem; opacity: 0.5;">Running on ${getPlatform()}</p>
-    </div>
-  `
+  const container = document.createElement('div')
+  container.className = 'blank-container'
+
+  const heading = document.createElement('h1')
+  heading.className = 'blank-title'
+  heading.textContent = '{{APP_NAME}}'
+
+  const subtitle = document.createElement('p')
+  subtitle.className = 'blank-subtitle'
+  subtitle.textContent = 'Built with Craft'
+
+  const platform = document.createElement('p')
+  platform.className = 'blank-platform'
+  platform.textContent = `Running on ${runtime.getHostPlatform()}`
+
+  container.append(heading, subtitle, platform)
+  app.replaceChildren(container)
 }
 
 // Start app

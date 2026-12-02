@@ -11,7 +11,9 @@ import { join, resolve } from 'node:path'
 import process from 'node:process'
 
 // Read the current version from the package's own package.json (which stays in sync via bumpx --recursive)
-const craftVersion = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf-8')).version
+const craftVersion: string = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf-8')).version
+
+const STRICT_CSP = `default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'`
 
 const cli = new CLI('create-craft')
 
@@ -39,6 +41,93 @@ function validateProjectName(name: string): void {
       + 'Use lowercase letters, digits, dot, underscore, and dash only; must start with a letter or digit.',
     )
   }
+}
+
+function writeCommonProjectFiles(
+  projectPath: string,
+  projectName: string,
+  windowConfig: { width: number; height: number },
+): void {
+  const packageJson = {
+    name: projectName,
+    version: '0.0.1',
+    type: 'module',
+    private: true,
+    scripts: {
+      doctor: 'craft --version',
+      dev: 'bun run src/index.ts',
+      build: 'bun build src/index.ts --outdir dist --target bun --minify',
+      'build:app': 'craft build',
+    },
+    dependencies: {
+      'craft-native': `^${craftVersion}`,
+    },
+    devDependencies: {
+      '@types/bun': 'latest',
+    },
+  }
+
+  writeFileSync(
+    join(projectPath, 'package.json'),
+    `${JSON.stringify(packageJson, null, 2)}\n`,
+  )
+
+  const tsconfig = {
+    compilerOptions: {
+      target: 'ESNext',
+      module: 'ESNext',
+      moduleResolution: 'bundler',
+      strict: true,
+      noEmit: true,
+      skipLibCheck: true,
+      types: ['bun'],
+    },
+    include: ['src', 'craft.config.ts'],
+  }
+
+  writeFileSync(
+    join(projectPath, 'tsconfig.json'),
+    `${JSON.stringify(tsconfig, null, 2)}\n`,
+  )
+
+  const bundleId = `com.example.${projectName.replace(/[^a-z0-9]/g, '') || 'app'}`
+  const craftConfig = `import type { CraftAppConfig } from 'craft-native'
+
+const config: CraftAppConfig & {
+  name: string
+  version: string
+  identifier: string
+  entry: string
+  capabilities: Record<string, boolean>
+} = {
+  name: '${projectName}',
+  version: '0.0.1',
+  identifier: '${bundleId}',
+  entry: './src/index.ts',
+  window: {
+    title: '${projectName}',
+    width: ${windowConfig.width},
+    height: ${windowConfig.height},
+    resizable: true,
+    devTools: false,
+  },
+  // Least-privilege default: opt in only to the native capabilities this app needs.
+  capabilities: {},
+}
+
+export default config
+`
+
+  writeFileSync(join(projectPath, 'craft.config.ts'), craftConfig)
+
+  const gitignore = `node_modules
+dist
+zig-out
+zig-cache
+.DS_Store
+`
+
+  writeFileSync(join(projectPath, '.gitignore'), gitignore)
 }
 
 // Default command - create a new project
@@ -133,42 +222,16 @@ cli.parse()
 function createMinimalTemplate(projectPath: string, projectName: string): void {
   console.log('📝 Generating minimal template...')
 
-  // Create package.json
-  const packageJson = {
-    name: projectName,
-    version: '0.0.1',
-    type: 'module',
-    private: true,
-    scripts: {
-      doctor: 'craft --version',
-      dev: 'bun run src/index.ts',
-      build: 'bun build src/index.ts --outdir dist --target bun',
-    },
-    dependencies: {
-      'craft-native': `^${craftVersion}`,
-
-    },
-    devDependencies: {
-      '@types/bun': 'latest',
-    },
-  }
-
-  writeFileSync(
-    join(projectPath, 'package.json'),
-    JSON.stringify(packageJson, null, 2),
-  )
-
-  // Create src directory
+  writeCommonProjectFiles(projectPath, projectName, { width: 600, height: 400 })
   mkdirSync(join(projectPath, 'src'))
 
-  // Create src/index.ts
   const indexTs = `import { show } from 'craft-native'
 
-const html = \`
-<!DOCTYPE html>
-<html>
+const html = \`<!DOCTYPE html>
+<html lang="en">
 <head>
   <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="${STRICT_CSP}">
   <style>
     body {
       margin: 0;
@@ -196,12 +259,12 @@ await show(html, {
   title: '${projectName}',
   width: 600,
   height: 400,
+  devTools: false,
 })
 `
 
   writeFileSync(join(projectPath, 'src/index.ts'), indexTs)
 
-  // Create README.md
   const readme = `# ${projectName}
 
 A minimal Craft desktop application.
@@ -220,6 +283,7 @@ bun run dev
 
 \`\`\`bash
 bun run build
+bun run build:app
 \`\`\`
 
 ## Learn More
@@ -229,58 +293,22 @@ bun run build
 `
 
   writeFileSync(join(projectPath, 'README.md'), readme)
-
-  // Create .gitignore
-  const gitignore = `node_modules
-dist
-zig-out
-zig-cache
-.DS_Store
-`
-
-  writeFileSync(join(projectPath, '.gitignore'), gitignore)
 }
 
 function createFullFeaturedTemplate(projectPath: string, projectName: string): void {
   console.log('📝 Generating full-featured template...')
 
-  // Create package.json
-  const packageJson = {
-    name: projectName,
-    version: '0.0.1',
-    type: 'module',
-    private: true,
-    scripts: {
-      doctor: 'craft --version',
-      dev: 'bun run src/index.ts',
-      build: 'bun build src/index.ts --outdir dist --target bun',
-    },
-    dependencies: {
-      'craft-native': `^${craftVersion}`,
-
-    },
-    devDependencies: {
-      '@types/bun': 'latest',
-    },
-  }
-
-  writeFileSync(
-    join(projectPath, 'package.json'),
-    JSON.stringify(packageJson, null, 2),
-  )
-
-  // Create src directory
+  writeCommonProjectFiles(projectPath, projectName, { width: 800, height: 600 })
   mkdirSync(join(projectPath, 'src'))
 
-  // Create src/index.ts
   const indexTs = `import { show } from 'craft-native'
 
-const html = \`
-<!DOCTYPE html>
-<html>
+const html = \`<!DOCTYPE html>
+<html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="${STRICT_CSP}">
   <style>
     * {
       margin: 0;
@@ -369,12 +397,12 @@ await show(html, {
   title: '${projectName}',
   width: 800,
   height: 600,
+  devTools: false,
 })
 `
 
   writeFileSync(join(projectPath, 'src/index.ts'), indexTs)
 
-  // Create README.md
   const readme = `# ${projectName}
 
 A full-featured Craft desktop application.
@@ -393,6 +421,7 @@ bun run dev
 
 \`\`\`bash
 bun run build
+bun run build:app
 \`\`\`
 
 ## Features
@@ -409,57 +438,21 @@ bun run build
 `
 
   writeFileSync(join(projectPath, 'README.md'), readme)
-
-  // Create .gitignore
-  const gitignore = `node_modules
-dist
-zig-out
-zig-cache
-.DS_Store
-`
-
-  writeFileSync(join(projectPath, '.gitignore'), gitignore)
 }
 
 function createTodoAppTemplate(projectPath: string, projectName: string): void {
   console.log('📝 Generating todo app template...')
 
-  // Create package.json
-  const packageJson = {
-    name: projectName,
-    version: '0.0.1',
-    type: 'module',
-    private: true,
-    scripts: {
-      doctor: 'craft --version',
-      dev: 'bun run src/index.ts',
-      build: 'bun build src/index.ts --outdir dist --target bun',
-    },
-    dependencies: {
-      'craft-native': `^${craftVersion}`,
-
-    },
-    devDependencies: {
-      '@types/bun': 'latest',
-    },
-  }
-
-  writeFileSync(
-    join(projectPath, 'package.json'),
-    JSON.stringify(packageJson, null, 2),
-  )
-
-  // Create src directory
+  writeCommonProjectFiles(projectPath, projectName, { width: 600, height: 700 })
   mkdirSync(join(projectPath, 'src'))
 
-  // Create src/index.ts with full todo app
   const indexTs = `import { show } from 'craft-native'
 
-const html = \`
-<!DOCTYPE html>
-<html>
+const html = \`<!DOCTYPE html>
+<html lang="en">
 <head>
   <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="${STRICT_CSP}">
   <style>
     * {
       margin: 0;
@@ -577,7 +570,7 @@ const html = \`
 
     <div class="input-group">
       <input type="text" id="todoInput" placeholder="What needs to be done?" />
-      <button onclick="addTodo()">Add</button>
+      <button type="button" id="addTodoBtn">Add</button>
     </div>
 
     <ul id="todoList" class="todo-list"></ul>
@@ -585,35 +578,53 @@ const html = \`
   </div>
 
   <script>
-    let todos = []
+    const todos = []
+    const todoInput = document.getElementById('todoInput')
+    const addTodoBtn = document.getElementById('addTodoBtn')
+    const todoList = document.getElementById('todoList')
+    const emptyState = document.getElementById('emptyState')
 
     function render() {
-      const list = document.getElementById('todoList')
-      const emptyState = document.getElementById('emptyState')
-
       if (todos.length === 0) {
-        list.innerHTML = ''
+        todoList.replaceChildren()
         emptyState.style.display = 'block'
         return
       }
 
       emptyState.style.display = 'none'
-      list.innerHTML = todos.map((todo, index) => \\\`
-        <li class="todo-item \\\${todo.completed ? 'completed' : ''}">
-          <input type="checkbox" \\\${todo.completed ? 'checked' : ''} onchange="toggleTodo(\\\${index})" />
-          <span class="todo-text">\\\${todo.text}</span>
-          <button class="delete-btn" onclick="deleteTodo(\\\${index})">Delete</button>
-        </li>
-      \\\`).join('')
+      const fragment = document.createDocumentFragment()
+
+      todos.forEach((todo, index) => {
+        const item = document.createElement('li')
+        item.className = todo.completed ? 'todo-item completed' : 'todo-item'
+
+        const checkbox = document.createElement('input')
+        checkbox.type = 'checkbox'
+        checkbox.checked = todo.completed
+        checkbox.addEventListener('change', () => toggleTodo(index))
+
+        const text = document.createElement('span')
+        text.className = 'todo-text'
+        text.textContent = todo.text
+
+        const deleteBtn = document.createElement('button')
+        deleteBtn.type = 'button'
+        deleteBtn.className = 'delete-btn'
+        deleteBtn.textContent = 'Delete'
+        deleteBtn.addEventListener('click', () => deleteTodo(index))
+
+        item.append(checkbox, text, deleteBtn)
+        fragment.append(item)
+      })
+
+      todoList.replaceChildren(fragment)
     }
 
     function addTodo() {
-      const input = document.getElementById('todoInput')
-      const text = input.value.trim()
-
+      const text = todoInput.value.trim()
       if (text) {
         todos.push({ text, completed: false })
-        input.value = ''
+        todoInput.value = ''
         render()
       }
     }
@@ -628,7 +639,8 @@ const html = \`
       render()
     }
 
-    document.getElementById('todoInput').addEventListener('keypress', (e) => {
+    addTodoBtn.addEventListener('click', addTodo)
+    todoInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         addTodo()
       }
@@ -644,12 +656,12 @@ await show(html, {
   title: '${projectName}',
   width: 600,
   height: 700,
+  devTools: false,
 })
 `
 
   writeFileSync(join(projectPath, 'src/index.ts'), indexTs)
 
-  // Create README.md
   const readme = `# ${projectName}
 
 An interactive todo list application built with Craft.
@@ -668,6 +680,7 @@ bun run dev
 
 \`\`\`bash
 bun run build
+bun run build:app
 \`\`\`
 
 ## Features
@@ -683,16 +696,6 @@ bun run build
 `
 
   writeFileSync(join(projectPath, 'README.md'), readme)
-
-  // Create .gitignore
-  const gitignore = `node_modules
-dist
-zig-out
-zig-cache
-.DS_Store
-`
-
-  writeFileSync(join(projectPath, '.gitignore'), gitignore)
 }
 
 function installDependencies(projectPath: string): Promise<void> {

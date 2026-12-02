@@ -1,6 +1,12 @@
 import type { CraftAppConfig } from 'craft-native'
 
-const config: CraftAppConfig = {
+const config: CraftAppConfig & {
+  name: string
+  version: string
+  identifier: string
+  entry: string
+  capabilities: Record<string, boolean>
+} = {
   name: '{{APP_NAME}}',
   version: '1.0.0',
   identifier: '{{BUNDLE_ID}}',
@@ -10,10 +16,11 @@ const config: CraftAppConfig = {
     width: 800,
     height: 600,
     resizable: true,
-    center: true
+    devTools: false,
   },
 
-  entry: './index.html'
+  entry: './index.html',
+  capabilities: {},
 }
 
 export default config

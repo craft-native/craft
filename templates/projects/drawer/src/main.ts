@@ -2,7 +2,7 @@
  * {{APP_NAME}} - Drawer Navigation Template
  */
 
-import { isMobile, haptics } from 'craft-native'
+import { device, haptics } from 'craft-native/client'
 
 interface MenuItem {
   id: string
@@ -51,7 +51,7 @@ function renderIcon(path: string): string {
 function toggleDrawer(): void {
   isDrawerOpen = !isDrawerOpen
 
-  if (isMobile()) {
+  if (device.isMobile()) {
     haptics.impact('light')
   }
 
@@ -76,7 +76,7 @@ function navigateTo(pageId: string): void {
 
   activePage = pageId
 
-  if (isMobile()) {
+  if (device.isMobile()) {
     haptics.selection()
   }
 
@@ -350,7 +350,7 @@ function init(): void {
   document.querySelectorAll('.toggle').forEach(toggle => {
     toggle.addEventListener('click', () => {
       toggle.classList.toggle('on')
-      if (isMobile()) {
+      if (device.isMobile()) {
         haptics.impact('light')
       }
     })
@@ -358,7 +358,7 @@ function init(): void {
 
   // FAB
   document.querySelector('.fab')?.addEventListener('click', () => {
-    if (isMobile()) {
+    if (device.isMobile()) {
       haptics.impact('medium')
     }
     alert('Add new item')

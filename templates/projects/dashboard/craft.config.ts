@@ -1,6 +1,12 @@
 import type { CraftAppConfig } from 'craft-native'
 
-const config: CraftAppConfig = {
+const config: CraftAppConfig & {
+  name: string
+  version: string
+  identifier: string
+  entry: string
+  capabilities: Record<string, boolean>
+} = {
   name: '{{APP_NAME}}',
   version: '1.0.0',
   identifier: '{{BUNDLE_ID}}',
@@ -9,34 +15,32 @@ const config: CraftAppConfig = {
     title: '{{APP_NAME}}',
     width: 1280,
     height: 800,
-    minWidth: 800,
-    minHeight: 600,
     resizable: true,
-    center: true
+    devTools: false,
   },
 
   entry: './index.html',
+  capabilities: {},
 
   macos: {
     bundleId: '{{BUNDLE_ID}}',
     appName: '{{APP_NAME}}',
     version: '1.0.0',
     buildNumber: '1',
-    minimumSystemVersion: '12.0',
-    category: 'public.app-category.business',
+    minimumOSVersion: '12.0',
+    category: 'business',
     sandbox: true,
     entitlements: {},
-    infoPlist: {}
+    infoPlist: {},
   },
 
   windows: {
     appId: '{{APP_NAME}}',
+    appName: '{{APP_NAME}}',
     publisher: 'CN={{AUTHOR}}',
-    displayName: '{{APP_NAME}}',
+    publisherDisplayName: '{{AUTHOR}}',
     version: '1.0.0.0',
-    minWindowsVersion: '10.0.17763.0',
-    capabilities: ['internetClient']
-  }
+  },
 }
 
 export default config

@@ -3,7 +3,7 @@
  * A cross-platform shopping app built with Craft
  */
 
-import { db, win, isMobile, haptics } from 'craft-native'
+import { db, device, haptics, win } from 'craft-native/client'
 
 // Types
 interface Product {
@@ -32,8 +32,8 @@ async function init(): Promise<void> {
   await initDatabase()
   await loadProducts()
 
-  win.setTitle('{{appName}}')
-  win.setSize(400, 800)
+  await win.setTitle('{{appName}}')
+  await win.setSize(400, 800)
 
   render()
 }
@@ -65,12 +65,12 @@ function addToCart(productId: string): void {
   if (existingItem) {
     existingItem.quantity++
   }
-else {
+  else {
     cart.push({ product, quantity: 1 })
   }
 
-  if (isMobile()) {
-    haptics.notification('success')
+  if (device.isMobile()) {
+    void haptics.notification('success')
   }
 
   render()
@@ -92,103 +92,181 @@ function navigate(view: typeof currentView, productId?: string): void {
   render()
 }
 
-// Render
+// Render using safe DOM APIs (no innerHTML / inline handlers)
 function render(): void {
   const app = document.getElementById('app')
   if (!app) return
 
-  let content = ''
+  const root = document.createElement('div')
+  root.className = 'app'
+
+  const header = document.createElement('header')
+  header.className = 'header'
+
+  const title = document.createElement('h1')
+  title.textContent = '{{appName}}'
+
+  const cartBtn = document.createElement('button')
+  cartBtn.type = 'button'
+  cartBtn.className = 'cart-btn'
+  cartBtn.textContent = `🛒 ${cart.length}`
+  cartBtn.addEventListener('click', () => navigate('cart'))
+
+  header.append(title, cartBtn)
+
+  const main = document.createElement('main')
   switch (currentView) {
     case 'home':
-      content = renderHome()
+      main.append(renderHome())
       break
     case 'cart':
-      content = renderCart()
+      main.append(renderCart())
       break
     case 'product':
-      content = renderProduct()
+      main.append(renderProduct())
       break
   }
 
-  app.innerHTML = `
-    <div class="app">
-      <header class="header">
-        <h1>{{appName}}</h1>
-        <button class="cart-btn" onclick="navigate('cart')">
-          🛒 ${cart.length}
-        </button>
-      </header>
-      <main>${content}</main>
-      <nav class="bottom-nav">
-        <button onclick="navigate('home')" class="${currentView === 'home' ? 'active' : ''}">Home</button>
-        <button onclick="navigate('cart')" class="${currentView === 'cart' ? 'active' : ''}">Cart</button>
-      </nav>
-    </div>
-  `
+  const nav = document.createElement('nav')
+  nav.className = 'bottom-nav'
+
+  const homeBtn = document.createElement('button')
+  homeBtn.type = 'button'
+  homeBtn.textContent = 'Home'
+  if (currentView === 'home') homeBtn.classList.add('active')
+  homeBtn.addEventListener('click', () => navigate('home'))
+
+  const navCartBtn = document.createElement('button')
+  navCartBtn.type = 'button'
+  navCartBtn.textContent = 'Cart'
+  if (currentView === 'cart') navCartBtn.classList.add('active')
+  navCartBtn.addEventListener('click', () => navigate('cart'))
+
+  nav.append(homeBtn, navCartBtn)
+  root.append(header, main, nav)
+  app.replaceChildren(root)
 }
 
-function renderHome(): string {
-  return `
-    <div class="products-grid">
-      ${products.map(product => `
-        <div class="product-card" onclick="navigate('product', '${product.id}')">
-          <div class="product-image"></div>
-          <h3>${product.name}</h3>
-          <p class="price">$${product.price.toFixed(2)}</p>
-          <button onclick="event.stopPropagation(); addToCart('${product.id}')"
-                  ${!product.inStock ? 'disabled' : ''}>
-            ${product.inStock ? 'Add to Cart' : 'Out of Stock'}
-          </button>
-        </div>
-      `).join('')}
-    </div>
-  `
-}
+function renderHome(): HTMLElement {
+  const grid = document.createElement('div')
+  grid.className = 'products-grid'
 
-function renderCart(): string {
-  if (cart.length === 0) {
-    return `<div class="empty-state"><p>Your cart is empty</p></div>`
+  for (const product of products) {
+    const card = document.createElement('div')
+    card.className = 'product-card'
+    card.addEventListener('click', () => navigate('product', product.id))
+
+    const image = document.createElement('div')
+    image.className = 'product-image'
+
+    const name = document.createElement('h3')
+    name.textContent = product.name
+
+    const price = document.createElement('p')
+    price.className = 'price'
+    price.textContent = `$${product.price.toFixed(2)}`
+
+    const addBtn = document.createElement('button')
+    addBtn.type = 'button'
+    addBtn.disabled = !product.inStock
+    addBtn.textContent = product.inStock ? 'Add to Cart' : 'Out of Stock'
+    addBtn.addEventListener('click', (event) => {
+      event.stopPropagation()
+      addToCart(product.id)
+    })
+
+    card.append(image, name, price, addBtn)
+    grid.append(card)
   }
 
-  return `
-    <div class="cart">
-      ${cart.map(item => `
-        <div class="cart-item">
-          <span>${item.product.name} x${item.quantity}</span>
-          <span>$${(item.product.price * item.quantity).toFixed(2)}</span>
-          <button onclick="removeFromCart('${item.product.id}')">Remove</button>
-        </div>
-      `).join('')}
-      <div class="cart-total">
-        <strong>Total: $${getCartTotal().toFixed(2)}</strong>
-      </div>
-      <button class="checkout-btn">Checkout</button>
-    </div>
-  `
+  return grid
 }
 
-function renderProduct(): string {
+function renderCart(): HTMLElement {
+  if (cart.length === 0) {
+    const empty = document.createElement('div')
+    empty.className = 'empty-state'
+    const msg = document.createElement('p')
+    msg.textContent = 'Your cart is empty'
+    empty.append(msg)
+    return empty
+  }
+
+  const container = document.createElement('div')
+  container.className = 'cart'
+
+  for (const item of cart) {
+    const row = document.createElement('div')
+    row.className = 'cart-item'
+
+    const label = document.createElement('span')
+    label.textContent = `${item.product.name} x${item.quantity}`
+
+    const subtotal = document.createElement('span')
+    subtotal.textContent = `$${(item.product.price * item.quantity).toFixed(2)}`
+
+    const removeBtn = document.createElement('button')
+    removeBtn.type = 'button'
+    removeBtn.textContent = 'Remove'
+    removeBtn.addEventListener('click', () => removeFromCart(item.product.id))
+
+    row.append(label, subtotal, removeBtn)
+    container.append(row)
+  }
+
+  const totalRow = document.createElement('div')
+  totalRow.className = 'cart-total'
+  const totalStrong = document.createElement('strong')
+  totalStrong.textContent = `Total: $${getCartTotal().toFixed(2)}`
+  totalRow.append(totalStrong)
+
+  const checkoutBtn = document.createElement('button')
+  checkoutBtn.type = 'button'
+  checkoutBtn.className = 'checkout-btn'
+  checkoutBtn.textContent = 'Checkout'
+
+  container.append(totalRow, checkoutBtn)
+  return container
+}
+
+function renderProduct(): HTMLElement {
   const product = products.find(p => p.id === selectedProductId)
-  if (!product) return '<p>Product not found</p>'
+  if (!product) {
+    const notFound = document.createElement('p')
+    notFound.textContent = 'Product not found'
+    return notFound
+  }
 
-  return `
-    <div class="product-detail">
-      <button onclick="navigate('home')">← Back</button>
-      <div class="product-image large"></div>
-      <h2>${product.name}</h2>
-      <p>${product.description}</p>
-      <p class="price">$${product.price.toFixed(2)}</p>
-      <button onclick="addToCart('${product.id}')" ${!product.inStock ? 'disabled' : ''}>
-        ${product.inStock ? 'Add to Cart' : 'Out of Stock'}
-      </button>
-    </div>
-  `
+  const detail = document.createElement('div')
+  detail.className = 'product-detail'
+
+  const backBtn = document.createElement('button')
+  backBtn.type = 'button'
+  backBtn.textContent = '← Back'
+  backBtn.addEventListener('click', () => navigate('home'))
+
+  const image = document.createElement('div')
+  image.className = 'product-image large'
+
+  const name = document.createElement('h2')
+  name.textContent = product.name
+
+  const description = document.createElement('p')
+  description.textContent = product.description
+
+  const price = document.createElement('p')
+  price.className = 'price'
+  price.textContent = `$${product.price.toFixed(2)}`
+
+  const addBtn = document.createElement('button')
+  addBtn.type = 'button'
+  addBtn.disabled = !product.inStock
+  addBtn.textContent = product.inStock ? 'Add to Cart' : 'Out of Stock'
+  addBtn.addEventListener('click', () => addToCart(product.id))
+
+  detail.append(backBtn, image, name, description, price, addBtn)
+  return detail
 }
-
-// Expose functions globally
-(window as any).navigate = navigate
-;(window as any).addToCart = addToCart
-;(window as any).removeFromCart = removeFromCart
 
 // Start app
-init()
+void init()

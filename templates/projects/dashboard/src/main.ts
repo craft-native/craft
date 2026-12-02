@@ -2,7 +2,7 @@
  * {{APP_NAME}} - Dashboard Template
  */
 
-import { getPlatform, isDesktop } from 'craft-native'
+import { runtime } from 'craft-native/client'
 
 interface NavItem {
   id: string
@@ -66,6 +66,7 @@ function getStatusBadge(status: string): string {
 
 function init(): void {
   const app = document.getElementById('app')!
+  app.dataset.platform = runtime.getHostPlatform()
 
   app.innerHTML = `
     <div class="app-layout">

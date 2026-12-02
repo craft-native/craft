@@ -69,7 +69,7 @@ const html = `
     }
 
     // Handle menu actions
-    window.addEventListener('craft:tray:menu', (e) => {
+    window.addEventListener('craft:tray:menuAction', (e) => {
       switch (e.detail.action) {
         case 'toggle-monitoring':
           isMonitoring = !isMonitoring;

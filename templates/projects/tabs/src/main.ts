@@ -2,7 +2,7 @@
  * {{APP_NAME}} - Tab-based Navigation Template
  */
 
-import { isMobile, haptics } from 'craft-native'
+import { device, haptics } from 'craft-native/client'
 
 interface Tab {
   id: string
@@ -29,7 +29,7 @@ function switchTab(tabId: string): void {
   activeTab = tabId
 
   // Haptic feedback on mobile
-  if (isMobile()) {
+  if (device.isMobile()) {
     haptics.impact('light')
   }
 

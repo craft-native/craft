@@ -34,6 +34,7 @@
     "README.md"
   ],
   "scripts": {
+    "build": "bun build.ts",
     "dev": "bun --watch bin/cli.ts",
     "typecheck": "tsc --noEmit"
   },

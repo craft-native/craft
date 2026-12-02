@@ -223,7 +223,7 @@ else {
     updateDisplay();
 
     // Listen for menu actions
-    window.addEventListener('craft:tray:menu', (e) => {
+    window.addEventListener('craft:tray:menuAction', (e) => {
       switch (e.detail.action) {
         case 'start': start(); break;
         case 'pause': stop(); break;

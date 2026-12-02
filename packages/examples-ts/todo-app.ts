@@ -5,12 +5,12 @@
 
 import { createApp } from 'craft-native'
 
-const html = `
-<!DOCTYPE html>
-<html>
+const html = `<!DOCTYPE html>
+<html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'">
   <title>Craft Todo App</title>
   <style>
     * {
@@ -170,7 +170,7 @@ const html = `
     <div class="todo-card">
       <div class="input-group">
         <input type="text" id="todoInput" placeholder="What needs to be done?" autofocus>
-        <button onclick="addTodo()">Add</button>
+        <button type="button" id="addTodoBtn">Add</button>
       </div>
 
       <ul class="todo-list" id="todoList"></ul>
@@ -183,14 +183,17 @@ const html = `
 
   <script>
     let todos = []
+    const todoInput = document.getElementById('todoInput')
+    const addTodoBtn = document.getElementById('addTodoBtn')
+    const list = document.getElementById('todoList')
+    const stats = document.getElementById('stats')
 
     function addTodo() {
-      const input = document.getElementById('todoInput')
-      const text = input.value.trim()
+      const text = todoInput.value.trim()
 
       if (text) {
         todos.push({ id: Date.now(), text, completed: false })
-        input.value = ''
+        todoInput.value = ''
         render()
       }
     }
@@ -209,40 +212,57 @@ const html = `
     }
 
     function render() {
-      const list = document.getElementById('todoList')
-      const stats = document.getElementById('stats')
-
       if (todos.length === 0) {
-        list.innerHTML = \`
-          <div class="empty-state">
-            <div class="empty-state-icon">📝</div>
-            <p>No tasks yet. Add one above to get started!</p>
-          </div>
-        \`
-        stats.textContent = 'No tasks yet'
-      }
-      else {
-        list.innerHTML = todos.map(todo => \`
-          <li class="todo-item\${todo.completed ? ' completed' : ''}">
-            <input
-              type="checkbox"
-              class="todo-checkbox"
-              \${todo.completed ? 'checked' : ''}
-              onchange="toggleTodo(\${todo.id})"
-            >
-            <span class="todo-text">\${todo.text}</span>
-            <button class="delete-btn" onclick="deleteTodo(\${todo.id})">Delete</button>
-          </li>
-        \`).join('')
+        const empty = document.createElement('li')
+        empty.className = 'empty-state'
 
-        const active = todos.filter(t => !t.completed).length
-        const completed = todos.filter(t => t.completed).length
-        stats.textContent = \`\${active} active, \${completed} completed\`
+        const icon = document.createElement('div')
+        icon.className = 'empty-state-icon'
+        icon.textContent = '📝'
+
+        const msg = document.createElement('p')
+        msg.textContent = 'No tasks yet. Add one above to get started!'
+
+        empty.append(icon, msg)
+        list.replaceChildren(empty)
+        stats.textContent = 'No tasks yet'
+        return
       }
+
+      const fragment = document.createDocumentFragment()
+      for (const todo of todos) {
+        const item = document.createElement('li')
+        item.className = todo.completed ? 'todo-item completed' : 'todo-item'
+
+        const checkbox = document.createElement('input')
+        checkbox.type = 'checkbox'
+        checkbox.className = 'todo-checkbox'
+        checkbox.checked = todo.completed
+        checkbox.addEventListener('change', () => toggleTodo(todo.id))
+
+        const text = document.createElement('span')
+        text.className = 'todo-text'
+        text.textContent = todo.text
+
+        const deleteBtn = document.createElement('button')
+        deleteBtn.type = 'button'
+        deleteBtn.className = 'delete-btn'
+        deleteBtn.textContent = 'Delete'
+        deleteBtn.addEventListener('click', () => deleteTodo(todo.id))
+
+        item.append(checkbox, text, deleteBtn)
+        fragment.append(item)
+      }
+
+      list.replaceChildren(fragment)
+
+      const active = todos.filter(t => !t.completed).length
+      const completed = todos.filter(t => t.completed).length
+      stats.textContent = \`\${active} active, \${completed} completed\`
     }
 
-    // Add todo on Enter key
-    document.getElementById('todoInput').addEventListener('keypress', (e) => {
+    addTodoBtn.addEventListener('click', addTodo)
+    todoInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         addTodo()
       }
@@ -262,6 +282,7 @@ const app = createApp({
     width: 700,
     height: 800,
     resizable: true,
+    devTools: false,
   },
 })
 
