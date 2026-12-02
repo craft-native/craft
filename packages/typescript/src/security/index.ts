@@ -55,13 +55,18 @@ export class CertificatePinner {
     this.failClosed = options.failClosed === true
   }
 
+  private normalizeHostname(hostname: string): string {
+    return hostname.toLowerCase().replace(/\.+$/, '')
+  }
+
   /**
    * Add certificate pin
    */
   addPin(config: CertificatePinConfig): void {
-    this.pins.set(config.hostname.toLowerCase(), {
+    const normalized = this.normalizeHostname(config.hostname)
+    this.pins.set(normalized, {
       ...config,
-      hostname: config.hostname.toLowerCase(),
+      hostname: normalized,
     })
   }
 
@@ -69,11 +74,11 @@ export class CertificatePinner {
    * Remove certificate pin
    */
   removePin(hostname: string): void {
-    this.pins.delete(hostname.toLowerCase())
+    this.pins.delete(this.normalizeHostname(hostname))
   }
 
   private findPinConfig(hostname: string): CertificatePinConfig | undefined {
-    const normalized = hostname.toLowerCase()
+    const normalized = this.normalizeHostname(hostname)
     const direct = this.pins.get(normalized)
     if (direct) return direct
 
@@ -187,9 +192,26 @@ export class SecureStorage {
       throw new Error('SecureStorage.decrypt: envelope fields iv, data, and tag must be strings')
     }
 
-    const ivBuf = Buffer.from(iv, 'hex')
-    const tagBuf = Buffer.from(tag, 'hex')
+    const isStrictHex = (value: string, allowEmpty: boolean): boolean => {
+      if (value.length === 0) return allowEmpty
+      return value.length % 2 === 0 && /^[0-9a-f]+$/i.test(value)
+    }
     const isGcm = this.config.algorithm.toLowerCase().includes('gcm')
+    if (!isStrictHex(iv, false)) {
+      throw new Error('SecureStorage.decrypt: iv must be a non-empty even-length hex string')
+    }
+    if (!isStrictHex(data, true)) {
+      throw new Error('SecureStorage.decrypt: data must be an even-length hex string')
+    }
+    if (!isStrictHex(tag, !isGcm)) {
+      throw new Error('SecureStorage.decrypt: auth tag must be an even-length hex string')
+    }
+
+    const ivBuf = Buffer.from(iv, 'hex')
+    if (ivBuf.length !== this.config.ivLength) {
+      throw new Error(`SecureStorage.decrypt: invalid iv length (expected ${this.config.ivLength} bytes, got ${ivBuf.length})`)
+    }
+    const tagBuf = Buffer.from(tag, 'hex')
     if (isGcm && tagBuf.length !== 16) {
       throw new Error(`SecureStorage.decrypt: invalid auth tag length (expected 16 bytes, got ${tagBuf.length})`)
     }

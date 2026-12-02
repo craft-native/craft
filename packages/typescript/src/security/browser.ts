@@ -39,21 +39,47 @@ export interface CORSConfig {
   optionsSuccessStatus?: number
 }
 
+// eslint-disable-next-line no-control-regex
+const UNSAFE_HEADER_CHARS_RE = /[;\r\n\x00-\x1F\x7F]/
+
+function assertSafeCspSource(source: string): void {
+  if (typeof source !== 'string' || source.length === 0 || UNSAFE_HEADER_CHARS_RE.test(source)) {
+    throw new Error(`Invalid CSP source: contains disallowed characters`)
+  }
+}
+
+function assertSafeCspNonce(nonce: string): void {
+  if (typeof nonce !== 'string' || nonce.length === 0 || UNSAFE_HEADER_CHARS_RE.test(nonce) || /[\s']/.test(nonce)) {
+    throw new Error('Invalid CSP nonce: contains disallowed characters')
+  }
+}
+
+function isSafeOriginHeader(origin: string): boolean {
+  return origin.length > 0 && !UNSAFE_HEADER_CHARS_RE.test(origin)
+}
+
 // Content Security Policy
 export class ContentSecurityPolicy {
   private directives: CSPDirectives
 
   constructor(directives: CSPDirectives = {}) {
-    this.directives = {
+    const merged: CSPDirectives = {
       'default-src': ['\'self\''],
       ...directives,
     }
+    for (const value of Object.values(merged)) {
+      if (Array.isArray(value)) {
+        for (const source of value) assertSafeCspSource(source)
+      }
+    }
+    this.directives = merged
   }
 
   /**
    * Add source to directive
    */
   addSource(directive: keyof CSPDirectives, source: string): this {
+    assertSafeCspSource(source)
     const current = this.directives[directive] as string[] | undefined
     if (Array.isArray(current)) {
       if (!current.includes(source)) {
@@ -121,7 +147,8 @@ export class ContentSecurityPolicy {
   static strict(options: { nonce?: string } = {}): ContentSecurityPolicy {
     const scriptSrc = ['\'self\'']
     const styleSrc = ['\'self\'']
-    if (options.nonce) {
+    if (options.nonce !== undefined) {
+      assertSafeCspNonce(options.nonce)
       scriptSrc.push(`'nonce-${options.nonce}'`)
       styleSrc.push(`'nonce-${options.nonce}'`)
     }
@@ -161,7 +188,10 @@ export class ContentSecurityPolicy {
       }
     }
     const scriptSrc: string[] = ['\'self\'', '\'strict-dynamic\'']
-    if (options.nonce) scriptSrc.push(`'nonce-${options.nonce}'`)
+    if (options.nonce !== undefined) {
+      assertSafeCspNonce(options.nonce)
+      scriptSrc.push(`'nonce-${options.nonce}'`)
+    }
     if (options.allowUnsafeInline) scriptSrc.push('\'unsafe-inline\'')
     return new ContentSecurityPolicy({
       'default-src': ['\'self\''],
@@ -237,6 +267,10 @@ export class CORSHandler {
     const { origin, credentials } = this.config
     const requireExplicitOrigin = credentials === true
 
+    if (requestOrigin !== undefined && !isSafeOriginHeader(requestOrigin)) {
+      return null
+    }
+
     if (origin === true) {
       // Never echo an arbitrary untrusted request origin when credentials are enabled.
       if (requireExplicitOrigin) return null
@@ -248,23 +282,31 @@ export class CORSHandler {
     }
 
     if (typeof origin === 'string') {
+      if (!isSafeOriginHeader(origin)) return null
       if (requireExplicitOrigin && origin === '*') return null
       if (requestOrigin && origin !== '*' && requestOrigin !== origin) return null
       return origin
     }
 
     if (origin instanceof RegExp) {
-      if (requestOrigin && origin.test(requestOrigin)) {
-        return requestOrigin
+      if (requestOrigin) {
+        origin.lastIndex = 0
+        if (origin.test(requestOrigin)) {
+          return requestOrigin
+        }
       }
       return null
     }
 
     if (Array.isArray(origin)) {
       if (!requestOrigin) return null
-      const matched = origin.some(entry =>
-        typeof entry === 'string' ? entry === requestOrigin : entry.test(requestOrigin),
-      )
+      const matched = origin.some((entry) => {
+        if (typeof entry === 'string') {
+          return isSafeOriginHeader(entry) && entry === requestOrigin
+        }
+        entry.lastIndex = 0
+        return entry.test(requestOrigin)
+      })
       return matched ? requestOrigin : null
     }
 
@@ -277,6 +319,25 @@ export class CORSHandler {
 
     return null
   }
+}
+
+/**
+ * ASCII-only lowercasing preserving 1:1 UTF-16 index mapping so Unicode
+ * characters whose `.toLowerCase()` expands (such as `\u0130`) cannot skew
+ * character offsets during HTML scanning.
+ */
+function asciiLower(input: string): string {
+  return input.replace(/[A-Z]/g, ch => String.fromCharCode(ch.charCodeAt(0) + 32))
+}
+
+function isRawTextCloseBoundary(code: number): boolean {
+  return code === 62 // >
+    || code === 47 // /
+    || code === 32 // space
+    || code === 9 // \t
+    || code === 10 // \n
+    || code === 13 // \r
+    || code === 12 // \f
 }
 
 /**
@@ -300,14 +361,25 @@ function stripHtmlStateMachine(input: string): string {
 
   while (i < len) {
     if (rawTextTag !== null) {
-      if (lowerInput === null) lowerInput = input.toLowerCase()
+      if (lowerInput === null) lowerInput = asciiLower(input)
       const closeNeedle = `</${rawTextTag}`
-      const closeIdx = lowerInput.indexOf(closeNeedle, i)
-      if (closeIdx === -1) {
+      let searchFrom = i
+      let matchedEnd = -1
+      while (searchFrom < len) {
+        const closeIdx = lowerInput.indexOf(closeNeedle, searchFrom)
+        if (closeIdx === -1) break
+        const afterNameIdx = closeIdx + closeNeedle.length
+        if (afterNameIdx === len || isRawTextCloseBoundary(input.charCodeAt(afterNameIdx))) {
+          matchedEnd = afterNameIdx
+          break
+        }
+        searchFrom = afterNameIdx
+      }
+      if (matchedEnd === -1) {
         // Unclosed <script>/<style> — discard everything through EOF.
         break
       }
-      i = closeIdx + closeNeedle.length
+      i = matchedEnd
       while (i < len && input[i] !== '>') i++
       if (i < len) i++
       rawTextTag = null
@@ -423,7 +495,14 @@ export const validators = {
    * Validate integer
    */
   integer: (value: string | number): boolean => {
-    return Number.isInteger(Number(value))
+    if (typeof value === 'string') {
+      if (value.trim() === '') return false
+      return Number.isInteger(Number(value))
+    }
+    if (typeof value === 'number') {
+      return Number.isInteger(value)
+    }
+    return false
   },
 
   /**

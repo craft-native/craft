@@ -75,6 +75,23 @@ function getIcon(name: string): string {
   return icons[name as keyof typeof icons] || icons.document
 }
 
+function escapeHtml(value: unknown): string {
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
+const CSS_COLOR_RE = /^(?:#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})|(?:rgb|rgba|hsl|hsla)\(\s*[0-9.%\s,/+-]+\s*\)|var\(--[a-zA-Z0-9_-]+\)|[a-zA-Z]{3,20})$/
+
+function sanitizeCssColor(color: string | undefined): string | null {
+  if (!color) return null
+  const trimmed = color.trim()
+  return CSS_COLOR_RE.test(trimmed) ? trimmed : null
+}
+
 // ============================================================================
 // Tahoe Template (macOS Tahoe source list)
 // ============================================================================
@@ -94,15 +111,16 @@ export function renderTahoeSidebar(data: SidebarData): string {
     const chevron = hasChildren
       ? `<span class='${s.disclosureChevron}${item.expanded ? ' rotate-90' : ''}'>${icons.chevronRight}</span>`
       : ''
-    // Icon tint accepts any CSS color; defaults to the class's system blue.
-    const tint = item.color ? ` style='color: ${item.color}'` : ''
+    // Icon tint accepts only validated CSS color literals; defaults to the class's system blue.
+    const safeColor = sanitizeCssColor(item.color)
+    const tint = safeColor ? ` style='color: ${safeColor}'` : ''
 
     let html = `
-      <div class='${itemClass}' data-id='${item.id}'${depth > 0 ? ` style='padding-left: ${4 + depth * 16}px'` : ''}>
+      <div class='${itemClass}' data-id='${escapeHtml(item.id)}'${depth > 0 ? ` style='padding-left: ${4 + depth * 16}px'` : ''}>
         <span class='${s.disclosure}'>${chevron}</span>
         <span class='${s.itemIconSlot}'><span class='${iconClass}'${tint}>${getIcon(item.icon || 'document')}</span></span>
-        <span class='${s.itemLabel}'>${item.label}</span>
-        ${item.badge ? `<span class='${badgeClass}'>${item.badge}</span>` : ''}
+        <span class='${s.itemLabel}'>${escapeHtml(item.label)}</span>
+        ${item.badge !== undefined && item.badge !== '' ? `<span class='${badgeClass}'>${escapeHtml(item.badge)}</span>` : ''}
       </div>
     `
 
@@ -120,8 +138,8 @@ export function renderTahoeSidebar(data: SidebarData): string {
     return `
       <div class='${s.section}'>
         ${section.title ? `
-          <div class="${section.collapsible ? s.sectionHeaderCollapsible : s.sectionHeader}" data-section="${section.id}">
-            <span class='truncate'>${section.title}</span>
+          <div class="${section.collapsible ? s.sectionHeaderCollapsible : s.sectionHeader}" data-section="${escapeHtml(section.id)}">
+            <span class='truncate'>${escapeHtml(section.title)}</span>
             ${section.collapsible ? `<span class='${s.collapseChevron}${section.collapsed ? ' -rotate-90' : ''}'>${icons.chevronDown}</span>` : ''}
           </div>
         ` : ''}
@@ -135,18 +153,18 @@ export function renderTahoeSidebar(data: SidebarData): string {
       ${data.header ? `
         <div class='${s.header}'>
           ${data.header.avatar ? `
-            <div class="${s.headerAvatar}">${data.header.avatar}</div>
+            <div class="${s.headerAvatar}">${escapeHtml(data.header.avatar)}</div>
           ` : ''}
           <div>
-            ${data.header.title ? `<div class="${s.headerTitle}">${data.header.title}</div>` : ''}
-            ${data.header.subtitle ? `<div class="${s.headerSubtitle}">${data.header.subtitle}</div>` : ''}
+            ${data.header.title ? `<div class="${s.headerTitle}">${escapeHtml(data.header.title)}</div>` : ''}
+            ${data.header.subtitle ? `<div class="${s.headerSubtitle}">${escapeHtml(data.header.subtitle)}</div>` : ''}
           </div>
         </div>
       ` : ''}
 
       ${data.showSearch ? `
         <div class='${s.searchContainer}'>
-          <input type='text' class='${s.searchInput}' placeholder='${data.searchPlaceholder || 'Search'}' />
+          <input type='text' class='${s.searchInput}' placeholder='${escapeHtml(data.searchPlaceholder || 'Search')}' />
         </div>
       ` : ''}
 
@@ -158,7 +176,7 @@ export function renderTahoeSidebar(data: SidebarData): string {
       ${data.footer ? `
         <div class='${s.footer}'>
           ${data.footer.items?.map(item => `
-            <button class="${s.footerButton}" data-id="${item.id}">
+            <button class="${s.footerButton}" data-id="${escapeHtml(item.id)}">
               ${getIcon(item.icon || 'settings')}
             </button>
           `).join('') || ''}
@@ -182,11 +200,11 @@ export function renderArcSidebar(data: SidebarData, collapsed = false): string {
     if (collapsed) {
       const itemClass = isSelected ? s.itemCollapsedSelected : s.itemCollapsed
       return `
-        <div class='${itemClass}' data-id='${item.id}'>
+        <div class='${itemClass}' data-id='${escapeHtml(item.id)}'>
           <span class="${isSelected ? s.itemFaviconSelected : s.itemFavicon}">
             ${item.icon ? getIcon(item.icon) : ''}
           </span>
-          <div class='${s.tooltip}'>${item.label}</div>
+          <div class='${s.tooltip}'>${escapeHtml(item.label)}</div>
         </div>
       `
     }
@@ -195,11 +213,11 @@ export function renderArcSidebar(data: SidebarData, collapsed = false): string {
     const closeClass = isSelected ? s.itemCloseSelected : s.itemClose
 
     return `
-      <div class='${itemClass} group' data-id='${item.id}'>
+      <div class='${itemClass} group' data-id='${escapeHtml(item.id)}'>
         <span class="${isSelected ? s.itemFaviconSelected : s.itemFavicon}">
           ${item.icon ? getIcon(item.icon) : ''}
         </span>
-        <span class='${s.itemLabel}'>${item.label}</span>
+        <span class='${s.itemLabel}'>${escapeHtml(item.label)}</span>
         <button class='${closeClass}'>${icons.x}</button>
       </div>
     `
@@ -209,10 +227,10 @@ export function renderArcSidebar(data: SidebarData, collapsed = false): string {
     const color = s.spaceColors[(section as any).color as keyof typeof s.spaceColors] || s.spaceColors.purple
     return `
       <div class='${s.space}'>
-        <div class='${s.spaceHeader}' data-space='${section.id}'>
-          <div class='${color} ${s.spaceIcon}'>${section.title?.[0] || '•'}</div>
+        <div class='${s.spaceHeader}' data-space='${escapeHtml(section.id)}'>
+          <div class='${color} ${s.spaceIcon}'>${escapeHtml(section.title?.[0] || '•')}</div>
           ${!collapsed ? `
-            <span class='${s.spaceName}'>${section.title}</span>
+            <span class='${s.spaceName}'>${escapeHtml(section.title || '')}</span>
             <span class='${s.spaceCount}'>${section.items.length}</span>
           ` : ''}
         </div>
@@ -278,11 +296,11 @@ export function renderOrbStackSidebar(data: SidebarData): string {
     const indicatorClass = item.status === 'running' ? s.runningIndicator : s.stoppedIndicator
 
     return `
-      <div class='${itemClass} group' data-id='${item.id}' ${hasIndicator ? `style='padding-left: 20px'` : ''}>
+      <div class='${itemClass} group' data-id='${escapeHtml(item.id)}' ${hasIndicator ? `style='padding-left: 20px'` : ''}>
         ${hasIndicator ? `<div class='${indicatorClass}'></div>` : ''}
         <span class='${iconClass}'>${getIcon(item.icon || 'container')}</span>
-        <span class='${s.itemLabel}'>${item.label}</span>
-        ${item.status ? `<span class='${s.itemStatus}'>${item.status}</span>` : ''}
+        <span class='${s.itemLabel}'>${escapeHtml(item.label)}</span>
+        ${item.status ? `<span class='${s.itemStatus}'>${escapeHtml(item.status)}</span>` : ''}
         <div class='${s.itemActions}'>
           <button class='${s.itemActionButton}'>${icons.settings}</button>
         </div>
@@ -294,8 +312,8 @@ export function renderOrbStackSidebar(data: SidebarData): string {
     return `
       <div class='${s.section}'>
         ${section.title ? `
-          <div class="${section.collapsible ? s.sectionHeaderClickable : s.sectionHeader}" data-section="${section.id}">
-            <span>${section.title}</span>
+          <div class="${section.collapsible ? s.sectionHeaderClickable : s.sectionHeader}" data-section="${escapeHtml(section.id)}">
+            <span>${escapeHtml(section.title)}</span>
             ${section.items.length > 0 ? `<span class="${s.sectionCount}">${section.items.length}</span>` : ''}
           </div>
         ` : ''}
@@ -308,10 +326,10 @@ export function renderOrbStackSidebar(data: SidebarData): string {
     const chevronClass = item.expanded ? s.groupChevronExpanded : s.groupChevron
     return `
       <div class='${s.group}'>
-        <div class='${s.groupHeader}' data-group='${item.id}'>
+        <div class='${s.groupHeader}' data-group='${escapeHtml(item.id)}'>
           <span class='${chevronClass}'>${icons.chevronRight}</span>
           <span class='${s.itemIcon}'>${getIcon(item.icon || 'folder')}</span>
-          <span class='${s.itemLabel}'>${item.label}</span>
+          <span class='${s.itemLabel}'>${escapeHtml(item.label)}</span>
         </div>
         ${item.expanded && item.children ? `
           <div class='${s.groupContent}'>
@@ -325,7 +343,7 @@ export function renderOrbStackSidebar(data: SidebarData): string {
   return `
     <div class='${s.sidebar}'>
       <div class='${s.header}'>
-        <span class='${s.headerTitle}'>${data.header?.title || 'OrbStack'}</span>
+        <span class='${s.headerTitle}'>${escapeHtml(data.header?.title || 'OrbStack')}</span>
         <button class='${s.headerAction}'>${icons.plus}</button>
       </div>
 
@@ -469,8 +487,7 @@ export function getFullPageHTML(sidebarHTML: string, style: 'tahoe' | 'arc' | 'o
 <head>
   <meta charset='UTF-8'>
   <meta name='viewport' content='width=device-width, initial-scale=1.0'>
-  <title>Craft Sidebar - ${style}</title>
-  <script src='https://cdn.tailwindcss.com'></script>
+  <title>Craft Sidebar - ${escapeHtml(style)}</title>
   <style>
     /* Custom scrollbar */
     .scrollbar-thin::-webkit-scrollbar { width: 6px; }

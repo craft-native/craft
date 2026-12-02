@@ -4,21 +4,48 @@
  */
 
 import { existsSync, mkdirSync, writeFileSync, readFileSync, rmSync, renameSync } from 'fs'
-import { join, isAbsolute, normalize } from 'path'
+import { join, isAbsolute, normalize, resolve, sep } from 'path'
 import { execFileSync } from 'child_process'
 import { EventEmitter } from 'events'
 
+const PLUGIN_NAME_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/
+
 /**
- * Extract a tarball to `dest`, refusing entries that would write outside
- * `dest`. Tar archives can contain `../` paths or absolute paths; without
- * this check a malicious plugin could write to arbitrary filesystem
- * locations during install.
- *
- * We use `-tvzf` (verbose) so the listing includes type characters
- * (`-`/`d`/`l`/`h`) and reject hardlinks and symlinks unconditionally —
- * even a relative-looking link target can dereference outside `dest` once
- * tar follows it during the next file write.
+ * Validate a plugin name against a strict allowlist so it can never traverse
+ * out of `.craft/plugins`, inject path separators, or collide with special
+ * directories like `.` or `..`.
  */
+export function validatePluginName(name: string): string {
+  if (typeof name !== 'string' || !PLUGIN_NAME_RE.test(name)) {
+    throw new Error(`Invalid plugin name: "${String(name)}"`)
+  }
+  return name
+}
+
+function resolveContainedPath(baseDir: string, targetPath: string, label: string): string {
+  const resolvedBase = resolve(baseDir)
+  const resolvedTarget = resolve(resolvedBase, targetPath)
+  const prefix = resolvedBase.endsWith(sep) ? resolvedBase : `${resolvedBase}${sep}`
+  if (!resolvedTarget.startsWith(prefix)) {
+    throw new Error(`${label} escapes allowed directory: ${targetPath}`)
+  }
+  return resolvedTarget
+}
+
+function assertHttpsUrl(rawUrl: string, label = 'Plugin URL'): URL {
+  let parsed: URL
+  try {
+    parsed = new URL(rawUrl)
+  }
+  catch {
+    throw new Error(`Invalid ${label}: ${rawUrl}`)
+  }
+  if (parsed.protocol !== 'https:') {
+    throw new Error(`${label} must use https: (got ${parsed.protocol})`)
+  }
+  return parsed
+}
+
 /**
  * Maximum bytes accepted for a downloaded plugin tarball. A hostile manifest
  * URL could otherwise stream gigabytes and OOM the process.
@@ -26,12 +53,16 @@ import { EventEmitter } from 'events'
 const MAX_PLUGIN_BYTES = 50 * 1024 * 1024 // 50 MB
 
 /**
- * Fetch a plugin tarball with a hard size cap. Throws if the server reports
- * Content-Length larger than `MAX_PLUGIN_BYTES`, OR if the streamed body
- * exceeds the cap (covers servers that omit Content-Length).
+ * Fetch a plugin tarball over HTTPS with a hard size cap. Rejects non-HTTPS
+ * URLs (including redirect targets via `response.url`), Content-Length values
+ * larger than `MAX_PLUGIN_BYTES`, and streamed bodies exceeding the cap.
  */
 async function fetchPluginPackage(url: string): Promise<ArrayBuffer> {
+  assertHttpsUrl(url, 'Plugin package URL')
   const response = await fetch(url)
+  if (response.url) {
+    assertHttpsUrl(response.url, 'Plugin package redirect URL')
+  }
   if (!response.ok) {
     throw new Error(`Failed to fetch plugin package: HTTP ${response.status}`)
   }
@@ -41,7 +72,11 @@ async function fetchPluginPackage(url: string): Promise<ArrayBuffer> {
   }
 
   if (!response.body) {
-    return response.arrayBuffer()
+    const buf = await response.arrayBuffer()
+    if (buf.byteLength > MAX_PLUGIN_BYTES) {
+      throw new Error(`Plugin package exceeded ${MAX_PLUGIN_BYTES} bytes`)
+    }
+    return buf
   }
   // Stream and tally so a missing/lying Content-Length can't smuggle past.
   const reader = response.body.getReader()
@@ -73,36 +108,66 @@ async function fetchPluginPackage(url: string): Promise<ArrayBuffer> {
   return out.buffer
 }
 
-function safeExtractTar(tarballPath: string, dest: string): void {
-  const listOutput = execFileSync('tar', ['-tvzf', tarballPath], {
-    cwd: dest,
+/**
+ * Extract a tarball to `dest`, refusing entries that would write outside
+ * `dest` or create unsafe filesystem objects.
+ *
+ * Uses `tar -tzf` to read exact raw entry paths (one per line, safe even when
+ * filenames contain spaces) alongside `tar -tvzf` to verify every entry's
+ * file type (allowing only regular files `-` and directories `d`, blocking
+ * symlinks, hardlinks, device nodes, FIFOs, and sockets).
+ */
+export function safeExtractTar(tarballPath: string, dest: string): void {
+  const resolvedDest = resolve(dest)
+  const destPrefix = resolvedDest.endsWith(sep) ? resolvedDest : `${resolvedDest}${sep}`
+
+  const verboseOutput = execFileSync('tar', ['-tvzf', tarballPath], {
+    cwd: resolvedDest,
     encoding: 'utf8',
     timeout: 30_000,
   })
-  for (const rawLine of listOutput.split('\n')) {
+  for (const rawLine of verboseOutput.split('\n')) {
     const line = rawLine.trim()
     if (!line) continue
     const typeChar = line[0]
-    // Reject symlinks (`l`) and hardlinks (`h`) outright.
-    if (typeChar === 'l' || typeChar === 'h') {
-      throw new Error(`Plugin tarball contains a ${typeChar === 'l' ? 'symlink' : 'hardlink'} (refusing to extract): ${line}`)
-    }
-    // Path is the last whitespace-delimited token; for symlink listings
-    // it'd be `target -> name`, but we already rejected those above.
-    const tokens = line.split(/\s+/)
-    const entry = tokens[tokens.length - 1]
-    if (!entry) continue
-    if (isAbsolute(entry)) {
-      throw new Error(`Plugin tarball contains absolute path: ${entry}`)
-    }
-    const normalized = normalize(entry)
-    if (normalized === '..' || normalized.startsWith('../') || normalized.includes('/../')) {
-      throw new Error(`Plugin tarball contains traversal path: ${entry}`)
+    // Only allow regular files (`-`) and directories (`d`).
+    // Blocks symlinks (`l`), hardlinks (`h`), devices (`b`/`c`), FIFOs (`p`), etc.
+    if (typeChar !== '-' && typeChar !== 'd') {
+      throw new Error(`Plugin tarball contains disallowed entry type "${typeChar}" (refusing to extract): ${line}`)
     }
   }
-  // `--no-overwrite-dir` keeps tar from clobbering directory permissions.
-  execFileSync('tar', ['-xzf', tarballPath, '--no-overwrite-dir'], {
-    cwd: dest,
+
+  const rawPathsOutput = execFileSync('tar', ['-tzf', tarballPath], {
+    cwd: resolvedDest,
+    encoding: 'utf8',
+    timeout: 30_000,
+  })
+  for (const rawLine of rawPathsOutput.split('\n')) {
+    const entry = rawLine.replace(/\r$/, '')
+    if (!entry) continue
+    if (entry.includes('\0')) {
+      throw new Error(`Plugin tarball contains null byte in path: ${entry}`)
+    }
+    if (entry.startsWith('/') || entry.startsWith('\\') || /^[a-zA-Z]:/.test(entry) || isAbsolute(entry)) {
+      throw new Error(`Plugin tarball contains absolute path: ${entry}`)
+    }
+    const segments = entry.split(/[\\/]+/)
+    if (segments.includes('..')) {
+      throw new Error(`Plugin tarball contains traversal path: ${entry}`)
+    }
+    const normalized = normalize(entry)
+    if (normalized === '..' || normalized.startsWith(`..${sep}`) || normalized.startsWith('../') || normalized.includes('/../')) {
+      throw new Error(`Plugin tarball contains traversal path: ${entry}`)
+    }
+    const resolvedEntry = resolve(resolvedDest, entry)
+    if (resolvedEntry !== resolvedDest && !resolvedEntry.startsWith(destPrefix)) {
+      throw new Error(`Plugin tarball entry escapes destination: ${entry}`)
+    }
+  }
+
+  // Extract with portable POSIX flags (BSD tar on macOS does not support GNU `--no-overwrite-dir`).
+  execFileSync('tar', ['-xzf', tarballPath], {
+    cwd: resolvedDest,
     timeout: 60_000,
   })
 }
@@ -193,6 +258,11 @@ export class PluginManager extends EventEmitter {
     writeFileSync(this.manifestPath, JSON.stringify(this.manifest, null, 2))
   }
 
+  private resolvePluginDir(name: string): string {
+    validatePluginName(name)
+    return resolveContainedPath(this.pluginsDir, name, 'Plugin directory')
+  }
+
   /**
    * Install a plugin from the registry or a URL
    */
@@ -200,22 +270,21 @@ export class PluginManager extends EventEmitter {
     console.log(`Installing plugin: ${nameOrUrl}${version ? `@${version}` : ''}`)
 
     let plugin: Plugin
-    let pluginDir: string
 
     if (nameOrUrl.startsWith('http://') || nameOrUrl.startsWith('https://')) {
       // Install from URL
       plugin = await this.installFromUrl(nameOrUrl)
     }
-else if (nameOrUrl.startsWith('git://') || nameOrUrl.includes('github.com')) {
+    else if (nameOrUrl.startsWith('git://') || nameOrUrl.includes('github.com')) {
       // Install from Git
       plugin = await this.installFromGit(nameOrUrl)
     }
-else {
+    else {
       // Install from registry
       plugin = await this.installFromRegistry(nameOrUrl, version)
     }
 
-    pluginDir = join(this.pluginsDir, plugin.name)
+    const pluginDir = this.resolvePluginDir(plugin.name)
 
     // Verify plugin
     await this.verifyPlugin(plugin, pluginDir)
@@ -231,9 +300,15 @@ else {
   }
 
   private async installFromRegistry(name: string, version?: string): Promise<Plugin> {
+    validatePluginName(name)
+
     // Fetch plugin info from registry
-    const registryUrl = `${this.manifest.registry}/plugins/${name}`
+    const registryUrl = `${this.manifest.registry}/plugins/${encodeURIComponent(name)}`
+    assertHttpsUrl(registryUrl, 'Plugin registry URL')
     const response = await fetch(registryUrl)
+    if (response.url) {
+      assertHttpsUrl(response.url, 'Plugin registry redirect URL')
+    }
 
     if (!response.ok) {
       throw new Error(`Plugin not found: ${name}`)
@@ -248,7 +323,7 @@ else {
     }
 
     // Download plugin
-    const pluginDir = join(this.pluginsDir, name)
+    const pluginDir = this.resolvePluginDir(name)
     mkdirSync(pluginDir, { recursive: true })
 
     const packageData = await fetchPluginPackage(versionInfo.url)
@@ -263,67 +338,100 @@ else {
     // can't write outside pluginDir).
     const tarPath = join(pluginDir, 'package.tgz')
     writeFileSync(tarPath, Buffer.from(packageData))
-    safeExtractTar(tarPath, pluginDir)
-    rmSync(tarPath)
+    try {
+      safeExtractTar(tarPath, pluginDir)
+    }
+    finally {
+      if (existsSync(tarPath)) {
+        rmSync(tarPath, { force: true })
+      }
+    }
 
     // Load plugin manifest
-    const pluginManifest = JSON.parse(
+    const pluginManifest: Plugin = JSON.parse(
       readFileSync(join(pluginDir, 'craft-plugin.json'), 'utf-8')
     )
+    validatePluginName(pluginManifest.name)
 
     return pluginManifest
   }
 
   private async installFromUrl(url: string): Promise<Plugin> {
     const packageData = await fetchPluginPackage(url)
-    const tempDir = join(this.pluginsDir, '_temp')
+    const tempDir = join(this.pluginsDir, `_temp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`)
     mkdirSync(tempDir, { recursive: true })
 
     const tarPath = join(tempDir, 'package.tgz')
-    writeFileSync(tarPath, Buffer.from(packageData))
-    safeExtractTar(tarPath, tempDir)
+    try {
+      writeFileSync(tarPath, Buffer.from(packageData))
+      try {
+        safeExtractTar(tarPath, tempDir)
+      }
+      finally {
+        if (existsSync(tarPath)) {
+          rmSync(tarPath, { force: true })
+        }
+      }
 
-    const pluginManifest: Plugin = JSON.parse(
-      readFileSync(join(tempDir, 'craft-plugin.json'), 'utf-8')
-    )
+      const pluginManifest: Plugin = JSON.parse(
+        readFileSync(join(tempDir, 'craft-plugin.json'), 'utf-8')
+      )
 
-    // Move to proper location
-    const pluginDir = join(this.pluginsDir, pluginManifest.name)
-    if (existsSync(pluginDir)) {
-      rmSync(pluginDir, { recursive: true })
+      // Validate name and ensure target directory stays strictly within pluginsDir
+      const pluginDir = this.resolvePluginDir(pluginManifest.name)
+      if (existsSync(pluginDir)) {
+        rmSync(pluginDir, { recursive: true })
+      }
+      renameSync(tempDir, pluginDir)
+
+      return pluginManifest
     }
-    renameSync(tempDir, pluginDir)
-
-    return pluginManifest
+    catch (error) {
+      if (existsSync(tempDir)) {
+        rmSync(tempDir, { recursive: true, force: true })
+      }
+      throw error
+    }
   }
 
   private async installFromGit(url: string): Promise<Plugin> {
-    const tempDir = join(this.pluginsDir, '_git_temp')
-    if (existsSync(tempDir)) {
-      rmSync(tempDir, { recursive: true })
-    }
+    const tempDir = join(this.pluginsDir, `_git_temp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`)
 
     // Validate URL scheme to prevent git option injection (e.g. --upload-pack)
     if (!/^(?:https?|git|ssh):\/\//i.test(url)) {
       throw new Error(`Unsupported git URL scheme for plugin install: ${url}`)
     }
-    execFileSync('git', ['clone', '--depth', '1', '--', url, tempDir])
 
-    const pluginManifest: Plugin = JSON.parse(
-      readFileSync(join(tempDir, 'craft-plugin.json'), 'utf-8')
-    )
+    try {
+      execFileSync('git', ['clone', '--depth', '1', '--', url, tempDir])
 
-    // Remove .git directory
-    rmSync(join(tempDir, '.git'), { recursive: true })
+      const pluginManifest: Plugin = JSON.parse(
+        readFileSync(join(tempDir, 'craft-plugin.json'), 'utf-8')
+      )
 
-    // Move to proper location
-    const pluginDir = join(this.pluginsDir, pluginManifest.name)
-    if (existsSync(pluginDir)) {
-      rmSync(pluginDir, { recursive: true })
+      // Validate name and ensure target directory stays strictly within pluginsDir
+      const pluginDir = this.resolvePluginDir(pluginManifest.name)
+
+      // Remove .git directory
+      const gitDir = join(tempDir, '.git')
+      if (existsSync(gitDir)) {
+        rmSync(gitDir, { recursive: true, force: true })
+      }
+
+      // Move to proper location
+      if (existsSync(pluginDir)) {
+        rmSync(pluginDir, { recursive: true })
+      }
+      renameSync(tempDir, pluginDir)
+
+      return pluginManifest
     }
-    renameSync(tempDir, pluginDir)
-
-    return pluginManifest
+    catch (error) {
+      if (existsSync(tempDir)) {
+        rmSync(tempDir, { recursive: true, force: true })
+      }
+      throw error
+    }
   }
 
   private async computeChecksum(data: ArrayBuffer): Promise<string> {
@@ -333,10 +441,21 @@ else {
   }
 
   private async verifyPlugin(plugin: Plugin, pluginDir: string): Promise<void> {
-    // Check main file exists
-    const mainPath = join(pluginDir, plugin.main)
+    validatePluginName(plugin.name)
+
+    // Check main file stays inside pluginDir and exists
+    const mainPath = resolveContainedPath(pluginDir, plugin.main, 'Plugin main file')
     if (!existsSync(mainPath)) {
       throw new Error(`Plugin main file not found: ${plugin.main}`)
+    }
+
+    // Validate hook paths stay strictly inside pluginDir
+    if (plugin.hooks) {
+      for (const [hookName, hookRel] of Object.entries(plugin.hooks)) {
+        if (hookRel !== undefined) {
+          resolveContainedPath(pluginDir, hookRel, `Plugin hook "${hookName}"`)
+        }
+      }
     }
 
     // Validate permissions are allowed
@@ -363,11 +482,11 @@ else {
    * Uninstall a plugin
    */
   async uninstall(name: string): Promise<void> {
+    const pluginDir = this.resolvePluginDir(name)
     if (!this.manifest.plugins[name]) {
       throw new Error(`Plugin not installed: ${name}`)
     }
 
-    const pluginDir = join(this.pluginsDir, name)
     if (existsSync(pluginDir)) {
       rmSync(pluginDir, { recursive: true })
     }
@@ -382,6 +501,7 @@ else {
    * Enable a plugin
    */
   enable(name: string): void {
+    this.resolvePluginDir(name)
     if (!this.manifest.plugins[name]) {
       throw new Error(`Plugin not installed: ${name}`)
     }
@@ -395,6 +515,7 @@ else {
    * Disable a plugin
    */
   disable(name: string): void {
+    this.resolvePluginDir(name)
     if (!this.manifest.plugins[name]) {
       throw new Error(`Plugin not installed: ${name}`)
     }
@@ -419,6 +540,7 @@ else {
    * Update a plugin to the latest version
    */
   async update(name: string): Promise<void> {
+    validatePluginName(name)
     if (!this.manifest.plugins[name]) {
       throw new Error(`Plugin not installed: ${name}`)
     }
@@ -444,7 +566,14 @@ else {
     for (const [name, info] of Object.entries(this.manifest.plugins)) {
       if (!info.enabled) continue
 
-      const pluginDir = join(this.pluginsDir, name)
+      let pluginDir: string
+      try {
+        pluginDir = this.resolvePluginDir(name)
+      }
+      catch (error) {
+        this.emit('plugin:error', { name, hookName, error })
+        continue
+      }
       const manifestPath = join(pluginDir, 'craft-plugin.json')
 
       if (!existsSync(manifestPath)) continue
@@ -452,7 +581,7 @@ else {
       const plugin: Plugin = JSON.parse(readFileSync(manifestPath, 'utf-8'))
 
       if (plugin.hooks?.[hookName]) {
-        const hookPath = join(pluginDir, plugin.hooks[hookName]!)
+        const hookPath = resolveContainedPath(pluginDir, plugin.hooks[hookName]!, `Plugin hook "${hookName}"`)
         if (existsSync(hookPath)) {
           console.log(`Running ${name} ${hookName} hook...`)
           try {
@@ -490,7 +619,8 @@ else {
    * Get plugin info
    */
   async info(name: string): Promise<PluginRegistryEntry> {
-    const response = await fetch(`${this.manifest.registry}/plugins/${name}`)
+    validatePluginName(name)
+    const response = await fetch(`${this.manifest.registry}/plugins/${encodeURIComponent(name)}`)
     if (!response.ok) {
       throw new Error(`Plugin not found: ${name}`)
     }

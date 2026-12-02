@@ -333,16 +333,22 @@ export async function assertSafeZipArchive(archivePath: string, targetDir: strin
   }
 
   // Locate End of Central Directory record (signature 0x06054b50) within the last 65557 bytes.
+  // Verify that the EOCD comment length accounts for the exact remainder of the file so a
+  // forged EOCD signature embedded inside a ZIP comment cannot spoof the central directory.
   const searchStart = Math.max(0, buf.length - 65557)
+  const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength)
   let eocdOffset = -1
   for (let i = buf.length - minEocdSize; i >= searchStart; i--) {
-    if (buf.readUInt32LE(i) === 0x06054B50) {
-      eocdOffset = i
-      break
+    if (view.getUint32(i, true) === 0x06054B50) {
+      const commentLen = view.getUint16(i + 20, true)
+      if (i + minEocdSize + commentLen === buf.length) {
+        eocdOffset = i
+        break
+      }
     }
   }
-  if (eocdOffset === -1) {
-    throw new Error('Updater: refused zip archive missing central directory')
+  if (eocdOffset === -1 || eocdOffset + minEocdSize + view.getUint16(eocdOffset + 20, true) !== buf.length) {
+    throw new Error('Updater: refused zip archive missing valid central directory')
   }
 
   const totalEntries = buf.readUInt16LE(eocdOffset + 10)
@@ -550,7 +556,11 @@ export class AutoUpdater extends EventEmitter {
 
     try {
       const platform = this.getPlatform()
-      const url = `${this.config.updateUrl}?v=${this.config.currentVersion}&channel=${this.config.channel}&platform=${platform}`
+      const checkUrl = new URL(this.config.updateUrl)
+      checkUrl.searchParams.set('v', this.config.currentVersion)
+      if (this.config.channel) checkUrl.searchParams.set('channel', this.config.channel)
+      checkUrl.searchParams.set('platform', platform)
+      const url = checkUrl.href
 
       const headers: Record<string, string> = {}
       if (this.cachedEtag) headers['If-None-Match'] = this.cachedEtag
@@ -560,6 +570,11 @@ export class AutoUpdater extends EventEmitter {
         headers,
         signal: AbortSignal.timeout(MANIFEST_FETCH_TIMEOUT_MS),
       })
+
+      if (response.redirected && response.url) {
+        const allowFileForCheck = this.config.allowFileUrls === true || checkUrl.protocol === 'file:'
+        validateDownloadUrl(response.url, allowFileForCheck)
+      }
 
       // 304 Not Modified — reuse the prior manifest. If the cached entry
       // already announces a newer version that the user hasn't acted on
@@ -684,6 +699,15 @@ catch (error) {
       const response = await fetch(url, {
         signal: AbortSignal.timeout(DOWNLOAD_FETCH_TIMEOUT_MS),
       })
+      if (response.redirected && response.url) {
+        try {
+          validateDownloadUrl(response.url, allowFileUrls)
+        }
+        catch (err) {
+          await response.body?.cancel?.().catch(() => {})
+          throw err
+        }
+      }
       if (!response.ok) {
         throw new Error(`Download failed: HTTP ${response.status}`)
       }
