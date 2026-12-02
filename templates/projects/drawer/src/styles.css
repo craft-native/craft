@@ -466,3 +466,7 @@ body {
 .toggle.on::after {
   transform: translateX(20px);
 }
+
+body.drawer-open {
+  overflow: hidden;
+}

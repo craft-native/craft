@@ -240,9 +240,9 @@ platform :ios do
 
     test
 
-    # Upload coverage if configured
+    # Upload coverage if configured (uses installed/pinned codecov CLI — never curl | bash)
     if ENV['CODECOV_TOKEN']
-      sh("bash -c 'bash <(curl -s https://codecov.io/bash)'")
+      sh("codecov", "upload-process", "--fail-on-error")
     end
   end
 

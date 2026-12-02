@@ -151,6 +151,26 @@ body {
   font-size: 20px;
 }
 
+.stat-card-icon-emerald {
+  background: rgba(16, 185, 129, 0.125);
+  color: #10b981;
+}
+
+.stat-card-icon-indigo {
+  background: rgba(99, 102, 241, 0.125);
+  color: #6366f1;
+}
+
+.stat-card-icon-amber {
+  background: rgba(245, 158, 11, 0.125);
+  color: #f59e0b;
+}
+
+.stat-card-icon-pink {
+  background: rgba(236, 72, 153, 0.125);
+  color: #ec4899;
+}
+
 .stat-card-value {
   font-size: 28px;
   font-weight: 700;
@@ -195,6 +215,10 @@ body {
 
 .card-body {
   padding: 20px;
+}
+
+.card-body-flush {
+  padding: 0;
 }
 
 /* Table */

@@ -20,7 +20,9 @@ const config: CraftAppConfig & {
   },
 
   entry: './index.html',
-  capabilities: {},
+  capabilities: {
+    db: true,
+  },
 
   ios: {
     bundleId: '{{bundleId}}',

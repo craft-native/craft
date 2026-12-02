@@ -191,7 +191,7 @@ platform :android do
   end
 
   desc "Halt rollout"
-  lane :halt_rollout do
+  lane :halt_rollout do |options|
     upload_to_play_store(
       track: "production",
       version_code: options[:version_code],
