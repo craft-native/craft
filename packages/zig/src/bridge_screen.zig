@@ -2,24 +2,9 @@ const std = @import("std");
 const builtin = @import("builtin");
 const bridge_error = @import("bridge_error.zig");
 const capabilities = @import("capabilities.zig");
-
-/// The action names this bridge dispatches on.
-///
-/// Declared once, here, and referenced by both the dispatch chain below and the
-/// capability table beside it — so the two cannot disagree. That is enforced:
-/// `test/capabilities_test.zig` fails if a declared bridge compares `action`
-/// against a bare string literal anywhere, which makes it impossible to add an
-/// action without also declaring it.
-pub const A = struct {
-    pub const get_displays = "getDisplays";
-    pub const get_primary = "getPrimary";
-};
-
-/// What craft serves on the `screen` namespace.
-pub const capability_actions = [_]capabilities.ActionDecl{
-    .{ .name = A.get_displays, .reply = .result },
-    .{ .name = A.get_primary, .reply = .result },
-};
+const actions = @import("bridge_screen_actions.zig");
+pub const A = actions.A;
+pub const capability_actions = actions.capability_actions;
 
 const BridgeError = bridge_error.BridgeError;
 

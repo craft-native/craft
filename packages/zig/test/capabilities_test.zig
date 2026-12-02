@@ -32,10 +32,20 @@ const declared_sources = [_]struct {
     /// not in the same file as the chain. Defaults to `source`.
     names: ?[]const u8 = null,
 }{
-    .{ .namespace = "clipboard", .path = "src/bridge_clipboard.zig", .source = @embedFile("src/bridge_clipboard.zig") },
+    .{
+        .namespace = "clipboard",
+        .path = "src/bridge_clipboard.zig",
+        .source = @embedFile("src/bridge_clipboard.zig"),
+        .names = @embedFile("src/bridge_clipboard_actions.zig"),
+    },
     .{ .namespace = "tray", .path = "src/bridge_tray.zig", .source = @embedFile("src/bridge_tray.zig") },
     .{ .namespace = "app", .path = "src/bridge_app.zig", .source = @embedFile("src/bridge_app.zig") },
-    .{ .namespace = "screen", .path = "src/bridge_screen.zig", .source = @embedFile("src/bridge_screen.zig") },
+    .{
+        .namespace = "screen",
+        .path = "src/bridge_screen.zig",
+        .source = @embedFile("src/bridge_screen.zig"),
+        .names = @embedFile("src/bridge_screen_actions.zig"),
+    },
     .{ .namespace = "haptics", .path = "src/bridge_haptics.zig", .source = @embedFile("src/bridge_haptics.zig") },
     .{ .namespace = "timers", .path = "src/bridge_timers.zig", .source = @embedFile("src/bridge_timers.zig") },
     .{

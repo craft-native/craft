@@ -9,7 +9,23 @@ var private_apis_enabled: bool = true;
 // on desktop CLI targets that never call SQLite.
 var sqlite_enabled: bool = false;
 var desktop_bridges_mask: u64 = desktop_capabilities.all_mask;
-var craft_bridge_min_file: ?std.Build.LazyPath = null;
+const MinifiedJsFiles = struct {
+    bridge: std.Build.LazyPath,
+    window_chrome: std.Build.LazyPath,
+    native_ui: std.Build.LazyPath,
+    gestures: std.Build.LazyPath,
+    desktop: std.Build.LazyPath,
+};
+var minified_js_files: ?MinifiedJsFiles = null;
+
+fn addMinifiedJsImports(module: *std.Build.Module) void {
+    const files = minified_js_files orelse return;
+    module.addAnonymousImport("craft_bridge_js", .{ .root_source_file = files.bridge });
+    module.addAnonymousImport("craft_window_chrome_js", .{ .root_source_file = files.window_chrome });
+    module.addAnonymousImport("craft_native_ui_js", .{ .root_source_file = files.native_ui });
+    module.addAnonymousImport("craft_gestures_js", .{ .root_source_file = files.gestures });
+    module.addAnonymousImport("craft_desktop_js", .{ .root_source_file = files.desktop });
+}
 
 const sqlite_c_flags: []const []const u8 = &.{
     "-ffunction-sections",
@@ -103,8 +119,22 @@ pub fn build(b: *std.Build) void {
     build_options.addOption(u64, "desktop_bridges_mask", desktop_bridges_mask);
     const minified_bridge_js = js_minify.minify(b.allocator, @embedFile("src/js/craft-bridge.js")) catch
         @panic("Failed to minify src/js/craft-bridge.js");
+    const minified_window_chrome_js = js_minify.minify(b.allocator, @embedFile("src/js/craft-window-chrome.js")) catch
+        @panic("Failed to minify src/js/craft-window-chrome.js");
+    const minified_native_ui_js = js_minify.minify(b.allocator, @embedFile("src/js/craft-native-ui.js")) catch
+        @panic("Failed to minify src/js/craft-native-ui.js");
+    const minified_gestures_js = js_minify.minify(b.allocator, @embedFile("src/js/craft-gestures.js")) catch
+        @panic("Failed to minify src/js/craft-gestures.js");
+    const minified_desktop_js = js_minify.minify(b.allocator, @embedFile("src/js/craft-desktop.js")) catch
+        @panic("Failed to minify src/js/craft-desktop.js");
     const bridge_js_wf = b.addWriteFiles();
-    craft_bridge_min_file = bridge_js_wf.add("craft-bridge.min.js", minified_bridge_js);
+    minified_js_files = .{
+        .bridge = bridge_js_wf.add("craft-bridge.min.js", minified_bridge_js),
+        .window_chrome = bridge_js_wf.add("craft-window-chrome.min.js", minified_window_chrome_js),
+        .native_ui = bridge_js_wf.add("craft-native-ui.min.js", minified_native_ui_js),
+        .gestures = bridge_js_wf.add("craft-gestures.min.js", minified_gestures_js),
+        .desktop = bridge_js_wf.add("craft-desktop.min.js", minified_desktop_js),
+    };
     const lto_option = b.option(bool, "lto", "Enable LTO for release builds (default true for non-macOS ReleaseSmall)") orelse (small_build and target.result.os.tag != .macos);
 
     // Craft's own JavaScript runtime, distinct from the page's: the page runs
@@ -169,9 +199,7 @@ pub fn build(b: *std.Build) void {
     });
     // Add vendored SQLite include path for any C compilation units.
     craft_module.addIncludePath(b.path("vendor/sqlite"));
-    craft_module.addAnonymousImport("craft_bridge_js", .{
-        .root_source_file = craft_bridge_min_file.?,
-    });
+    addMinifiedJsImports(craft_module);
     // Metal/QuartzCore live on `public_craft_module` and native graphics tests
     // only, so the standalone desktop WebView CLI (`craft_exe`) does not link
     // unused graphics frameworks at dyld launch time.
@@ -345,9 +373,7 @@ pub fn build(b: *std.Build) void {
     const ios_module = b.createModule(.{
         .root_source_file = b.path("src/ios.zig"),
     });
-    ios_module.addAnonymousImport("craft_bridge_js", .{
-        .root_source_file = craft_bridge_min_file.?,
-    });
+    addMinifiedJsImports(ios_module);
 
     const menubar_module = b.createModule(.{
         .root_source_file = b.path("src/menubar.zig"),
@@ -450,9 +476,7 @@ pub fn build(b: *std.Build) void {
     const tray_module = b.createModule(.{
         .root_source_file = b.path("src/tray.zig"),
     });
-    tray_module.addAnonymousImport("craft_bridge_js", .{
-        .root_source_file = craft_bridge_min_file.?,
-    });
+    addMinifiedJsImports(tray_module);
 
     // Note: database_module available for imports that need SQLite access
     _ = b.createModule(.{
@@ -555,9 +579,7 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
         }),
     });
-    ios_module_tests.root_module.addAnonymousImport("craft_bridge_js", .{
-        .root_source_file = craft_bridge_min_file.?,
-    });
+    addMinifiedJsImports(ios_module_tests.root_module);
     if (target.result.os.tag.isDarwin()) {
         ios_module_tests.root_module.link_libc = true;
         ios_module_tests.root_module.linkSystemLibrary("objc", .{});
@@ -1767,9 +1789,7 @@ pub fn build(b: *std.Build) void {
     const capability_registry_module = b.createModule(.{
         .root_source_file = b.path("src/capability_registry.zig"),
     });
-    capability_registry_module.addAnonymousImport("craft_bridge_js", .{
-        .root_source_file = craft_bridge_min_file.?,
-    });
+    addMinifiedJsImports(capability_registry_module);
     const capability_conformance_tests = b.addTest(.{
         .root_module = b.createModule(.{
             .root_source_file = b.path("test/capabilities_test.zig"),
@@ -1788,9 +1808,11 @@ pub fn build(b: *std.Build) void {
     for ([_][]const u8{
         "src/macos.zig",
         "src/bridge_clipboard.zig",
+        "src/bridge_clipboard_actions.zig",
         "src/bridge_tray.zig",
         "src/bridge_app.zig",
         "src/bridge_screen.zig",
+        "src/bridge_screen_actions.zig",
         "src/bridge_haptics.zig",
         "src/bridge_timers.zig",
         "src/bridge_capabilities.zig",
@@ -2252,6 +2274,10 @@ pub fn build(b: *std.Build) void {
     if (js_tests_enabled) {
         {
             const js_dep = b.dependency("zig_js", .{ .target = target, .optimize = optimize });
+            const bridge_contracts_module = b.createModule(.{
+                .root_source_file = b.path("src/bridge_contracts.zig"),
+            });
+            addMinifiedJsImports(bridge_contracts_module);
             const injected_js_tests = b.addTest(.{
                 .root_module = b.createModule(.{
                     .root_source_file = b.path("test/injected_js_test.zig"),
@@ -2267,23 +2293,21 @@ pub fn build(b: *std.Build) void {
                         // can click (#27, #31) or a hotkey that never fires
                         // (#47). One module, because both reach
                         // `bridge_error.zig` — see the file's own comment.
-                        .{ .name = "bridge_contracts", .module = b.createModule(.{
-                            .root_source_file = b.path("src/bridge_contracts.zig"),
-                        }) },
+                        .{ .name = "bridge_contracts", .module = bridge_contracts_module },
                     },
                 }),
             });
             // Passed in by name rather than reached with a relative
             // `@embedFile`: a test module cannot embed files outside its own
-            // package path, and these are the same bytes the binary injects.
+            // package path, and these are the exact minified bytes the binary injects.
             injected_js_tests.root_module.addAnonymousImport("craft-gestures.js", .{
-                .root_source_file = b.path("src/js/craft-gestures.js"),
+                .root_source_file = minified_js_files.?.gestures,
             });
             injected_js_tests.root_module.addAnonymousImport("craft-bridge.js", .{
-                .root_source_file = craft_bridge_min_file.?,
+                .root_source_file = minified_js_files.?.bridge,
             });
             injected_js_tests.root_module.addAnonymousImport("craft-window-chrome.js", .{
-                .root_source_file = b.path("src/js/craft-window-chrome.js"),
+                .root_source_file = minified_js_files.?.window_chrome,
             });
 
             const run_injected_js_tests = b.addRunArtifact(injected_js_tests);
@@ -3580,10 +3604,10 @@ fn linkPlatformLibrariesMode(b: *std.Build, module: *std.Build.Module, target_os
             // does not always, so name it.
             module.linkFramework("CoreFoundation", .{});
             // CoreServices for `fs_watch.zig`, which calls FSEvents directly.
-            // Cocoa reaches it through AppKit and ApplicationServices, which
-            // is why the hand-linked executables below resolve it too; named
-            // here so nothing depends on that chain.
-            module.linkFramework("CoreServices", .{});
+            // Pruned when `-Dbridges` omits `fs`.
+            if ((desktop_bridges_mask & desktop_capabilities.bit(.fs)) != 0) {
+                module.linkFramework("CoreServices", .{});
+            }
             linkMenuBarVisibility(b, module);
             // Carbon for `macos_hotkey.zig`: `RegisterEventHotKey` is the only
             // route to a global hotkey that neither needs an Objective-C block
@@ -3616,11 +3640,7 @@ fn linkPlatformLibrariesMode(b: *std.Build, module: *std.Build.Module, target_os
             .flags = sqlite_c_flags,
         });
     }
-    if (craft_bridge_min_file) |bridge_file| {
-        module.addAnonymousImport("craft_bridge_js", .{
-            .root_source_file = bridge_file,
-        });
-    }
+    addMinifiedJsImports(module);
     module.addIncludePath(b.path("vendor/sqlite"));
     module.link_libc = true;
 }

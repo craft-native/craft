@@ -302,7 +302,7 @@ pub fn literal(state: State, buffer: []u8) ![]const u8 {
     );
 }
 
-const client = @embedFile("js/craft-window-chrome.js");
+const client = @embedFile("craft_window_chrome_js");
 
 /// Room for the longest literal `literal` can print. Every field is a short
 /// name and a number; f64 at its widest prints under 30 characters.

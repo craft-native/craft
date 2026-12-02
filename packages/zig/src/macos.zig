@@ -731,13 +731,15 @@ pub fn msgSend3Range(target: anytype, selector: [*:0]const u8, arg1: anytype, ar
 
 /// Message send that returns NSRect (for methods like -frame)
 pub fn msgSendRect(target: anytype, selector: [*:0]const u8) NSRect {
-    const msg = @as(*const fn (@TypeOf(target), objc.SEL) callconv(.c) NSRect, @ptrCast(&objc.objc_msgSend));
+    const sym = if (comptime builtin.cpu.arch == .x86_64) &objc.objc_msgSend_stret else &objc.objc_msgSend;
+    const msg = @as(*const fn (@TypeOf(target), objc.SEL) callconv(.c) NSRect, @ptrCast(sym));
     return msg(target, sel(selector));
 }
 
 /// Message send that takes NSRect and returns NSRect (for methods like -contentRectForFrameRect:)
 pub fn msgSendRect1Rect(target: anytype, selector: [*:0]const u8, rect: NSRect) NSRect {
-    const msg = @as(*const fn (@TypeOf(target), objc.SEL, NSRect) callconv(.c) NSRect, @ptrCast(&objc.objc_msgSend));
+    const sym = if (comptime builtin.cpu.arch == .x86_64) &objc.objc_msgSend_stret else &objc.objc_msgSend;
+    const msg = @as(*const fn (@TypeOf(target), objc.SEL, NSRect) callconv(.c) NSRect, @ptrCast(sym));
     return msg(target, sel(selector), rect);
 }
 
@@ -745,7 +747,8 @@ pub fn msgSendRect1Rect(target: anytype, selector: [*:0]const u8, rect: NSRect) 
 /// `-[NSView convertRect:toView:]` family, where a nil view means the window's
 /// own base coordinates.
 pub fn msgSendRect1RectId(target: anytype, selector: [*:0]const u8, rect: NSRect, view: objc.id) NSRect {
-    const msg = @as(*const fn (@TypeOf(target), objc.SEL, NSRect, objc.id) callconv(.c) NSRect, @ptrCast(&objc.objc_msgSend));
+    const sym = if (comptime builtin.cpu.arch == .x86_64) &objc.objc_msgSend_stret else &objc.objc_msgSend;
+    const msg = @as(*const fn (@TypeOf(target), objc.SEL, NSRect, objc.id) callconv(.c) NSRect, @ptrCast(sym));
     return msg(target, sel(selector), rect, view);
 }
 
@@ -2733,6 +2736,7 @@ pub fn createWindowWithSidebar(
     // Create content view controller with WebView
     const contentVC_alloc = msgSend0(NSViewController, "alloc");
     const contentVC = msgSend0(contentVC_alloc, "init");
+    defer msgSendVoid0(contentVC, "release");
     _ = msgSend1(contentVC, "setView:", webview);
 
     // Create content split view item
@@ -4108,11 +4112,7 @@ pub fn showOpenDialog(title: []const u8, allow_multiple: bool) !?[]const u8 {
     const panel = msgSend0(NSOpenPanel, "openPanel");
 
     // Set title
-    const title_cstr = try @import("memory.zig").dupeZ(std.heap.c_allocator, u8, title);
-    defer std.heap.c_allocator.free(title_cstr);
-    const title_str_alloc = msgSend0(getClass("NSString"), "alloc");
-    const title_str = msgSend1(title_str_alloc, "initWithUTF8String:", title_cstr.ptr);
-    _ = msgSend1(panel, "setTitle:", title_str);
+    _ = msgSend1(panel, "setTitle:", createNSString(title));
 
     // Set options
     _ = msgSend1(panel, "setCanChooseFiles:", true);
@@ -4145,19 +4145,11 @@ pub fn showSaveDialog(title: []const u8, default_name: ?[]const u8) !?[]const u8
     const panel = msgSend0(NSSavePanel, "savePanel");
 
     // Set title
-    const title_cstr = try @import("memory.zig").dupeZ(std.heap.c_allocator, u8, title);
-    defer std.heap.c_allocator.free(title_cstr);
-    const title_str_alloc = msgSend0(getClass("NSString"), "alloc");
-    const title_str = msgSend1(title_str_alloc, "initWithUTF8String:", title_cstr.ptr);
-    _ = msgSend1(panel, "setTitle:", title_str);
+    _ = msgSend1(panel, "setTitle:", createNSString(title));
 
     // Set default name if provided
     if (default_name) |name| {
-        const name_cstr = try @import("memory.zig").dupeZ(std.heap.c_allocator, u8, name);
-        defer std.heap.c_allocator.free(name_cstr);
-        const name_str_alloc = msgSend0(getClass("NSString"), "alloc");
-        const name_str = msgSend1(name_str_alloc, "initWithUTF8String:", name_cstr.ptr);
-        _ = msgSend1(panel, "setNameFieldStringValue:", name_str);
+        _ = msgSend1(panel, "setNameFieldStringValue:", createNSString(name));
     }
 
     // Run modal
@@ -4246,6 +4238,7 @@ pub fn destroyWindow(window_handle: anytype) void {
 
     const webview = webViewForWindow(window);
     @import("tray_menu.zig").forgetWindow(window.?, webview orelse null);
+    if (global_native_ui_window == window) global_native_ui_window = null;
     if (global_native_ui_bridge) |bridge| bridge.forgetWindow(window);
     forgetLegacySidebar(window);
     forgetScrollGesture(window);
@@ -4253,7 +4246,9 @@ pub fn destroyWindow(window_handle: anytype) void {
     forgetWebMaterial(window);
     if (webview) |view| {
         if (global_webview == view) global_webview = null;
-        if (global_fs_bridge) |bridge| bridge.forgetWebView(@intFromPtr(view));
+        if (comptime bridgeCompiled(.fs)) {
+            if (global_fs_bridge) |bridge| bridge.forgetWebView(@intFromPtr(view));
+        }
         forgetContent(view);
         @import("webview_recovery.zig").forget(@intFromPtr(view));
         window_registry.forgetOwner(@intFromPtr(view));
@@ -4366,20 +4361,11 @@ pub fn showNotification(title: []const u8, message: []const u8) !void {
     const NSUserNotificationCenter = getClass("NSUserNotificationCenter");
 
     const notification = msgSend0(msgSend0(NSUserNotification, "alloc"), "init");
+    defer msgSendVoid0(notification, "release");
 
-    // Set title
-    const title_cstr = try @import("memory.zig").dupeZ(std.heap.c_allocator, u8, title);
-    defer std.heap.c_allocator.free(title_cstr);
-    const title_str_alloc = msgSend0(getClass("NSString"), "alloc");
-    const title_str = msgSend1(title_str_alloc, "initWithUTF8String:", title_cstr.ptr);
-    _ = msgSend1(notification, "setTitle:", title_str);
-
-    // Set message
-    const msg_cstr = try @import("memory.zig").dupeZ(std.heap.c_allocator, u8, message);
-    defer std.heap.c_allocator.free(msg_cstr);
-    const msg_str_alloc = msgSend0(getClass("NSString"), "alloc");
-    const msg_str = msgSend1(msg_str_alloc, "initWithUTF8String:", msg_cstr.ptr);
-    _ = msgSend1(notification, "setInformativeText:", msg_str);
+    // Set title and message
+    _ = msgSend1(notification, "setTitle:", createNSString(title));
+    _ = msgSend1(notification, "setInformativeText:", createNSString(message));
 
     // Deliver notification
     const center = msgSend0(NSUserNotificationCenter, "defaultUserNotificationCenter");
@@ -4419,26 +4405,15 @@ pub const SystemTray = struct {
 
         const status_item = msgSend1(status_bar, "statusItemWithLength:", -1.0);
 
-        // Set title
-        const title_cstr = try @import("memory.zig").dupeZ(std.heap.c_allocator, u8, title);
-        defer std.heap.c_allocator.free(title_cstr);
-        const title_str_alloc = msgSend0(getClass("NSString"), "alloc");
-        const title_str = msgSend1(title_str_alloc, "initWithUTF8String:", title_cstr.ptr);
-
         const button = msgSend0(status_item, "button");
-        _ = msgSend1(button, "setTitle:", title_str);
+        _ = msgSend1(button, "setTitle:", createNSString(title));
 
         return .{ .status_item = status_item };
     }
 
     pub fn setTitle(self: SystemTray, title: []const u8) !void {
-        const title_cstr = try @import("memory.zig").dupeZ(std.heap.c_allocator, u8, title);
-        defer std.heap.c_allocator.free(title_cstr);
-        const title_str_alloc = msgSend0(getClass("NSString"), "alloc");
-        const title_str = msgSend1(title_str_alloc, "initWithUTF8String:", title_cstr.ptr);
-
         const button = msgSend0(self.status_item, "button");
-        _ = msgSend1(button, "setTitle:", title_str);
+        _ = msgSend1(button, "setTitle:", createNSString(title));
     }
 
     pub fn remove(self: SystemTray) void {
@@ -4669,11 +4644,11 @@ fn getCraftBridgeScriptFull() []const u8 {
 }
 
 fn getNativeUIScript() []const u8 {
-    return @embedFile("js/craft-native-ui.js");
+    return @embedFile("craft_native_ui_js");
 }
 
 fn getGesturesScript() []const u8 {
-    return @embedFile("js/craft-gestures.js");
+    return @embedFile("craft_gestures_js");
 }
 
 fn getNativeSidebarBootstrapScript() []const u8 {
@@ -5296,56 +5271,63 @@ pub fn injectCraftScripts(userContentController: objc.id, scripts: CraftScripts)
     }
 }
 
-/// Storage for bridge handlers (global state)
+fn optionalBridgeInit(comptime cap: desktop_capabilities.Capability) if (bridgeCompiled(cap)) @TypeOf(null) else void {
+    return if (bridgeCompiled(cap)) null else {};
+}
+
+/// Storage for bridge handlers (global state).
+/// Optional bridges are typed as `void` when pruned via `-Dbridges=...` so Zig
+/// never `@import`s them or emits their `export fn` callbacks into `-Dbridges=core`.
 var global_tray_bridge: ?*@import("bridge_tray.zig").TrayBridge = null;
 var global_window_bridge: ?*@import("bridge_window.zig").WindowBridge = null;
 var global_app_bridge: ?*@import("bridge_app.zig").AppBridge = null;
-var global_dialog_bridge: ?*@import("bridge_dialog.zig").DialogBridge = null;
+var global_dialog_bridge: if (bridgeCompiled(.dialog)) ?*@import("bridge_dialog.zig").DialogBridge else void = optionalBridgeInit(.dialog);
 var global_native_ui_bridge: ?*@import("bridge_native_ui.zig").NativeUIBridge = null;
-var global_notification_bridge: ?*@import("bridge_notification.zig").NotificationBridge = null;
-var global_shortcuts_bridge: ?*@import("bridge_shortcuts.zig").ShortcutsBridge = null;
+var global_native_ui_window: ?objc.id = null;
+var global_notification_bridge: if (bridgeCompiled(.notification)) ?*@import("bridge_notification.zig").NotificationBridge else void = optionalBridgeInit(.notification);
+var global_shortcuts_bridge: if (bridgeCompiled(.shortcuts)) ?*@import("bridge_shortcuts.zig").ShortcutsBridge else void = optionalBridgeInit(.shortcuts);
 var global_menu_bridge: ?*@import("bridge_menu.zig").MenuBridge = null;
-var global_updater_bridge: ?*@import("bridge_updater.zig").UpdaterBridge = null;
+var global_updater_bridge: if (bridgeCompiled(.updater)) ?*@import("bridge_updater.zig").UpdaterBridge else void = optionalBridgeInit(.updater);
 var global_touchbar_bridge: ?*@import("bridge_touchbar.zig").TouchBarBridge = null;
-var global_fs_bridge: ?*@import("bridge_fs.zig").FSBridge = null;
-var global_shell_bridge: ?*@import("bridge_shell.zig").ShellBridge = null;
-var global_system_bridge: ?*@import("bridge_system.zig").SystemBridge = null;
-var global_power_bridge: ?*@import("bridge_power.zig").PowerBridge = null;
-var global_network_bridge: ?*@import("bridge_network.zig").NetworkBridge = null;
-var global_bluetooth_bridge: ?*@import("bridge_bluetooth.zig").BluetoothBridge = null;
+var global_fs_bridge: if (bridgeCompiled(.fs)) ?*@import("bridge_fs.zig").FSBridge else void = optionalBridgeInit(.fs);
+var global_shell_bridge: if (bridgeCompiled(.shell)) ?*@import("bridge_shell.zig").ShellBridge else void = optionalBridgeInit(.shell);
+var global_system_bridge: if (bridgeCompiled(.system)) ?*@import("bridge_system.zig").SystemBridge else void = optionalBridgeInit(.system);
+var global_power_bridge: if (bridgeCompiled(.power)) ?*@import("bridge_power.zig").PowerBridge else void = optionalBridgeInit(.power);
+var global_network_bridge: if (bridgeCompiled(.network)) ?*@import("bridge_network.zig").NetworkBridge else void = optionalBridgeInit(.network);
+var global_bluetooth_bridge: if (bridgeCompiled(.bluetooth)) ?*@import("bridge_bluetooth.zig").BluetoothBridge else void = optionalBridgeInit(.bluetooth);
 var global_tray_handle_for_bridge: ?*anyopaque = null;
-var global_clipboard_bridge: ?*@import("bridge_clipboard.zig").ClipboardBridge = null;
+var global_clipboard_bridge: if (bridgeCompiled(.clipboard)) ?*@import("bridge_clipboard.zig").ClipboardBridge else void = optionalBridgeInit(.clipboard);
 var global_menubar_collapse_bridge: ?*@import("bridge_menubar.zig").MenubarCollapseBridge = null;
-var global_keychain_bridge: ?*@import("bridge_keychain.zig").KeychainBridge = null;
-var global_screen_bridge: ?*@import("bridge_screen.zig").ScreenBridge = null;
-var global_autolaunch_bridge: ?*@import("bridge_autolaunch.zig").AutoLaunchBridge = null;
-var global_permissions_bridge: ?*@import("bridge_permissions.zig").PermissionsBridge = null;
-var global_printing_bridge: ?*@import("bridge_printing.zig").PrintingBridge = null;
-var global_speech_bridge: ?*@import("bridge_speech.zig").SpeechBridge = null;
-var global_crash_reporter_bridge: ?*@import("bridge_crash_reporter.zig").CrashReporterBridge = null;
-var global_iap_bridge: ?*@import("bridge_iap.zig").IAPBridge = null;
-var global_handoff_bridge: ?*@import("bridge_handoff.zig").HandoffBridge = null;
-var global_location_bridge: ?*@import("bridge_location.zig").LocationBridge = null;
-var global_screen_capture_bridge: ?*@import("bridge_screen_capture.zig").ScreenCaptureBridge = null;
-var global_local_server_bridge: ?*@import("bridge_local_server.zig").LocalServerBridge = null;
-var global_biometric_bridge: ?*@import("bridge_biometric.zig").BiometricBridge = null;
-var global_audio_bridge: ?*@import("bridge_audio.zig").AudioBridge = null;
-var global_apple_script_bridge: ?*@import("bridge_apple_script.zig").AppleScriptBridge = null;
-var global_file_associations_bridge: ?*@import("bridge_file_associations.zig").FileAssociationsBridge = null;
-var global_tags_bridge: ?*@import("bridge_tags.zig").TagsBridge = null;
-var global_pdf_bridge: ?*@import("bridge_pdf.zig").PDFBridge = null;
+var global_keychain_bridge: if (bridgeCompiled(.keychain)) ?*@import("bridge_keychain.zig").KeychainBridge else void = optionalBridgeInit(.keychain);
+var global_screen_bridge: if (bridgeCompiled(.screen)) ?*@import("bridge_screen.zig").ScreenBridge else void = optionalBridgeInit(.screen);
+var global_autolaunch_bridge: if (bridgeCompiled(.auto_launch)) ?*@import("bridge_autolaunch.zig").AutoLaunchBridge else void = optionalBridgeInit(.auto_launch);
+var global_permissions_bridge: if (bridgeCompiled(.permissions)) ?*@import("bridge_permissions.zig").PermissionsBridge else void = optionalBridgeInit(.permissions);
+var global_printing_bridge: if (bridgeCompiled(.printing)) ?*@import("bridge_printing.zig").PrintingBridge else void = optionalBridgeInit(.printing);
+var global_speech_bridge: if (bridgeCompiled(.speech)) ?*@import("bridge_speech.zig").SpeechBridge else void = optionalBridgeInit(.speech);
+var global_crash_reporter_bridge: if (bridgeCompiled(.crash_reporter)) ?*@import("bridge_crash_reporter.zig").CrashReporterBridge else void = optionalBridgeInit(.crash_reporter);
+var global_iap_bridge: if (bridgeCompiled(.iap)) ?*@import("bridge_iap.zig").IAPBridge else void = optionalBridgeInit(.iap);
+var global_handoff_bridge: if (bridgeCompiled(.handoff)) ?*@import("bridge_handoff.zig").HandoffBridge else void = optionalBridgeInit(.handoff);
+var global_location_bridge: if (bridgeCompiled(.location)) ?*@import("bridge_location.zig").LocationBridge else void = optionalBridgeInit(.location);
+var global_screen_capture_bridge: if (bridgeCompiled(.screen_capture)) ?*@import("bridge_screen_capture.zig").ScreenCaptureBridge else void = optionalBridgeInit(.screen_capture);
+var global_local_server_bridge: if (bridgeCompiled(.local_server)) ?*@import("bridge_local_server.zig").LocalServerBridge else void = optionalBridgeInit(.local_server);
+var global_biometric_bridge: if (bridgeCompiled(.biometric)) ?*@import("bridge_biometric.zig").BiometricBridge else void = optionalBridgeInit(.biometric);
+var global_audio_bridge: if (bridgeCompiled(.audio)) ?*@import("bridge_audio.zig").AudioBridge else void = optionalBridgeInit(.audio);
+var global_apple_script_bridge: if (bridgeCompiled(.apple_script)) ?*@import("bridge_apple_script.zig").AppleScriptBridge else void = optionalBridgeInit(.apple_script);
+var global_file_associations_bridge: if (bridgeCompiled(.file_associations)) ?*@import("bridge_file_associations.zig").FileAssociationsBridge else void = optionalBridgeInit(.file_associations);
+var global_tags_bridge: if (bridgeCompiled(.tags)) ?*@import("bridge_tags.zig").TagsBridge else void = optionalBridgeInit(.tags);
+var global_pdf_bridge: if (bridgeCompiled(.pdf)) ?*@import("bridge_pdf.zig").PDFBridge else void = optionalBridgeInit(.pdf);
 var global_log_bridge: ?*@import("bridge_log.zig").LogBridge = null;
-var global_bonjour_bridge: ?*@import("bridge_bonjour.zig").BonjourBridge = null;
-var global_spotlight_bridge: ?*@import("bridge_spotlight.zig").SpotlightBridge = null;
-var global_speech_recognition_bridge: ?*@import("bridge_speech_recognition.zig").SpeechRecognitionBridge = null;
-var global_vision_bridge: ?*@import("bridge_vision.zig").VisionBridge = null;
-var global_midi_bridge: ?*@import("bridge_midi.zig").MIDIBridge = null;
-var global_coreml_bridge: ?*@import("bridge_coreml.zig").CoreMLBridge = null;
-var global_continuity_camera_bridge: ?*@import("bridge_continuity_camera.zig").ContinuityCameraBridge = null;
-var global_service_menu_bridge: ?*@import("bridge_service_menu.zig").ServiceMenuBridge = null;
-var global_serial_bridge: ?*@import("bridge_serial.zig").SerialBridge = null;
+var global_bonjour_bridge: if (bridgeCompiled(.bonjour)) ?*@import("bridge_bonjour.zig").BonjourBridge else void = optionalBridgeInit(.bonjour);
+var global_spotlight_bridge: if (bridgeCompiled(.spotlight)) ?*@import("bridge_spotlight.zig").SpotlightBridge else void = optionalBridgeInit(.spotlight);
+var global_speech_recognition_bridge: if (bridgeCompiled(.speech_recognition)) ?*@import("bridge_speech_recognition.zig").SpeechRecognitionBridge else void = optionalBridgeInit(.speech_recognition);
+var global_vision_bridge: if (bridgeCompiled(.vision)) ?*@import("bridge_vision.zig").VisionBridge else void = optionalBridgeInit(.vision);
+var global_midi_bridge: if (bridgeCompiled(.midi)) ?*@import("bridge_midi.zig").MIDIBridge else void = optionalBridgeInit(.midi);
+var global_coreml_bridge: if (bridgeCompiled(.coreml)) ?*@import("bridge_coreml.zig").CoreMLBridge else void = optionalBridgeInit(.coreml);
+var global_continuity_camera_bridge: if (bridgeCompiled(.continuity_camera)) ?*@import("bridge_continuity_camera.zig").ContinuityCameraBridge else void = optionalBridgeInit(.continuity_camera);
+var global_service_menu_bridge: if (bridgeCompiled(.service_menu)) ?*@import("bridge_service_menu.zig").ServiceMenuBridge else void = optionalBridgeInit(.service_menu);
+var global_serial_bridge: if (bridgeCompiled(.serial)) ?*@import("bridge_serial.zig").SerialBridge else void = optionalBridgeInit(.serial);
 var global_focus_bridge: ?*@import("bridge_focus.zig").FocusBridge = null;
-var global_screen_sharing_bridge: ?*@import("bridge_screen_sharing.zig").ScreenSharingBridge = null;
+var global_screen_sharing_bridge: if (bridgeCompiled(.screen_sharing)) ?*@import("bridge_screen_sharing.zig").ScreenSharingBridge else void = optionalBridgeInit(.screen_sharing);
 var global_prefs_bridge: ?*@import("bridge_prefs.zig").PrefsBridge = null;
 var global_capabilities_bridge: ?*@import("bridge_capabilities.zig").CapabilitiesBridge = null;
 var global_haptics_bridge: ?*@import("bridge_haptics.zig").HapticsBridge = null;
@@ -5384,16 +5366,14 @@ pub fn setupBridgeHandlers(allocator: std.mem.Allocator, tray_handle: ?*anyopaqu
         global_app_bridge.?.* = AppBridge.init(allocator);
     }
 
-    if (global_native_ui_bridge == null) {
-        global_native_ui_bridge = try allocator.create(@import("bridge_native_ui.zig").NativeUIBridge);
-        global_native_ui_bridge.?.* = @import("bridge_native_ui.zig").NativeUIBridge.init(allocator);
-    }
-
-    // All remaining desktop bridges are lazily initialized on first dispatch in
-    // `handleBridgeMessageJSON`, avoiding ~48 upfront heap allocations on cold
-    // startup. Still advertise `.fs_change` when `fs` is permitted.
-    if (desktop_capabilities.allowsNamespace("fs")) {
-        _ = @import("capabilities.zig").registerEmitter(.fs_change);
+    // All remaining desktop bridges (including nativeUI) are lazily initialized
+    // on first dispatch in `handleBridgeMessageJSON`, avoiding ~49 upfront heap
+    // allocations on cold startup. Still advertise `.fs_change` when `fs` is
+    // compiled in and permitted.
+    if (comptime bridgeCompiled(.fs)) {
+        if (desktop_capabilities.allowsNamespace("fs")) {
+            _ = @import("capabilities.zig").registerEmitter(.fs_change);
+        }
     }
 
     // theme + dragOut + deepLink: native modules with their own state, no
@@ -5421,16 +5401,16 @@ pub fn setupBridgeHandlers(allocator: std.mem.Allocator, tray_handle: ?*anyopaqu
 
     if (window_handle) |handle| {
         global_window_bridge.?.setWindowHandle(handle);
-        // Also set window reference for native UI bridge
+        // Remember window handle so lazily-initialized nativeUI bridge receives it.
+        const window_id: objc.id = @ptrCast(@alignCast(handle));
+        global_native_ui_window = window_id;
         if (global_native_ui_bridge) |bridge| {
-            const window_id: objc.id = @ptrCast(@alignCast(handle));
             bridge.setWindow(window_id);
         }
 
         // Install window-events delegate so JS receives focus/blur/move/
         // resize/close. Idempotent at the class level; per-window the
         // delegate gets attached on every call.
-        const window_id: objc.id = @ptrCast(@alignCast(handle));
         @import("macos_window_events.zig").install(window_id);
     }
 }
@@ -5823,7 +5803,11 @@ pub fn handleBridgeMessageJSON(json_str: []const u8) !void {
         const bridge = try ensureBridge(@import("bridge_app.zig").AppBridge, &global_app_bridge, allocator);
         try bridge.handleMessageWithData(action, data_opt);
     } else if (std.mem.eql(u8, msg_type, "nativeUI")) {
+        const was_null = global_native_ui_bridge == null;
         const bridge = try ensureBridge(@import("bridge_native_ui.zig").NativeUIBridge, &global_native_ui_bridge, allocator);
+        if (was_null) {
+            if (global_native_ui_window) |win| bridge.setWindow(win);
+        }
         try bridge.handleMessage(action, data_json_str);
     } else if (std.mem.eql(u8, msg_type, "notification")) {
         if (comptime bridgeCompiled(.notification)) {
@@ -6797,7 +6781,9 @@ fn restoreContent(webview: objc.id) void {
 fn handleDidCommitNavigation(_: objc.id, _: objc.SEL, webview: objc.id, _: objc.id) callconv(.c) void {
     if (webview == null) return;
     @import("bridge_timers.zig").forgetWebView(@intFromPtr(webview));
-    if (global_fs_bridge) |bridge| bridge.forgetWebView(@intFromPtr(webview));
+    if (comptime bridgeCompiled(.fs)) {
+        if (global_fs_bridge) |bridge| bridge.forgetWebView(@intFromPtr(webview));
+    }
     publishWindowChrome(msgSend0(webview, "window"), .always);
 }
 
@@ -8075,7 +8061,9 @@ pub fn setExternalReturnLabel(label: []const u8) void {
 /// `applicationWillTerminate:` — stop every `craft.fs.watch` stream before the
 /// process goes, rather than leave FSEvents to notice.
 fn appWillTerminate(_: objc.id, _: objc.SEL, _: objc.id) callconv(.c) void {
-    if (global_fs_bridge) |bridge| bridge.stopAllWatches();
+    if (comptime bridgeCompiled(.fs)) {
+        if (global_fs_bridge) |bridge| bridge.stopAllWatches();
+    }
     if (external_return_requested) std.process.exit(42);
 }
 
@@ -8130,7 +8118,9 @@ pub fn installAppDelegate() void {
     // it set before the app finishes launching, so a notification the user
     // clicked to launch the app is not delivered to nobody. This is the point
     // #63 created for it. It is a no-op for an unbundled process.
-    @import("bridge_notification.zig").installResponseDelegate();
+    if (comptime bridgeCompiled(.notification)) {
+        @import("bridge_notification.zig").installResponseDelegate();
+    }
 
     if (comptime std.ascii.eqlIgnoreCase(@tagName(builtin.mode), "debug"))
         std.debug.print("[App] Installed NSApplicationDelegate\n", .{});

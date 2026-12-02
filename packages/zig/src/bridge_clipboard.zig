@@ -67,39 +67,9 @@ test "desktop text dispatcher rejects unsupported clipboard actions" {
 
 // Import GTK clipboard API from linux.zig (works on both X11 and Wayland)
 const linux = if (builtin.os.tag == .linux) @import("linux.zig") else undefined;
-const capabilities = @import("capabilities.zig");
-
-/// The action names this bridge dispatches on.
-///
-/// Declared once, here, and referenced by both the dispatch chain below and the
-/// capability table beside it — so the two cannot disagree. That is enforced:
-/// `test/capabilities_test.zig` fails if a declared bridge compares `action`
-/// against a bare string literal anywhere, which makes it impossible to add an
-/// action without also declaring it.
-pub const A = struct {
-    pub const write_text = "writeText";
-    pub const read_text = "readText";
-    pub const write_h_t_m_l = "writeHTML";
-    pub const read_h_t_m_l = "readHTML";
-    pub const clear = "clear";
-    pub const has_text = "hasText";
-    pub const has_h_t_m_l = "hasHTML";
-    pub const has_image = "hasImage";
-    pub const history_snapshot = "historySnapshot";
-};
-
-/// What craft serves on the `clipboard` namespace.
-pub const capability_actions = [_]capabilities.ActionDecl{
-    .{ .name = A.write_text, .reply = .none },
-    .{ .name = A.read_text, .reply = .result },
-    .{ .name = A.write_h_t_m_l, .reply = .none },
-    .{ .name = A.read_h_t_m_l, .reply = .result },
-    .{ .name = A.clear, .reply = .none },
-    .{ .name = A.has_text, .reply = .result },
-    .{ .name = A.has_h_t_m_l, .reply = .result },
-    .{ .name = A.has_image, .reply = .result },
-    .{ .name = A.history_snapshot, .reply = .result },
-};
+const actions = @import("bridge_clipboard_actions.zig");
+pub const A = actions.A;
+pub const capability_actions = actions.capability_actions;
 
 // Win32 symbols used by the Windows clipboard implementation. Declared at
 // file scope as `extern` so the file parses on every platform — Zig 0.17
@@ -356,17 +326,8 @@ pub const ClipboardBridge = struct {
 
             _ = macos.msgSend0(pasteboard, "clearContents");
 
-            const html_cstr = try @import("memory.zig").dupeZ(std.heap.c_allocator, u8, html);
-            defer std.heap.c_allocator.free(html_cstr);
-
-            const NSString = macos.getClass("NSString");
-            const str_alloc = macos.msgSend0(NSString, "alloc");
-            const ns_html = macos.msgSend1(str_alloc, "initWithUTF8String:", html_cstr.ptr);
-
-            const type_str = "public.html";
-            const type_cstr = @as([*:0]const u8, @ptrCast(type_str.ptr));
-            const type_alloc = macos.msgSend0(NSString, "alloc");
-            const ns_type = macos.msgSend1(type_alloc, "initWithUTF8String:", type_cstr);
+            const ns_html = macos.createNSString(html);
+            const ns_type = macos.createNSString("public.html");
 
             _ = macos.msgSend2(pasteboard, "setString:forType:", ns_html, ns_type);
 
@@ -390,11 +351,7 @@ pub const ClipboardBridge = struct {
             const NSPasteboard = macos.getClass("NSPasteboard");
             const pasteboard = macos.msgSend0(NSPasteboard, "generalPasteboard");
 
-            const NSString = macos.getClass("NSString");
-            const type_str = "public.html";
-            const type_cstr = @as([*:0]const u8, @ptrCast(type_str.ptr));
-            const str_alloc = macos.msgSend0(NSString, "alloc");
-            const ns_type = macos.msgSend1(str_alloc, "initWithUTF8String:", type_cstr);
+            const ns_type = macos.createNSString("public.html");
 
             const html = macos.msgSend1(pasteboard, "stringForType:", ns_type);
 
@@ -410,16 +367,7 @@ pub const ClipboardBridge = struct {
                     defer buf.deinit(self.allocator);
 
                     try buf.appendSlice(self.allocator, "{\"html\":\"");
-                    for (html_str) |ch| {
-                        switch (ch) {
-                            '"' => try buf.appendSlice(self.allocator, "\\\""),
-                            '\\' => try buf.appendSlice(self.allocator, "\\\\"),
-                            '\n' => try buf.appendSlice(self.allocator, "\\n"),
-                            '\r' => try buf.appendSlice(self.allocator, "\\r"),
-                            '\t' => try buf.appendSlice(self.allocator, "\\t"),
-                            else => try buf.append(self.allocator, ch),
-                        }
-                    }
+                    try bridge_error.appendJsonEscaped(self.allocator, &buf, html_str);
                     try buf.appendSlice(self.allocator, "\"}");
                     result_json = try buf.toOwnedSlice(self.allocator);
                 }
@@ -472,11 +420,7 @@ pub const ClipboardBridge = struct {
             const NSPasteboard = macos.getClass("NSPasteboard");
             const pasteboard = macos.msgSend0(NSPasteboard, "generalPasteboard");
 
-            const NSString = macos.getClass("NSString");
-            const type_str = "public.utf8-plain-text";
-            const type_cstr = @as([*:0]const u8, @ptrCast(type_str.ptr));
-            const str_alloc = macos.msgSend0(NSString, "alloc");
-            const ns_type = macos.msgSend1(str_alloc, "initWithUTF8String:", type_cstr);
+            const ns_type = macos.createNSString("public.utf8-plain-text");
 
             const NSArray = macos.getClass("NSArray");
             const types = macos.msgSend1(NSArray, "arrayWithObject:", ns_type);
@@ -507,11 +451,7 @@ pub const ClipboardBridge = struct {
             const NSPasteboard = macos.getClass("NSPasteboard");
             const pasteboard = macos.msgSend0(NSPasteboard, "generalPasteboard");
 
-            const NSString = macos.getClass("NSString");
-            const type_str = "public.html";
-            const type_cstr = @as([*:0]const u8, @ptrCast(type_str.ptr));
-            const str_alloc = macos.msgSend0(NSString, "alloc");
-            const ns_type = macos.msgSend1(str_alloc, "initWithUTF8String:", type_cstr);
+            const ns_type = macos.createNSString("public.html");
 
             const NSArray = macos.getClass("NSArray");
             const types = macos.msgSend1(NSArray, "arrayWithObject:", ns_type);
@@ -542,11 +482,7 @@ pub const ClipboardBridge = struct {
             const NSPasteboard = macos.getClass("NSPasteboard");
             const pasteboard = macos.msgSend0(NSPasteboard, "generalPasteboard");
 
-            const NSString = macos.getClass("NSString");
-            const type_str = "public.png";
-            const type_cstr = @as([*:0]const u8, @ptrCast(type_str.ptr));
-            const str_alloc = macos.msgSend0(NSString, "alloc");
-            const ns_type = macos.msgSend1(str_alloc, "initWithUTF8String:", type_cstr);
+            const ns_type = macos.createNSString("public.png");
 
             const NSArray = macos.getClass("NSArray");
             const types = macos.msgSend1(NSArray, "arrayWithObject:", ns_type);

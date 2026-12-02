@@ -20,9 +20,9 @@
 pub const capabilities = @import("capabilities.zig");
 const bridge_app = @import("bridge_app.zig");
 const bridge_capabilities = @import("bridge_capabilities.zig");
-const bridge_clipboard = @import("bridge_clipboard.zig");
+const bridge_clipboard = @import("bridge_clipboard_actions.zig");
 const bridge_haptics = @import("bridge_haptics.zig");
-const bridge_screen = @import("bridge_screen.zig");
+const bridge_screen = @import("bridge_screen_actions.zig");
 const bridge_timers = @import("bridge_timers.zig");
 const bridge_tray = @import("bridge_tray.zig");
 
