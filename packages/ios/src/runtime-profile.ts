@@ -8,6 +8,61 @@ import type { CraftConfig } from './index.js'
 export const iosPermissionNames = ['speech', 'microphone', 'camera', 'photos', 'location', 'contacts', 'calendar', 'bluetooth', 'motion', 'biometric', 'music', 'health', 'nfc'] as const
 export type IOSPermission = typeof iosPermissionNames[number]
 
+export const iosFeatureNames = [
+  'storekit',
+  'pdf',
+  'database',
+  'auth',
+  'background_tasks',
+  'ar',
+  'ml',
+  'widgets',
+  'intents',
+  'watch',
+  'safari',
+  'wallet',
+  'crash_reporting',
+  'maps',
+  'media',
+  'metal',
+  'heart_rate',
+  'live_activities',
+  'native_screens',
+] as const
+export type IOSFeature = typeof iosFeatureNames[number]
+
+export function usesNativeScreens(config: Partial<CraftConfig>): boolean {
+  return config.renderer === 'native'
+    || Boolean(config.nativeScreens && Object.keys(config.nativeScreens).length > 0)
+    || Boolean(config.nativeBundle)
+    || Boolean(config.nativeApp)
+}
+
+export function iosFeatures(config: Partial<CraftConfig>): IOSFeature[] {
+  const enabled: Record<IOSFeature, boolean | undefined> = {
+    storekit: config.enableInAppPurchase || config.enableAppReview,
+    pdf: config.enablePDFViewer,
+    database: config.enableLocalDatabase,
+    auth: config.enableSocialAuth || config.enablePasskeys,
+    background_tasks: config.enableBackgroundTasks || Boolean(config.backgroundRefresh?.enabled),
+    ar: config.enableAR,
+    ml: config.enableMLKit,
+    widgets: config.enableWidgets || config.enableLiveActivities,
+    intents: Boolean(config.appShortcuts?.length),
+    watch: config.enableWatchApp,
+    safari: config.renderer !== 'native' || Boolean(config.devServerURL),
+    wallet: config.enableWallet,
+    crash_reporting: Boolean(config.crashReporting?.key),
+    maps: config.enableMaps || config.enableGeolocation,
+    media: config.enableMedia || config.enableVideoRecording || config.enableAudioRecording || config.enableBackgroundAudio,
+    metal: config.enableMetal,
+    heart_rate: config.enableHeartRate,
+    live_activities: config.enableLiveActivities,
+    native_screens: usesNativeScreens(config),
+  }
+  return iosFeatureNames.filter(name => enabled[name] === true)
+}
+
 export function iosPermissions(config: Partial<CraftConfig>): IOSPermission[] {
   const enabled: Record<IOSPermission, boolean | undefined> = {
     speech: config.enableSpeechRecognition,
@@ -37,11 +92,27 @@ export function iosPermissionMask(config: Partial<CraftConfig>): number {
 
 /** Bake gates into restored sources too; existing Xcode projects may have stale build flags. */
 export function renderPermissionSource(source: string, config: Partial<CraftConfig>): string {
-  const enabled = new Set(iosPermissions(config))
-  return source.replace(/#if CRAFT_(?:PERMISSION_([A-Z]+)|APPLE_(MUSIC))\b/g, (_match, permission, music) => {
-    const name = (music ? 'music' : permission.toLowerCase()) as IOSPermission
+  const enabledPermissions = new Set(iosPermissions(config))
+  const enabledFeatures = new Set(iosFeatures(config))
+  const isEnabled = (permission?: string, feature?: string, music?: string): boolean => {
+    if (feature) {
+      const name = feature.toLowerCase() as IOSFeature
+      if (!iosFeatureNames.includes(name)) throw new Error(`Unknown Swift feature gate: ${name}`)
+      return enabledFeatures.has(name)
+    }
+    const name = (music ? 'music' : permission!.toLowerCase()) as IOSPermission
     if (!iosPermissionNames.includes(name)) throw new Error(`Unknown Swift permission gate: ${name}`)
-    return `#if ${enabled.has(name) ? 'true' : 'false'}`
+    return enabledPermissions.has(name)
+  }
+
+  // Strip disabled import-only blocks completely so Swift never autolinks unused Apple frameworks.
+  const withoutDisabledImports = source.replace(
+    /^[ \t]*#if CRAFT_(?:PERMISSION_([A-Z]+)|FEATURE_([A-Z0-9_]+)|APPLE_(MUSIC))\b[ \t]*\r?\n((?:[ \t]*import [^\r\n]+\r?\n)+)[ \t]*#endif[ \t]*(?:\r?\n)?/gm,
+    (match, permission, feature, music) => (isEnabled(permission, feature, music) ? match : ''),
+  )
+
+  return withoutDisabledImports.replace(/#if CRAFT_(?:PERMISSION_([A-Z]+)|FEATURE_([A-Z0-9_]+)|APPLE_(MUSIC))\b/g, (_match, permission, feature, music) => {
+    return `#if ${isEnabled(permission, feature, music) ? 'true' : 'false'}`
   })
 }
 

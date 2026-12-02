@@ -51,22 +51,6 @@
 {{BACKGROUND_MODES}}
 {{BACKGROUND_TASK_IDENTIFIERS}}
 {{LIVE_ACTIVITY_SUPPORT}}
-    <key>NSAppTransportSecurity</key>
-    <dict>
-        <key>NSAllowsLocalNetworking</key>
-        <true/>
-        <key>NSAllowsArbitraryLoads</key>
-        <false/>
-        <key>NSExceptionDomains</key>
-        <dict>
-            <key>localhost</key>
-            <dict>
-                <key>NSExceptionAllowsInsecureHTTPLoads</key>
-                <true/>
-                <key>NSIncludesSubdomains</key>
-                <true/>
-            </dict>
-        </dict>
-    </dict>
+{{APP_TRANSPORT_SECURITY}}
 </dict>
 </plist>

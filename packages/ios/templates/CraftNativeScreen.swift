@@ -3,12 +3,18 @@ import zlib
 import CoreFoundation
 import ImageIO
 import AVFoundation
+#if CRAFT_FEATURE_MEDIA
 import AVKit
+#endif
 import CryptoKit
 import Darwin
 import JavaScriptCore
+#if CRAFT_FEATURE_MAPS
 import MapKit
+#endif
+#if CRAFT_FEATURE_METAL
 import Metal
+#endif
 import OSLog
 import Security
 import SwiftUI
@@ -7588,14 +7594,15 @@ private final class CraftNativeTextView: UITextView {
 
 /// Where native screens run their JavaScript.
 ///
-/// On the main thread by default. With `nativeScriptThread: "background"` in
-/// craft.config.json, every screen's script runs on one serial thread of its
-/// own (the shared virtual machine's only thread): evaluating its bundle,
-/// handling events and timers, and working out each render all leave the main
-/// thread, which only applies the results to UIKit. Messages between the two
-/// were already asynchronous JSON, so the order of everything is kept.
+/// On a dedicated serial background thread by default (or on the main thread
+/// when `nativeScriptThread: "main"` is set in craft.config.json), every
+/// screen's script runs on one serial thread of its own (the shared virtual
+/// machine's only thread): evaluating its bundle, handling events and timers,
+/// and working out each render all leave the main thread, which only applies
+/// the results to UIKit. Messages between the two were already asynchronous
+/// JSON, so the order of everything is kept.
 enum CraftNativeScriptThread {
-    static var isBackground = false
+    static var isBackground = true
     static let queue = DispatchQueue(label: "craft.native.script", qos: .userInteractive)
 
     /// `work` where the screens' JavaScript runs: now on the main thread, or
@@ -8097,7 +8104,11 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
     private var accessibilityActionHandlers: [ObjectIdentifier: String] = [:]
     private var accessibilityActionRevisions: [ObjectIdentifier: UUID] = [:]
     private var textMaxLengths: [ObjectIdentifier: Int] = [:]
+    private static let defaultScrollEventThrottleSeconds: CFTimeInterval = 1.0 / 60.0
     private var scrollHandlers: [ObjectIdentifier: String] = [:]
+    private var scrollEventThrottles: [ObjectIdentifier: CFTimeInterval] = [:]
+    private var lastScrollEventTime: [ObjectIdentifier: CFTimeInterval] = [:]
+    private var pendingScrollEventWork: [ObjectIdentifier: DispatchWorkItem] = [:]
     private var scrollBeginHandlers: [ObjectIdentifier: String] = [:]
     private var scrollEndHandlers: [ObjectIdentifier: String] = [:]
     private var scrollMomentumBeginHandlers: [ObjectIdentifier: String] = [:]
@@ -12061,6 +12072,11 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
             scroll.setStickyHeaderIndices(props["stickyHeaderIndices"])
             scroll.setScrollTarget(props["scrollTarget"])
             updateAuxiliaryHandler(events["onScroll"], in: &scrollHandlers, for: scroll)
+            if let ms = number(props["scrollEventThrottle"]), ms > 0 {
+                scrollEventThrottles[ObjectIdentifier(scroll)] = TimeInterval(ms) / 1000.0
+            } else {
+                scrollEventThrottles.removeValue(forKey: ObjectIdentifier(scroll))
+            }
             updateAuxiliaryHandler(events["onScrollBeginDrag"], in: &scrollBeginHandlers, for: scroll)
             updateAuxiliaryHandler(events["onScrollEndDrag"], in: &scrollEndHandlers, for: scroll)
             updateAuxiliaryHandler(events["onMomentumScrollBegin"], in: &scrollMomentumBeginHandlers, for: scroll)
@@ -12677,6 +12693,9 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         node.view.accessibilityCustomActions = nil
         textMaxLengths.removeValue(forKey: id)
         scrollHandlers.removeValue(forKey: id)
+        scrollEventThrottles.removeValue(forKey: id)
+        lastScrollEventTime.removeValue(forKey: id)
+        pendingScrollEventWork.removeValue(forKey: id)?.cancel()
         scrollBeginHandlers.removeValue(forKey: id)
         scrollEndHandlers.removeValue(forKey: id)
         scrollMomentumBeginHandlers.removeValue(forKey: id)
@@ -14583,7 +14602,36 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         // Sticky positioning is a native scroll behavior and must also run
         // without a JavaScript onScroll subscription, including animations.
         (scrollView as? CraftNativeScrollView)?.updateStickyHeaders()
-        guard let handler = scrollHandlers[ObjectIdentifier(scrollView)] else { return }
+        let id = ObjectIdentifier(scrollView)
+        guard let handler = scrollHandlers[id] else { return }
+        let throttle = scrollEventThrottles[id] ?? Self.defaultScrollEventThrottleSeconds
+        let now = CACurrentMediaTime()
+        let elapsed = now - (lastScrollEventTime[id] ?? 0)
+        if elapsed >= throttle {
+            pendingScrollEventWork.removeValue(forKey: id)?.cancel()
+            lastScrollEventTime[id] = now
+            send(type: "EVENT", payload: ["handlerName": handler, "nativeEvent": scrollEvent(scrollView)])
+        } else if pendingScrollEventWork[id] == nil {
+            let delay = max(0.001, throttle - elapsed)
+            let work = DispatchWorkItem { [weak self, weak scrollView] in
+                guard let self, let scrollView else { return }
+                let key = ObjectIdentifier(scrollView)
+                self.pendingScrollEventWork.removeValue(forKey: key)
+                guard let currentHandler = self.scrollHandlers[key] else { return }
+                self.lastScrollEventTime[key] = CACurrentMediaTime()
+                self.send(type: "EVENT", payload: ["handlerName": currentHandler, "nativeEvent": self.scrollEvent(scrollView)])
+            }
+            pendingScrollEventWork[id] = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        }
+    }
+
+    private func flushPendingScrollEvent(_ scrollView: UIScrollView) {
+        let id = ObjectIdentifier(scrollView)
+        guard let pending = pendingScrollEventWork.removeValue(forKey: id) else { return }
+        pending.cancel()
+        guard let handler = scrollHandlers[id] else { return }
+        lastScrollEventTime[id] = CACurrentMediaTime()
         send(type: "EVENT", payload: ["handlerName": handler, "nativeEvent": scrollEvent(scrollView)])
     }
 
@@ -14597,7 +14645,11 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
     }
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
-        if !decelerate { CraftFramePacing.shared.end(pacingName); (scrollView as? CraftNativeScrollView)?.finishPageMotion() }
+        if !decelerate {
+            flushPendingScrollEvent(scrollView)
+            CraftFramePacing.shared.end(pacingName)
+            (scrollView as? CraftNativeScrollView)?.finishPageMotion()
+        }
         guard let handler = scrollEndHandlers[ObjectIdentifier(scrollView)] else { return }
         send(type: "EVENT", payload: ["handlerName": handler, "nativeEvent": scrollEvent(scrollView)])
     }
@@ -14608,6 +14660,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
     }
 
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        flushPendingScrollEvent(scrollView)
         CraftFramePacing.shared.end(pacingName)
         (scrollView as? CraftNativeScrollView)?.finishPageMotion()
         guard let handler = scrollMomentumEndHandlers[ObjectIdentifier(scrollView)] else { return }
@@ -14615,6 +14668,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
     }
 
     func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+        flushPendingScrollEvent(scrollView)
         (scrollView as? CraftNativeScrollView)?.finishPageMotion()
     }
 

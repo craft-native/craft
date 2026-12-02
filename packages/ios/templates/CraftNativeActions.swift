@@ -2,12 +2,18 @@ import Foundation
 #if CRAFT_PERMISSION_MOTION
 import CoreMotion
 #endif
+#if CRAFT_FEATURE_AUTH
 import AuthenticationServices
+#endif
 #if CRAFT_PERMISSION_BIOMETRIC
 import LocalAuthentication
 #endif
+#if CRAFT_FEATURE_WALLET
 import PassKit
+#endif
+#if CRAFT_FEATURE_DATABASE
 import SQLite3
+#endif
 import Security
 import UIKit
 import UserNotifications

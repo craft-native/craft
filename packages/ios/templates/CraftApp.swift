@@ -4,35 +4,75 @@ import WebKit
 import Speech
 #endif
 import AVFoundation
+#if CRAFT_PERMISSION_BIOMETRIC
 import LocalAuthentication
+#endif
 import Security
 import UserNotifications
+#if CRAFT_PERMISSION_PHOTOS
 import Photos
+#endif
+#if CRAFT_PERMISSION_LOCATION
 import CoreLocation
+#endif
+#if CRAFT_PERMISSION_CONTACTS
 import Contacts
 import ContactsUI
+#endif
+#if CRAFT_PERMISSION_CALENDAR
 import EventKit
+#endif
+#if CRAFT_FEATURE_STOREKIT
 import StoreKit
+#endif
 import Network
+#if CRAFT_PERMISSION_MOTION
 import CoreMotion
+#endif
+#if CRAFT_PERMISSION_BLUETOOTH
 import CoreBluetooth
+#endif
+#if CRAFT_PERMISSION_NFC
 import CoreNFC
+#endif
+#if CRAFT_PERMISSION_HEALTH
 import HealthKit
+#endif
+#if CRAFT_FEATURE_ML
 import VisionKit
+import Vision
+#endif
 import UniformTypeIdentifiers
+#if CRAFT_FEATURE_PDF
 import PDFKit
+#endif
+#if CRAFT_FEATURE_DATABASE
 import SQLite3
+#endif
+#if CRAFT_FEATURE_AUTH
 import AuthenticationServices
+#endif
+#if CRAFT_FEATURE_BACKGROUND_TASKS
 import BackgroundTasks
+#endif
+#if CRAFT_FEATURE_AR
 import ARKit
 import RealityKit
 import SceneKit
-import Vision
+#endif
+#if CRAFT_FEATURE_WIDGETS
 import WidgetKit
-import Intents
-import WatchConnectivity
 import ActivityKit
+#endif
+#if CRAFT_FEATURE_INTENTS
+import Intents
+#endif
+#if CRAFT_FEATURE_WATCH
+import WatchConnectivity
+#endif
+#if CRAFT_FEATURE_SAFARI
 import SafariServices
+#endif
 
 extension Notification.Name {
     static let craftPushToken = Notification.Name("craftPushToken")
@@ -2143,6 +2183,8 @@ struct CraftConfig: Codable {
     var enableScheduledWorkouts: Bool = false
     var devServerURL: String? = nil
     var trustedOrigins: [String] = []
+    /// Custom URL schemes configured for deep linking and allowed external navigation.
+    var urlSchemes: [String]? = nil
     /// Domains allowed to back native passkey relying-party identifiers.
     var associatedDomains: [String] = []
     /// The longest the launch splash stays up when the page neither says it is
@@ -2909,7 +2951,16 @@ struct CraftWebView: UIViewRepresentable {
                 return
             }
 
-            let callbackId = body["callbackId"] as? String
+            let callbackId: String?
+            if let rawCallbackId = body["callbackId"], !(rawCallbackId is NSNull) {
+                guard let id = rawCallbackId as? String, Self.isValidCallbackId(id) else {
+                    print("Blocked Craft bridge message with invalid callbackId")
+                    return
+                }
+                callbackId = id
+            } else {
+                callbackId = nil
+            }
             // Before Zig is offered the call, because the seed has to cover
             // every id the page drew, not only the ones Swift went on to serve.
             noteCallbackId(callbackId)
@@ -4112,10 +4163,18 @@ struct CraftWebView: UIViewRepresentable {
                 decisionHandler(.allow)
                 return
             }
-            if navigationAction.targetFrame?.isMainFrame != false {
+            if navigationAction.sourceFrame.isMainFrame && navigationAction.targetFrame?.isMainFrame == true && isAllowedExternalURL(url) {
                 UIApplication.shared.open(url)
             }
             decisionHandler(.cancel)
+        }
+
+        private func isAllowedExternalURL(_ url: URL) -> Bool {
+            guard let scheme = url.scheme?.lowercased(), !scheme.isEmpty else { return false }
+            if ["file", "data", "javascript", "blob", "about"].contains(scheme) { return false }
+            if ["https", "http", "mailto", "tel"].contains(scheme) { return true }
+            let configured = Set((config.urlSchemes ?? []).map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+            return configured.contains(scheme)
         }
 
         /// What an iframe inside the app's page may load: a video player, a
@@ -4406,6 +4465,10 @@ struct CraftWebView: UIViewRepresentable {
 
         fileprivate func isTrustedURL(_ url: URL?) -> Bool {
             guard let url = url else { return false }
+            if url.isFileURL {
+                let bundlePrefix = URL(fileURLWithPath: Bundle.main.bundlePath).standardizedFileURL.path + "/"
+                return url.standardizedFileURL.path.hasPrefix(bundlePrefix)
+            }
             return isTrustedOrigin(scheme: url.scheme ?? "", host: url.host ?? "", port: url.port ?? 0)
         }
 
@@ -4434,7 +4497,6 @@ struct CraftWebView: UIViewRepresentable {
 
         private func isTrustedOrigin(scheme: String, host: String, port: Int) -> Bool {
             if scheme == "craft" && host == "app" { return true }
-            if scheme == "file" { return true }
             guard scheme == "https" || (scheme == "http" && ["localhost", "127.0.0.1", "::1"].contains(host)) else { return false }
             let defaultPort = scheme == "https" ? 443 : 80
             let normalizedPort = port == 0 ? defaultPort : port
@@ -6751,14 +6813,56 @@ struct CraftWebView: UIViewRepresentable {
         }
 
         // MARK: - Callback Helpers
+        static func isValidCallbackId(_ id: String) -> Bool {
+            let utf8 = id.utf8
+            guard utf8.count >= 1 && utf8.count <= 64 else { return false }
+            for byte in utf8 {
+                let allowed = (byte >= 0x30 && byte <= 0x39)
+                    || (byte >= 0x41 && byte <= 0x5A)
+                    || (byte >= 0x61 && byte <= 0x7A)
+                    || byte == 0x5F // _
+                    || byte == 0x3A // :
+                    || byte == 0x2D // -
+                if !allowed { return false }
+            }
+            return true
+        }
+
+        static func jsStringLiteral(_ value: String) -> String {
+            var out = "\""
+            out.reserveCapacity(value.utf8.count + 2)
+            for scalar in value.unicodeScalars {
+                switch scalar.value {
+                case 0x22: out += "\\\""
+                case 0x27: out += "\\u0027"
+                case 0x5C: out += "\\\\"
+                case 0x08: out += "\\b"
+                case 0x0C: out += "\\f"
+                case 0x0A: out += "\\n"
+                case 0x0D: out += "\\r"
+                case 0x09: out += "\\t"
+                case 0x2028: out += "\\u2028"
+                case 0x2029: out += "\\u2029"
+                case 0x00..<0x20:
+                    out += String(format: "\\u%04x", scalar.value)
+                default:
+                    out.unicodeScalars.append(scalar)
+                }
+            }
+            out += "\""
+            return out
+        }
+
         private func resolveCallback(_ callbackId: String?, result: Any) {
-            guard let id = callbackId else { return }
+            guard let id = callbackId, Self.isValidCallbackId(id) else { return }
             // A native screen's call (CraftWebServices): answered in Swift.
             if CraftWebServices.resolve(id, result: result) { return }
             let resultStr: String
             do {
                 let data = try JSONSerialization.data(withJSONObject: result, options: [.fragmentsAllowed])
-                resultStr = String(data: data, encoding: .utf8) ?? "null"
+                resultStr = (String(data: data, encoding: .utf8) ?? "null")
+                    .replacingOccurrences(of: "\u{2028}", with: "\\u2028")
+                    .replacingOccurrences(of: "\u{2029}", with: "\\u2029")
             } catch {
                 rejectCallback(callbackId, error: "Native result could not be serialized", code: "SERIALIZATION_ERROR")
                 return
@@ -6767,7 +6871,7 @@ struct CraftWebView: UIViewRepresentable {
             // owns the wire format, the request id, and the escaping. Replying
             // by JavaScript here as well would give the page two answers.
             if CraftSwiftShim.deliverResultIfHandOff(id, json: resultStr) { return }
-            let script = "window.craft._resolveCallback('\(id)', \(resultStr));"
+            let script = "window.craft._resolveCallback(\(Self.jsStringLiteral(id)), \(resultStr));"
             DispatchQueue.main.async { self.webView?.evaluateJavaScript(script, completionHandler: nil) }
         }
 
@@ -6776,31 +6880,23 @@ struct CraftWebView: UIViewRepresentable {
         }
 
         private func rejectCallback(_ callbackId: String?, error: String, code: String = "CRAFT_ERROR") {
-            guard let id = callbackId else { return }
+            guard let id = callbackId, Self.isValidCallbackId(id) else { return }
             if CraftWebServices.reject(id, message: error, code: code) { return }
             // A hand-off rejection goes back through Zig's error route, so the
             // page's promise *rejects*. Delivering it as a result would run the
             // app's then-branch with an error-shaped object — fabricated
             // success wearing a different hat.
             if CraftSwiftShim.deliverErrorIfHandOff(id, message: error, code: code) { return }
-            // Backslashes first: escaping ' and \n but not \ let an error
-            // message containing a backslash break out of the string literal.
-            let escapedError = error
-                .replacingOccurrences(of: "\\", with: "\\\\")
-                .replacingOccurrences(of: "'", with: "\\'")
-                .replacingOccurrences(of: "\n", with: "\\n")
-            let script = "window.craft._rejectCallback('\(id)', '\(escapedError)', '\(code)');"
+            let script = "window.craft._rejectCallback(\(Self.jsStringLiteral(id)), \(Self.jsStringLiteral(error)), \(Self.jsStringLiteral(code)));"
             DispatchQueue.main.async { self.webView?.evaluateJavaScript(script, completionHandler: nil) }
         }
 
         /// Enhanced reject with native stack trace (for debug mode)
         private func rejectCallbackWithStack(_ callbackId: String?, error: String, code: String = "CRAFT_ERROR", file: String = #file, function: String = #function, line: Int = #line) {
-            guard let id = callbackId else { return }
-            let escapedError = error.replacingOccurrences(of: "'", with: "\\'").replacingOccurrences(of: "\n", with: "\\n")
+            guard let id = callbackId, Self.isValidCallbackId(id) else { return }
             let fileName = (file as NSString).lastPathComponent
             let stackTrace = "\(fileName):\(line) in \(function)"
-            let escapedStack = stackTrace.replacingOccurrences(of: "'", with: "\\'")
-            let script = "window.craft._rejectCallbackWithStack('\(id)', '\(escapedError)', '\(code)', '\(escapedStack)');"
+            let script = "window.craft._rejectCallbackWithStack(\(Self.jsStringLiteral(id)), \(Self.jsStringLiteral(error)), \(Self.jsStringLiteral(code)), \(Self.jsStringLiteral(stackTrace)));"
             DispatchQueue.main.async { self.webView?.evaluateJavaScript(script, completionHandler: nil) }
         }
 
@@ -8790,9 +8886,43 @@ struct CraftWebView: UIViewRepresentable {
         }
 
         // MARK: - File Download
+        private func isAllowedDownloadURL(_ url: URL) -> Bool {
+            guard let scheme = url.scheme?.lowercased() else { return false }
+            if scheme == "https" { return url.host?.isEmpty == false }
+            if scheme == "http" {
+                return url.user == nil && url.password == nil && isLoopbackHost(url.host)
+            }
+            return false
+        }
+
+        static func safeDocumentFileURL(filename: String, in documentsPath: URL) -> URL? {
+            let trimmed = filename.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty,
+                  !trimmed.hasPrefix("."),
+                  !trimmed.contains("/"),
+                  !trimmed.contains("\\"),
+                  !trimmed.contains(".."),
+                  !trimmed.unicodeScalars.contains(where: { $0.value == 0 || $0.value < 0x20 }) else {
+                return nil
+            }
+            let base = documentsPath.standardizedFileURL.resolvingSymlinksInPath()
+            let destinationURL = base.appendingPathComponent(trimmed).standardizedFileURL
+            guard destinationURL.standardizedFileURL.path.hasPrefix(base.path + "/"),
+                  destinationURL.deletingLastPathComponent().path == base.path else {
+                return nil
+            }
+            return destinationURL
+        }
+
         private func downloadFile(url: String, filename: String, callbackId: String?) {
-            guard let downloadURL = URL(string: url) else {
-                rejectCallback(callbackId, error: "Invalid URL")
+            guard let downloadURL = URL(string: url), isAllowedDownloadURL(downloadURL) else {
+                rejectCallback(callbackId, error: "Unsupported download URL scheme", code: "INVALID_URL")
+                return
+            }
+
+            let documentsPath = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            guard let destinationURL = Self.safeDocumentFileURL(filename: filename, in: documentsPath) else {
+                rejectCallback(callbackId, error: "Invalid filename", code: "INVALID_FILENAME")
                 return
             }
 
@@ -8806,9 +8936,6 @@ struct CraftWebView: UIViewRepresentable {
                     self?.rejectCallback(callbackId, error: "Download failed")
                     return
                 }
-
-                let documentsPath = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-                let destinationURL = documentsPath.appendingPathComponent(filename)
 
                 do {
                     if FileManager.default.fileExists(atPath: destinationURL.path) {
@@ -8825,15 +8952,20 @@ struct CraftWebView: UIViewRepresentable {
 
         private func saveFile(data: String, filename: String, callbackId: String?) {
             let documentsPath = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            let fileURL = documentsPath.appendingPathComponent(filename)
+            guard let fileURL = Self.safeDocumentFileURL(filename: filename, in: documentsPath) else {
+                rejectCallback(callbackId, error: "Invalid filename", code: "INVALID_FILENAME")
+                return
+            }
 
             do {
                 if data.hasPrefix("data:") {
                     // Base64 data URL
                     let parts = data.components(separatedBy: ",")
-                    if parts.count == 2, let fileData = Data(base64Encoded: parts[1]) {
-                        try fileData.write(to: fileURL)
+                    guard parts.count == 2, let fileData = Data(base64Encoded: parts[1]) else {
+                        rejectCallback(callbackId, error: "Malformed data URL", code: "INVALID_DATA")
+                        return
                     }
+                    try fileData.write(to: fileURL, options: .atomic)
                 } else {
                     // Plain text
                     try data.write(to: fileURL, atomically: true, encoding: .utf8)
@@ -10330,7 +10462,7 @@ extension CraftWebView.Coordinator: WKUIDelegate {
             let safari = SFSafariViewController(url: url)
             safari.dismissButtonStyle = .close
             if !CraftPresenter.present(safari, from: webView) { UIApplication.shared.open(url) }
-        } else {
+        } else if navigationAction.sourceFrame.isMainFrame && isAllowedExternalURL(url) {
             UIApplication.shared.open(url)
         }
         return nil

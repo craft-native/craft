@@ -1,0 +1,180 @@
+import { afterEach, describe, expect, it } from 'bun:test'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { init, isLocalDevServerURL, renderAppTransportSecurity, restoreShell } from './index'
+import { iosFeatures, renderPermissionSource } from './runtime-profile'
+
+const tempDirs: string[] = []
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  tempDirs.push(dir)
+  return dir
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+describe('iOS security hardening', () => {
+  it('validates callbackId and encodes callback strings safely with jsStringLiteral', async () => {
+    const output = makeTempDir('craft-ios-sec-callback-')
+    await init({ runtimeDir: null, name: 'SecApp', bundleId: 'dev.craft.secapp', output })
+    const swift = readFileSync(join(output, 'Sources', 'SecAppApp.swift'), 'utf8')
+
+    expect(swift).toContain('static func isValidCallbackId(_ id: String) -> Bool')
+    expect(swift).toContain('static func jsStringLiteral(_ value: String) -> String')
+    expect(swift).toContain('Blocked Craft bridge message with invalid callbackId')
+    expect(swift).toContain('window.craft._resolveCallback(\\(Self.jsStringLiteral(id)), \\(resultStr));')
+    expect(swift).toContain('window.craft._rejectCallback(\\(Self.jsStringLiteral(id)), \\(Self.jsStringLiteral(error)), \\(Self.jsStringLiteral(code)));')
+    expect(swift).toContain('window.craft._rejectCallbackWithStack(\\(Self.jsStringLiteral(id)), \\(Self.jsStringLiteral(error)), \\(Self.jsStringLiteral(code)), \\(Self.jsStringLiteral(stackTrace)));')
+    expect(swift).toContain('case 0x2028: out += "\\\\u2028"')
+    expect(swift).toContain('case 0x2029: out += "\\\\u2029"')
+    expect(swift).not.toContain("window.craft._resolveCallback('\\(id)'")
+    expect(swift).not.toContain("window.craft._rejectCallback('\\(id)'")
+    expect(swift).not.toContain("window.craft._rejectCallbackWithStack('\\(id)'")
+  })
+
+  it('prevents path traversal and arbitrary URL schemes in downloadFile and saveFile', async () => {
+    const output = makeTempDir('craft-ios-sec-files-')
+    await init({ runtimeDir: null, name: 'FilesApp', bundleId: 'dev.craft.filesapp', output })
+    const swift = readFileSync(join(output, 'Sources', 'FilesAppApp.swift'), 'utf8')
+
+    expect(swift).toContain('private func isAllowedDownloadURL(_ url: URL) -> Bool')
+    expect(swift).toContain('static func safeDocumentFileURL(filename: String, in documentsPath: URL) -> URL?')
+    expect(swift).toContain('destinationURL.standardizedFileURL.path.hasPrefix(base.path + "/")')
+    expect(swift).toContain('rejectCallback(callbackId, error: "Unsupported download URL scheme", code: "INVALID_URL")')
+    expect(swift).toContain('rejectCallback(callbackId, error: "Invalid filename", code: "INVALID_FILENAME")')
+  })
+
+  it('hardens external URL launching and removes blanket file:// trust', async () => {
+    const output = makeTempDir('craft-ios-sec-urls-')
+    await init({ runtimeDir: null, name: 'UrlsApp', bundleId: 'dev.craft.urlsapp', output })
+    const swift = readFileSync(join(output, 'Sources', 'UrlsAppApp.swift'), 'utf8')
+
+    expect(swift).toContain('private func isAllowedExternalURL(_ url: URL) -> Bool')
+    expect(swift).toContain('navigationAction.sourceFrame.isMainFrame && navigationAction.targetFrame?.isMainFrame == true && isAllowedExternalURL(url)')
+    expect(swift).toContain('if ["file", "data", "javascript", "blob", "about"].contains(scheme) { return false }')
+    const originFn = swift.slice(swift.indexOf('private func isTrustedOrigin('), swift.indexOf('private func noteCallbackId('))
+    expect(originFn).not.toContain('if scheme == "file" { return true }')
+    expect(originFn).toContain('if scheme == "craft" && host == "app" { return true }')
+    const urlFn = swift.slice(swift.indexOf('fileprivate func isTrustedURL('), swift.indexOf('func trusts('))
+    expect(urlFn).toContain('Bundle.main.bundlePath')
+    expect(urlFn).toContain('url.standardizedFileURL.path.hasPrefix(bundlePrefix)')
+  })
+
+  it('omits ATS local networking and localhost HTTP exceptions in production configs', async () => {
+    expect(isLocalDevServerURL(undefined)).toBe(false)
+    expect(isLocalDevServerURL('https://app.example.com')).toBe(false)
+    expect(isLocalDevServerURL('http://localhost:3000')).toBe(true)
+    expect(isLocalDevServerURL('http://127.0.0.1:8080')).toBe(true)
+    expect(isLocalDevServerURL('http://dev.local:3000')).toBe(true)
+
+    const prodAts = renderAppTransportSecurity({ devServerURL: 'https://app.example.com' })
+    expect(prodAts).toContain('<key>NSAllowsArbitraryLoads</key>')
+    expect(prodAts).not.toContain('NSAllowsLocalNetworking')
+    expect(prodAts).not.toContain('NSExceptionDomains')
+    expect(prodAts).not.toContain('NSExceptionAllowsInsecureHTTPLoads')
+
+    const localNetAts = renderAppTransportSecurity({ enableLocalNetwork: true })
+    expect(localNetAts).toContain('<key>NSAllowsLocalNetworking</key>')
+    expect(localNetAts).toContain('<key>localhost</key>')
+
+    const devAts = renderAppTransportSecurity({ devServerURL: 'http://localhost:3000' })
+    expect(devAts).toContain('<key>NSAllowsLocalNetworking</key>')
+    expect(devAts).toContain('<key>localhost</key>')
+
+    const prodDir = makeTempDir('craft-ios-ats-prod-')
+    await init({ runtimeDir: null, name: 'ProdApp', bundleId: 'dev.craft.prodapp', output: prodDir, config: { devServerURL: 'https://prod.example.com' } })
+    const prodPlist = readFileSync(join(prodDir, 'Info.plist'), 'utf8')
+    expect(prodPlist).not.toContain('NSAllowsLocalNetworking')
+    expect(prodPlist).not.toContain('NSExceptionAllowsInsecureHTTPLoads')
+  })
+})
+
+describe('iOS performance optimizations', () => {
+  it('throttles and coalesces scrollViewDidScroll and defaults native scripts to background thread', async () => {
+    const output = makeTempDir('craft-ios-perf-')
+    await init({ runtimeDir: null, name: 'PerfApp', bundleId: 'dev.craft.perfapp', output, config: { renderer: 'native' } })
+    const screen = readFileSync(join(output, 'Sources', 'CraftNativeScreen.swift'), 'utf8')
+    const hybrid = readFileSync(join(output, 'Sources', 'CraftHybrid.swift'), 'utf8')
+
+    expect(screen).toContain('private static let defaultScrollEventThrottleSeconds: CFTimeInterval = 1.0 / 60.0')
+    expect(screen).toContain('props["scrollEventThrottle"]')
+    expect(screen).toContain('private func flushPendingScrollEvent(_ scrollView: UIScrollView)')
+    expect(screen).toContain('static var isBackground = true')
+    expect(hybrid).toContain('CraftNativeScriptThread.isBackground = config.nativeScriptThread != "main"')
+  })
+})
+
+describe('iOS minimalism', () => {
+  it('strips unused Apple framework imports from generated Swift sources', async () => {
+    const output = makeTempDir('craft-ios-min-imports-')
+    await init({ runtimeDir: null, name: 'LeanApp', bundleId: 'dev.craft.leanapp', output })
+    const appSwift = readFileSync(join(output, 'Sources', 'LeanAppApp.swift'), 'utf8')
+    const actionsSwift = readFileSync(join(output, 'Sources', 'CraftNativeActions.swift'), 'utf8')
+
+    for (const fw of [
+      'ARKit',
+      'RealityKit',
+      'SceneKit',
+      'HealthKit',
+      'CoreNFC',
+      'CoreBluetooth',
+      'Contacts',
+      'ContactsUI',
+      'EventKit',
+      'CoreLocation',
+      'CoreMotion',
+      'Photos',
+      'LocalAuthentication',
+      'StoreKit',
+      'VisionKit',
+      'Vision',
+      'PDFKit',
+      'SQLite3',
+      'WatchConnectivity',
+      'ActivityKit',
+      'WidgetKit',
+      'Intents',
+      'BackgroundTasks',
+      'AuthenticationServices',
+    ]) {
+      expect(appSwift).not.toContain(`import ${fw}`)
+    }
+    expect(actionsSwift).not.toContain('import PassKit')
+    expect(actionsSwift).not.toContain('import SQLite3')
+    expect(actionsSwift).not.toContain('import AuthenticationServices')
+
+    expect(iosFeatures({ enableAR: true, enableLocalDatabase: true })).toContain('ar')
+    expect(iosFeatures({ enableAR: true, enableLocalDatabase: true })).toContain('database')
+    expect(() => renderPermissionSource('#if CRAFT_FEATURE_NO_SUCH_FLAG\n#endif', {})).toThrow('Unknown Swift feature gate')
+  })
+
+  it('omits unused optional Swift files in pure web apps and restores them cleanly when toggled', async () => {
+    const webDir = makeTempDir('craft-ios-min-web-')
+    await init({ runtimeDir: null, name: 'WebOnly', bundleId: 'dev.craft.webonly', output: webDir })
+    expect(existsSync(join(webDir, 'Sources', 'CraftNativeScreen.swift'))).toBe(false)
+    expect(existsSync(join(webDir, 'Sources', 'CraftNativeFlatList.swift'))).toBe(false)
+    expect(existsSync(join(webDir, 'Sources', 'CraftNativeMutation.swift'))).toBe(false)
+    expect(existsSync(join(webDir, 'Sources', 'CraftHealth.swift'))).toBe(false)
+    expect(existsSync(join(webDir, 'Sources', 'CraftHeartRate.swift'))).toBe(false)
+    expect(existsSync(join(webDir, 'Sources', 'CraftBluetooth.swift'))).toBe(false)
+    expect(existsSync(join(webDir, 'Sources', 'CraftLiveActivities.swift'))).toBe(false)
+    expect(existsSync(join(webDir, 'Sources', 'CraftCrashReporter.swift'))).toBe(false)
+
+    // Native app includes native screen files and omits unused optional framework imports.
+    const nativeDir = makeTempDir('craft-ios-min-native-')
+    await init({ runtimeDir: null, name: 'NativeOnly', bundleId: 'dev.craft.nativeonly', output: nativeDir, config: { renderer: 'native' } })
+    expect(existsSync(join(nativeDir, 'Sources', 'CraftNativeScreen.swift'))).toBe(true)
+    const nativeScreen = readFileSync(join(nativeDir, 'Sources', 'CraftNativeScreen.swift'), 'utf8')
+    expect(nativeScreen).not.toContain('import AVKit')
+    expect(nativeScreen).not.toContain('import MapKit')
+    expect(nativeScreen).not.toContain('import Metal')
+    restoreShell(nativeDir)
+    expect(existsSync(join(nativeDir, 'Sources', 'CraftNativeScreen.swift'))).toBe(true)
+  })
+})

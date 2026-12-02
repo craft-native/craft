@@ -424,7 +424,7 @@ final class CraftHybrid: NSObject {
         guard !isConfigured else { return }
         isConfigured = true
         self.config = config
-        CraftNativeScriptThread.isBackground = config.nativeScriptThread == "background"
+        CraftNativeScriptThread.isBackground = config.nativeScriptThread != "main"
         if CraftNativeScriptThread.isBackground { CraftNativeBundle.prewarm() }
         hasWeb = config.renderer != "native"
         siteURL = config.devServerURL.flatMap(URL.init(string:)).flatMap { url in

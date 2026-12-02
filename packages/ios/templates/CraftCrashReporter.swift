@@ -1,6 +1,8 @@
 import Foundation
 import UIKit
+#if CRAFT_FEATURE_CRASH_REPORTING
 import MetricKit
+#endif
 import MachO
 import Network
 

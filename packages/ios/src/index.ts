@@ -4,7 +4,7 @@ import { matchNativePath, normalizeNativePath, nativeRouteConstraintProblems, ro
 export { matchNativePath, normalizeNativePath } from '../../typescript/src/native-routing.js'
 export type { NativePathMatch, NativeParameterConstraint, NativeRouteConstraints } from '../../typescript/src/native-routing.js'
 import { gzipSync } from 'node:zlib'
-import { iosPermissionMask, iosPermissions, renderPermissionSource, verifyInstalledProfile, verifyRuntimeProfile, withAppRuntime, writeInstalledProfile } from './runtime-profile.js'
+import { iosPermissionMask, iosPermissions, renderPermissionSource, usesNativeScreens, verifyInstalledProfile, verifyRuntimeProfile, withAppRuntime, writeInstalledProfile } from './runtime-profile.js'
 /**
  * Craft iOS Builder
  *
@@ -194,6 +194,11 @@ export interface CraftConfig {
   enablePDFViewer?: boolean
   enableAR?: boolean
   enableMLKit?: boolean
+  enableAppReview?: boolean
+  enableWidgets?: boolean
+  enableMaps?: boolean
+  enableMedia?: boolean
+  enableMetal?: boolean
   /**
    * Show and control what the Music app is playing (`craft.music`, through
    * MPMusicPlayerController.systemMusicPlayer). Only Apple Music: iOS gives
@@ -1061,6 +1066,45 @@ function syncNotificationService(output: string, config: CraftConfig): void {
   }
 }
 
+export function isLocalDevServerURL(url: string | undefined): boolean {
+  if (!url) return false
+  try {
+    const host = new URL(url).hostname.toLowerCase()
+    return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]' || host.endsWith('.local')
+  }
+  catch {
+    return false
+  }
+}
+
+export function renderAppTransportSecurity(config: Partial<CraftConfig>): string {
+  const allowLocal = config.enableLocalNetwork === true || isLocalDevServerURL(config.devServerURL)
+  if (!allowLocal) {
+    return `    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsArbitraryLoads</key>
+        <false/>
+    </dict>`
+  }
+  return `    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsLocalNetworking</key>
+        <true/>
+        <key>NSAllowsArbitraryLoads</key>
+        <false/>
+        <key>NSExceptionDomains</key>
+        <dict>
+            <key>localhost</key>
+            <dict>
+                <key>NSExceptionAllowsInsecureHTTPLoads</key>
+                <true/>
+                <key>NSIncludesSubdomains</key>
+                <true/>
+            </dict>
+        </dict>
+    </dict>`
+}
+
 export function renderEntitlements(config: CraftConfig): string {
   validateHealthKitBackground(config)
   const entries: string[] = []
@@ -1642,10 +1686,18 @@ function writeShell(output: string, config: CraftConfig): void {
     const rendered = renderPermissionSource(source, config)
     if (!existsSync(path) || readFileSync(path, 'utf8') !== rendered) writeFileSync(path, rendered)
   }
+  const syncOptionalSource = (enabled: boolean, path: string, templateName: string, transform?: (src: string) => string): void => {
+    if (!enabled) {
+      rmSync(path, { force: true })
+      return
+    }
+    const raw = readFileSync(join(TEMPLATES_DIR, templateName), 'utf8')
+    writeSource(path, transform ? transform(raw) : raw)
+  }
   const name = productName(config.appName)
   const shortcutSource = appShortcutsSwift(config.appShortcuts, config.urlSchemes)
   mkdirSync(join(output, 'Sources'), { recursive: true })
-  mkdirSync(join(output, 'Shared'), { recursive: true })
+  if (config.enableLiveActivities) mkdirSync(join(output, 'Shared'), { recursive: true })
   const swiftTemplate = readFileSync(join(TEMPLATES_DIR, 'CraftApp.swift'), 'utf-8')
   const swiftSource = swiftTemplate
     .replace(/CraftApp/g, `${name}App`)
@@ -1653,37 +1705,39 @@ function writeShell(output: string, config: CraftConfig): void {
     .replace(/\{\{CRAFT_VERSION\}\}/g, CRAFT_VERSION)
   writeSource(join(output, 'Sources', `${name}App.swift`), swiftSource)
   writeSource(join(output, 'Sources', 'CraftAppShortcuts.swift'), shortcutSource)
-  writeSource(join(output, 'Sources', 'CraftNativeScreen.swift'), readFileSync(join(TEMPLATES_DIR, 'CraftNativeScreen.swift'), 'utf8'))
-  writeSource(join(output, 'Sources', 'CraftNativeFlatList.swift'), readFileSync(join(TEMPLATES_DIR, 'CraftNativeFlatList.swift'), 'utf8'))
+  const hasNative = usesNativeScreens(config)
+  syncOptionalSource(hasNative, join(output, 'Sources', 'CraftNativeScreen.swift'), 'CraftNativeScreen.swift')
+  syncOptionalSource(hasNative, join(output, 'Sources', 'CraftNativeFlatList.swift'), 'CraftNativeFlatList.swift')
   writeSource(join(output, 'Sources', 'CraftNativeActions.swift'), readFileSync(join(TEMPLATES_DIR, 'CraftNativeActions.swift'), 'utf8'))
-  writeSource(join(output, 'Sources', 'CraftNativePedometer.swift'), readFileSync(join(TEMPLATES_DIR, 'CraftNativePedometer.swift'), 'utf8'))
-  writeSource(join(output, 'Sources', 'CraftHealthBackground.swift'), readFileSync(join(TEMPLATES_DIR, 'CraftHealthBackground.swift'), 'utf8'))
-  writeSource(join(output, 'Sources', 'CraftHealth.swift'), readFileSync(join(TEMPLATES_DIR, 'CraftHealth.swift'), 'utf8'))
+  syncOptionalSource(hasNative, join(output, 'Sources', 'CraftNativePedometer.swift'), 'CraftNativePedometer.swift')
+  syncOptionalSource(Boolean(config.enableHealthKit), join(output, 'Sources', 'CraftHealthBackground.swift'), 'CraftHealthBackground.swift')
+  syncOptionalSource(Boolean(config.enableHealthKit), join(output, 'Sources', 'CraftHealth.swift'), 'CraftHealth.swift')
   writeSource(join(output, 'Sources', 'CraftMusic.swift'), readFileSync(join(TEMPLATES_DIR, 'CraftMusic.swift'), 'utf8'))
-  writeSource(join(output, 'Sources', 'CraftBluetooth.swift'), readFileSync(join(TEMPLATES_DIR, 'CraftBluetooth.swift'), 'utf8'))
-  writeSource(join(output, 'Sources', 'CraftHeartRate.swift'), readFileSync(join(TEMPLATES_DIR, 'CraftHeartRate.swift'), 'utf8'))
+  syncOptionalSource(Boolean(config.enableBluetooth || config.enableHeartRate), join(output, 'Sources', 'CraftBluetooth.swift'), 'CraftBluetooth.swift')
+  syncOptionalSource(Boolean(config.enableHeartRate), join(output, 'Sources', 'CraftHeartRate.swift'), 'CraftHeartRate.swift')
   writeSource(join(output, 'Sources', 'CraftRecordingArchive.swift'), readFileSync(join(TEMPLATES_DIR, 'CraftRecordingArchive.swift'), 'utf8'))
   writeSource(join(output, 'Sources', 'CraftPersistentStorage.swift'), readFileSync(join(TEMPLATES_DIR, 'CraftPersistentStorage.swift'), 'utf8'))
   // Always copied: without enableScheduledWorkouts it compiles to a stub
   // that answers unsupported, and WorkoutKit is not linked.
   writeSource(join(output, 'Sources', 'CraftScheduledWorkouts.swift'), readFileSync(join(TEMPLATES_DIR, 'CraftScheduledWorkouts.swift'), 'utf8'))
-  writeSource(join(output, 'Sources', 'CraftNativeMutation.swift'), readFileSync(join(TEMPLATES_DIR, 'CraftNativeMutation.swift'), 'utf8'))
+  syncOptionalSource(hasNative, join(output, 'Sources', 'CraftNativeMutation.swift'), 'CraftNativeMutation.swift')
   writeSource(join(output, 'Sources', 'CraftNativeUI.swift'), readFileSync(join(TEMPLATES_DIR, 'CraftNativeUI.swift'), 'utf8'))
   writeSource(join(output, 'Sources', 'CraftNativeServices.swift'), readFileSync(join(TEMPLATES_DIR, 'CraftNativeServices.swift'), 'utf8'))
   writeSource(join(output, 'Sources', 'CraftNativeFiles.swift'), readFileSync(join(TEMPLATES_DIR, 'CraftNativeFiles.swift'), 'utf8'))
   writeSource(join(output, 'Sources', 'CraftNativeMediaOwnership.swift'), readFileSync(join(TEMPLATES_DIR, 'CraftNativeMediaOwnership.swift'), 'utf8'))
-  writeSource(join(output, 'Sources', 'CraftVoiceRecording.swift'), readFileSync(join(TEMPLATES_DIR, 'CraftVoiceRecording.swift'), 'utf8'))
-  writeSource(join(output, 'Sources', 'CraftWebAudio.swift'), readFileSync(join(TEMPLATES_DIR, 'CraftWebAudio.swift'), 'utf8'))
+  syncOptionalSource(hasNative, join(output, 'Sources', 'CraftVoiceRecording.swift'), 'CraftVoiceRecording.swift')
+  syncOptionalSource(hasNative, join(output, 'Sources', 'CraftWebAudio.swift'), 'CraftWebAudio.swift')
   writeSource(join(output, 'Sources', 'CraftHybrid.swift'), readFileSync(join(TEMPLATES_DIR, 'CraftHybrid.swift'), 'utf8'))
   writeSource(join(output, 'Sources', 'CraftFramePacingLog.swift'), readFileSync(join(TEMPLATES_DIR, 'CraftFramePacingLog.swift'), 'utf8'))
-  // Always copied: without `crashReporting` in the config it installs nothing.
-  writeSource(
+  syncOptionalSource(
+    Boolean(config.crashReporting?.key),
     join(output, 'Sources', 'CraftCrashReporter.swift'),
-    readFileSync(join(TEMPLATES_DIR, 'CraftCrashReporter.swift'), 'utf-8').replace(/\{\{CRAFT_VERSION\}\}/g, CRAFT_VERSION),
+    'CraftCrashReporter.swift',
+    raw => raw.replace(/\{\{CRAFT_VERSION\}\}/g, CRAFT_VERSION),
   )
 
-  writeSource(join(output, 'Sources', 'CraftLiveActivities.swift'), readFileSync(join(TEMPLATES_DIR, 'CraftLiveActivities.swift'), 'utf8'))
-  writeSource(join(output, 'Shared', 'CraftActivityAttributes.swift'), readFileSync(join(TEMPLATES_DIR, 'CraftActivityAttributes.swift'), 'utf8'))
+  syncOptionalSource(Boolean(config.enableLiveActivities), join(output, 'Sources', 'CraftLiveActivities.swift'), 'CraftLiveActivities.swift')
+  syncOptionalSource(Boolean(config.enableLiveActivities), join(output, 'Shared', 'CraftActivityAttributes.swift'), 'CraftActivityAttributes.swift')
   for (const [enabled, folder, template, filename] of [
     [config.enableLiveActivities, 'WidgetExtension', 'CraftLiveActivityWidget.swift.template', `${name}LiveActivity.swift`],
     [config.enableWatchApp, 'WatchExtension', 'CraftWatchApp.swift.template', `${name}WatchApp.swift`],
@@ -1833,6 +1887,7 @@ export async function init(options: InitOptions): Promise<void> {
     .replace(/\{\{LIVE_ACTIVITY_SUPPORT\}\}/g, config.enableLiveActivities
       ? '    <key>NSSupportsLiveActivities</key>\n    <true/>\n    <key>NSSupportsLiveActivitiesFrequentUpdates</key>\n    <true/>'
       : '')
+    .replace(/\{\{APP_TRANSPORT_SECURITY\}\}/g, renderAppTransportSecurity(config))
 
   writeFileSync(join(output, 'Info.plist'), infoPlist)
 
