@@ -1202,6 +1202,69 @@ private final class UnitLocationManager: CLLocationManager {
 }
 
 @MainActor
+final class NativeLoadingVisibilityTests: XCTestCase {
+    private func skeleton(in view: UIView) -> UIView? {
+        if view.accessibilityIdentifier == "skeleton" { return view }
+        return view.subviews.compactMap { skeleton(in: $0) }.first
+    }
+
+    func testPulseFollowsPreparedAndRetainedScreenVisibility() throws {
+        let controller = CraftNativeScreenController(config: CraftConfig())
+        // The shell reports a prepared tab hidden before its script mounts.
+        controller.screenVisibilityChanged(false)
+        controller.loadViewIfNeeded()
+        defer { controller.viewDidDisappear(false) }
+        func render(_ pulse: Any = true, hidden: Bool = false) {
+            controller.render(["id": "skeleton", "type": "View", "props": ["testID": "skeleton", "pulse": pulse],
+                               "style": ["width": 100, "height": 40, "display": hidden ? "none" : "flex"]])
+        }
+        render()
+        let card = try XCTUnwrap(skeleton(in: controller.view))
+        XCTAssertNil(card.layer.animation(forKey: "craft.pulse"), "a prepared tab must not start its skeleton")
+        for _ in 0..<3 {
+            controller.screenVisibilityChanged(true)
+            XCTAssertEqual(card.layer.animation(forKey: "craft.pulse") != nil, !UIAccessibility.isReduceMotionEnabled)
+            controller.screenVisibilityChanged(false)
+            XCTAssertNil(card.layer.animation(forKey: "craft.pulse"), "a retained hidden tab must release its pulse")
+            render("true")
+            XCTAssertTrue(card === skeleton(in: controller.view))
+            XCTAssertNil(card.layer.animation(forKey: "craft.pulse"), "a hidden tab's render must not restart its pulse")
+        }
+        controller.screenVisibilityChanged(true)
+        render(false)
+        XCTAssertNil(card.layer.animation(forKey: "craft.pulse"))
+        controller.screenVisibilityChanged(false)
+        controller.screenVisibilityChanged(true)
+        XCTAssertNil(card.layer.animation(forKey: "craft.pulse"), "focus must not restore a pulse the script removed")
+        render(true, hidden: true)
+        XCTAssertNil(card.layer.animation(forKey: "craft.pulse"), "display:none must not pulse")
+        render()
+        XCTAssertEqual(card.layer.animation(forKey: "craft.pulse") != nil, !UIAccessibility.isReduceMotionEnabled)
+        controller.render(["id": "replacement", "type": "Text", "children": ["Loaded"]])
+        XCTAssertNil(card.layer.animation(forKey: "craft.pulse"), "a removed view must release its pulse even if retained elsewhere")
+    }
+
+    func testPulseRespondsToMotionPolicyWithoutReconciliation() throws {
+        let controller = CraftNativeScreenController(config: CraftConfig())
+        controller.loadViewIfNeeded()
+        defer { controller.viewDidDisappear(false) }
+        controller.render(["id": "skeleton", "type": "View", "props": ["testID": "skeleton", "pulse": true]])
+        let card = try XCTUnwrap(skeleton(in: controller.view))
+        controller.screenVisibilityChanged(true)
+        controller.refreshPulseAnimations(reduceMotion: true)
+        XCTAssertNil(card.layer.animation(forKey: "craft.pulse"))
+        controller.refreshPulseAnimations(reduceMotion: false)
+        XCTAssertNotNil(card.layer.animation(forKey: "craft.pulse"))
+        controller.screenVisibilityChanged(false)
+        controller.refreshPulseAnimations(reduceMotion: false)
+        XCTAssertNil(card.layer.animation(forKey: "craft.pulse"), "motion settings must not animate a hidden tab")
+        controller.screenVisibilityChanged(true)
+        controller.refreshPulseAnimations(reduceMotion: true)
+        XCTAssertNil(card.layer.animation(forKey: "craft.pulse"))
+    }
+}
+
+@MainActor
 final class NativeRenderUnitTests: XCTestCase {
     func testFrameTraceCreatesFreshCacheAndRetainsEarlierLinesWhenReopened() throws {
         let manager = FileManager.default

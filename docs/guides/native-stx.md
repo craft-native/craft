@@ -470,6 +470,13 @@ label intrinsically multiline.
 `size` (`small`, `large`, or a numeric point/unit value). The native host keeps
 the indicator visible when animation is stopped only when `hidesWhenStopped` is
 false; shared `display: 'none'` still takes precedence on both hosts.
+On iOS, `display: 'none'` also stops the indicator's animation. Revealing it
+resumes animation unless `animating` is false.
+
+On iOS, `pulse={true}` fades a skeleton view while its screen is visible.
+Prepared and off-screen tabs pause the pulse and resume it on focus. Reduce
+Motion and `display: 'none'` suppress it; removing the view releases its animation.
+
 `Image.alt` supplies the native accessibility label when an explicit
 `accessibilityLabel` is not provided.
 

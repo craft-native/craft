@@ -8768,6 +8768,8 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
     /// itself to be in front and acts on it: a sign-in guard on a prepared
     /// Record tab pushed Login over the Feed at launch.
     private var reportedVisible: Bool?
+    // Remember authored pulses without retaining removed or recycled views.
+    private let pulsingViews = NSHashTable<UIView>.weakObjects()
     private var voiceRecordingOwner: String?
     private let capabilityScope = UUID().uuidString
     private var pendingCapabilityRequests = Set<String>()
@@ -9093,6 +9095,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         guard visible != reportedVisible else { return }
         let first = reportedVisible == nil
         reportedVisible = visible
+        refreshPulseAnimations()
         if visible { DeepLinkManager.shared.replayNativeLinks() }
         if first, visible { return }
         send(type: "SCREEN_FOCUS", payload: ["focused": visible])
@@ -11157,6 +11160,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
                 queue: .main
             ) { [weak self] _ in
                 self?.refreshTraitDefaults()
+                self?.refreshPulseAnimations()
                 self?.sendAppearance()
             })
         }
@@ -12937,8 +12941,21 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
 
     private func applyPulseAnimation(_ raw: Any?, to view: UIView) {
         let enabled = (raw as? Bool) == true || (raw as? String) == "true"
+        if enabled { pulsingViews.add(view) } else { pulsingViews.remove(view) }
+        updatePulseAnimation(enabled, on: view, reduceMotion: UIAccessibility.isReduceMotionEnabled)
+    }
+
+    // Focus and accessibility changes do not necessarily reconcile the tree.
+    // Apply the current motion policy directly to the mounted skeletons.
+    func refreshPulseAnimations(reduceMotion: Bool = UIAccessibility.isReduceMotionEnabled) {
+        for view in pulsingViews.allObjects {
+            updatePulseAnimation(true, on: view, reduceMotion: reduceMotion)
+        }
+    }
+
+    private func updatePulseAnimation(_ enabled: Bool, on view: UIView, reduceMotion: Bool) {
         let key = "craft.pulse"
-        if enabled && !UIAccessibility.isReduceMotionEnabled {
+        if enabled && reportedVisible != false && !runtimeDisposed && !view.isHidden && !reduceMotion {
             if view.layer.animation(forKey: key) == nil {
                 let pulse = CABasicAnimation(keyPath: "opacity")
                 pulse.fromValue = 1.0
@@ -13424,6 +13441,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         // Gone with its node or its screen; a recycled row keeps its surface.
         if !preservingInputDrafts { (node.view as? CraftNativeRenderSurfaceView)?.destroy() }
         let id = ObjectIdentifier(node.view)
+        applyPulseAnimation(nil, to: node.view)
         if let modal = node.view as? CraftNativeModalView {
             modal.resetForTeardown()
             // It sits on the screen, not in its parent: leaving with the

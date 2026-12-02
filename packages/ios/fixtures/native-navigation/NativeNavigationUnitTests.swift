@@ -962,6 +962,35 @@ final class NativeNavigationUnitTests: XCTestCase {
         XCTAssertEqual(CraftChrome.shared.selected, "/")
     }
 
+    func testPreparedTabSkeletonPulsesOnlyWhileItsTabIsShown() async throws {
+        await displayWait("adjacent native root prepared while idle") { self.stack("/details") != nil }
+        let navigation = try XCTUnwrap(stack("/details"))
+        let prepared = try XCTUnwrap(navigation.topViewController as? CraftNativeScreenController)
+        // Keep this test's loading tree in place while the real shell sends
+        // focus events, instead of letting the compiled Details fixture render.
+        prepared.evaluateScript("globalThis.__stxNativeCallback = function() {};")
+        prepared.render(["id": "loading", "type": "View", "props": ["testID": "loading", "pulse": true],
+                         "style": ["width": 120, "height": 40]])
+        func loading(in view: UIView) -> UIView? {
+            if view.accessibilityIdentifier == "loading" { return view }
+            return view.subviews.compactMap { loading(in: $0) }.first
+        }
+        let card = try XCTUnwrap(loading(in: prepared.view))
+        XCTAssertTrue(navigation.view.isHidden)
+        XCTAssertNil(card.layer.animation(forKey: "craft.pulse"))
+        for _ in 0..<2 {
+            _ = shell.tabTapped("/details", reselect: false)
+            await settle()
+            XCTAssertFalse(navigation.view.isHidden)
+            XCTAssertEqual(card.layer.animation(forKey: "craft.pulse") != nil, !UIAccessibility.isReduceMotionEnabled)
+            _ = shell.tabTapped("/", reselect: false)
+            await settle()
+            XCTAssertTrue(navigation.view.isHidden)
+            XCTAssertNil(card.layer.animation(forKey: "craft.pulse"))
+            XCTAssertTrue(navigation.topViewController === prepared)
+        }
+    }
+
     private func checkPreparedGuard(background: Bool, coldSwipe: Bool) async throws {
         let originalBackground = CraftNativeScriptThread.isBackground
         CraftNativeScriptThread.isBackground = background
