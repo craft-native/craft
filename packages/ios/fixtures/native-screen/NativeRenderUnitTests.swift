@@ -4052,6 +4052,62 @@ final class NativeRenderUnitTests: XCTestCase {
         }
     }
 
+    /// UIKit closes a refresh in an animation and lays the screen out inside
+    /// it (a control in a large-title bar does; one in the scroll view only
+    /// scrolls). Rows that arrive with the render that ends the refresh must
+    /// have their frames before it ends, or they slide in from an empty
+    /// corner. A test window cannot host the bar's control, so this holds the
+    /// order instead: placed first, ended second.
+    ///
+    /// The render lays the screen out as it finishes either way, so the rows
+    /// are read at the call to `endRefreshing` itself.
+    func testRowsFromTheRenderThatEndsARefreshArePlacedBeforeItEnds() throws {
+        for pulled in [false, true] {
+            let controller = CraftNativeScreenController(config: CraftConfig())
+            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+            window.rootViewController = controller
+            window.isHidden = false
+            defer { window.isHidden = true; controller.viewDidDisappear(false) }
+            func screen(_ refreshing: Bool, rows: Int) -> [String: Any] {
+                document([[
+                    "type": "ScrollView", "props": ["key": "pull", "refreshing": refreshing], "style": ["flex": 1],
+                    "events": ["onRefresh": "refresh-people"],
+                    "children": (0..<rows).map { row in
+                        ["type": "View", "props": ["key": "row-\(row)"], "style": ["height": 44],
+                         "children": [["type": "Text", "children": ["Person \(row)"]]]] as [String: Any]
+                    },
+                ]])
+            }
+            let how = pulled ? "pulled" : "controlled"
+            controller.render(screen(false, rows: 1))
+            controller.view.layoutIfNeeded()
+            let scroll = try XCTUnwrap(find(UIScrollView.self, key: "pull", below: controller.view))
+            let control = try XCTUnwrap(scroll.refreshControl)
+            if pulled {
+                control.beginRefreshing()
+                control.sendActions(for: .valueChanged)
+            }
+            controller.render(screen(true, rows: 1))
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            XCTAssertTrue(control.isRefreshing, how)
+
+            var ended: [(row: CGRect?, content: CGFloat)] = []
+            RefreshEndProbe.observe { ending in
+                guard ending === control else { return }
+                ended.append((self.find(UIView.self, key: "row-5", below: scroll)?.frame, scroll.contentSize.height))
+            }
+            defer { RefreshEndProbe.observe(nil) }
+            controller.render(screen(false, rows: 6))
+            XCTAssertFalse(control.isRefreshing, "\(how): the render did not end the refresh")
+            XCTAssertEqual(ended.count, 1, "\(how): the refresh ends once")
+            let row = try XCTUnwrap(ended.first?.row, "\(how): the refresh ended before its rows existed")
+            XCTAssertEqual(row.height, 44, accuracy: 0.5, "\(how): the refresh ended before its rows were placed")
+            XCTAssertEqual(row.minY, 220, accuracy: 0.5, "\(how): the refresh ended before its rows were placed")
+            XCTAssertEqual(ended.first?.content ?? 0, 264, accuracy: 0.5, "\(how): the refresh ended before the content was sized")
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+    }
+
     func testImageBackgroundRetainsImageAccessibilityAcrossRoleMutations() throws {
         let controller = CraftNativeScreenController(config: CraftConfig())
         controller.loadViewIfNeeded()
@@ -8486,5 +8542,28 @@ final class RowSwipeRevealUnitTests: XCTestCase {
             XCTAssertNil(host.rowSwipeReveal(for: content), "swipeReveal \(reveal)")
             XCTAssertEqual(content.transform.tx, 0)
         }
+    }
+}
+
+/// Tells a test when a refresh control is asked to end, before UIKit acts on
+/// it: `endRefreshing` is exchanged for the life of one observer.
+enum RefreshEndProbe {
+    fileprivate static var observer: ((UIRefreshControl) -> Void)?
+
+    static func observe(_ next: ((UIRefreshControl) -> Void)?) {
+        if (observer == nil) != (next == nil),
+           let original = class_getInstanceMethod(UIRefreshControl.self, #selector(UIRefreshControl.endRefreshing)),
+           let probed = class_getInstanceMethod(UIRefreshControl.self, #selector(UIRefreshControl.craftProbedEndRefreshing)) {
+            method_exchangeImplementations(original, probed)
+        }
+        observer = next
+    }
+}
+
+private extension UIRefreshControl {
+    @objc func craftProbedEndRefreshing() {
+        RefreshEndProbe.observer?(self)
+        // Exchanged: this is UIKit's own endRefreshing.
+        craftProbedEndRefreshing()
     }
 }

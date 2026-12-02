@@ -6256,9 +6256,38 @@ final class CraftChartInspection: NSObject, UIGestureRecognizerDelegate {
 
 /// Shared controlled refresh lifecycle for both native scroll hosts. Data can be
 /// ready before presentation finishes, so hold only a moving first cycle.
+///
+/// UIKit closes the gap in an animation and lays the screen out inside it, so
+/// whatever has no frame yet takes one there and slides or grows into place.
+/// The render that ends a refresh is the one that brings its rows, and it
+/// ends the refresh before it reaches them. A refresh therefore ends only
+/// once the content is placed: after the render, and after a layout pass
+/// that is not animated.
 final class CraftRefreshLifecycle {
+    /// The refreshes the render in progress has finished, ended after it.
+    private static var held: [CraftRefreshLifecycle]?
+
+    /// Starts holding the refreshes a render finishes. False inside a render
+    /// that already holds them: they end with the outer one.
+    static func beginRender() -> Bool {
+        guard held == nil else { return false }
+        held = []
+        return true
+    }
+
+    /// Ends the refreshes the render finished, with `root` laid out first.
+    static func endRender(_ outermost: Bool, below root: UIView) {
+        guard outermost, let ending = held else { return }
+        held = nil
+        guard !ending.isEmpty else { return }
+        UIView.performWithoutAnimation { root.layoutIfNeeded() }
+        // A later node of the same render may have started it again.
+        for refresh in ending where refresh.isReadyToEnd { refresh.end() }
+    }
+
     let indicator: CraftRefreshIndicator
     private let control: UIRefreshControl
+    private weak var scroll: UIScrollView?
     private var handler: (() -> Void)?
     private var refreshing = false
     // An unrelated render may arrive before the script answers a native pull.
@@ -6273,6 +6302,7 @@ final class CraftRefreshLifecycle {
     deinit { endTimer?.invalidate() }
 
     func configure(in scroll: UIScrollView, handler: (() -> Void)?, refreshing: Bool) {
+        self.scroll = scroll
         self.handler = handler
         self.refreshing = refreshing
         guard handler != nil else {
@@ -6310,13 +6340,21 @@ final class CraftRefreshLifecycle {
         }
     }
 
+    private var isReadyToEnd: Bool { !refreshing && !awaitingAnswer && control.isRefreshing }
+
     private func finishIfReady() {
-        guard !refreshing, !awaitingAnswer, control.isRefreshing else { return }
+        guard isReadyToEnd else { return }
         let remaining = indicator.remainingFirstCycle
         if remaining <= 0 {
             cancelEnd()
-            control.endRefreshing()
-            indicator.update()
+            if Self.held != nil {
+                if !(Self.held ?? []).contains(where: { $0 === self }) { Self.held?.append(self) }
+                return
+            }
+            // Outside a render (the script's answer, the figure's timer) the
+            // content of an earlier render in this turn may still be unplaced.
+            if let root = scroll?.window ?? scroll { UIView.performWithoutAnimation { root.layoutIfNeeded() } }
+            end()
             return
         }
         guard endTimer == nil else { return }
@@ -6326,6 +6364,11 @@ final class CraftRefreshLifecycle {
         }
         RunLoop.main.add(timer, forMode: .common)
         endTimer = timer
+    }
+
+    private func end() {
+        control.endRefreshing()
+        indicator.update()
     }
 
     private func cancelEnd() {
@@ -11331,6 +11374,8 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
     @discardableResult
     func applyMutation(_ payload: [String: Any]) throws -> CraftNativeMutationResult {
         let result = try mutationDocument.apply(payload)
+        let outermost = CraftRefreshLifecycle.beginRender()
+        defer { CraftRefreshLifecycle.endRender(outermost, below: view) }
         if !result.requiresFullRender, applyTargetedUpdates(result.affectedNodeIds) { return result }
         if let document = result.document { renderCommitted(document) } else { clearRenderedTree() }
         return result
@@ -11387,6 +11432,8 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
     }
 
     private func renderCommitted(_ document: [String: Any]) {
+        let outermost = CraftRefreshLifecycle.beginRender()
+        defer { CraftRefreshLifecycle.endRender(outermost, below: view) }
         let focused = firstResponder(in: rootStack) ?? lastFocusedInput
         statusBarStyleOverride = nil
         statusBarHiddenOverride = nil
