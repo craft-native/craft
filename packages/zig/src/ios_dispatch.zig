@@ -18,13 +18,31 @@ const bridge_mobile_storage = @import("bridge_mobile_storage.zig");
 const bridge_mobile_misc = @import("bridge_mobile_misc.zig");
 const bridge_mobile_shortcuts = @import("bridge_mobile_shortcuts.zig");
 const bridge_mobile_securestore = @import("bridge_mobile_securestore.zig");
-const bridge_mobile_biometric = @import("bridge_mobile_biometric.zig");
+const bridge_mobile_biometric = if (permission_profile.enabled(.biometric)) @import("bridge_mobile_biometric.zig") else struct {
+    pub const BiometricStoreBridge = DisabledBridge;
+    pub const capability_actions = [_]capabilities.ActionDecl{};
+};
 const bridge_mobile_permissions = @import("bridge_mobile_permissions.zig");
-const bridge_mobile_db = @import("bridge_mobile_db.zig");
-const bridge_mobile_notifcancel = @import("bridge_mobile_notifcancel.zig");
-const bridge_mobile_notifications = @import("bridge_mobile_notifications.zig");
-const bridge_mobile_bgtasks = @import("bridge_mobile_bgtasks.zig");
-const bridge_mobile_watch = @import("bridge_mobile_watch.zig");
+const bridge_mobile_db = if (feature_profile.enabled(.db)) @import("bridge_mobile_db.zig") else struct {
+    pub const DbBridge = DisabledBridge;
+    pub const capability_actions = [_]capabilities.ActionDecl{};
+};
+const bridge_mobile_notifcancel = if (feature_profile.enabled(.notifications)) @import("bridge_mobile_notifcancel.zig") else struct {
+    pub const NotifCancelBridge = DisabledBridge;
+    pub const capability_actions = [_]capabilities.ActionDecl{};
+};
+const bridge_mobile_notifications = if (feature_profile.enabled(.notifications)) @import("bridge_mobile_notifications.zig") else struct {
+    pub const NotificationsBridge = DisabledBridge;
+    pub const capability_actions = [_]capabilities.ActionDecl{};
+};
+const bridge_mobile_bgtasks = if (feature_profile.enabled(.bgtasks)) @import("bridge_mobile_bgtasks.zig") else struct {
+    pub const BgTasksBridge = DisabledBridge;
+    pub const capability_actions = [_]capabilities.ActionDecl{};
+};
+const bridge_mobile_watch = if (feature_profile.enabled(.watch)) @import("bridge_mobile_watch.zig") else struct {
+    pub const WatchBridge = DisabledBridge;
+    pub const capability_actions = [_]capabilities.ActionDecl{};
+};
 const bridge_mobile_location = if (permission_profile.enabled(.location)) @import("bridge_mobile_location.zig") else struct {
     pub const LocationBridge = DisabledBridge;
     pub const capability_actions = [_]capabilities.ActionDecl{};
@@ -45,7 +63,10 @@ const bridge_mobile_imagepicker = if (permission_profile.enabled(.camera) and pe
     pub const ImagePickerBridge = DisabledBridge;
     pub const capability_actions = [_]capabilities.ActionDecl{};
 };
-const bridge_mobile_filepicker = @import("bridge_mobile_filepicker.zig");
+const bridge_mobile_filepicker = if (feature_profile.enabled(.filepicker)) @import("bridge_mobile_filepicker.zig") else struct {
+    pub const FilePickerBridge = DisabledBridge;
+    pub const capability_actions = [_]capabilities.ActionDecl{};
+};
 const bridge_mobile_contactpicker = if (permission_profile.enabled(.contacts)) @import("bridge_mobile_contactpicker.zig") else struct {
     pub const ContactPickerBridge = DisabledBridge;
     pub const capability_actions = [_]capabilities.ActionDecl{};
@@ -58,13 +79,22 @@ const bridge_mobile_contacts = if (permission_profile.enabled(.contacts)) @impor
     pub const ContactsBridge = DisabledBridge;
     pub const capability_actions = [_]capabilities.ActionDecl{};
 };
-const bridge_mobile_vision = @import("bridge_mobile_vision.zig");
+const bridge_mobile_vision = if (feature_profile.enabled(.vision)) @import("bridge_mobile_vision.zig") else struct {
+    pub const VisionBridge = DisabledBridge;
+    pub const capability_actions = [_]capabilities.ActionDecl{};
+};
 const bridge_mobile_auth = if (permission_profile.enabled(.biometric)) @import("bridge_mobile_auth.zig") else struct {
     pub const AuthBridge = DisabledBridge;
     pub const capability_actions = [_]capabilities.ActionDecl{};
 };
-const bridge_mobile_siri = @import("bridge_mobile_siri.zig");
-const bridge_mobile_pdf = @import("bridge_mobile_pdf.zig");
+const bridge_mobile_siri = if (feature_profile.enabled(.siri)) @import("bridge_mobile_siri.zig") else struct {
+    pub const SiriBridge = DisabledBridge;
+    pub const capability_actions = [_]capabilities.ActionDecl{};
+};
+const bridge_mobile_pdf = if (feature_profile.enabled(.pdf)) @import("bridge_mobile_pdf.zig") else struct {
+    pub const PdfBridge = DisabledBridge;
+    pub const capability_actions = [_]capabilities.ActionDecl{};
+};
 const bridge_mobile_bluetooth = if (permission_profile.enabled(.bluetooth)) @import("bridge_mobile_bluetooth.zig") else struct {
     pub const BluetoothBridge = DisabledBridge;
     pub const capability_actions = [_]capabilities.ActionDecl{};
@@ -84,8 +114,12 @@ const bridge_mobile_nfc = if (permission_profile.enabled(.nfc)) @import("bridge_
     pub const NfcBridge = DisabledBridge;
     pub const capability_actions = [_]capabilities.ActionDecl{};
 };
-const bridge_mobile_auth_apple = @import("bridge_mobile_auth_apple.zig");
+const bridge_mobile_auth_apple = if (feature_profile.enabled(.auth_apple)) @import("bridge_mobile_auth_apple.zig") else struct {
+    pub const AppleAuthBridge = DisabledBridge;
+    pub const capability_actions = [_]capabilities.ActionDecl{};
+};
 const permission_profile = @import("ios_permissions.zig");
+const feature_profile = @import("ios_features.zig");
 const DisabledBridge = struct {};
 
 const objc = objc_runtime.objc;
@@ -377,7 +411,7 @@ fn compiledBridge(comptime Bridge: type) bool {
     if (Bridge == bridge_mobile_imagepicker.ImagePickerBridge) return p.enabled(.camera) and p.enabled(.photos);
     if (Bridge == bridge_mobile_contactpicker.ContactPickerBridge or Bridge == bridge_mobile_contacts.ContactsBridge) return p.enabled(.contacts);
     if (Bridge == bridge_mobile_calendar.CalendarBridge) return p.enabled(.calendar);
-    if (Bridge == bridge_mobile_auth.AuthBridge) return p.enabled(.biometric);
+    if (Bridge == bridge_mobile_auth.AuthBridge or Bridge == bridge_mobile_biometric.BiometricStoreBridge) return p.enabled(.biometric);
     if (Bridge == bridge_mobile_bluetooth.BluetoothBridge) return p.enabled(.bluetooth);
     if (Bridge == bridge_mobile_audiorec.AudioRecordingBridge) return p.enabled(.microphone);
     if (Bridge == bridge_mobile_health.HealthBridge) return p.enabled(.health);

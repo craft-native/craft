@@ -1,9 +1,15 @@
 const std = @import("std");
 pub const craft_ios_permission_mask: u16 = @import("ios-permission-options").mask;
+pub const craft_ios_feature_mask: u16 = @import("ios-permission-options").feature_mask;
 
 /// Lets a host verify the installed runtime matches its generated profile.
 export fn craft_ios_permissions_v1() callconv(.c) u16 {
     return craft_ios_permission_mask;
+}
+
+/// Lets a host verify the installed runtime matches its compiled feature mask.
+export fn craft_ios_features_v1() callconv(.c) u16 {
+    return craft_ios_feature_mask;
 }
 const ios = @import("ios.zig");
 const mobile = @import("mobile.zig");

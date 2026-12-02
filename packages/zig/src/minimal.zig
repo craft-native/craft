@@ -8,6 +8,9 @@ const io_context = craft.io_context;
 // `craft`, and macos.zig already owns it there.
 const timing = craft.startup_timing;
 
+/// Compile-time desktop bridge mask set via `-Dbridges=all|core|<csv>`.
+pub const craft_desktop_bridges_mask: u64 = @import("build_options").desktop_bridges_mask;
+
 // Every option this file assigns has to exist on every platform's style.
 //
 // `craft.WindowStyle` is `macos.WindowStyle` on a Mac and

@@ -1,4 +1,6 @@
 const std = @import("std");
+const desktop_capabilities = @import("src/desktop_capabilities.zig");
+const js_minify = @import("src/js_minify.zig");
 
 // One distribution choice applies to every executable and host-test module.
 var private_apis_enabled: bool = true;
@@ -6,6 +8,8 @@ var private_apis_enabled: bool = true;
 // always compile it explicitly), saving ~1-1.5 MB and avoiding 8.9 MB C builds
 // on desktop CLI targets that never call SQLite.
 var sqlite_enabled: bool = false;
+var desktop_bridges_mask: u64 = desktop_capabilities.all_mask;
+var craft_bridge_min_file: ?std.Build.LazyPath = null;
 
 const sqlite_c_flags: []const []const u8 = &.{
     "-ffunction-sections",
@@ -88,6 +92,19 @@ pub fn build(b: *std.Build) void {
     sqlite_enabled = b.option(bool, "sqlite", "Compile vendored SQLite amalgamation into desktop targets (default false)") orelse false;
     const debug_logs = b.option(bool, "debug-logs", "Retain std.log.debug calls in release builds (default false for ReleaseSmall)") orelse !small_build;
     build_options.addOption(bool, "debug_logs", debug_logs);
+    const bridges_option = b.option([]const u8, "bridges", "Desktop bridges compiled into binary: all (default), core, or comma-separated namespaces") orelse "all";
+    desktop_bridges_mask = if (std.ascii.eqlIgnoreCase(bridges_option, "all"))
+        desktop_capabilities.all_mask
+    else if (std.ascii.eqlIgnoreCase(bridges_option, "core") or std.ascii.eqlIgnoreCase(bridges_option, "none"))
+        desktop_capabilities.core_only_mask
+    else
+        (desktop_capabilities.Policy.parseCsv(bridges_option) catch
+            @panic("Invalid -Dbridges: use all, core, or comma-separated desktop capability names")).allowed;
+    build_options.addOption(u64, "desktop_bridges_mask", desktop_bridges_mask);
+    const minified_bridge_js = js_minify.minify(b.allocator, @embedFile("src/js/craft-bridge.js")) catch
+        @panic("Failed to minify src/js/craft-bridge.js");
+    const bridge_js_wf = b.addWriteFiles();
+    craft_bridge_min_file = bridge_js_wf.add("craft-bridge.min.js", minified_bridge_js);
     const lto_option = b.option(bool, "lto", "Enable LTO for release builds (default true for non-macOS ReleaseSmall)") orelse (small_build and target.result.os.tag != .macos);
 
     // Craft's own JavaScript runtime, distinct from the page's: the page runs
@@ -152,6 +169,9 @@ pub fn build(b: *std.Build) void {
     });
     // Add vendored SQLite include path for any C compilation units.
     craft_module.addIncludePath(b.path("vendor/sqlite"));
+    craft_module.addAnonymousImport("craft_bridge_js", .{
+        .root_source_file = craft_bridge_min_file.?,
+    });
     // Metal/QuartzCore live on `public_craft_module` and native graphics tests
     // only, so the standalone desktop WebView CLI (`craft_exe`) does not link
     // unused graphics frameworks at dyld launch time.
@@ -325,6 +345,9 @@ pub fn build(b: *std.Build) void {
     const ios_module = b.createModule(.{
         .root_source_file = b.path("src/ios.zig"),
     });
+    ios_module.addAnonymousImport("craft_bridge_js", .{
+        .root_source_file = craft_bridge_min_file.?,
+    });
 
     const menubar_module = b.createModule(.{
         .root_source_file = b.path("src/menubar.zig"),
@@ -427,6 +450,9 @@ pub fn build(b: *std.Build) void {
     const tray_module = b.createModule(.{
         .root_source_file = b.path("src/tray.zig"),
     });
+    tray_module.addAnonymousImport("craft_bridge_js", .{
+        .root_source_file = craft_bridge_min_file.?,
+    });
 
     // Note: database_module available for imports that need SQLite access
     _ = b.createModule(.{
@@ -528,6 +554,9 @@ pub fn build(b: *std.Build) void {
             .target = target,
             .optimize = optimize,
         }),
+    });
+    ios_module_tests.root_module.addAnonymousImport("craft_bridge_js", .{
+        .root_source_file = craft_bridge_min_file.?,
     });
     if (target.result.os.tag.isDarwin()) {
         ios_module_tests.root_module.link_libc = true;
@@ -1735,15 +1764,19 @@ pub fn build(b: *std.Build) void {
     compat_mutex_tests.root_module.link_libc = true;
 
     // The conformance test: what craft declares, against what it dispatches.
+    const capability_registry_module = b.createModule(.{
+        .root_source_file = b.path("src/capability_registry.zig"),
+    });
+    capability_registry_module.addAnonymousImport("craft_bridge_js", .{
+        .root_source_file = craft_bridge_min_file.?,
+    });
     const capability_conformance_tests = b.addTest(.{
         .root_module = b.createModule(.{
             .root_source_file = b.path("test/capabilities_test.zig"),
             .target = target,
             .optimize = optimize,
             .imports = &.{
-                .{ .name = "capability_registry", .module = b.createModule(.{
-                    .root_source_file = b.path("src/capability_registry.zig"),
-                }) },
+                .{ .name = "capability_registry", .module = capability_registry_module },
             },
         }),
     });
@@ -2247,7 +2280,7 @@ pub fn build(b: *std.Build) void {
                 .root_source_file = b.path("src/js/craft-gestures.js"),
             });
             injected_js_tests.root_module.addAnonymousImport("craft-bridge.js", .{
-                .root_source_file = b.path("src/js/craft-bridge.js"),
+                .root_source_file = craft_bridge_min_file.?,
             });
             injected_js_tests.root_module.addAnonymousImport("craft-window-chrome.js", .{
                 .root_source_file = b.path("src/js/craft-window-chrome.js"),
@@ -2261,6 +2294,18 @@ pub fn build(b: *std.Build) void {
     }
 
     const test_step = b.step("test", "Run all unit tests");
+    const js_minify_tests = b.addTest(.{ .name = "js-minify-tests", .root_module = b.createModule(.{
+        .root_source_file = b.path("src/js_minify.zig"),
+        .target = target,
+        .optimize = optimize,
+    }) });
+    test_step.dependOn(&b.addRunArtifact(js_minify_tests).step);
+    const ios_features_tests = b.addTest(.{ .name = "ios-features-tests", .root_module = b.createModule(.{
+        .root_source_file = b.path("src/ios_features.zig"),
+        .target = target,
+        .optimize = optimize,
+    }) });
+    test_step.dependOn(&b.addRunArtifact(ios_features_tests).step);
     const backend_lifecycle_tests = b.addTest(.{ .name = "backend-lifecycle-tests", .root_module = b.createModule(.{
         .root_source_file = b.path("src/backend_lifecycle.zig"),
         .target = target,
@@ -2775,10 +2820,15 @@ pub fn build(b: *std.Build) void {
     const build_ios_simulator = b.step("build-ios-simulator", "Build for iOS Simulator");
     const build_ios_all = b.step("build-ios-all", "Build for iOS (device + simulator)");
     const ios_permissions = @import("src/ios_permissions.zig");
+    const ios_features = @import("src/ios_features.zig");
     const ios_permission_mask = ios_permissions.parse(b.option([]const u8, "ios-permissions", "iOS API profile: all, none, or comma-separated permission names") orelse "all") catch
         @panic("Invalid -Dios-permissions: use all, none, or unique lowercase permission names");
+    const ios_feature_mask = ios_features.parse(b.option([]const u8, "ios-features", "iOS non-permission feature profile: all, core/none, or comma-separated feature names") orelse "all") catch
+        @panic("Invalid -Dios-features: use all, core, none, or unique lowercase feature names");
+    const ios_db_enabled = ios_features.includes(ios_feature_mask, .db);
     const ios_permission_options = b.addOptions();
     ios_permission_options.addOption(u16, "mask", ios_permission_mask);
+    ios_permission_options.addOption(u16, "feature_mask", ios_feature_mask);
     const ios_profile = b.addWriteFiles().add("ios-permissions.json", b.fmt("{{\"version\":1,\"mask\":{d}}}\n", .{ios_permission_mask}));
     const install_ios_profile = b.addInstallFileWithDir(ios_profile, .lib, "ios-permissions.json");
     build_ios.dependOn(&install_ios_profile.step);
@@ -2815,16 +2865,20 @@ pub fn build(b: *std.Build) void {
     // The db actions run on the vendored SQLite, same flags as every other
     // target — an iOS archive without it would push the whole amalgamation
     // onto the consuming app's build instead.
-    if (iosSdkPath(b, "iphoneos")) |sdk_path| {
-        ios_device_lib.root_module.addCSourceFile(.{
-            .file = b.path("vendor/sqlite/sqlite3.c"),
-            .flags = sqlite_c_flags,
-        });
-        ios_device_lib.root_module.addIncludePath(b.path("vendor/sqlite"));
+    if (ios_db_enabled) {
+        if (iosSdkPath(b, "iphoneos")) |sdk_path| {
+            ios_device_lib.root_module.addCSourceFile(.{
+                .file = b.path("vendor/sqlite/sqlite3.c"),
+                .flags = sqlite_c_flags,
+            });
+            ios_device_lib.root_module.addIncludePath(b.path("vendor/sqlite"));
+            applySdkPaths(b, ios_device_lib.root_module, sdk_path);
+        } else {
+            // No xcrun: the archive ships without sqlite and the db actions
+            // resolve as undefined symbols at app link — loud, not silent.
+        }
+    } else if (iosSdkPath(b, "iphoneos")) |sdk_path| {
         applySdkPaths(b, ios_device_lib.root_module, sdk_path);
-    } else {
-        // No xcrun: the archive ships without sqlite and the db actions
-        // resolve as undefined symbols at app link — loud, not silent.
     }
     ios_device_lib.root_module.link_libc = true;
     // Frameworks are linked at the app level in Xcode, not in the static library
@@ -2863,16 +2917,20 @@ pub fn build(b: *std.Build) void {
     // The db actions run on the vendored SQLite, same flags as every other
     // target — an iOS archive without it would push the whole amalgamation
     // onto the consuming app's build instead.
-    if (iosSdkPath(b, "iphonesimulator")) |sdk_path| {
-        ios_sim_arm64_lib.root_module.addCSourceFile(.{
-            .file = b.path("vendor/sqlite/sqlite3.c"),
-            .flags = sqlite_c_flags,
-        });
-        ios_sim_arm64_lib.root_module.addIncludePath(b.path("vendor/sqlite"));
+    if (ios_db_enabled) {
+        if (iosSdkPath(b, "iphonesimulator")) |sdk_path| {
+            ios_sim_arm64_lib.root_module.addCSourceFile(.{
+                .file = b.path("vendor/sqlite/sqlite3.c"),
+                .flags = sqlite_c_flags,
+            });
+            ios_sim_arm64_lib.root_module.addIncludePath(b.path("vendor/sqlite"));
+            applySdkPaths(b, ios_sim_arm64_lib.root_module, sdk_path);
+        } else {
+            // No xcrun: the archive ships without sqlite and the db actions
+            // resolve as undefined symbols at app link — loud, not silent.
+        }
+    } else if (iosSdkPath(b, "iphonesimulator")) |sdk_path| {
         applySdkPaths(b, ios_sim_arm64_lib.root_module, sdk_path);
-    } else {
-        // No xcrun: the archive ships without sqlite and the db actions
-        // resolve as undefined symbols at app link — loud, not silent.
     }
     ios_sim_arm64_lib.root_module.link_libc = true;
     const ios_sim_arm64_install = b.addInstallArtifact(ios_sim_arm64_lib, .{});
@@ -2910,16 +2968,20 @@ pub fn build(b: *std.Build) void {
     // The db actions run on the vendored SQLite, same flags as every other
     // target — an iOS archive without it would push the whole amalgamation
     // onto the consuming app's build instead.
-    if (iosSdkPath(b, "iphonesimulator")) |sdk_path| {
-        ios_sim_x64_lib.root_module.addCSourceFile(.{
-            .file = b.path("vendor/sqlite/sqlite3.c"),
-            .flags = sqlite_c_flags,
-        });
-        ios_sim_x64_lib.root_module.addIncludePath(b.path("vendor/sqlite"));
+    if (ios_db_enabled) {
+        if (iosSdkPath(b, "iphonesimulator")) |sdk_path| {
+            ios_sim_x64_lib.root_module.addCSourceFile(.{
+                .file = b.path("vendor/sqlite/sqlite3.c"),
+                .flags = sqlite_c_flags,
+            });
+            ios_sim_x64_lib.root_module.addIncludePath(b.path("vendor/sqlite"));
+            applySdkPaths(b, ios_sim_x64_lib.root_module, sdk_path);
+        } else {
+            // No xcrun: the archive ships without sqlite and the db actions
+            // resolve as undefined symbols at app link — loud, not silent.
+        }
+    } else if (iosSdkPath(b, "iphonesimulator")) |sdk_path| {
         applySdkPaths(b, ios_sim_x64_lib.root_module, sdk_path);
-    } else {
-        // No xcrun: the archive ships without sqlite and the db actions
-        // resolve as undefined symbols at app link — loud, not silent.
     }
     ios_sim_x64_lib.root_module.link_libc = true;
     const ios_sim_x64_install = b.addInstallArtifact(ios_sim_x64_lib, .{});
@@ -3506,8 +3568,12 @@ fn linkPlatformLibrariesMode(b: *std.Build, module: *std.Build.Module, target_os
             // because the bridges call them via objc msgSend rather
             // than direct C symbols, so the runtime resolves them
             // when the app dynamically loads them.
-            module.linkFramework("CoreMIDI", .{});
-            module.linkFramework("CoreSpotlight", .{});
+            if ((desktop_bridges_mask & desktop_capabilities.bit(.midi)) != 0) {
+                module.linkFramework("CoreMIDI", .{});
+            }
+            if ((desktop_bridges_mask & desktop_capabilities.bit(.spotlight)) != 0) {
+                module.linkFramework("CoreSpotlight", .{});
+            }
             // CoreFoundation for `prefs_macos.zig`, which calls the
             // CFPreferences quad directly. The shipped binary resolves these
             // through Cocoa, but a test artifact that reaches the same code
@@ -3523,7 +3589,9 @@ fn linkPlatformLibrariesMode(b: *std.Build, module: *std.Build.Module, target_os
             // route to a global hotkey that neither needs an Objective-C block
             // (which Zig cannot write) nor Accessibility permission (which a
             // CGEventTap would).
-            module.linkFramework("Carbon", .{});
+            if ((desktop_bridges_mask & desktop_capabilities.bit(.shortcuts)) != 0) {
+                module.linkFramework("Carbon", .{});
+            }
             applySdkPaths(b, module, sdk_path);
         },
         .linux => {
@@ -3546,6 +3614,11 @@ fn linkPlatformLibrariesMode(b: *std.Build, module: *std.Build.Module, target_os
         module.addCSourceFile(.{
             .file = b.path("vendor/sqlite/sqlite3.c"),
             .flags = sqlite_c_flags,
+        });
+    }
+    if (craft_bridge_min_file) |bridge_file| {
+        module.addAnonymousImport("craft_bridge_js", .{
+            .root_source_file = bridge_file,
         });
     }
     module.addIncludePath(b.path("vendor/sqlite"));
