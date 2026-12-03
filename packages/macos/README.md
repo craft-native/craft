@@ -358,6 +358,44 @@ keep the scrolling column of rows, which supports `autoScrollBottom` and
   again after their content or the table's width changes.
 - **Sections.** A row with `sectionHeader` is a group row that cannot be selected.
 
+## Split views: draggable panes
+
+`SplitView` is an `NSSplitView`. Its children are its panes, side by side
+(`orientation="horizontal"`, the default) or stacked (`orientation="vertical"`),
+with a divider between each pair that a person drags. `dividerStyle` is `thin`
+(the default), `thick` or `paneSplitter`. On other platforms `SplitView` stays a
+flex container.
+
+```html
+<SplitView autosaveName="studio" @resize="saveSizes($event)" @collapse-change="sidebarChanged($event)">
+  <Sidebar :sections="sections" minSize="180" maxSize="320" initialSize="220" collapsible />
+  <View minSize="320"> … </View>
+</SplitView>
+```
+
+- **Pane rules.** Each child sets its own: `minSize`, `maxSize` and `initialSize`
+  (points, or a percentage of the split), or its `minWidth`, `maxWidth` and
+  `width` (heights when stacked). A pane without an initial size shares the
+  space the others leave. A drag stays inside both neighbours' limits. When the
+  window grows or shrinks, panes without an initial size take the difference
+  first, and a minimum gives way only when the window is narrower than the
+  minimums together.
+- **Collapsing.** A `collapsible` pane collapses when dragged under half its
+  minimum, or on a double click on its divider. A drag or double click on that
+  divider opens it again at its last size. `collapsed` collapses and expands it
+  from the screen. A value that has not changed does not undo a person's drag.
+  `onCollapseChange({ index, collapsed })` fires once for each change, whatever
+  made it.
+- **Sidebar item.** The View menu's Hide Sidebar / Show Sidebar item
+  (Control-Command-S) collapses the split's `Sidebar` pane, or else its first
+  pane, when that pane is collapsible. An app that sets its own View menu with
+  `setMenus` replaces this item.
+- **Sizes.** `onResize({ sizes })` reports the pane sizes, in points with 0 for
+  a collapsed pane, once a drag or resize has settled for 100 ms.
+  `autosaveName` keeps the sizes, the collapsed panes and their last open sizes
+  in the app's defaults, and a split opened later under the same name starts
+  from them.
+
 ## Parsed bundle cache
 
 The host keeps each screen bundle's parsed tree in

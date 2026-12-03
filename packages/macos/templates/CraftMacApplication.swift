@@ -28,6 +28,20 @@ final class CraftMacScene: NSObject, NSWindowDelegate {
     var holdsQuit = false
     /// The content width the screen last heard, so a resize that changes nothing sends nothing.
     var reportedViewportWidth: CGFloat = -1
+    /// The split whose sidebar the View menu's sidebar item collapses when focus is outside every split:
+    /// the outermost one with a collapsible sidebar pane. A split holding the focus answers first itself.
+    var sidebarSplit: CraftMacSplit? {
+        func depth(_ view: NSView) -> Int { var count = 0, current = view.superview; while let next = current { count += 1; current = next.superview }; return count }
+        return renderer.boxes.values.compactMap { $0.control as? CraftMacSplit }
+            .filter { $0.window === window && $0.sidebarIndex != nil }
+            .min { depth($0) < depth($1) }
+    }
+    @objc func toggleSidebar(_ sender: Any?) { sidebarSplit?.toggleSidebar(sender) }
+    @objc func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        guard item.action == #selector(toggleSidebar(_:)) else { return true }
+        guard let split = sidebarSplit else { return false }
+        return split.validateMenuItem(item)
+    }
     /// The content size the screen started with, which the window corrects once it shows.
     let startedViewport: CGSize
     private var shown = false
@@ -430,6 +444,11 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
         edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         addMenu(edit, to: bar)
+        // The standard sidebar item (Control-Command-S): enabled where a SplitView has a collapsible sidebar.
+        let view = NSMenu(title: "View")
+        let sidebar = view.addItem(withTitle: "Hide Sidebar", action: #selector(CraftMacSplit.toggleSidebar(_:)), keyEquivalent: "s")
+        sidebar.keyEquivalentModifierMask = [.control, .command]
+        addMenu(view, to: bar)
         let window = NSMenu(title: "Window")
         window.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         window.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")

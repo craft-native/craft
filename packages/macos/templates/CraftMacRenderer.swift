@@ -521,11 +521,12 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             scroll.contentView.postsBoundsChangedNotifications = true
             NotificationCenter.default.addObserver(self, selector: #selector(scrollBoundsChanged), name: NSView.boundsDidChangeNotification, object: scroll.contentView)
         case "Sidebar": control = CraftMacSidebar(box: self)
+        case "SplitView": control = CraftMacSplit(box: self)
         case "Svg": control = CraftMacSvgView()
         #if CRAFT_WEBKIT
         case "WebView": control = CraftMacWebHost(box: self)
         #endif
-        case "View", "SafeAreaView", "Pressable", "TouchableOpacity", "TouchableHighlight", "KeyboardAvoidingView", "Modal", "SplitView":
+        case "View", "SafeAreaView", "Pressable", "TouchableOpacity", "TouchableHighlight", "KeyboardAvoidingView", "Modal":
             let container = CraftMacFlow(); flow = container; control = container
         default:
             let text = NSTextField(labelWithString: "Unsupported native control: \(kind)"); control = text
@@ -664,6 +665,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         }
         #endif
         if let sidebar = control as? CraftMacSidebar { sidebar.configure(props) }
+        if let split = control as? CraftMacSplit { split.configure(props) }
         if let segments = control as? NSSegmentedControl { configureSegments(segments, font: font) }
         if let slider = control as? NSSlider { configureSlider(slider) }
         if let picker = control as? NSDatePicker { configureDatePicker(picker) }
@@ -1006,6 +1008,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             size.height += textPadding.top + textPadding.bottom
         } else if kind == "ScrollView" || kind == "FlatList" || kind == "SectionList" || kind == "Sidebar" { size = CGSize(width: limit, height: 100) }
         else if kind == "WebView" { size = CGSize(width: limit, height: 300) }
+        else if let split = control as? CraftMacSplit { size = split.fitting(width: limit) }
         // A drawing's height follows its viewBox's proportions when no style gives one, as on iOS.
         else if let drawing = control as? CraftMacSvgView { size = CGSize(width: limit, height: drawing.viewBox.map { limit * $0.height / $0.width } ?? 0) }
         else if kind == "Icon" { size = CGSize(width: 18, height: 18) }
@@ -1387,6 +1390,361 @@ final class CraftMacSidebar: NSScrollView, NSOutlineViewDataSource, NSOutlineVie
         box?.fire("onValueChange", ["value": item.id, "nativeEvent": ["value": item.id]])
     }
     override func layout() { super.layout(); outline.frame.size.width = contentSize.width }
+}
+
+/// One pane of a split: the box it shows fills it. A pane rather than the box itself, because the split
+/// hides a collapsed pane and a box's own `isHidden` belongs to its style.
+final class CraftMacSplitPane: NSView {
+    let box: CraftMacBox
+    init(box: CraftMacBox) { self.box = box; super.init(frame: .zero); addSubview(box) }
+    required init?(coder: NSCoder) { fatalError("Native split panes are created from STX") }
+    override var isFlipped: Bool { true }
+    override func layout() { super.layout(); box.frame = bounds }
+}
+
+/// `SplitView`: its children side by side (`orientation="horizontal"`, the default) or stacked
+/// (`"vertical"`), with dividers a person drags. Each child sets its own pane's rules: `minSize`, `maxSize`,
+/// `initialSize` (points or a percentage), `collapsible` and `collapsed`, or for the first three its
+/// `minWidth`, `maxWidth` and `width` (heights when stacked). A pane with no initial size shares what the
+/// others leave and takes up a window resize. `autosaveName` keeps the sizes and collapsed panes across
+/// launches. `onResize({ sizes })` reports the sizes once a drag or resize settles; `onCollapseChange({ index,
+/// collapsed })` reports a pane collapsed or expanded by a drag, a double click on its divider, the View
+/// menu's sidebar item or the screen.
+final class CraftMacSplit: NSSplitView, NSSplitViewDelegate {
+    struct Rule { var min: CGFloat = 0; var max: CGFloat = .infinity; var initial: Any?; var collapsible = false; var collapsed: Bool? }
+    weak var box: CraftMacBox?
+    private(set) var boxes: [CraftMacBox] = []
+    private(set) var panes: [CraftMacSplitPane] = []
+    private var rules: [Rule] = []
+    private var saveName: String?
+    /// Sizes are placed once the split has a size: from what was saved, else from the panes' initial sizes.
+    private var placed = false
+    /// Each pane's size before it collapsed, by box id, so expanding it brings that size back.
+    private var expanded: [String: CGFloat] = [:]
+    /// The `collapsed` prop last applied to each pane: a prop that has not changed does not undo a person's drag.
+    private var appliedCollapse: [String: Bool] = [:]
+    private var reportedCollapse: [String: Bool] = [:]
+    private var reportedSizes: [CGFloat]?
+    private var reportPending = false
+    /// How long a drag or resize must settle before `onResize` reports it.
+    static let reportDelay: TimeInterval = 0.1
+
+    init(box: CraftMacBox) {
+        self.box = box; super.init(frame: .zero)
+        delegate = self; isVertical = true; dividerStyle = .thin
+    }
+    required init?(coder: NSCoder) { fatalError("Native split views are created from STX") }
+
+    func configure(_ props: [String: Any]) {
+        let sideBySide = props["orientation"] as? String != "vertical"
+        let style: NSSplitView.DividerStyle = ["thick": .thick, "paneSplitter": .paneSplitter][props["dividerStyle"] as? String ?? ""] ?? .thin
+        if sideBySide != isVertical { isVertical = sideBySide; placed = false; needsLayout = true }
+        if style != dividerStyle { dividerStyle = style }
+        let name = (props["autosaveName"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        if name != saveName { saveName = name; placed = false; needsLayout = true }
+    }
+
+    static func flag(_ value: Any?) -> Bool? {
+        if let value = value as? Bool { return value }
+        if let value = value as? String { return value != "false" }
+        return nil
+    }
+    private static func length(_ value: Any?, base: CGFloat) -> CGFloat? {
+        dimension(value, base: base) ?? (value as? String).flatMap(Double.init).map { max(0, CGFloat($0)) }
+    }
+    private var mainLength: CGFloat { isVertical ? bounds.width : bounds.height }
+    /// The length the panes share: the split's own, less its dividers.
+    private var available: CGFloat { max(0, mainLength - dividerThickness * CGFloat(max(0, panes.count - 1))) }
+    private func rule(for box: CraftMacBox) -> Rule {
+        let props = box.props, style = box.layoutStyle, base = available
+        var rule = Rule()
+        rule.min = Self.length(props["minSize"] ?? style[isVertical ? "minWidth" : "minHeight"], base: base) ?? 0
+        rule.max = Self.length(props["maxSize"] ?? style[isVertical ? "maxWidth" : "maxHeight"], base: base) ?? .infinity
+        rule.initial = props["initialSize"] ?? style[isVertical ? "width" : "height"]
+        rule.collapsible = Self.flag(props["collapsible"]) ?? false
+        rule.collapsed = Self.flag(props["collapsed"])
+        return rule
+    }
+
+    /// The split's children, in order, made its panes. Called on every render of the split.
+    func setPanes(_ children: [CraftMacBox]) {
+        let shown = children.filter { $0.kind != "Modal" }
+        let changed = shown.map(\.id) != boxes.map(\.id) || zip(shown, boxes).contains { $0 !== $1 }
+        let previous = Dictionary(uniqueKeysWithValues: zip(boxes.map(\.id), panes.map { placed && !$0.isHidden ? size(of: $0) : nil }))
+        if changed {
+            var reused = Dictionary(uniqueKeysWithValues: panes.map { ($0.box.id, $0) })
+            panes = shown.map { box in
+                if let pane = reused.removeValue(forKey: box.id), pane.box === box { return pane }
+                return CraftMacSplitPane(box: box)
+            }
+            boxes = shown
+            for pane in panes where pane.box.superview !== pane { pane.addSubview(pane.box) }
+            // Setting the list reorders the panes that stay without taking them out of the window.
+            subviews = panes
+        }
+        rules = boxes.map(rule(for:))
+        if changed && placed {
+            // Panes that stay keep their sizes; a new pane takes its initial size.
+            let fresh = initialSizes()
+            var sizes = panes.indices.map { index in panes[index].isHidden ? 0 : (previous[boxes[index].id].flatMap { $0 } ?? fresh[index]) }
+            sizes = fit(sizes, keeping: nil)
+            place(sizes)
+        }
+        applyCollapseProps()
+        needsLayout = true
+    }
+
+    private func applyCollapseProps() {
+        for (index, box) in boxes.enumerated() {
+            guard let wanted = rules[index].collapsed, appliedCollapse[box.id] != wanted else { continue }
+            appliedCollapse[box.id] = wanted
+            // Before the split has a size, the first placement applies it.
+            if placed, wanted != panes[index].isHidden { setCollapsed(index, wanted) }
+        }
+    }
+
+    func size(of pane: NSView) -> CGFloat { isVertical ? pane.frame.width : pane.frame.height }
+    /// Each pane's size now; a collapsed pane's is 0.
+    func currentSizes() -> [CGFloat] { panes.map { $0.isHidden ? 0 : size(of: $0) } }
+
+    /// The panes' first sizes: their initial sizes, and an even share of what is left for the panes without one.
+    private func initialSizes() -> [CGFloat] {
+        let total = available
+        let asked = rules.map { rule in rule.initial.flatMap { Self.length($0, base: total) } }
+        let fixed = asked.compactMap { $0 }.reduce(0, +)
+        let free = asked.filter { $0 == nil }.count
+        let share = free > 0 ? max(0, total - fixed) / CGFloat(free) : 0
+        return fit(asked.indices.map { index in min(rules[index].max, max(rules[index].min, asked[index] ?? share)) }, keeping: nil)
+    }
+
+    /// Sizes changed to fill the split exactly, within each pane's limits. Panes without an initial size take
+    /// the difference first, then the others from the last; `keeping` is changed only if nothing else can be.
+    /// A collapsed pane stays at 0.
+    private func fit(_ proposed: [CGFloat], keeping: Int?) -> [CGFloat] {
+        var sizes = proposed
+        for index in sizes.indices where index < panes.count && panes[index].isHidden { sizes[index] = 0 }
+        let open = sizes.indices.filter { !($0 < panes.count && panes[$0].isHidden) }
+        let flexible = open.filter { rules[$0].initial == nil && $0 != keeping }
+        let fixed = open.reversed().filter { rules[$0].initial != nil && $0 != keeping }
+        let order = flexible + fixed + (keeping.map { open.contains($0) ? [$0] : [] } ?? [])
+        for _ in 0..<2 {
+            for index in order {
+                let delta = available - sizes.reduce(0, +)
+                if abs(delta) < 0.5 { break }
+                let target = min(rules[index].max, max(rules[index].min, sizes[index] + delta))
+                sizes[index] = target
+            }
+        }
+        // Limits that cannot all hold (a window narrower than the minimums) give way at the last open pane.
+        let delta = available - sizes.reduce(0, +)
+        if abs(delta) >= 0.5, let last = open.last { sizes[last] = max(0, sizes[last] + delta) }
+        return sizes
+    }
+
+    /// The panes' frames, from their sizes along the split; the split draws its dividers in the gaps.
+    private func place(_ sizes: [CGFloat]) {
+        var offset: CGFloat = 0
+        let cross = isVertical ? bounds.height : bounds.width
+        for (pane, size) in zip(panes, sizes) {
+            // A collapsed pane is no length at its place: AppKit finds the dividers from the panes' frames.
+            let length = pane.isHidden ? 0 : size
+            pane.frame = isVertical ? CGRect(x: offset, y: 0, width: length, height: cross) : CGRect(x: 0, y: offset, width: cross, height: length)
+            offset += length + dividerThickness
+        }
+    }
+
+    private func restore() -> [CGFloat]? {
+        guard let saveName, let saved = UserDefaults.standard.dictionary(forKey: Self.defaultsKey(saveName)),
+              let sizes = saved["sizes"] as? [Double], let collapsed = saved["collapsed"] as? [Bool],
+              sizes.count == panes.count, collapsed.count == panes.count else { return nil }
+        for (index, pane) in panes.enumerated() where rules[index].collapsible || !collapsed[index] {
+            pane.isHidden = collapsed[index]
+            reportedCollapse[boxes[index].id] = collapsed[index]
+            if let expandedSize = saved["expanded"] as? [Double], expandedSize.count == panes.count, expandedSize[index] > 0 { expanded[boxes[index].id] = CGFloat(expandedSize[index]) }
+        }
+        return sizes.map { CGFloat($0) }
+    }
+    static func defaultsKey(_ name: String) -> String { "Craft SplitView \(name)" }
+    private func save() {
+        guard let saveName, placed else { return }
+        UserDefaults.standard.set([
+            "sizes": currentSizes().map(Double.init),
+            "collapsed": panes.map(\.isHidden),
+            "expanded": boxes.map { Double(expanded[$0.id] ?? 0) },
+        ], forKey: Self.defaultsKey(saveName))
+    }
+
+    /// The first placement, once the split has a size: saved sizes if there are any, else the initial ones.
+    private func placeFirst() {
+        guard !placed, available > 0, !panes.isEmpty else { return }
+        rules = boxes.map(rule(for:))
+        let restored = restore()
+        if restored == nil {
+            for (index, pane) in panes.enumerated() {
+                let collapsed = rules[index].collapsed == true && rules[index].collapsible
+                pane.isHidden = collapsed
+                reportedCollapse[boxes[index].id] = collapsed
+            }
+        }
+        for (index, box) in boxes.enumerated() { if let wanted = rules[index].collapsed { appliedCollapse[box.id] = wanted } }
+        let initial = initialSizes()
+        for (index, box) in boxes.enumerated() where expanded[box.id] == nil { expanded[box.id] = initial[index] }
+        placed = true
+        place(fit(restored ?? initial, keeping: nil))
+        reportedSizes = currentSizes()
+    }
+
+    /// Collapses or expands pane `index` and reports it; the other panes take up or give the space.
+    func setCollapsed(_ index: Int, _ collapsed: Bool) {
+        guard panes.indices.contains(index), panes[index].isHidden != collapsed else { return }
+        var sizes = currentSizes()
+        if collapsed {
+            if sizes[index] > 0 { expanded[boxes[index].id] = sizes[index] }
+            panes[index].isHidden = true
+            sizes = fit(sizes, keeping: nil)
+        } else {
+            panes[index].isHidden = false
+            sizes[index] = min(rules[index].max, max(rules[index].min, expanded[boxes[index].id] ?? initialSizes()[index]))
+            sizes = fit(sizes, keeping: index)
+        }
+        place(sizes)
+        settled()
+    }
+
+    /// The pane the View menu's sidebar item collapses: a `Sidebar` pane, else the first, when it may collapse.
+    var sidebarIndex: Int? {
+        let index = boxes.firstIndex { $0.kind == "Sidebar" || $0.componentRoot?.kind == "Sidebar" } ?? 0
+        return rules.indices.contains(index) && rules[index].collapsible ? index : nil
+    }
+    @objc func toggleSidebar(_ sender: Any?) {
+        guard let index = sidebarIndex else { return }
+        setCollapsed(index, !panes[index].isHidden)
+    }
+    @objc func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        guard item.action == #selector(toggleSidebar(_:)) else { return true }
+        guard let index = sidebarIndex else { return false }
+        item.title = panes[index].isHidden ? "Show Sidebar" : "Hide Sidebar"
+        return true
+    }
+
+    // MARK: Pulling a collapsed pane back out
+
+    /// Where divider `index` starts along the split, from the panes' sizes.
+    private func dividerStart(_ index: Int) -> CGFloat {
+        let sizes = currentSizes()
+        return sizes[0...index].reduce(0, +) + dividerThickness * CGFloat(index)
+    }
+    /// The collapsed pane beside the divider under `point`, if any. AppKit gives such a divider at the
+    /// split's edge no place to press: a collapsed sidebar could not be dragged back out.
+    private func collapsedPane(at point: CGPoint) -> (pane: Int, divider: Int)? {
+        let along = isVertical ? point.x : point.y
+        for divider in 0..<max(0, panes.count - 1) where panes[divider].isHidden || panes[divider + 1].isHidden {
+            let start = dividerStart(divider)
+            if along >= start - 3, along <= start + dividerThickness + 3 { return (panes[divider].isHidden ? divider : divider + 1, divider) }
+        }
+        return nil
+    }
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        for divider in 0..<max(0, panes.count - 1) where panes[divider].isHidden || panes[divider + 1].isHidden {
+            let start = dividerStart(divider) - 3, length = dividerThickness + 6
+            let rect = isVertical ? CGRect(x: start, y: 0, width: length, height: bounds.height) : CGRect(x: 0, y: start, width: bounds.width, height: length)
+            addCursorRect(rect, cursor: isVertical ? .resizeLeftRight : .resizeUpDown)
+        }
+    }
+    override func mouseDown(with event: NSEvent) {
+        guard let (index, divider) = collapsedPane(at: convert(event.locationInWindow, from: nil)) else { return super.mouseDown(with: event) }
+        // A double click expands it, as a double click on an open pane's divider collapses it.
+        if event.clickCount == 2 { setCollapsed(index, false); return }
+        // The pane's far edge, which stays put while the divider is dragged away from it.
+        let before = index == divider
+        let anchor = before ? (index == 0 ? 0 : dividerStart(index - 1) + dividerThickness) : (index == panes.count - 1 ? mainLength : dividerStart(index))
+        while let next = window?.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
+            let point = convert(next.locationInWindow, from: nil)
+            let along = isVertical ? point.x : point.y
+            let length = max(0, before ? along - anchor : anchor - along - dividerThickness)
+            // Past half the pane's minimum it opens, as AppKit's own collapse closes it under that.
+            let open = length >= max(1, rules[index].min / 2)
+            if open, panes[index].isHidden { panes[index].isHidden = false }
+            else if !open, !panes[index].isHidden { panes[index].isHidden = true }
+            var sizes = currentSizes()
+            if open { sizes[index] = min(rules[index].max, max(rules[index].min, length)) }
+            place(fit(sizes, keeping: open ? index : nil))
+            if next.type == .leftMouseUp { break }
+        }
+        settled()
+        window?.invalidateCursorRects(for: self)
+    }
+
+    // MARK: NSSplitViewDelegate
+
+    func splitView(_ splitView: NSSplitView, resizeSubviewsWithOldSize oldSize: NSSize) {
+        if !placed { placeFirst(); if !placed { adjustSubviews() }; return }
+        place(fit(currentSizes(), keeping: nil))
+    }
+    func splitView(_ splitView: NSSplitView, canCollapseSubview subview: NSView) -> Bool {
+        guard let index = panes.firstIndex(where: { $0 === subview }) else { return false }
+        return rules[index].collapsible
+    }
+    func splitView(_ splitView: NSSplitView, shouldCollapseSubview subview: NSView, forDoubleClickOnDividerAt dividerIndex: Int) -> Bool {
+        guard let index = panes.firstIndex(where: { $0 === subview }), rules[index].collapsible else { return false }
+        // Of the two panes beside the divider, the one before it collapses when both may.
+        let other = index == dividerIndex ? dividerIndex + 1 : dividerIndex
+        return index == dividerIndex || !(rules.indices.contains(other) && rules[other].collapsible)
+    }
+    private func edges(_ index: Int) -> (start: CGFloat, end: CGFloat) {
+        let frame = panes[index].frame
+        return isVertical ? (frame.minX, frame.maxX) : (frame.minY, frame.maxY)
+    }
+    func splitView(_ splitView: NSSplitView, constrainMinCoordinate proposedMinimumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat {
+        guard panes.indices.contains(dividerIndex + 1) else { return proposedMinimumPosition }
+        var low = proposedMinimumPosition
+        if !panes[dividerIndex].isHidden { low = max(low, edges(dividerIndex).start + rules[dividerIndex].min) }
+        if !panes[dividerIndex + 1].isHidden, rules[dividerIndex + 1].max.isFinite { low = max(low, edges(dividerIndex + 1).end - rules[dividerIndex + 1].max - dividerThickness) }
+        return low
+    }
+    func splitView(_ splitView: NSSplitView, constrainMaxCoordinate proposedMaximumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat {
+        guard panes.indices.contains(dividerIndex + 1) else { return proposedMaximumPosition }
+        var high = proposedMaximumPosition
+        if !panes[dividerIndex + 1].isHidden { high = min(high, edges(dividerIndex + 1).end - rules[dividerIndex + 1].min - dividerThickness) }
+        if !panes[dividerIndex].isHidden, rules[dividerIndex].max.isFinite { high = min(high, edges(dividerIndex).start + rules[dividerIndex].max) }
+        return high
+    }
+    func splitViewDidResizeSubviews(_ notification: Notification) { if placed { settled() } }
+
+    /// After any change of size: collapses reported at once, sizes once they settle, and the sizes saved.
+    private func settled() {
+        for (index, box) in boxes.enumerated() {
+            let collapsed = panes[index].isHidden
+            if !collapsed, size(of: panes[index]) > 0 { expanded[box.id] = size(of: panes[index]) }
+            guard reportedCollapse[box.id] != collapsed else { continue }
+            reportedCollapse[box.id] = collapsed
+            self.box?.fire("onCollapseChange", ["index": index, "collapsed": collapsed, "nativeEvent": ["index": index, "collapsed": collapsed]])
+        }
+        guard !reportPending else { return }
+        reportPending = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.reportDelay) { [weak self] in
+            guard let self else { return }
+            self.reportPending = false
+            self.save()
+            let sizes = self.currentSizes().map { ($0 * 2).rounded() / 2 }
+            guard sizes != self.reportedSizes else { return }
+            self.reportedSizes = sizes
+            self.box?.fire("onResize", ["sizes": sizes, "nativeEvent": ["sizes": sizes]])
+        }
+    }
+
+    /// The split's natural height at `width`: its tallest pane side by side, every pane stacked.
+    func fitting(width: CGFloat) -> CGSize {
+        let shown = boxes.filter { !$0.isHidden }
+        guard !shown.isEmpty else { return CGSize(width: width, height: 0) }
+        let dividers = dividerThickness * CGFloat(max(0, shown.count - 1))
+        if isVertical {
+            let share = max(0, width - dividers) / CGFloat(shown.count)
+            return CGSize(width: width, height: shown.map { $0.measure(width: share).height }.max() ?? 0)
+        }
+        return CGSize(width: width, height: shown.map { $0.measure(width: width).height }.reduce(0, +) + dividers)
+    }
 }
 
 /// The table under a list: Return and Enter activate the selected row, and a right click asks the screen
@@ -1940,6 +2298,13 @@ final class CraftMacRenderer {
             table.configure(props: box.props, rows: (node["children"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }, renderer: self, retained: &retained)
             return
         }
+        if let split = box.control as? CraftMacSplit {
+            let nodes = (node["children"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }
+            let children = nodes.map { configured($0, retained: &retained) }
+            split.setPanes(children)
+            for (child, childNode) in zip(children, nodes) { reconcileChildren(of: child, childNode, retained: &retained) }
+            return
+        }
         guard let flow = box.flow, box.kind != "Button" else { return }
         let nodes = (node["children"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }
         let children = nodes.map { configured($0, retained: &retained) }
@@ -2026,7 +2391,7 @@ final class CraftMacRenderer {
 
     private func collectIds(_ box: CraftMacBox, into ids: inout Set<String>) {
         ids.insert(box.id)
-        for child in box.flow?.boxes ?? [] { collectIds(child, into: &ids) }
+        for child in box.flow?.boxes ?? (box.control as? CraftMacSplit)?.boxes ?? [] { collectIds(child, into: &ids) }
     }
 
     private func dismissSheet(_ id: String) {

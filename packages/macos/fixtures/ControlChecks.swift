@@ -47,8 +47,9 @@ final class CraftMacRuntime {
         svgChecks(renderer, runtime)
         formChecks(renderer, runtime)
         tableChecks(renderer, runtime, window)
+        splitChecks(renderer, runtime, window)
         require(runtime.errors.isEmpty, "The renderer reported an unsupported control: \(runtime.errors)")
-        print("PASS native drawings, segmented controls, sliders and date pickers, tables")
+        print("PASS native drawings, segmented controls, sliders and date pickers, tables, split views")
     }
 
     // MARK: Svg (#618)
@@ -320,5 +321,140 @@ final class CraftMacRuntime {
         // A list that asks for no table keeps the stack of rows.
         renderer.render(node("root", "View", ["flexGrow": 1], [node("plain", "FlatList", ["flexGrow": 1], [node("p1", "View", ["height": 20])])]))
         require(renderer.boxes["plain"]!.control is NSScrollView && !(renderer.boxes["plain"]!.control is CraftMacTable) && renderer.boxes["p1"]!.superview === renderer.boxes["plain"]!.flow, "A plain list stopped being a column of rows")
+    }
+
+    // MARK: SplitView (#625)
+
+    static func splitChecks(_ renderer: CraftMacRenderer, _ runtime: CraftMacRuntime, _ window: NSWindow) {
+        let saveName = "control-checks-\(ProcessInfo.processInfo.processIdentifier)"
+        UserDefaults.standard.removeObject(forKey: CraftMacSplit.defaultsKey(saveName))
+        defer { UserDefaults.standard.removeObject(forKey: CraftMacSplit.defaultsKey(saveName)) }
+        func layout(width: CGFloat = 400, height: CGFloat = 400) {
+            renderer.root.frame = CGRect(x: 0, y: 0, width: width, height: height)
+            renderer.root.needsLayout = true
+            window.layoutIfNeeded(); renderer.root.layoutSubtreeIfNeeded()
+        }
+        func settle() { RunLoop.current.run(until: Date().addingTimeInterval(CraftMacSplit.reportDelay + 0.1)) }
+        func screen(id: String = "split", collapsed: Bool? = nil, orientation: String? = nil, save: Bool = true) -> [String: Any] {
+            var side: [String: Any] = ["minSize": 120, "maxSize": 300, "initialSize": 200, "collapsible": true]
+            if let collapsed { side["collapsed"] = collapsed }
+            var props: [String: Any] = [:]
+            if save { props["autosaveName"] = saveName }
+            if let orientation { props["orientation"] = orientation }
+            return node("root", "View", ["flexGrow": 1], [node(id, "SplitView", ["flexGrow": 1], [
+                node("side", "Sidebar", [:], props: side.merging(["sections": [["id": "a", "label": "A"]]]) { $1 }),
+                node("detail", "View", [:], [node("detailText", "Text", [:], props: ["text": "Detail"])], props: ["minSize": "150"]),
+            ], props: props, events: ["onResize": "resize", "onCollapseChange": "collapse"])])
+        }
+        func panes(_ id: String = "split") -> (CraftMacSplit, [CGFloat]) {
+            let split = renderer.boxes[id]!.control as! CraftMacSplit
+            return (split, split.currentSizes())
+        }
+
+        // Initial sizes: the sidebar's own, and the rest of the width for the detail pane.
+        renderer.render(screen()); layout()
+        var (split, sizes) = panes()
+        require(split.isVertical && split.panes.count == 2 && split.panes[0].box === renderer.boxes["side"] && renderer.boxes["detailText"]!.isDescendant(of: split), "The split did not take its panes")
+        let divider = split.dividerThickness
+        require(sizes == [200, 400 - 200 - divider], "The panes did not take their initial sizes: \(sizes)")
+        require(renderer.boxes["side"]!.frame.size == split.panes[0].bounds.size, "A pane's box did not fill its pane")
+
+        // A drag stays inside both panes' limits.
+        require(split.splitView(split, constrainMinCoordinate: 0, ofSubviewAt: 0) == 120, "Dragging ignored the sidebar's minimum")
+        require(split.splitView(split, constrainMaxCoordinate: 1000, ofSubviewAt: 0) == min(300, 400 - 150 - divider), "Dragging ignored the detail pane's minimum or the sidebar's maximum")
+
+        // A moved divider is reported once it settles.
+        runtime.events.removeAll()
+        split.setPosition(230, ofDividerAt: 0); settle()
+        sizes = split.currentSizes()
+        require(sizes[0] == 230, "The divider did not move: \(sizes)")
+        let resized = runtime.events.filter { $0.0 == "resize" }
+        require(resized.count == 1 && resized[0].1["sizes"] as? [CGFloat] == sizes, "onResize did not report the settled sizes once: \(resized)")
+
+        // A wider window grows the pane without an initial size; a narrower one holds the detail pane's minimum.
+        layout(width: 600)
+        require(split.currentSizes() == [230, 600 - 230 - divider], "A wider window did not go to the detail pane: \(split.currentSizes())")
+        layout(width: 300)
+        sizes = split.currentSizes()
+        require(sizes[1] == 150 && sizes[0] == 300 - 150 - divider && sizes[0] >= 120, "A narrower window broke a pane's limits: \(sizes)")
+        layout()
+        sizes = split.currentSizes()
+        require(sizes.reduce(0, +) == 400 - divider && sizes[1] >= 150 && (120...300).contains(sizes[0]), "The panes do not fill the split: \(sizes)")
+
+        // A real drag on the divider: the press, a move far past the detail pane's minimum, the release.
+        func mouse(_ type: NSEvent.EventType, x: CGFloat, clicks: Int = 1) -> NSEvent {
+            let point = split.convert(CGPoint(x: x, y: 100), to: nil)
+            return NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1)!
+        }
+        func drag(from: CGFloat, to: CGFloat) {
+            window.postEvent(mouse(.leftMouseDragged, x: to), atStart: false)
+            window.postEvent(mouse(.leftMouseUp, x: to), atStart: false)
+            split.mouseDown(with: mouse(.leftMouseDown, x: from))
+        }
+        let start = split.currentSizes()[0]
+        drag(from: start + divider / 2, to: 390)
+        sizes = split.currentSizes()
+        require(sizes[1] == 150 && sizes[0] == 400 - 150 - divider, "A drag went past the detail pane's minimum: \(sizes)")
+        drag(from: sizes[0] + divider / 2, to: start)
+        require(abs(split.currentSizes()[0] - start) <= 1, "Dragging back did not restore the sidebar: \(split.currentSizes())")
+        // Dragging well under the sidebar's minimum collapses it, as a Mac sidebar does; dragging out expands it.
+        runtime.events.removeAll()
+        drag(from: start + divider / 2, to: 10)
+        require(split.panes[0].isHidden && runtime.events.last { $0.0 == "collapse" }?.1["collapsed"] as? Bool == true, "Dragging the sidebar shut did not collapse it: \(split.currentSizes())")
+        drag(from: divider / 2, to: start)
+        require(!split.panes[0].isHidden && runtime.events.last { $0.0 == "collapse" }?.1["collapsed"] as? Bool == false && split.currentSizes()[0] >= 120, "Dragging the sidebar open did not expand it: \(split.currentSizes())")
+        // A double click on the divider of a collapsed sidebar opens it again.
+        split.toggleSidebar(nil)
+        split.mouseDown(with: mouse(.leftMouseDown, x: divider / 2, clicks: 2))
+        require(!split.panes[0].isHidden, "A double click did not expand the collapsed sidebar")
+        split.setPosition(start, ofDividerAt: 0)
+
+        // A double click on the divider collapses the sidebar, not the detail pane.
+        require(split.splitView(split, shouldCollapseSubview: split.panes[0], forDoubleClickOnDividerAt: 0), "A double click would not collapse the sidebar")
+        require(!split.splitView(split, shouldCollapseSubview: split.panes[1], forDoubleClickOnDividerAt: 0) && !split.splitView(split, canCollapseSubview: split.panes[1]), "The detail pane could collapse")
+
+        // The screen collapses and expands a pane; each is reported once, and the sidebar comes back at its size.
+        let before = split.currentSizes()[0]
+        runtime.events.removeAll()
+        renderer.render(screen(collapsed: true)); layout()
+        require(split.panes[0].isHidden && split.isSubviewCollapsed(split.panes[0]) && split.currentSizes() == [0, 400 - divider], "Collapsing from the screen did not give the detail pane the width: \(split.currentSizes())")
+        require(runtime.events.filter { $0.0 == "collapse" }.map { $0.1["collapsed"] as? Bool } == [true] && runtime.events.last { $0.0 == "collapse" }?.1["index"] as? Int == 0, "Collapsing did not fire onCollapseChange once")
+        renderer.render(screen(collapsed: true)); layout()
+        require(runtime.events.filter { $0.0 == "collapse" }.count == 1, "Rendering the same collapse again reported it again")
+        renderer.render(screen(collapsed: false)); layout()
+        require(!split.panes[0].isHidden && split.currentSizes()[0] == before, "Expanding did not bring the sidebar back at its size: \(split.currentSizes())")
+        require(runtime.events.filter { $0.0 == "collapse" }.map { $0.1["collapsed"] as? Bool } == [true, false], "Expanding did not fire onCollapseChange")
+
+        // The View menu's sidebar item, through the split and through the window's scene.
+        let item = NSMenuItem(title: "", action: #selector(CraftMacSplit.toggleSidebar(_:)), keyEquivalent: "s")
+        require(split.validateMenuItem(item) && item.title == "Hide Sidebar", "The sidebar item was not offered")
+        split.toggleSidebar(nil)
+        require(split.panes[0].isHidden && split.validateMenuItem(item) && item.title == "Show Sidebar", "The sidebar item did not collapse the sidebar")
+        split.toggleSidebar(nil)
+        require(!split.panes[0].isHidden, "The sidebar item did not expand the sidebar")
+
+        // autosaveName: a new split under the same name opens at the saved sizes, collapsed panes included.
+        split.setPosition(240, ofDividerAt: 0); settle()
+        renderer.render(node("root", "View", ["flexGrow": 1])); layout()
+        renderer.render(screen(id: "reopened")); layout()
+        var (reopened, restored) = panes("reopened")
+        require(reopened !== split && restored == [240, 400 - 240 - divider], "The saved sizes were not restored: \(restored)")
+        reopened.toggleSidebar(nil); settle()
+        renderer.render(node("root", "View", ["flexGrow": 1])); layout()
+        renderer.render(screen(id: "again")); layout()
+        (reopened, restored) = panes("again")
+        require(reopened.panes[0].isHidden && restored == [0, 400 - divider], "A saved collapse was not restored: \(restored)")
+        reopened.toggleSidebar(nil)
+        require(reopened.currentSizes()[0] == 240, "A restored collapsed sidebar did not expand to its saved size: \(reopened.currentSizes())")
+
+        // Stacked panes: the same rules on heights.
+        renderer.render(node("root", "View", ["flexGrow": 1])); layout()
+        renderer.render(screen(id: "stacked", orientation: "vertical", save: false)); layout()
+        let (stacked, heights) = panes("stacked")
+        require(!stacked.isVertical && heights == [200, 400 - 200 - stacked.dividerThickness] && stacked.panes[1].frame.minY == 200 + stacked.dividerThickness, "Stacked panes were not laid out by height: \(heights)")
+
+        // A split with no flex grows to its tallest pane, as the flex container it replaced did.
+        renderer.render(node("root", "View", ["flexGrow": 1], [node("natural", "SplitView", [:], [node("n1", "View", ["height": 80]), node("n2", "View", ["height": 50])])])); layout()
+        require(renderer.boxes["natural"]!.frame.height == 80 && (renderer.boxes["natural"]!.control as! CraftMacSplit).currentSizes()[0] == (400 - 1) / 2, "A natural split did not size to its panes: \(renderer.boxes["natural"]!.frame)")
     }
 }
