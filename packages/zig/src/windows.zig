@@ -2313,13 +2313,13 @@ pub const Window = struct {
 
             try combined.ensureTotalCapacity(
                 std.heap.c_allocator,
-                bridge_js.len + desktop_js.len + (if (deep_link_js) |s| s.len else 0) + 4,
+                bridge_js.len + desktop_js.len + (if (deep_link_js) |s| s.len else 0) + 8,
             );
             try combined.appendSlice(std.heap.c_allocator, bridge_js);
-            try combined.append(std.heap.c_allocator, '\n');
+            try combined.appendSlice(std.heap.c_allocator, ";\n");
             try combined.appendSlice(std.heap.c_allocator, desktop_js);
             if (deep_link_js) |s| {
-                try combined.append(std.heap.c_allocator, '\n');
+                try combined.appendSlice(std.heap.c_allocator, ";\n");
                 try combined.appendSlice(std.heap.c_allocator, s);
             }
             try window.injectScript(combined.items);

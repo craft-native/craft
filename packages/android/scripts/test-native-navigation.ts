@@ -54,6 +54,8 @@ try {
         { id: '/summary', title: 'Summary', symbol: 'list.bullet' },
       ],
       enableDeepLinks: true,
+      enableGeolocation: true,
+      enableBackgroundLocation: true,
       enableAudioRecording: true,
       enableLocalDatabase: true,
       enableLocalNotifications: true,
