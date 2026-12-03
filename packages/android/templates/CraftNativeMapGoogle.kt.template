@@ -35,6 +35,12 @@ private class CraftNativeMapView(context: Context) : FrameLayout(context), OnMap
     private var lifecycleStarted = false
     private var destroyed = false
     private var initialCameraKey: String? = null
+    /** A move the screen asked for: reported once, when it ends, as `source: 'api'`. */
+    private var moveGeneration = 0
+    private var programmaticMove = false
+    private var animatedRegionKey: String? = null
+
+    companion object { const val CAMERA_MOVES = true }
 
     init {
         addView(mapView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
@@ -68,20 +74,18 @@ private class CraftNativeMapView(context: Context) : FrameLayout(context), OnMap
         googleMap = map
         map.setOnMapClickListener { point -> onMapPress?.invoke(point) }
         map.setOnCameraMoveStartedListener { reason ->
-            if (reason == GoogleMap.OnCameraMoveStartedListener.REASON_GESTURE) userChangingCamera = true
+            if (reason == GoogleMap.OnCameraMoveStartedListener.REASON_GESTURE) {
+                // A person's gesture stops the screen's move (Google cancels the animation) and is theirs.
+                if (programmaticMove) { moveGeneration++; programmaticMove = false }
+                userChangingCamera = true
+            }
         }
         map.setOnCameraMoveListener { updateScale() }
         map.setOnCameraIdleListener {
             updateScale()
             if (userChangingCamera) {
                 userChangingCamera = false
-                val bounds = map.projection.visibleRegion.latLngBounds
-                val position = map.cameraPosition
-                val longitudeDelta = (bounds.northeast.longitude - bounds.southwest.longitude + 360) % 360
-                onRegionChangeComplete?.invoke(JSONObject()
-                    .put("center", JSONObject().put("latitude", position.target.latitude).put("longitude", position.target.longitude))
-                    .put("span", JSONObject().put("latitudeDelta", bounds.northeast.latitude - bounds.southwest.latitude).put("longitudeDelta", longitudeDelta))
-                    .put("heading", position.bearing).put("pitch", position.tilt))
+                onRegionChangeComplete?.invoke(regionPayload(map, "user"))
             }
         }
         map.setOnMarkerClickListener { marker ->
@@ -93,6 +97,64 @@ private class CraftNativeMapView(context: Context) : FrameLayout(context), OnMap
             true
         }
         applyPending()
+    }
+
+    private fun regionPayload(map: GoogleMap, source: String): JSONObject {
+        val bounds = map.projection.visibleRegion.latLngBounds
+        val position = map.cameraPosition
+        val longitudeDelta = (bounds.northeast.longitude - bounds.southwest.longitude + 360) % 360
+        return JSONObject()
+            .put("center", JSONObject().put("latitude", position.target.latitude).put("longitude", position.target.longitude))
+            .put("span", JSONObject().put("latitudeDelta", bounds.northeast.latitude - bounds.southwest.latitude).put("longitudeDelta", longitudeDelta))
+            .put("heading", position.bearing).put("pitch", position.tilt).put("source", source)
+    }
+
+    /** Moves the camera over `durationMs` (800 when null), replacing any move under way. Jumps under reduced motion. */
+    private fun runMove(update: com.google.android.gms.maps.CameraUpdate, durationMs: Int?) {
+        val map = googleMap ?: return
+        val generation = ++moveGeneration
+        programmaticMove = true
+        userChangingCamera = false
+        val ms = durationMs ?: 800
+        if (ms <= 0 || CraftMapCameraRequest.reducesMotion(context)) {
+            map.moveCamera(update)
+            finishMove(generation)
+            return
+        }
+        map.animateCamera(update, ms, object : GoogleMap.CancelableCallback {
+            override fun onFinish() { finishMove(generation) }
+            // A newer move or a gesture: the newer one reports, or the person's.
+            override fun onCancel() { if (generation == moveGeneration) programmaticMove = false }
+        })
+    }
+
+    private fun finishMove(generation: Int) {
+        val map = googleMap ?: return
+        if (generation != moveGeneration || !programmaticMove || destroyed) return
+        programmaticMove = false
+        onRegionChangeComplete?.invoke(regionPayload(map, "api"))
+    }
+
+    /** The `Map` module's flyTo, fitBounds and animateCamera; null once the move has started. */
+    fun moveCameraBy(request: CraftMapCameraRequest): Pair<String, String>? {
+        val map = googleMap ?: return "MAP_NOT_READY" to "The map has not loaded yet"
+        if (width <= 0 || height <= 0) return "MAP_NOT_READY" to "The map has no size yet"
+        val density = resources.displayMetrics.density
+        val current = map.cameraPosition
+        val update = if (request.method == "fitBounds") {
+            val (west, south, east, north) = request.bounds!!.toList()
+            val padding = request.padding?.let { (it * density).roundToInt() } ?: (24 * density).roundToInt()
+            CameraUpdateFactory.newLatLngBounds(LatLngBounds(LatLng(south, west), LatLng(north, east)), padding)
+        } else {
+            val target = if (request.latitude != null && request.longitude != null) LatLng(request.latitude, request.longitude) else current.target
+            val zoom = request.webZoom(width / density.toDouble(), height / density.toDouble(), target.latitude)?.toFloat() ?: current.zoom
+            CameraUpdateFactory.newCameraPosition(com.google.android.gms.maps.model.CameraPosition.Builder(current)
+                .target(target).zoom(zoom)
+                .tilt(request.pitch?.toFloat() ?: current.tilt)
+                .bearing(request.heading?.toFloat() ?: current.bearing).build())
+        }
+        runMove(update, request.durationMs)
+        return null
     }
 
     fun configure(props: JSONObject, children: JSONArray, markerHandler: (String) -> Unit) {
@@ -266,11 +328,22 @@ private class CraftNativeMapView(context: Context) : FrameLayout(context), OnMap
         }
         val explicitRegion = region(pendingProps.optJSONObject("region"))
         val initialRegion = region(pendingProps.optJSONObject("initialRegion"))
+        val animated = craftNativeBoolean(pendingProps.opt("animated")) || craftNativeBoolean(pendingProps.opt("regionAnimated"))
         if (explicitRegion != null) {
             // A controlled region is an exact camera request. The padding
             // used for fitToBounds is framing chrome, not part of the region
             // contract, and would otherwise zoom every Android screen out.
-            moveCamera(explicitRegion, padding = 0)
+            // `animated` moves there smoothly, once per new region.
+            val key = pendingProps.optJSONObject("region").toString()
+            if (animated) {
+                if (key != animatedRegionKey) {
+                    animatedRegionKey = key
+                    post { if (!destroyed && width > 0 && height > 0) runMove(CameraUpdateFactory.newLatLngBounds(explicitRegion, 0), null) }
+                }
+            } else {
+                animatedRegionKey = null
+                moveCamera(explicitRegion, padding = 0)
+            }
             initialCameraKey = null
         } else if (initialRegion != null) {
             val key = "region:${pendingProps.optJSONObject("initialRegion")}"
@@ -281,7 +354,7 @@ private class CraftNativeMapView(context: Context) : FrameLayout(context), OnMap
         } else if (craftNativeBoolean(pendingProps.opt("fitToBounds"))) {
             val key = "fit:${overlayKey(nextMarkers, nextPolylines, nextPolygons)}:${pendingProps.optJSONObject("edgePadding")}"
             if (initialCameraKey != key) {
-                if (fitToBounds()) initialCameraKey = key
+                if (fitToBounds(animated)) initialCameraKey = key
             }
         } else {
             initialCameraKey = null
@@ -420,7 +493,7 @@ private class CraftNativeMapView(context: Context) : FrameLayout(context), OnMap
         return "m[$markerKey]p[$polylineKey]g[$polygonKey]"
     }
 
-    private fun fitToBounds(): Boolean {
+    private fun fitToBounds(animated: Boolean = false): Boolean {
         val map = googleMap ?: return false
         if (width <= 0 || height <= 0) return false
         val builder = LatLngBounds.Builder()
@@ -433,8 +506,11 @@ private class CraftNativeMapView(context: Context) : FrameLayout(context), OnMap
             if (width > 0 && height > 0) {
                 applyMapPadding()
                 val padding = if (pendingProps.has("edgePadding")) 0 else (24 * resources.displayMetrics.density).roundToInt()
-                map.moveCamera(CameraUpdateFactory.newLatLngBounds(builder.build(), padding))
-                applyCameraOrientation()
+                val update = CameraUpdateFactory.newLatLngBounds(builder.build(), padding)
+                if (animated) runMove(update, null) else {
+                    map.moveCamera(update)
+                    applyCameraOrientation()
+                }
             }
         }
         return true
@@ -466,6 +542,8 @@ private class CraftNativeMapView(context: Context) : FrameLayout(context), OnMap
             mapView.onStop()
             lifecycleStarted = false
         }
+        moveGeneration++; programmaticMove = false
+        googleMap?.stopAnimation()
         onMarkerTap = null
         onMapPress = null
         onRegionChangeComplete = null

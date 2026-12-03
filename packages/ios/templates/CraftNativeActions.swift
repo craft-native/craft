@@ -304,6 +304,10 @@ enum CraftNativeActions {
         values.append("crypto")
         values.append("shortcuts")
         values.append("accessibility")
+        #if CRAFT_FEATURE_MAPS
+        // #622: a mounted Map's flyTo, fitBounds and animateCamera.
+        values.append("mapCamera")
+        #endif
         if config.enableBiometric { values.append("biometric") }
         if config.enableSecureStorage { values.append("secureStorage") }
         // #612: secureStorage.setIfAbsent, for a value two screens may both create.

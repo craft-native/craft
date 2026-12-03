@@ -1920,6 +1920,13 @@ private final class CraftMarkerPhotoRedirects: NSObject, URLSessionTaskDelegate 
     }
 }
 
+/// A display link holds its target strongly: this holds the map weakly, so a map that leaves is freed.
+private final class CraftMapMoveTarget: NSObject {
+    weak var map: CraftNativeMapView?
+    init(_ map: CraftNativeMapView) { self.map = map }
+    @objc func step(_ link: CADisplayLink) { if let map { map.stepMove() } else { link.invalidate() } }
+}
+
 private final class CraftNativeMapView: MKMapView, MKMapViewDelegate {
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         craftPointerHitTest(point, with: event) { super.hitTest(point, with: event) }
@@ -1941,8 +1948,14 @@ private final class CraftNativeMapView: MKMapView, MKMapViewDelegate {
     private(set) var markerHandlers: [String: String] = [:]
     var onMarkerTap: ((String) -> Void)?
     var onMapPress: ((CLLocationCoordinate2D) -> Void)?
-    var onRegionChangeComplete: ((MKCoordinateRegion, Double, Double) -> Void)?
+    /// The settled region, heading and pitch, and who moved it: `user` or `api` (a move the screen asked for).
+    var onRegionChangeComplete: ((MKCoordinateRegion, Double, Double, String) -> Void)?
     private var userChangingCamera = false
+    /// A move the screen asked for (`flyTo`, an animated `region`): reported once, when it ends, as `api`.
+    private var programmaticMove = false
+    private var moveGeneration = 0
+    private var moveLink: CADisplayLink?
+    private var moveAnimation: (from: MKMapCamera, to: MKMapCamera, started: CFTimeInterval, seconds: Double, generation: Int)?
     private var authoredPitch: Double?
     private var authoredHeading: Double?
     private var edgePadding = UIEdgeInsets(top: 24, left: 24, bottom: 24, right: 24)
@@ -2235,6 +2248,7 @@ private final class CraftNativeMapView: MKMapView, MKMapViewDelegate {
             orderedOverlays.swapAt(index, previousIndex)
         }
 
+        let animated = props["animated"] as? Bool == true || props["regionAnimated"] as? Bool == true
         if let region = Self.region(props["region"]) {
             // `region` is controlled: an authored change is allowed to move
             // the camera, even when the map itself was already mounted.
@@ -2244,7 +2258,13 @@ private final class CraftNativeMapView: MKMapView, MKMapViewDelegate {
                 || abs(self.region.center.longitude - region.center.longitude) > 0.00000001
                 || abs(self.region.span.latitudeDelta - region.span.latitudeDelta) > 0.00000001
                 || abs(self.region.span.longitudeDelta - region.span.longitudeDelta) > 0.00000001 {
-                setRegion(region, animated: false)
+                // `animated` moves there smoothly once the map has a size; without it, a jump, as before.
+                if animated && pendingRegion == nil && !Self.reducesMotion {
+                    animate(to: camera(for: region, pitch: camera.pitch, heading: camera.heading), duration: nil)
+                } else {
+                    cancelMove()
+                    setRegion(region, animated: false)
+                }
             }
             initialCameraKey = nil
         } else if let initial = Self.region(props["initialRegion"]) {
@@ -2263,7 +2283,7 @@ private final class CraftNativeMapView: MKMapView, MKMapViewDelegate {
                 // pending until there is a real viewport, matching Android's
                 // onSizeChanged retry instead of silently accepting a no-op.
                 pendingFitKey = key
-                if fitToOverlays() {
+                if fitToOverlays(animated: animated) {
                     initialCameraKey = key
                     pendingFitKey = nil
                 }
@@ -2280,6 +2300,7 @@ private final class CraftNativeMapView: MKMapView, MKMapViewDelegate {
     /// the view is adopted again.
     func destroy() {
         delegate = nil
+        cancelMove()
         onMarkerTap = nil
         onMapPress = nil
         onRegionChangeComplete = nil
@@ -2375,7 +2396,157 @@ private final class CraftNativeMapView: MKMapView, MKMapViewDelegate {
             let value = heading.truncatingRemainder(dividingBy: 360)
             if abs(next.heading - value) > 0.01 { next.heading = value; changed = true }
         }
-        if changed { setCamera(next, animated: false) }
+        if changed { place(next) }
+    }
+
+    // MARK: Animated camera (`animated`, and the `Map` module's flyTo, fitBounds and animateCamera)
+
+    static var reducesMotion: Bool { UIAccessibility.isReduceMotionEnabled }
+
+    /// The screen's own camera. `rotateEnabled` and `pitchEnabled` are about a person's gestures:
+    /// MapKit also drops a heading or pitch set in code while they are off.
+    private func place(_ next: MKMapCamera) {
+        let rotates = isRotateEnabled, pitches = isPitchEnabled
+        isRotateEnabled = true; isPitchEnabled = true
+        setCamera(next, animated: false)
+        isRotateEnabled = rotates; isPitchEnabled = pitches
+    }
+
+    /// A camera that shows `region` at this map's size: MapKit answers that only for a map of
+    /// that size, so a second, unseen map of the same size is asked.
+    private lazy var measuringMap = MKMapView(frame: .zero)
+    private func camera(for region: MKCoordinateRegion, pitch: CGFloat, heading: CLLocationDirection) -> MKMapCamera {
+        measuringMap.frame = bounds
+        measuringMap.setRegion(region, animated: false)
+        let measured = measuringMap.camera
+        return MKMapCamera(lookingAtCenter: measured.centerCoordinate, fromDistance: measured.centerCoordinateDistance, pitch: pitch, heading: heading)
+    }
+
+    /// Moves to `target` over `duration` seconds (0.8 when nil), replacing any move under way, and
+    /// reports once as `api` at the end. Jumps under Reduce Motion. Drawn frame by frame: MapKit's
+    /// animated setters take no duration.
+    func animate(to target: MKMapCamera, duration: Double?) {
+        moveLink?.invalidate(); moveLink = nil
+        moveGeneration += 1
+        let generation = moveGeneration
+        programmaticMove = true
+        userChangingCamera = false
+        let seconds = min(10, duration ?? 0.8)
+        guard !Self.reducesMotion, seconds > 0, window != nil else {
+            place(target)
+            finishMove(generation)
+            return
+        }
+        moveAnimation = (camera.copy() as! MKMapCamera, target, CACurrentMediaTime(), seconds, generation)
+        let link = CADisplayLink(target: CraftMapMoveTarget(self), selector: #selector(CraftMapMoveTarget.step))
+        link.add(to: .main, forMode: .common)
+        moveLink = link
+    }
+
+    fileprivate func stepMove() {
+        guard let move = moveAnimation, move.generation == moveGeneration else { moveLink?.invalidate(); moveLink = nil; return }
+        let t = min(1, (CACurrentMediaTime() - move.started) / move.seconds)
+        let eased = t < 0.5 ? 4 * t * t * t : 1 - pow(-2 * t + 2, 3) / 2
+        place(t >= 1 ? move.to : Self.interpolate(move.from, move.to, eased))
+        if t >= 1 {
+            moveLink?.invalidate(); moveLink = nil; moveAnimation = nil
+            finishMove(move.generation)
+        }
+    }
+
+    /// Between two cameras: the shorter way round for the heading and across the antimeridian, distance in log space.
+    static func interpolate(_ from: MKMapCamera, _ to: MKMapCamera, _ eased: Double) -> MKMapCamera {
+        var turn = (to.heading - from.heading).truncatingRemainder(dividingBy: 360)
+        if turn > 180 { turn -= 360 } else if turn < -180 { turn += 360 }
+        let a = MKMapPoint(from.centerCoordinate), b = MKMapPoint(to.centerCoordinate)
+        let world = MKMapSize.world.width
+        var dx = b.x - a.x
+        if abs(dx) > world / 2 { dx += dx > 0 ? -world : world }
+        var x = a.x + dx * eased
+        if x < 0 { x += world } else if x > world { x -= world }
+        let distance = exp(log(max(1, from.centerCoordinateDistance)) + (log(max(1, to.centerCoordinateDistance)) - log(max(1, from.centerCoordinateDistance))) * eased)
+        return MKMapCamera(lookingAtCenter: MKMapPoint(x: x, y: a.y + (b.y - a.y) * eased).coordinate, fromDistance: distance,
+                           pitch: from.pitch + (to.pitch - from.pitch) * CGFloat(eased),
+                           heading: (from.heading + turn * eased + 360).truncatingRemainder(dividingBy: 360))
+    }
+
+    private func finishMove(_ generation: Int) {
+        guard generation == moveGeneration, programmaticMove else { return }
+        programmaticMove = false
+        onRegionChangeComplete?(region, camera.heading, Double(camera.pitch), "api")
+    }
+
+    /// Stops the screen's move where it is, unreported.
+    private func cancelMove() {
+        guard programmaticMove || moveLink != nil else { return }
+        moveLink?.invalidate(); moveLink = nil; moveAnimation = nil
+        moveGeneration += 1; programmaticMove = false
+    }
+
+    /// `flyTo({ center, zoom | span, pitch, heading, duration })`: `zoom` is the web map zoom level, `duration` milliseconds.
+    func flyTo(_ options: [String: Any]) throws {
+        let center = try Self.coordinate(options["center"]) ?? centerCoordinate
+        var next = MKCoordinateRegion(center: center, span: region.span)
+        if let span = options["span"] as? [String: Any], let lat = Self.numeric(span["latitudeDelta"]), let lon = Self.numeric(span["longitudeDelta"]), lat > 0, lon > 0 {
+            next.span = MKCoordinateSpan(latitudeDelta: min(180, lat), longitudeDelta: min(360, lon))
+        } else if let zoom = Self.numeric(options["zoom"]) {
+            next.span = Self.span(zoom: min(22, max(0, zoom)), center: center, size: bounds.size)
+        }
+        let pitch = CGFloat(min(60, max(0, Self.numeric(options["pitch"]) ?? Double(camera.pitch))))
+        let heading = (Self.numeric(options["heading"]) ?? camera.heading).truncatingRemainder(dividingBy: 360)
+        animate(to: camera(for: next, pitch: pitch, heading: heading), duration: Self.seconds(options["duration"]))
+    }
+
+    /// `fitBounds(bounds, { padding, duration })`: `{ north, south, east, west }` or `[[west, south], [east, north]]`.
+    func fitBounds(_ raw: Any?, options: [String: Any]) throws {
+        guard let rect = Self.mapRect(raw) else { throw CraftNativeActionError(code: "INVALID_ARGUMENT", message: "fitBounds needs { north, south, east, west } or [[west, south], [east, north]].") }
+        let padding = Self.numeric(options["padding"]).map { CGFloat(max(0, $0)) }
+        let insets = padding.map { UIEdgeInsets(top: $0, left: $0, bottom: $0, right: $0) } ?? edgePadding
+        let fitted = mapRectThatFits(rect, edgePadding: insets)
+        animate(to: camera(for: MKCoordinateRegion(fitted), pitch: camera.pitch, heading: camera.heading), duration: Self.seconds(options["duration"]))
+    }
+
+    /// `animateCamera({ center, distance, pitch, heading }, { duration })`.
+    func animateCamera(_ raw: [String: Any], options: [String: Any]) throws {
+        let next = camera.copy() as! MKMapCamera
+        if let center = try Self.coordinate(raw["center"]) { next.centerCoordinate = center }
+        if let distance = Self.numeric(raw["distance"] ?? raw["altitude"]), distance > 0 { next.centerCoordinateDistance = distance }
+        if let pitch = Self.numeric(raw["pitch"]) { next.pitch = CGFloat(min(60, max(0, pitch))) }
+        if let heading = Self.numeric(raw["heading"]) { next.heading = heading.truncatingRemainder(dividingBy: 360) }
+        animate(to: next, duration: Self.seconds(options["duration"] ?? raw["duration"]))
+    }
+
+    /// `{ latitude, longitude }`, or `[lng, lat]` as GeoJSON writes a position; throws on one outside the world.
+    static func coordinate(_ value: Any?) throws -> CLLocationCoordinate2D? {
+        guard let value else { return nil }
+        var latitude: Double?, longitude: Double?
+        if let object = value as? [String: Any] { latitude = numeric(object["latitude"] ?? object["lat"]); longitude = numeric(object["longitude"] ?? object["lng"] ?? object["lon"]) }
+        else if let pair = value as? [Any], pair.count >= 2 { longitude = numeric(pair[0]); latitude = numeric(pair[1]) }
+        guard let latitude, let longitude, (-90...90).contains(latitude), (-180...180).contains(longitude) else {
+            throw CraftNativeActionError(code: "INVALID_ARGUMENT", message: "A center is { latitude, longitude } or [longitude, latitude], inside the world.")
+        }
+        return CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+    }
+    /// The span a web map shows at `zoom` for a view of `size`: 256 points hold the world at zoom 0.
+    static func span(zoom: Double, center: CLLocationCoordinate2D, size: CGSize) -> MKCoordinateSpan {
+        let worldPoints = 256 * pow(2, zoom)
+        let longitudeDelta = min(360, 360 * Double(max(1, size.width)) / worldPoints)
+        let centerPoint = MKMapPoint(center)
+        let perPoint = MKMapSize.world.width / worldPoints
+        let top = MKMapPoint(x: centerPoint.x, y: max(0, centerPoint.y - Double(size.height) / 2 * perPoint)).coordinate
+        let bottom = MKMapPoint(x: centerPoint.x, y: min(MKMapSize.world.height, centerPoint.y + Double(size.height) / 2 * perPoint)).coordinate
+        return MKCoordinateSpan(latitudeDelta: max(0.000_01, min(180, top.latitude - bottom.latitude)), longitudeDelta: max(0.000_01, longitudeDelta))
+    }
+    static func seconds(_ milliseconds: Any?) -> Double? { numeric(milliseconds).map { max(0, $0) / 1000 } }
+    static func mapRect(_ value: Any?) -> MKMapRect? {
+        var north: Double?, south: Double?, east: Double?, west: Double?
+        if let object = value as? [String: Any] { north = numeric(object["north"]); south = numeric(object["south"]); east = numeric(object["east"]); west = numeric(object["west"]) }
+        else if let corners = value as? [[Any]], corners.count == 2, corners[0].count >= 2, corners[1].count >= 2 {
+            west = numeric(corners[0][0]); south = numeric(corners[0][1]); east = numeric(corners[1][0]); north = numeric(corners[1][1])
+        }
+        guard let north, let south, let east, let west, north > south, (-90...90).contains(north), (-90...90).contains(south), (-180...180).contains(east), (-180...180).contains(west) else { return nil }
+        let a = MKMapPoint(CLLocationCoordinate2D(latitude: north, longitude: west)), b = MKMapPoint(CLLocationCoordinate2D(latitude: south, longitude: east))
+        return MKMapRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(b.x - a.x), height: abs(b.y - a.y))
     }
 
     @objc private func pressedMap(_ gesture: UITapGestureRecognizer) {
@@ -2394,7 +2565,10 @@ private final class CraftNativeMapView: MKMapView, MKMapViewDelegate {
             if view.gestureRecognizers?.contains(where: { [.began, .changed, .ended].contains($0.state) }) == true { return true }
             return view.subviews.contains(where: interacting)
         }
-        userChangingCamera = userChangingCamera || interacting(self)
+        let person = interacting(self)
+        // A person's gesture stops the screen's move where it is.
+        if person && programmaticMove { cancelMove() }
+        userChangingCamera = userChangingCamera || person
     }
 
     func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {
@@ -2403,7 +2577,7 @@ private final class CraftNativeMapView: MKMapView, MKMapViewDelegate {
         }
         if userChangingCamera {
             userChangingCamera = false
-            onRegionChangeComplete?(region, camera.heading, Double(camera.pitch))
+            onRegionChangeComplete?(region, camera.heading, Double(camera.pitch), "user")
         }
     }
 
@@ -2561,7 +2735,7 @@ private final class CraftNativeMapView: MKMapView, MKMapViewDelegate {
     }
 
     @discardableResult
-    private func fitToOverlays() -> Bool {
+    private func fitToOverlays(animated: Bool = false) -> Bool {
         guard bounds.width > 0, bounds.height > 0 else { return false }
         var rect = MKMapRect.null
         for overlay in overlaysByID.values { rect = rect.union(overlay.boundingMapRect) }
@@ -2584,7 +2758,11 @@ private final class CraftNativeMapView: MKMapView, MKMapViewDelegate {
             inset.top *= availableHeight / vertical
             inset.bottom *= availableHeight / vertical
         }
-        setVisibleMapRect(rect, edgePadding: inset, animated: false)
+        if animated && !Self.reducesMotion {
+            animate(to: camera(for: MKCoordinateRegion(mapRectThatFits(rect, edgePadding: inset)), pitch: camera.pitch, heading: camera.heading), duration: nil)
+        } else {
+            setVisibleMapRect(rect, edgePadding: inset, animated: false)
+        }
         return true
     }
 
@@ -11230,6 +11408,32 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
                 reply(.failure(CraftNativeActionError(code: "INVALID_ARGUMENT", message: "View.focus mode must be keyboard or accessibility")))
             }
             return true
+        #if CRAFT_FEATURE_MAPS
+        case ("Map", _):
+            // A mounted map's camera: flyTo, fitBounds, animateCamera (#622).
+            let options = args.first as? [String: Any] ?? [:]
+            let nodeId = options["nodeId"] as? String ?? ""
+            guard let map = renderedNode(nodeId)?.view as? CraftNativeMapView else {
+                reply(.failure(CraftNativeActionError(code: "VIEW_NOT_FOUND", message: "Map.\(method) could not find a mounted Map \(nodeId)")))
+                return true
+            }
+            do {
+                switch method {
+                case "flyTo": try map.flyTo(options)
+                case "fitBounds": try map.fitBounds(options["bounds"], options: options)
+                case "animateCamera": try map.animateCamera(options["camera"] as? [String: Any] ?? options, options: options)
+                default:
+                    reply(.failure(CraftNativeActionError(code: "CAPABILITY_DISABLED", message: "Unsupported map operation: \(method)")))
+                    return true
+                }
+                reply(.success(true))
+            } catch let error as CraftNativeActionError {
+                reply(.failure(error))
+            } catch {
+                reply(.failure(CraftNativeActionError(code: "MAP_ERROR", message: error.localizedDescription)))
+            }
+            return true
+        #endif
         case ("View", "measure"):
             let options = args.first as? [String: Any]
             let nodeId = options?["nodeId"] as? String ?? (args.first as? String) ?? ""
@@ -12137,12 +12341,12 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
                 guard let self, let handler = self.nonEmptyHandler(events["onPress"]) else { return }
                 self.send(type: "EVENT", payload: ["handlerName": handler, "nativeEvent": ["latitude": coordinate.latitude, "longitude": coordinate.longitude]])
             }
-            map.onRegionChangeComplete = { [weak self] region, heading, pitch in
+            map.onRegionChangeComplete = { [weak self] region, heading, pitch, source in
                 guard let self, let handler = self.nonEmptyHandler(events["onRegionChangeComplete"]) else { return }
                 self.send(type: "EVENT", payload: ["handlerName": handler, "nativeEvent": [
                     "center": ["latitude": region.center.latitude, "longitude": region.center.longitude],
                     "span": ["latitudeDelta": region.span.latitudeDelta, "longitudeDelta": region.span.longitudeDelta],
-                    "heading": heading, "pitch": pitch,
+                    "heading": heading, "pitch": pitch, "source": source,
                 ]])
             }
             map.configure(props: props, children: children) { [weak self, weak map] markerID in

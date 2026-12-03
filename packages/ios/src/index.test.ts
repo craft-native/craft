@@ -966,6 +966,19 @@ writeFileSync(join(dir, 'ios-permissions.json'), JSON.stringify({ version: 1, ma
     expect(actions).toContain('"viewFocus", "viewMeasure"')
   })
 
+  it('moves a mounted map\'s camera only in a build with maps (craft#622)', () => {
+    const source = readFileSync(join(import.meta.dir, '..', 'templates', 'CraftNativeScreen.swift'), 'utf8')
+    const actions = readFileSync(join(import.meta.dir, '..', 'templates', 'CraftNativeActions.swift'), 'utf8')
+    expect(source).toContain('case ("Map", _):')
+    for (const method of ['flyTo', 'fitBounds', 'animateCamera']) expect(source).toContain(`case "${method}": try map.`)
+    expect(source).toContain('UIAccessibility.isReduceMotionEnabled')
+    expect(source).toContain('"heading": heading, "pitch": pitch, "source": source,')
+    const gate = '#if CRAFT_FEATURE_MAPS\n        // #622: a mounted Map\'s flyTo, fitBounds and animateCamera.\n        values.append("mapCamera")\n        #endif'
+    expect(actions).toContain(gate)
+    expect(renderPermissionSource(actions, { enableMaps: true })).toContain('#if true\n        // #622')
+    expect(renderPermissionSource(actions, {})).toContain('#if false\n        // #622')
+  })
+
   it('keeps sound playing with the screen locked only when the app asks for it', () => {
     const config = { appName: 'HQ.training', bundleId: 'training.hq.app' }
     expect(renderBackgroundModes(config)).toBe('')

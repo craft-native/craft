@@ -159,6 +159,24 @@ bun add craft-native
 Map coordinates are finite and range-checked at the native boundary; invalid
 points and pole-crossing regions are ignored on iOS just as on Android.
 
+### Moving the camera
+
+With maps compiled in (`enableMaps` or `enableGeolocation`) the host advertises
+`mapCamera`, and a `<Map>` ref moves the camera through the `Map` module by
+node id, as Android and the macOS host (built with `maps: true`) do:
+`flyTo({ center, zoom | span, pitch, heading, duration })`,
+`fitBounds(bounds, { padding, duration })` and
+`animateCamera({ center, distance, pitch, heading }, { duration })`. `zoom` is
+the web map zoom level and `duration` milliseconds (800 when left out, 0 a
+jump). `animated` on the map animates a `region` change or the fit; without it
+a `region` change jumps, as before.
+
+A new move replaces the one under way and a person's gesture stops it. A move
+reports `onRegionChangeComplete` once, at its end, with `source: 'api'`; a
+person's own moves report `source: 'user'`. With Reduce Motion on, moves jump.
+On Android, Google Maps and MapLibre animate with their own camera animations,
+and a `distance` is turned into the zoom that shows about the same ground.
+
 ## Quick Start
 
 ### 1. Initialize Project

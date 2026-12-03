@@ -1398,6 +1398,8 @@ internal class CraftNativeMapView(context: Context) : FrameLayout(context) {
         @Suppress("UNUSED_PARAMETER") onMarkerPress: (String) -> Unit,
     ) {}
     fun markerHandler(@Suppress("UNUSED_PARAMETER") id: String): String? = null
+    fun moveCameraBy(@Suppress("UNUSED_PARAMETER") request: CraftMapCameraRequest): Pair<String, String>? = "CAPABILITY_DISABLED" to "This app was built without a map host"
+    companion object { const val CAMERA_MOVES = false }
     fun refreshThemeDefaults() {}
     fun lowMemory() {}
     fun destroy() {}

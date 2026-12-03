@@ -1,5 +1,6 @@
 /** A key-free native Android map. STX geometry never enters a WebView. */
 internal class CraftNativeMapView(context: Context) : FrameLayout(context), OnMapReadyCallback {
+    companion object { const val CAMERA_MOVES = true }
     override fun dispatchTouchEvent(event: MotionEvent): Boolean =
         CraftNativePointers.dispatch(this, event) { super.dispatchTouchEvent(it) }
 
@@ -27,6 +28,10 @@ internal class CraftNativeMapView(context: Context) : FrameLayout(context), OnMa
     private var reportedCamera: CameraPosition? = null
     private var reportedViewport: Pair<Int, Int>? = null
     private var userChangingCamera = false
+    /** A move the screen asked for: reported once, when it ends, as `source: 'api'`. */
+    private var moveGeneration = 0
+    private var programmaticMove = false
+    private var animatedRegionKey: String? = null
     private var geometryPoints = emptyList<LatLng>()
     private val markerHandlers = mutableMapOf<String, String>()
     private val markerPhotos = CraftMarkerPhotos(context) { if (!destroyed) readyStyle?.let(::updateOverlays) }
@@ -94,29 +99,86 @@ internal class CraftNativeMapView(context: Context) : FrameLayout(context), OnMa
             true
         }
         nativeMap.addOnCameraMoveStartedListener { reason ->
-            if (reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) userChangingCamera = true
+            if (reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) {
+                // A person's gesture stops the screen's move (MapLibre cancels the animation) and is theirs.
+                if (programmaticMove) { moveGeneration++; programmaticMove = false }
+                userChangingCamera = true
+            }
         }
         nativeMap.addOnCameraMoveListener { updateScale() }
         nativeMap.addOnCameraIdleListener {
             updateScale()
             if (userChangingCamera) {
                 userChangingCamera = false
-                val bounds = nativeMap.projection.visibleRegion.latLngBounds
-                val camera = nativeMap.cameraPosition
-                val center = camera.target
-                if (center != null) {
-                    val event = JSONObject()
-                        .put("center", JSONObject().put("latitude", center.latitude).put("longitude", center.longitude))
-                        .put("span", JSONObject().put("latitudeDelta", bounds.latitudeNorth - bounds.latitudeSouth).put("longitudeDelta", bounds.longitudeEast - bounds.longitudeWest))
-                        .put("heading", camera.bearing).put("pitch", camera.tilt)
-                    reportedRegion = region(event)
-                    reportedCamera = camera
-                    reportedViewport = width to height
-                    onRegionChangeComplete?.invoke(event)
-                }
+                reportRegion(nativeMap, "user")
             }
         }
         applyPending()
+    }
+
+    /** The settled region, remembered so the screen echoing it back does not refit. */
+    private fun reportRegion(nativeMap: MapLibreMap, source: String) {
+        val bounds = nativeMap.projection.visibleRegion.latLngBounds
+        val camera = nativeMap.cameraPosition
+        val center = camera.target ?: return
+        val event = JSONObject()
+            .put("center", JSONObject().put("latitude", center.latitude).put("longitude", center.longitude))
+            .put("span", JSONObject().put("latitudeDelta", bounds.latitudeNorth - bounds.latitudeSouth).put("longitudeDelta", bounds.longitudeEast - bounds.longitudeWest))
+            .put("heading", camera.bearing).put("pitch", camera.tilt).put("source", source)
+        reportedRegion = region(event)
+        reportedCamera = camera
+        reportedViewport = width to height
+        onRegionChangeComplete?.invoke(event)
+    }
+
+    /** Moves the camera over `durationMs` (800 when null), replacing any move under way. Jumps under reduced motion. */
+    private fun runMove(update: org.maplibre.android.camera.CameraUpdate, durationMs: Int?) {
+        val nativeMap = map ?: return
+        val generation = ++moveGeneration
+        programmaticMove = true
+        userChangingCamera = false
+        val ms = durationMs ?: 800
+        if (ms <= 0 || CraftMapCameraRequest.reducesMotion(context)) {
+            nativeMap.moveCamera(update)
+            finishMove(generation)
+            return
+        }
+        nativeMap.animateCamera(update, ms, object : MapLibreMap.CancelableCallback {
+            override fun onFinish() { finishMove(generation) }
+            // A newer move or a gesture: the newer one reports, or the person's.
+            override fun onCancel() { if (generation == moveGeneration) programmaticMove = false }
+        })
+    }
+
+    private fun finishMove(generation: Int) {
+        val nativeMap = map ?: return
+        if (generation != moveGeneration || !programmaticMove || destroyed) return
+        programmaticMove = false
+        reportRegion(nativeMap, "api")
+    }
+
+    /** The `Map` module's flyTo, fitBounds and animateCamera; null once the move has started. */
+    fun moveCameraBy(request: CraftMapCameraRequest): Pair<String, String>? {
+        val nativeMap = map ?: return "MAP_NOT_READY" to "The map has not loaded yet"
+        if (width <= 0 || height <= 0) return "MAP_NOT_READY" to "The map has no size yet"
+        val density = resources.displayMetrics.density
+        val current = nativeMap.cameraPosition
+        val target = if (request.method == "fitBounds") {
+            val (west, south, east, north) = request.bounds!!.toList()
+            val padding = request.padding?.let { (it * density).roundToInt() } ?: (24 * density).roundToInt()
+            val insets = nativeMap.padding.map { it + padding }.toIntArray()
+            nativeMap.getCameraForLatLngBounds(LatLngBounds.from(north, east, south, west), insets, current.bearing, current.tilt)
+                ?: return "MAP_ERROR" to "The bounds could not be fitted at this size"
+        } else {
+            val center = if (request.latitude != null && request.longitude != null) LatLng(request.latitude, request.longitude) else current.target
+            // MapLibre's world is 512 dp wide at zoom 0: one level below the web zoom.
+            val zoom = request.webZoom(width / density.toDouble(), height / density.toDouble(), center?.latitude ?: 0.0)?.let { it - 1 } ?: current.zoom
+            CameraPosition.Builder(current).target(center).zoom(zoom)
+                .tilt(request.pitch ?: current.tilt)
+                .bearing(request.heading ?: current.bearing).build()
+        }
+        runMove(CameraUpdateFactory.newCameraPosition(target), request.durationMs)
+        return null
     }
 
     fun configure(props: JSONObject, children: JSONArray, markerHandler: (String) -> Unit) {
@@ -170,11 +232,15 @@ internal class CraftNativeMapView(context: Context) : FrameLayout(context), OnMa
         applyLocation(nativeMap, loaded)
         val explicit = region(pendingProps.optJSONObject("region"))
         val initial = region(pendingProps.optJSONObject("initialRegion"))
+        val animated = craftNativeBoolean(pendingProps.opt("animated")) || craftNativeBoolean(pendingProps.opt("regionAnimated"))
         if (explicit != null) {
             // A measured region is a bounding envelope, especially with
             // padding or rotation. Refitting its unchanged echo would zoom
-            // out after every gesture. New requests still move the camera.
-            if (!isCurrentReportedRegion(explicit)) moveCamera(explicit, 0)
+            // out after every gesture. New requests still move the camera,
+            // smoothly with `animated`, once per new region.
+            val key = pendingProps.optJSONObject("region").toString()
+            if (!isCurrentReportedRegion(explicit) && (!animated || key != animatedRegionKey)) moveCamera(explicit, 0, animated)
+            animatedRegionKey = if (animated) key else null
             initialCameraKey = null
         } else if (initial != null) {
             val key = "region:${pendingProps.optJSONObject("initialRegion")}"
@@ -184,7 +250,7 @@ internal class CraftNativeMapView(context: Context) : FrameLayout(context), OnMa
             if (initialCameraKey != key && geometryPoints.isNotEmpty() && width > 0 && height > 0) {
                 val distinct = geometryPoints.distinctBy { it.latitude to it.longitude }
                 if (distinct.size == 1) nativeMap.moveCamera(CameraUpdateFactory.newLatLngZoom(distinct.first(), 15.0))
-                else moveCamera(LatLngBounds.Builder().includes(geometryPoints).build(), if (pendingProps.has("edgePadding")) 0 else (24 * resources.displayMetrics.density).roundToInt())
+                else moveCamera(LatLngBounds.Builder().includes(geometryPoints).build(), if (pendingProps.has("edgePadding")) 0 else (24 * resources.displayMetrics.density).roundToInt(), animated)
                 initialCameraKey = key
             }
         } else initialCameraKey = null
@@ -449,7 +515,7 @@ internal class CraftNativeMapView(context: Context) : FrameLayout(context), OnMa
         }
     }
 
-    private fun moveCamera(bounds: LatLngBounds, padding: Int) {
+    private fun moveCamera(bounds: LatLngBounds, padding: Int, animated: Boolean = false) {
         post {
             val nativeMap = map
             if (!destroyed && nativeMap != null && width > 0 && height > 0) {
@@ -459,6 +525,7 @@ internal class CraftNativeMapView(context: Context) : FrameLayout(context), OnMa
                 val insets = nativeMap.padding.map { it + padding }.toIntArray()
                 val target = nativeMap.getCameraForLatLngBounds(bounds, insets, bearing, tilt)
                 if (target == null) initialCameraKey = null
+                else if (animated) runMove(CameraUpdateFactory.newCameraPosition(target), null)
                 else nativeMap.moveCamera(CameraUpdateFactory.newCameraPosition(target))
             }
         }
@@ -552,6 +619,8 @@ internal class CraftNativeMapView(context: Context) : FrameLayout(context), OnMa
         markerPhotos.destroy()
         installedPhotos.clear()
         styleVersion++
+        moveGeneration++; programmaticMove = false
+        map?.cancelTransitions()
         onMarkerTap = null; onMapPress = null; onRegionChangeComplete = null
         markerHandlers.clear(); geometryPoints = emptyList()
         lifecycleOwner?.lifecycle?.removeObserver(lifecycleObserver)

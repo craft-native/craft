@@ -133,6 +133,7 @@ import kotlin.math.PI
 import kotlin.math.ceil
 import kotlin.math.abs
 import kotlin.math.exp
+import kotlin.math.ln
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import kotlin.math.sin
@@ -1120,6 +1121,109 @@ private class CraftNativeSvgView(context: Context) : View(context) {
     }.getOrDefault(fallback)
 
     private data class Quadruple<T1, T2, T3, T4>(val first: T1, val second: T2, val third: T3, val fourth: T4)
+}
+
+/** A `Map` module move refused, with the code the iOS and macOS hosts use. */
+internal class CraftMapCameraError(val code: String, override val message: String) : Exception(message)
+
+/**
+ * The `Map` module's moves (`flyTo`, `fitBounds`, `animateCamera`), read once for both map
+ * hosts (craft#622). `zoom` is the web map zoom level: 0 shows the world in 256 dp.
+ */
+internal class CraftMapCameraRequest(
+    val method: String,
+    val latitude: Double?,
+    val longitude: Double?,
+    val zoom: Double?,
+    val latitudeDelta: Double?,
+    val longitudeDelta: Double?,
+    val pitch: Double?,
+    val heading: Double?,
+    val distance: Double?,
+    /** west, south, east, north */
+    val bounds: DoubleArray?,
+    val padding: Double?,
+    /** Milliseconds; null is the host's own pace (800 ms), 0 a jump. */
+    val durationMs: Int?,
+) {
+    /** The web zoom that shows `longitudeDelta` across `widthDp`, or that a camera `distance` metres up shows. */
+    fun webZoom(widthDp: Double, heightDp: Double, currentLatitude: Double): Double? {
+        zoom?.let { return it.coerceIn(0.0, 22.0) }
+        if (longitudeDelta != null && widthDp > 0) return (ln(360.0 * widthDp / (256.0 * longitudeDelta)) / ln(2.0)).coerceIn(0.0, 22.0)
+        if (distance != null && heightDp > 0) {
+            // MapKit's camera: about 30 degrees of view from top to bottom.
+            val metresPerDp = distance * 2 * kotlin.math.tan(Math.toRadians(15.0)) / heightDp
+            val latitude = latitude ?: currentLatitude
+            return (ln(156_543.033_92 * kotlin.math.cos(Math.toRadians(latitude)) / metresPerDp) / ln(2.0)).coerceIn(0.0, 22.0)
+        }
+        return null
+    }
+
+    companion object {
+        /** The person asked the system for less motion: moves jump. */
+        fun reducesMotion(context: Context): Boolean =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) !ValueAnimator.areAnimatorsEnabled()
+            else Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+
+        private fun number(value: Any?, name: String): Double? {
+            if (value == null || value == JSONObject.NULL) return null
+            val number = (value as? Number)?.toDouble()?.takeIf { it.isFinite() }
+                ?: throw CraftMapCameraError("INVALID_ARGUMENT", "Map $name must be a number")
+            return number
+        }
+
+        private fun center(value: Any?): Pair<Double, Double>? {
+            if (value == null || value == JSONObject.NULL) return null
+            val (latitude, longitude) = when (value) {
+                is JSONArray -> (value.opt(1) as? Number)?.toDouble() to (value.opt(0) as? Number)?.toDouble()
+                is JSONObject -> (value.opt("latitude") ?: value.opt("lat")).let { it as? Number }?.toDouble() to
+                    (value.opt("longitude") ?: value.opt("lng") ?: value.opt("lon")).let { it as? Number }?.toDouble()
+                else -> null to null
+            }
+            if (latitude == null || longitude == null || !latitude.isFinite() || !longitude.isFinite() || abs(latitude) > 90 || abs(longitude) > 180)
+                throw CraftMapCameraError("INVALID_ARGUMENT", "A center is { latitude, longitude } or [longitude, latitude], inside the world.")
+            return latitude to longitude
+        }
+
+        fun parse(method: String, options: JSONObject): CraftMapCameraRequest {
+            if (method !in setOf("flyTo", "fitBounds", "animateCamera")) throw CraftMapCameraError("CAPABILITY_DISABLED", "Unsupported map operation: $method")
+            val camera = if (method == "animateCamera") options.optJSONObject("camera") ?: options else options
+            val point = center(camera.opt("center"))
+            val duration = number(options.opt("duration") ?: camera.opt("duration"), "duration")
+            if (duration != null && duration < 0) throw CraftMapCameraError("INVALID_ARGUMENT", "Map.$method duration is milliseconds, 0 or more")
+            val span = options.optJSONObject("span")
+            var bounds: DoubleArray? = null
+            if (method == "fitBounds") {
+                val raw = options.opt("bounds")
+                val values = when (raw) {
+                    is JSONArray -> listOf(raw.optJSONArray(0)?.opt(0), raw.optJSONArray(0)?.opt(1), raw.optJSONArray(1)?.opt(0), raw.optJSONArray(1)?.opt(1))
+                    is JSONObject -> listOf(raw.opt("west"), raw.opt("south"), raw.opt("east"), raw.opt("north"))
+                    else -> emptyList()
+                }.map { (it as? Number)?.toDouble() }
+                val (west, south, east, north) = if (values.size == 4) values else listOf(null, null, null, null)
+                if (west == null || south == null || east == null || north == null || listOf(west, south, east, north).any { !it.isFinite() } ||
+                    north <= south || abs(north) > 90 || abs(south) > 90 || abs(east) > 180 || abs(west) > 180)
+                    throw CraftMapCameraError("INVALID_ARGUMENT", "fitBounds needs { north, south, east, west } or [[west, south], [east, north]].")
+                bounds = doubleArrayOf(west, south, east, north)
+            }
+            val latitudeDelta = number(span?.opt("latitudeDelta"), "span")?.takeIf { it > 0 }?.coerceAtMost(180.0)
+            val longitudeDelta = number(span?.opt("longitudeDelta"), "span")?.takeIf { it > 0 }?.coerceAtMost(360.0)
+            return CraftMapCameraRequest(
+                method = method,
+                latitude = point?.first,
+                longitude = point?.second,
+                zoom = number(options.opt("zoom"), "zoom"),
+                latitudeDelta = latitudeDelta,
+                longitudeDelta = longitudeDelta,
+                pitch = number(camera.opt("pitch"), "pitch")?.coerceIn(0.0, 60.0),
+                heading = number(camera.opt("heading"), "heading")?.let { ((it % 360) + 360) % 360 },
+                distance = number(camera.opt("distance") ?: camera.opt("altitude"), "distance")?.takeIf { it > 0 },
+                bounds = bounds,
+                padding = number(options.opt("padding"), "padding")?.coerceAtLeast(0.0),
+                durationMs = duration?.coerceAtMost(10_000.0)?.roundToInt(),
+            )
+        }
+    }
 }
 
 /** One photo contract and loader shared by the Google and MapLibre hosts. */
@@ -7048,6 +7152,8 @@ class MainActivity : AppCompatActivity() {
         // Rows follow the finger: `swipeReveal`, `swipeOpen`, `onSwipeSettle`.
         put("interactiveSwipe")
         put("viewMeasure")
+        // #622: a mounted Map's flyTo, fitBounds and animateCamera, in a build with a map host.
+        if (CraftNativeMapView.CAMERA_MOVES) put("mapCamera")
         put("viewScroll")
         put("viewReparent")
         put("viewNonModalPresentation")
@@ -9975,6 +10081,8 @@ class MainActivity : AppCompatActivity() {
         val method = payload.optString("method")
         val perform: ((CraftNativeCapabilityResult) -> Unit) -> Unit = if (module == "View") {
             { completion -> performView(screen, method, args, completion) }
+        } else if (module == "Map") {
+            { completion -> performMap(screen, method, args, completion) }
         } else if (module == "Pedometer") {
             { completion ->
                 val pedometer = screen.pedometer
@@ -10088,6 +10196,28 @@ class MainActivity : AppCompatActivity() {
             "stopAll" -> completion(CraftNativeCapabilityResult(data = screen.sounds.stopAll(screen.sounds.fadeOut(args.optJSONObject(0)))))
             else -> completion(CraftNativeCapabilityResult(code = "UNKNOWN_ACTION", message = "Unsupported Audio method"))
         }
+    }
+
+    /** A mounted Map's camera moves (craft#622): answered once the move has started. */
+    private fun performMap(
+        screen: Screen,
+        method: String,
+        args: JSONArray,
+        completion: (CraftNativeCapabilityResult) -> Unit,
+    ) {
+        val options = args.optJSONObject(0) ?: JSONObject()
+        val nodeId = options.optString("nodeId")
+        val map = screen.nodeViews[nodeId] as? CraftNativeMapView
+        if (map == null || !map.isAttachedToWindow) {
+            completion(CraftNativeCapabilityResult(code = "VIEW_NOT_FOUND", message = "Map.$method could not find a mounted Map $nodeId"))
+            return
+        }
+        val request = try { CraftMapCameraRequest.parse(method, options) } catch (error: CraftMapCameraError) {
+            completion(CraftNativeCapabilityResult(code = error.code, message = error.message))
+            return
+        }
+        val refusal = map.moveCameraBy(request)
+        completion(if (refusal == null) CraftNativeCapabilityResult(data = true) else CraftNativeCapabilityResult(code = refusal.first, message = refusal.second))
     }
 
     /** View operations are screen-owned: node ids only exist while a route is mounted. */
