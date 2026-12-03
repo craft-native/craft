@@ -38,7 +38,7 @@ try {
     // location managers and fake heart-rate straps), so compile those services.
     // Landscape is allowed so a test can turn the scene to compact height
     // (#561); nothing turns unless a test asks.
-    config: { renderer: 'native', appearance: fixtureAppearance as CraftConfig['appearance'], orientations: ['portrait', 'landscape-left', 'landscape-right'], enablePushNotifications: true, enableNotificationAttachments: true, enableBarometer: true, enablePedometer: true, enableGeolocation: true, enableHeartRate: true, enableHealthKit: true, enableCamera: true, enableAudioRecording: true, enableBiometric: true, urlSchemes: ['craft-fixture'], appShortcuts: [{ id: 'saved', title: 'Saved trails', symbol: 'heart.fill', url: 'craft-fixture://saved', phrases: ['Show saved trails in {app}'] }] },
+    config: { renderer: 'native', appearance: fixtureAppearance as CraftConfig['appearance'], orientations: ['portrait', 'landscape-left', 'landscape-right'], enablePushNotifications: true, enableNotificationAttachments: true, enableBarometer: true, enablePedometer: true, enableGeolocation: true, enableHeartRate: true, enableHealthKit: true, enableCamera: true, enableAudioRecording: true, enableBiometric: true, enableMetal: true, urlSchemes: ['craft-fixture'], appShortcuts: [{ id: 'saved', title: 'Saved trails', symbol: 'heart.fill', url: 'craft-fixture://saved', phrases: ['Show saved trails in {app}'] }] },
     runtimeDir: null,
   })
   await build({
