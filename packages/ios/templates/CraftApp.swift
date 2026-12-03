@@ -2705,7 +2705,7 @@ struct CraftWebView: UIViewRepresentable {
     }
 
     // MARK: - Coordinator (Native Bridge)
-    class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler, UIImagePickerControllerDelegate, UINavigationControllerDelegate, CLLocationManagerDelegate {
+    class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
         let config: CraftConfig
         #if CRAFT_PERMISSION_SPEECH
         private var speechRecognizer: SFSpeechRecognizer?
@@ -2758,7 +2758,9 @@ struct CraftWebView: UIViewRepresentable {
         private var highestCallbackId = 0
 
         // Location
+        #if CRAFT_PERMISSION_LOCATION
         private var locationManager: CLLocationManager?
+        #endif
         private var singleLocationCallbackId: String?
         private var singleLocationTimeoutWorkItem: DispatchWorkItem?
         private var singleLocationTimeoutMilliseconds: Double = 30_000
@@ -2888,7 +2890,7 @@ struct CraftWebView: UIViewRepresentable {
         private static let maxQueryBytes = 16 * 1024 * 1024
         #endif
 
-        init(config: CraftConfig, locationManager suppliedLocationManager: CLLocationManager? = nil, recordingDirectory: URL? = nil) {
+        init(config: CraftConfig, locationManager suppliedLocationManager: Any? = nil, recordingDirectory: URL? = nil) {
             self.recordingDirectory = recordingDirectory
             self.config = config
             super.init()
@@ -2899,7 +2901,7 @@ struct CraftWebView: UIViewRepresentable {
             #endif
             #if CRAFT_PERMISSION_LOCATION
             if config.enableGeolocation {
-                locationManager = suppliedLocationManager ?? CLLocationManager()
+                locationManager = (suppliedLocationManager as? CLLocationManager) ?? CLLocationManager()
                 locationManager?.desiredAccuracy = kCLLocationAccuracyBest
                 locationManager?.activityType = .fitness
                 locationManager?.pausesLocationUpdatesAutomatically = false
@@ -7758,6 +7760,7 @@ struct CraftWebView: UIViewRepresentable {
 
         // MARK: - Geolocation
         private func getCurrentPosition(body: [String: Any], callbackId: String?) {
+            #if CRAFT_PERMISSION_LOCATION
             guard let manager = locationManager else {
                 rejectCallback(callbackId, error: "Geolocation is disabled", code: "CAPABILITY_DISABLED")
                 return
@@ -7787,10 +7790,13 @@ struct CraftWebView: UIViewRepresentable {
 
             singleLocationTimeoutMilliseconds = max(0, (body["timeout"] as? NSNumber)?.doubleValue ?? 30_000)
             continueSingleLocationRequest(manager)
+            #else
+            rejectCallback(callbackId, error: "Capability was not enabled when this app was built", code: "CAPABILITY_DISABLED")
+            #endif
         }
 
+        #if CRAFT_PERMISSION_LOCATION
         private func continueSingleLocationRequest(_ manager: CLLocationManager) {
-            #if CRAFT_PERMISSION_LOCATION
             guard let callbackId = singleLocationCallbackId else { return }
             switch manager.authorizationStatus {
             case .notDetermined:
@@ -7823,11 +7829,8 @@ struct CraftWebView: UIViewRepresentable {
             singleLocationTimeoutWorkItem = timeoutWorkItem
             DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(Int(min(timeoutMs + 100, Double(Int.max)))), execute: timeoutWorkItem)
             manager.requestLocation()
-
-            #else
-
-            #endif
         }
+        #endif
 
         private func finishSingleLocationRequest() {
             singleLocationTimeoutWorkItem?.cancel()
@@ -7835,9 +7838,12 @@ struct CraftWebView: UIViewRepresentable {
             singleLocationCallbackId = nil
             singleLocationAcquisitionStarted = false
             singleLocationAuthorizationRequested = false
+            #if CRAFT_PERMISSION_LOCATION
             locationManager?.desiredAccuracy = recordingDesiredAccuracy
+            #endif
         }
 
+        #if CRAFT_PERMISSION_LOCATION
         /// Fixes at least this far apart, metres, while saving power. A
         /// filter of d metres spaces fixes d/v seconds apart at v m/s; the
         /// route counts fixes more than 30 s apart as a pause, so d must stay
@@ -7849,15 +7855,18 @@ struct CraftWebView: UIViewRepresentable {
         private var recordingDesiredAccuracy: CLLocationAccuracy {
             locationRecordingPowerSaver && locationRecordingSteady ? kCLLocationAccuracyNearestTenMeters : kCLLocationAccuracyBest
         }
+        #endif
 
         /// The manager's filter and accuracy for the recording's power mode.
         private func applyLocationRecordingPower() {
             let saver = locationRecordingPowerSaver
             locationRecordingAppliedSaver = saver
+            #if CRAFT_PERMISSION_LOCATION
             locationManager?.distanceFilter = saver ? Self.powerSaverDistanceFilterM : kCLDistanceFilterNone
             if singleLocationCallbackId == nil || (isRecordingLocation && !isLocationRecordingPaused) {
                 locationManager?.desiredAccuracy = recordingDesiredAccuracy
             }
+            #endif
         }
 
         /// A new mode, a resume or a change of the device's power state starts
@@ -7923,6 +7932,7 @@ struct CraftWebView: UIViewRepresentable {
             return mode
         }
 
+        #if CRAFT_PERMISSION_LOCATION
         /// Steady: the last ten fixes within a fifth of their mean speed, at
         /// least a slow walk, each accurate to 10 m. Anything else (a change
         /// of pace, a weak signal) goes straight back to Best.
@@ -7956,6 +7966,7 @@ struct CraftWebView: UIViewRepresentable {
                 "timestamp": location.timestamp.timeIntervalSince1970 * 1000
             ]
         }
+        #endif
 
         private func watchPosition(callbackId: String?) {
             #if CRAFT_PERMISSION_LOCATION
@@ -7973,10 +7984,12 @@ struct CraftWebView: UIViewRepresentable {
 
         private func stopWatchingPosition() {
             isWatchingLocation = false
+            #if CRAFT_PERMISSION_LOCATION
             if !isRecordingLocation {
                 locationManager?.stopUpdatingLocation()
                 locationManager?.allowsBackgroundLocationUpdates = false
             }
+            #endif
         }
 
         private var locationRecordingStateURL: URL {
@@ -8224,7 +8237,9 @@ struct CraftWebView: UIViewRepresentable {
                 rejectCallback(callbackId, error: "Unable to persist the location recording", code: "RECORDING_STORAGE_ERROR")
                 return
             }
+            #if CRAFT_PERMISSION_LOCATION
             if !isWatchingLocation { locationManager?.stopUpdatingLocation() }
+            #endif
             resolveCallback(callbackId, result: locationRecordingSummary())
         }
 
@@ -8269,10 +8284,12 @@ struct CraftWebView: UIViewRepresentable {
                 isLocationRecordingPaused = false
                 do { try persistLocationRecordingState() }
                 catch { (isRecordingLocation, isLocationRecordingPaused) = previous; throw error }
+                #if CRAFT_PERMISSION_LOCATION
                 if !isWatchingLocation {
                     locationManager?.stopUpdatingLocation()
                     locationManager?.allowsBackgroundLocationUpdates = false
                 }
+                #endif
                 resetLocationRecordingPace()
                 updateLocationRecordingPowerObservers()
                 applyLocationRecordingPower()
@@ -8381,6 +8398,7 @@ struct CraftWebView: UIViewRepresentable {
             }
         }
 
+        #if CRAFT_PERMISSION_LOCATION
         func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
             guard let location = locations.last else { return }
             var data = locationData(location)
@@ -8447,6 +8465,7 @@ struct CraftWebView: UIViewRepresentable {
             locationPermissionCallbackId = nil
             locationPermissionRequiresAlways = false
         }
+        #endif
 
         // MARK: - Memory Usage (for Profiling)
         private func getMemoryUsage(callbackId: String?) {
@@ -11027,6 +11046,11 @@ extension CraftWebView.Coordinator: CNContactPickerDelegate {
         return data
     }
 }
+#endif
+
+// MARK: - Location Manager Delegate
+#if CRAFT_PERMISSION_LOCATION
+extension CraftWebView.Coordinator: CLLocationManagerDelegate {}
 #endif
 
 // MARK: - Watch Connectivity Delegate
