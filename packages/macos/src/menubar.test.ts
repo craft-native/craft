@@ -16,7 +16,7 @@ const scratch = mkdtempSync(join(tmpdir(), 'craft-macos-menubar-'))
 afterAll(() => {
   Bun.spawnSync(['pkill', '-f', scratch])
   rmSync(scratch, { recursive: true, force: true })
-})
+}, 30_000)
 
 const screen = `
 var log = { route: __stxNativeRoute, results: {}, events: [], capabilities: __stxNativeBridge.capabilities };
