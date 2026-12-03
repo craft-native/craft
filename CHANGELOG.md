@@ -1,5 +1,25 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.574...v0.0.575)
+
+## 🚀 Features
+
+- **maps**: vector styles, request headers and onError ([b8c55c1](https://github.com/craft-native/craft/commit/b8c55c1)) _(by Chris Breuer)_ ([#621](https://github.com/craft-native/craft/issues/621))
+- **maps**: animated camera and flyTo on iOS and Android ([a19688c](https://github.com/craft-native/craft/commit/a19688c)) _(by Chris Breuer)_ ([#622](https://github.com/craft-native/craft/issues/622))
+- **macos**: draw Map, markers, lines and polygons with MapKit ([023cc47](https://github.com/craft-native/craft/commit/023cc47)) _(by Chris Breuer)_ ([#619](https://github.com/craft-native/craft/issues/619))
+
+## 🐛 Bug Fixes
+
+- **e2e**: use loopback HTTP URL in iOS zig-slice downloadFile test and poll SplitView onResize settle ([c80a4db](https://github.com/craft-native/craft/commit/c80a4db)) _(by Chris Breuer)_
+
+## 🧪 Tests
+
+- **maps**: update fitToBounds(animated) contract assertion for Android ([53c6b67](https://github.com/craft-native/craft/commit/53c6b67)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.573...v0.0.574)
 
 ## 🚀 Features
