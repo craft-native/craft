@@ -1,5 +1,15 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.568...v0.0.569)
+
+## 🤖 Continuous Integration
+
+- **ts-maps**: build craft-native SDK before running ts-maps tests ([a0e0f36](https://github.com/craft-native/craft/commit/a0e0f36)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.567...v0.0.568)
 
 ## 🐛 Bug Fixes
