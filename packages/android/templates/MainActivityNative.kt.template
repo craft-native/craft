@@ -4240,6 +4240,245 @@ private class CraftNativeIconView(context: Context) : TextView(context) {
     }
 }
 
+/** One row of a `TextInput`'s `suggestions`: `{ id, title, subtitle?, icon? }`. A number id is read as its text. */
+internal data class CraftSuggestion(val id: String, val title: String, val subtitle: String?, val icon: String?) {
+    companion object {
+        fun parse(raw: Any?): List<CraftSuggestion>? {
+            val list = raw as? org.json.JSONArray ?: return null
+            return (0 until list.length()).mapNotNull { index ->
+                val item = list.optJSONObject(index) ?: return@mapNotNull null
+                val title = item.opt("title") as? String ?: return@mapNotNull null
+                val id = when (val raw = item.opt("id")) {
+                    is String -> raw
+                    is Int, is Long -> raw.toString()
+                    is Number -> if (raw.toDouble() % 1.0 == 0.0) raw.toLong().toString() else raw.toString()
+                    else -> return@mapNotNull null
+                }
+                CraftSuggestion(id, title, (item.opt("subtitle") as? String)?.takeIf { it.isNotEmpty() }, item.opt("icon") as? String)
+            }
+        }
+    }
+}
+
+/**
+ * What a suggestions list shows and where its highlight is, apart from any view: the rows, the loading
+ * and empty states, the highlight (which stays on its row when new rows arrive and wraps through "nothing
+ * highlighted") and whether the list was closed by a pick, Escape or leaving the field, until the next edit.
+ */
+internal class CraftSuggestionState {
+    var rows: List<CraftSuggestion> = emptyList(); private set
+    var loading = false; private set
+    var emptyText: String? = null; private set
+    var highlighted = -1; private set
+    var dismissed = false; private set
+    val statusRow: String? get() = if (rows.isNotEmpty()) null else if (loading) "Searching…" else emptyText
+    val count: Int get() = if (rows.isEmpty()) (if (statusRow == null) 0 else 1) else rows.size
+
+    fun update(next: List<CraftSuggestion>, loading: Boolean, emptyText: String?) {
+        if (next != rows) {
+            val keep = rows.getOrNull(highlighted)?.id
+            rows = next
+            highlighted = keep?.let { id -> rows.indexOfFirst { it.id == id } } ?: -1
+        }
+        this.loading = loading
+        this.emptyText = emptyText?.takeIf { it.isNotEmpty() }
+    }
+    /** Whether the list should show, for a field that has focus or not and holds text or not. */
+    fun wanted(focused: Boolean, hasText: Boolean) = !dismissed && focused && (rows.isNotEmpty() || loading || (emptyText != null && hasText))
+    fun edited() { dismissed = false }
+    /** Down reopens a closed list that has rows; true when it did. */
+    fun reopen(): Boolean { if (!dismissed || rows.isEmpty()) return false; dismissed = false; return true }
+    /** The newly highlighted row, or null when the highlight moved off the rows. */
+    fun move(step: Int): CraftSuggestion? {
+        if (rows.isEmpty()) return null
+        var next = highlighted + step
+        if (next >= rows.size) next = -1 else if (next < -1) next = rows.size - 1
+        highlighted = next
+        return rows.getOrNull(highlighted)
+    }
+    fun pick(index: Int): CraftSuggestion? {
+        val row = rows.getOrNull(index) ?: return null
+        close()
+        return row
+    }
+    fun close() { dismissed = true; highlighted = -1 }
+}
+
+/**
+ * The list a one-line `TextInput` with `suggestions` shows under itself (craft#623): a ListPopupWindow
+ * anchored to the field, the dropdown an exposed dropdown menu uses. It overlaps the content below, follows
+ * the field when it scrolls or lays out again, stays clear of the keyboard (above the field when there is
+ * no room below) and is as tall as its rows up to `suggestionsMaxHeight` (320dp). The field keeps focus and
+ * the keyboard; a tap picks a row, and a hardware keyboard's arrows move the highlight, Enter picks it and
+ * Escape closes the list.
+ */
+internal class CraftNativeSuggestions(private val input: EditText, private val fire: (String, JSONObject) -> Unit) {
+    private val context = input.context
+    private val density = context.resources.displayMetrics.density
+    val popup = android.widget.ListPopupWindow(context)
+    val state = CraftSuggestionState()
+    private var maxHeight = 320f
+    private var announcedCount: Int? = null
+    private var closing = false
+
+    private val adapter = object : android.widget.BaseAdapter() {
+        override fun getCount() = state.count
+        override fun getItem(position: Int): Any? = state.rows.getOrNull(position)
+        override fun getItemId(position: Int) = position.toLong()
+        override fun isEnabled(position: Int) = position < state.rows.size
+        override fun areAllItemsEnabled() = state.rows.isNotEmpty()
+        override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup?): View = row(position)
+    }
+    private val follow = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> if (popup.isShowing) input.post { place() } }
+
+    init {
+        popup.anchorView = input
+        popup.setAdapter(adapter)
+        popup.isModal = false
+        popup.inputMethodMode = android.widget.PopupWindow.INPUT_METHOD_NEEDED
+        popup.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
+        popup.setOnItemClickListener { _, _, position, _ -> select(position) }
+        popup.setOnDismissListener {
+            // Closed by the system (a tap outside, Back): the screen hears it as a dismissal.
+            if (!closing && !state.dismissed) { state.close(); fire("onSuggestionsDismiss", JSONObject()) }
+            announcedCount = null
+        }
+        input.addOnLayoutChangeListener(follow)
+    }
+
+    val isShowing: Boolean get() = popup.isShowing
+
+    fun configure(props: JSONObject) {
+        state.update(CraftSuggestion.parse(props.opt("suggestions")) ?: emptyList(), props.optBoolean("suggestionsLoading", false), props.opt("suggestionsEmptyText") as? String)
+        (props.opt("suggestionsMaxHeight") as? Number)?.toFloat()?.takeIf { it > 0 }?.let { maxHeight = it }
+        adapter.notifyDataSetChanged()
+        refresh()
+    }
+
+    /** Something was typed, or the field took focus: a list closed by Escape or a pick opens again. */
+    fun edited() { state.edited(); refresh() }
+
+    fun refresh() {
+        val attached = input.isAttachedToWindow && input.windowToken != null
+        if (!attached || !state.wanted(input.hasFocus(), input.text?.isNotEmpty() == true)) { hide(); return }
+        place()
+        announceCount()
+    }
+
+    private fun rowHeight(position: Int): Int =
+        ((if (state.rows.getOrNull(position)?.subtitle != null) 56f else 48f) * density * context.resources.configuration.fontScale.coerceAtLeast(1f)).toInt()
+
+    /** As wide as the field (no narrower than 260dp) and as tall as its rows up to the maximum; showing again re-anchors it. */
+    fun place() {
+        val content = (0 until state.count).sumOf { rowHeight(it) } + (8 * density).toInt()
+        popup.width = maxOf(input.width, (260 * density).toInt()).coerceAtMost(input.rootView.width.takeIf { it > 0 } ?: Int.MAX_VALUE)
+        popup.height = minOf(content, (maxHeight * density).toInt())
+        popup.show()
+        popup.listView?.let { list ->
+            list.contentDescription = "Suggestions"
+            if (android.os.Build.VERSION.SDK_INT >= 28) list.accessibilityPaneTitle = "Suggestions"
+            list.isFocusable = false
+            list.choiceMode = android.widget.ListView.CHOICE_MODE_SINGLE
+        }
+        syncSelection()
+    }
+
+    fun hide() {
+        if (!popup.isShowing) return
+        closing = true
+        popup.dismiss()
+        closing = false
+    }
+
+    /** A hardware key from the field; true when the list used it. */
+    fun key(keyCode: Int): Boolean {
+        if (!popup.isShowing) {
+            if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN && state.reopen()) { refresh(); return popup.isShowing }
+            return false
+        }
+        return when (keyCode) {
+            KeyEvent.KEYCODE_DPAD_DOWN -> { move(1); true }
+            KeyEvent.KEYCODE_DPAD_UP -> { move(-1); true }
+            KeyEvent.KEYCODE_ESCAPE -> { dismiss(); true }
+            KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> if (state.highlighted >= 0) { select(state.highlighted); true } else false
+            else -> false
+        }
+    }
+
+    fun move(step: Int) {
+        val row = state.move(step)
+        syncSelection()
+        if (row != null) {
+            fire("onSuggestionHighlight", JSONObject().put("id", row.id).put("index", state.highlighted))
+            input.announceForAccessibility(listOfNotNull(row.title, row.subtitle).joinToString(", ") + ", ${state.highlighted + 1} of ${state.rows.size}")
+        }
+    }
+
+    fun select(index: Int) {
+        val row = state.pick(index) ?: return
+        hide()
+        fire("onSuggestionSelect", JSONObject().put("id", row.id).put("index", index).put("title", row.title))
+    }
+
+    /** Escape, or leaving the field. */
+    fun dismiss() {
+        val was = popup.isShowing
+        state.close(); hide()
+        if (was) fire("onSuggestionsDismiss", JSONObject())
+    }
+
+    fun close() {
+        input.removeOnLayoutChangeListener(follow)
+        hide()
+    }
+
+    private fun syncSelection() {
+        val list = popup.listView ?: return
+        if (state.highlighted >= 0) { list.setItemChecked(state.highlighted, true); list.setSelection(state.highlighted) }
+        else list.clearChoices()
+        list.invalidateViews()
+    }
+
+    private fun announceCount() {
+        val count = state.rows.size
+        if (announcedCount == count || (state.loading && count == 0)) return
+        announcedCount = count
+        input.announceForAccessibility(if (count == 0) state.emptyText ?: "No suggestions" else if (count == 1) "1 suggestion" else "$count suggestions")
+    }
+
+    private fun row(position: Int): View {
+        val dark = (context.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES
+        val primary = if (dark) Color.WHITE else Color.rgb(28, 28, 30)
+        val secondary = if (dark) Color.rgb(166, 166, 166) else Color.rgb(102, 102, 102)
+        val pad = (16 * density).toInt()
+        val layout = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(pad, 0, pad, 0)
+            layoutParams = android.widget.AbsListView.LayoutParams(android.widget.AbsListView.LayoutParams.MATCH_PARENT, rowHeight(position))
+        }
+        val item = state.rows.getOrNull(position)
+        if (item == null) {
+            layout.addView(TextView(context).apply { text = state.statusRow; setTextColor(secondary); textSize = 14f })
+            return layout
+        }
+        if (position == state.highlighted) layout.setBackgroundColor(if (dark) Color.argb(60, 255, 255, 255) else Color.argb(24, 0, 0, 0))
+        item.icon?.let { CraftNativeIcons.drawable(context, it, it, secondary) }?.let { icon ->
+            val size = (20 * density).toInt()
+            layout.addView(ImageView(context).apply { setImageDrawable(icon); importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO },
+                LinearLayout.LayoutParams(size, size).apply { marginEnd = (12 * density).toInt() })
+        }
+        val texts = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        texts.addView(TextView(context).apply { text = item.title; setTextColor(primary); textSize = 16f; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
+        item.subtitle?.let { subtitle ->
+            texts.addView(TextView(context).apply { text = subtitle; setTextColor(secondary); textSize = 13f; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
+        }
+        layout.addView(texts, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        layout.contentDescription = listOfNotNull(item.title, item.subtitle).joinToString(", ") + ", suggestion ${position + 1} of ${state.rows.size}"
+        return layout
+    }
+}
+
 /** A platform EditText with the native end clear affordance and TalkBack action. */
 private class CraftNativeTextField(context: Context) : EditText(context) {
     override fun dispatchTouchEvent(event: MotionEvent): Boolean =
@@ -4259,6 +4498,18 @@ private class CraftNativeTextField(context: Context) : EditText(context) {
     }
     var clearButtonMode = "never"
     var onClearRequest: (() -> Unit)? = null
+    /** Set while the field has `suggestions` (craft#623): a hardware keyboard's arrows, Enter and Escape go to the list first. */
+    var suggestions: CraftNativeSuggestions? = null
+    private var suggestionKeyDown = -1
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (suggestions?.key(keyCode) == true) { suggestionKeyDown = keyCode; return true }
+        return super.onKeyDown(keyCode, event)
+    }
+    /** The release of a key the list used is the list's too: Enter's release would otherwise submit the field. */
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == suggestionKeyDown) { suggestionKeyDown = -1; return true }
+        return super.onKeyUp(keyCode, event)
+    }
     private var clearPressed = false
     private fun showsClear() = isEnabled && keyListener != null && text?.isNotEmpty() == true && when (clearButtonMode) {
         "always" -> true
@@ -5861,6 +6112,8 @@ class MainActivity : AppCompatActivity() {
         val inputIdentities = mutableMapOf<EditText, String>()
         val suppressedTextChanges = mutableSetOf<EditText>()
         val inputWatchers = mutableMapOf<EditText, TextWatcher>()
+        /** Each suggestions field's `onSuggestionHighlight`, `onSuggestionSelect` and `onSuggestionsDismiss` handlers (craft#623). */
+        val suggestionHandlers = mutableMapOf<EditText, Map<String, String>>()
         /**
          * The texts a field sent the screen that its `value` has not come
          * back as yet, oldest first. Typing faster than the round trip makes
@@ -7985,8 +8238,27 @@ class MainActivity : AppCompatActivity() {
                 if (onEndEditing.isNotBlank()) screen.endEditingHandlers[this] = onEndEditing else screen.endEditingHandlers.remove(this)
                 val onSubmit = craftNativeEventName(events, "onSubmitEditing")
                 if (onSubmit.isNotBlank()) screen.submitHandlers[this] = onSubmit else screen.submitHandlers.remove(this)
+                // `suggestions` (even an empty array) gives a one-line field its dropdown; without it the field is as before.
+                if (props.opt("suggestions") is org.json.JSONArray && !multiline) {
+                    screen.suggestionHandlers[this] = listOf("onSuggestionHighlight", "onSuggestionSelect", "onSuggestionsDismiss")
+                        .associateWith { craftNativeEventName(events, it) }.filterValues { it.isNotBlank() }
+                    val field = this
+                    val list = suggestions ?: CraftNativeSuggestions(field) { name, payload ->
+                        screen.suggestionHandlers[field]?.get(name)?.let { current ->
+                            send(screen, "EVENT", JSONObject().put("handlerName", current).put("nativeEvent", payload))
+                        }
+                    }
+                    suggestions = list
+                    list.configure(props)
+                } else {
+                    suggestions?.close()
+                    suggestions = null
+                    screen.suggestionHandlers.remove(this)
+                }
                 setOnFocusChangeListener { view, focused ->
                     val nativeEvent = JSONObject().put("text", text.toString())
+                    if (focused) (view as? CraftNativeTextField)?.suggestions?.edited()
+                    else (view as? CraftNativeTextField)?.suggestions?.dismiss()
                     if (focused) {
                         screen.focusHandlers[view]?.let { current ->
                             send(screen, "EVENT", JSONObject().put("handlerName", current).put("nativeEvent", nativeEvent))
@@ -8004,6 +8276,8 @@ class MainActivity : AppCompatActivity() {
                     val submitted = actionId != EditorInfo.IME_ACTION_NONE ||
                         (event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN)
                     if (!submitted) return@setOnEditorActionListener false
+                    // Enter with a highlighted suggestion picks it instead of submitting.
+                    if ((view as? CraftNativeTextField)?.suggestions?.key(KeyEvent.KEYCODE_ENTER) == true) return@setOnEditorActionListener true
                     val current = screen.submitHandlers[view] ?: return@setOnEditorActionListener false
                     send(screen, "EVENT", JSONObject().put("handlerName", current).put("nativeEvent", JSONObject().put("text", text.toString())))
                     true
@@ -8028,6 +8302,7 @@ class MainActivity : AppCompatActivity() {
                             val updated = s?.toString().orEmpty()
                             (screen.inputIdentities[this@apply] ?: identity).let { screen.drafts[it] = updated }
                             if (screen.suppressedTextChanges.remove(this@apply)) return
+                            suggestions?.edited()
                             val current = screen.handlers[this@apply] ?: return
                             val eventCount = screen.inputEchoes.getOrPut(this@apply) { CraftNativeInputEcho() }.record(updated)
                             send(screen, "EVENT", JSONObject()
@@ -10928,6 +11203,8 @@ class MainActivity : AppCompatActivity() {
         released.filterIsInstance<EditText>().forEach { it.setOnEditorActionListener(null) }
         released.filterIsInstance<EditText>().forEach {
             screen.inputWatchers.remove(it)?.let(it::removeTextChangedListener)
+            (it as? CraftNativeTextField)?.let { field -> field.suggestions?.close(); field.suggestions = null }
+            screen.suggestionHandlers.remove(it)
             inputHighlightDefaults.remove(it)
             inputPaddingDefaults.remove(it)
             screen.suppressedTextChanges.remove(it)

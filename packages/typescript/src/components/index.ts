@@ -940,6 +940,34 @@ export interface TextInputProps extends BaseProps {
   onSubmitEditing?: () => void
   /** End editing handler */
   onEndEditing?: () => void
+  /**
+   * Suggestions shown in a list anchored under a one-line field (craft#623). Setting it, even to an
+   * empty array, turns the list on; the screen supplies the rows, typically from `onChangeText`.
+   * Arrow keys move the highlight, Return picks it and Escape closes the list while focus stays in
+   * the field. Without it the field is unchanged, `onKeyPress` included.
+   */
+  suggestions?: TextInputSuggestion[]
+  /** Show a loading row while there are no suggestions yet. */
+  suggestionsLoading?: boolean
+  /** Text for an empty result, shown once something is typed. Without it an empty list hides. */
+  suggestionsEmptyText?: string
+  /** Tallest the list grows before it scrolls, in points. Defaults to 320. */
+  suggestionsMaxHeight?: number
+  /** The highlight moved to a suggestion (keyboard navigation). */
+  onSuggestionHighlight?: (event: { id: string, index: number }) => void
+  /** A suggestion was picked (tap, click or Return); the list closes until the next edit. */
+  onSuggestionSelect?: (event: { id: string, index: number, title: string }) => void
+  /** The list was closed by Escape, leaving the field, or the system. */
+  onSuggestionsDismiss?: () => void
+}
+
+/** One row of `TextInputProps.suggestions`. A number `id` is reported back as its text. */
+export interface TextInputSuggestion {
+  id: string | number
+  title: string
+  subtitle?: string
+  /** A symbol name: an SF Symbol on Apple platforms, the matching bundled icon on Android. */
+  icon?: string
 }
 
 export type KeyboardType =

@@ -426,6 +426,8 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
     var lastDropPosition = ""
     var acceptsDrops = false
     var wantedFocus = false
+    /// The list under a single-line `TextInput` with `suggestions` (craft#623); nil for every other field.
+    var suggestions: CraftMacSuggestions?
     /// Measurements are pure in a box's subtree (its style, props, text and children) and the size
     /// offered, but a flex pass asks for the same ones over and over: a column measures its children
     /// twice, a row measures them again at their final widths, and each child's own layout measures its
@@ -643,6 +645,11 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
                 }
             }
             wantedFocus = focus
+            // `suggestions` (even an empty array) turns the list on; a field without it keeps its plain keys.
+            if props["suggestions"] is [Any], props["multiline"] as? Bool != true, let field = control as? NSTextField {
+                if suggestions == nil { suggestions = CraftMacSuggestions(box: self) }
+                suggestions?.configure(field: field, props: props)
+            } else if let list = suggestions { list.close(); suggestions = nil }
         }
         if let picker = control as? NSPopUpButton {
             let rawOptions = props["options"] as? [[String: Any]] ?? (node["children"] as? [[String: Any]] ?? []).map { child in
@@ -1067,6 +1074,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         }
         gradient?.frame = bounds
         gradient?.cornerRadius = layer?.cornerRadius ?? 0
+        suggestions?.followField()
         // An explicit path spares Core Animation an offscreen pass to find the shadow's shape, every frame.
         if let layer, layer.shadowOpacity > 0 {
             layer.shadowPath = CGPath(roundedRect: bounds, cornerWidth: layer.cornerRadius, cornerHeight: layer.cornerRadius, transform: nil)
@@ -1239,7 +1247,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         let value: Any = (control as? NSPopUpButton)?.selectedItem?.representedObject ?? (state == .on)
         fire("onValueChange", ["value": value, "nativeEvent": ["value": value]])
     }
-    func controlTextDidChange(_ notification: Notification) { if let field = notification.object as? NSTextField { input(field.stringValue) } }
+    func controlTextDidChange(_ notification: Notification) { if let field = notification.object as? NSTextField { input(field.stringValue); suggestions?.edited() } }
     func textDidChange(_ notification: Notification) { if let text = notification.object as? NSTextView { input(text.string) } }
     /// The caret and selection, as UTF-16 offsets (JavaScript string indices): `onSelectionChange`.
     func textViewDidChangeSelection(_ notification: Notification) {
@@ -1264,6 +1272,8 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
     }
     /// Single-line fields: Return submits, and leaving the field blurs it, as on the web.
     func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        // An open suggestions list takes the arrows, Return and Escape first; focus stays in the field.
+        if let suggestions, suggestions.handle(commandSelector) { return true }
         if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
             renderer?.runtime.send("CRAFT_EVENT", ["event": "craftDesktopCommand", "detail": ["id": "escape"]]); return true
         }
@@ -1278,6 +1288,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
     }
     func controlTextDidEndEditing(_ notification: Notification) {
         guard let field = notification.object as? NSTextField else { return }
+        suggestions?.dismiss()
         fire("onEndEditing", ["text": field.stringValue, "value": field.stringValue]); fire("onBlur", ["text": field.stringValue, "value": field.stringValue])
     }
     func textDidEndEditing(_ notification: Notification) {
@@ -2268,6 +2279,7 @@ final class CraftMacRenderer {
 
     private func discard(_ box: CraftMacBox) {
         box.imageTask?.cancel()
+        box.suggestions?.close(); box.suggestions = nil
         #if CRAFT_MAPS
         // Its moves, photo downloads and marker handlers go with it.
         (box.control as? CraftMacMapView)?.destroy()
@@ -2477,5 +2489,302 @@ final class CraftMacRenderer {
             scroll.contentView.scroll(to: CGPoint(x: origin.x, y: y)); scroll.reflectScrolledClipView(scroll.contentView)
         }
         root.needsLayout = true
+    }
+}
+
+// MARK: Suggestions under a text field (craft#623)
+
+/// One row of a `TextInput`'s `suggestions`: `{ id, title, subtitle?, icon? }`. A number id is read as its text.
+struct CraftSuggestion: Equatable {
+    let id: String, title: String, subtitle: String?, icon: String?
+    static func parse(_ raw: Any?) -> [CraftSuggestion]? {
+        guard let list = raw as? [Any] else { return nil }
+        return list.compactMap { item in
+            guard let item = item as? [String: Any], let title = item["title"] as? String else { return nil }
+            let id: String
+            if let text = item["id"] as? String { id = text } else if let number = item["id"] as? NSNumber { id = number.stringValue } else { return nil }
+            return CraftSuggestion(id: id, title: title, subtitle: (item["subtitle"] as? String).flatMap { $0.isEmpty ? nil : $0 }, icon: item["icon"] as? String)
+        }
+    }
+}
+
+/// The list's window: it never takes the keyboard, so typing stays in the field while the list shows.
+final class CraftMacSuggestionsPanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
+
+/// A table that answers the first click in a window that is not key (the list's never is).
+final class CraftMacSuggestionsTable: NSTableView {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+/// The list a `TextInput` with `suggestions` shows under itself, in a child window of the field's so it
+/// overlaps whatever is below and moves with the window. Arrow keys move the highlight, Return picks it
+/// and Escape closes the list, all from the field, which keeps focus. The list follows the field when the
+/// window resizes or a scroll view around it scrolls, sits above it when there is no room below, and is as
+/// tall as its rows up to `suggestionsMaxHeight` (320 by default).
+final class CraftMacSuggestions: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+    weak var box: CraftMacBox?
+    weak var field: NSTextField?
+    let panel: CraftMacSuggestionsPanel
+    let table = CraftMacSuggestionsTable()
+    private let scroll = NSScrollView()
+    private let surface = NSVisualEffectView()
+    private(set) var rows: [CraftSuggestion] = []
+    private(set) var loading = false
+    private(set) var emptyText: String?
+    private(set) var highlighted = -1
+    /// Closed by Escape, a pick or leaving the field; the next edit opens it again.
+    private(set) var dismissed = false
+    private var maxHeight: CGFloat = 320
+    private var observed: [NSObjectProtocol] = []
+    /// The clip views and window watched, so a field that moved into another scroll view is watched there.
+    private var watchedChain: [ObjectIdentifier] = []
+    private var announcedCount: Int?
+    static let gap: CGFloat = 4, inset: CGFloat = 5
+
+    init(box: CraftMacBox) {
+        self.box = box
+        panel = CraftMacSuggestionsPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+        super.init()
+        panel.isReleasedWhenClosed = false; panel.hasShadow = true; panel.backgroundColor = .clear; panel.isOpaque = false
+        panel.becomesKeyOnlyIfNeeded = true; panel.hidesOnDeactivate = true; panel.animationBehavior = .utilityWindow
+        surface.material = .menu; surface.state = .active; surface.blendingMode = .behindWindow
+        surface.wantsLayer = true; surface.layer?.cornerRadius = 8; surface.layer?.masksToBounds = true
+        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("suggestion")); column.resizingMask = .autoresizingMask
+        table.addTableColumn(column); table.headerView = nil; table.backgroundColor = .clear
+        table.style = .plain; table.intercellSpacing = .zero; table.selectionHighlightStyle = .regular
+        table.refusesFirstResponder = true; table.allowsEmptySelection = true
+        table.dataSource = self; table.delegate = self; table.target = self; table.action = #selector(clicked)
+        table.setAccessibilityLabel("Suggestions"); table.setAccessibilityRole(.list)
+        scroll.documentView = table; scroll.drawsBackground = false; scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true
+        scroll.borderType = .noBorder; scroll.contentInsets = NSEdgeInsets(top: Self.inset, left: 0, bottom: Self.inset, right: 0)
+        surface.addSubview(scroll); panel.contentView = surface
+    }
+
+    /// Showing: suggestions, a loading row, or the empty text once something was typed, and not dismissed.
+    var isShowing: Bool { panel.isVisible }
+    private var wanted: Bool {
+        guard !dismissed, let field, field.window != nil, field.currentEditor() != nil else { return false }
+        return !rows.isEmpty || loading || (emptyText != nil && !field.stringValue.isEmpty)
+    }
+    /// Rows the table draws: the suggestions, else one status row (loading or the empty text).
+    private var statusRow: String? {
+        guard rows.isEmpty else { return nil }
+        return loading ? "Searching…" : emptyText
+    }
+
+    func configure(field: NSTextField, props: [String: Any]) {
+        self.field = field
+        let next = CraftSuggestion.parse(props["suggestions"]) ?? []
+        let keep = highlighted >= 0 && highlighted < rows.count ? rows[highlighted].id : nil
+        let changed = next != rows
+        rows = next
+        loading = props["suggestionsLoading"] as? Bool == true
+        emptyText = (props["suggestionsEmptyText"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        if let height = props["suggestionsMaxHeight"] as? NSNumber, height.doubleValue > 0 { maxHeight = CGFloat(height.doubleValue) }
+        if changed {
+            // The highlight stays on the same suggestion if it is still there.
+            highlighted = keep.flatMap { id in rows.firstIndex { $0.id == id } } ?? -1
+            table.reloadData()
+            syncSelection()
+        }
+        field.setAccessibilitySharedFocusElements([table])
+        refresh()
+    }
+
+    /// Something was typed: a list closed by Escape or a pick opens again for the new text.
+    func edited() { dismissed = false; refresh() }
+
+    /// Show, place or hide the list for the current state.
+    func refresh() {
+        guard wanted, let field, let window = field.window else { hide(); return }
+        watch()
+        place(field: field, window: window)
+        if !panel.isVisible || panel.parent !== window {
+            panel.parent?.removeChildWindow(panel)
+            window.addChildWindow(panel, ordered: .above)
+            panel.orderFront(nil)
+        }
+        announceCount()
+    }
+
+    private func rowHeight(_ row: Int) -> CGFloat {
+        if row < rows.count, rows[row].subtitle != nil { return 38 }
+        return 26
+    }
+    private var contentHeight: CGFloat {
+        let count = rows.isEmpty ? (statusRow == nil ? 0 : 1) : rows.count
+        return (0..<count).reduce(0) { $0 + rowHeight($1) } + Self.inset * 2
+    }
+
+    /// Under the field (above it when the screen has no room below), as wide as the field and no narrower than 220.
+    private func place(field: NSTextField, window: NSWindow) {
+        let anchor = window.convertToScreen(field.convert(field.bounds, to: nil))
+        let screen = (window.screen ?? NSScreen.main)?.visibleFrame ?? .infinite
+        let width = max(anchor.width, 220)
+        var height = min(contentHeight, maxHeight)
+        let below = anchor.minY - Self.gap - screen.minY, above = screen.maxY - anchor.maxY - Self.gap
+        var y: CGFloat
+        if height <= below || below >= above { height = min(height, max(below, 0)); y = anchor.minY - Self.gap - height }
+        else { height = min(height, above); y = anchor.maxY + Self.gap }
+        let x = min(max(anchor.minX, screen.minX), max(screen.minX, screen.maxX - width))
+        let frame = CGRect(x: x, y: y, width: width, height: height).integral
+        if panel.frame != frame { panel.setFrame(frame, display: true) }
+        surface.frame = CGRect(origin: .zero, size: frame.size); scroll.frame = surface.bounds
+        table.tableColumns.first?.width = frame.width
+    }
+
+    func hide() {
+        guard panel.isVisible || panel.parent != nil else { return }
+        panel.parent?.removeChildWindow(panel)
+        panel.orderOut(nil)
+        announcedCount = nil
+    }
+
+    /// The field's window resizing or moving, and any scroll view around the field scrolling, move the list.
+    /// Delivered as they are posted (no queue), so the list moves in the same frame as the content.
+    private func watch() {
+        guard let field, let window = field.window else { return }
+        var clips: [NSClipView] = []
+        var view: NSView? = field.superview
+        while let current = view { if let clip = current as? NSClipView { clips.append(clip) }; view = current.superview }
+        let chain = clips.map(ObjectIdentifier.init) + [ObjectIdentifier(window)]
+        guard chain != watchedChain else { return }
+        unwatch()
+        watchedChain = chain
+        let center = NotificationCenter.default
+        for clip in clips {
+            clip.postsBoundsChangedNotifications = true
+            observed.append(center.addObserver(forName: NSView.boundsDidChangeNotification, object: clip, queue: nil) { [weak self] _ in self?.followField() })
+        }
+        for name in [NSWindow.didResizeNotification, NSWindow.didMoveNotification] {
+            observed.append(center.addObserver(forName: name, object: window, queue: nil) { [weak self] _ in self?.followField() })
+        }
+    }
+    private func unwatch() {
+        observed.forEach(NotificationCenter.default.removeObserver)
+        observed.removeAll()
+        watchedChain = []
+    }
+
+    /// Keep up with the field, and close the list when the field scrolled out of sight.
+    func followField() {
+        guard let field, !dismissed, field.currentEditor() != nil else { return }
+        if field.visibleRect.height < field.bounds.height / 2 { hide(); return }
+        refresh()
+    }
+
+    /// A command from the field. Returns whether the list handled it; the field's own behaviour runs otherwise.
+    func handle(_ command: Selector) -> Bool {
+        guard panel.isVisible else {
+            // Down in a field whose list was closed opens it again, as a combo box does.
+            if command == #selector(NSResponder.moveDown(_:)), dismissed, !rows.isEmpty { dismissed = false; refresh(); return panel.isVisible }
+            return false
+        }
+        switch command {
+        case #selector(NSResponder.moveDown(_:)): move(by: 1); return true
+        case #selector(NSResponder.moveUp(_:)): move(by: -1); return true
+        case #selector(NSResponder.cancelOperation(_:)): dismiss(); return true
+        case #selector(NSResponder.insertNewline(_:)):
+            guard highlighted >= 0 else { return false } // Nothing highlighted: Return submits the field as usual.
+            select(highlighted); return true
+        default: return false
+        }
+    }
+
+    /// Down from the last row and up from the first wrap through "no highlight", where the field's own text stands.
+    func move(by step: Int) {
+        guard !rows.isEmpty else { return }
+        var next = highlighted + step
+        if next >= rows.count { next = -1 } else if next < -1 { next = rows.count - 1 }
+        highlighted = next
+        syncSelection()
+        if highlighted >= 0 {
+            table.scrollRowToVisible(highlighted)
+            let row = rows[highlighted]
+            box?.fire("onSuggestionHighlight", ["id": row.id, "index": highlighted, "nativeEvent": ["id": row.id, "index": highlighted]])
+            announce([row.title, row.subtitle].compactMap { $0 }.joined(separator: ", ") + ", \(highlighted + 1) of \(rows.count)")
+        }
+    }
+
+    func select(_ index: Int) {
+        guard index >= 0, index < rows.count else { return }
+        let row = rows[index]
+        dismissed = true; highlighted = -1; syncSelection(); hide()
+        box?.fire("onSuggestionSelect", ["id": row.id, "index": index, "title": row.title, "nativeEvent": ["id": row.id, "index": index]])
+    }
+
+    /// Escape, or leaving the field.
+    func dismiss() {
+        let was = panel.isVisible
+        dismissed = true; highlighted = -1; syncSelection(); hide()
+        if was { box?.fire("onSuggestionsDismiss", ["nativeEvent": [:]]) }
+    }
+
+    func close() {
+        unwatch()
+        hide()
+        field?.setAccessibilitySharedFocusElements(nil)
+    }
+
+    private func syncSelection() {
+        if highlighted >= 0 { table.selectRowIndexes(IndexSet(integer: highlighted), byExtendingSelection: false) }
+        else { table.deselectAll(nil) }
+    }
+
+    @objc private func clicked() {
+        let row = table.clickedRow
+        if row >= 0, row < rows.count { select(row) }
+    }
+
+    private func announceCount() {
+        let count = rows.count
+        guard announcedCount != count, !loading || count > 0 else { return }
+        announcedCount = count
+        announce(count == 0 ? (emptyText ?? "No suggestions") : count == 1 ? "1 suggestion" : "\(count) suggestions")
+    }
+    private func announce(_ text: String) {
+        guard let field else { return }
+        NSAccessibility.post(element: field, notification: .announcementRequested,
+                             userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+    }
+
+    // MARK: Table
+
+    func numberOfRows(in tableView: NSTableView) -> Int { rows.isEmpty ? (statusRow == nil ? 0 : 1) : rows.count }
+    func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat { rowHeight(row) }
+    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { row < rows.count }
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        let cell = NSTableCellView()
+        guard row < rows.count else {
+            let status = NSTextField(labelWithString: statusRow ?? ""); status.textColor = .secondaryLabelColor; status.font = .systemFont(ofSize: 13)
+            status.frame = CGRect(x: 12, y: 4, width: max(0, (tableColumn?.width ?? 220) - 24), height: 18); status.autoresizingMask = [.width]
+            cell.addSubview(status); cell.textField = status
+            return cell
+        }
+        let item = rows[row]
+        var x: CGFloat = 12
+        let height = rowHeight(row), width = tableColumn?.width ?? 220
+        if let icon = item.icon, let image = CraftMacSymbols.image(icon, description: nil) {
+            let view = NSImageView(image: image); view.contentTintColor = .secondaryLabelColor
+            view.frame = CGRect(x: x, y: (height - 16) / 2, width: 16, height: 16); cell.addSubview(view); cell.imageView = view
+            x += 24
+        }
+        let title = NSTextField(labelWithString: item.title); title.font = .systemFont(ofSize: 13); title.lineBreakMode = .byTruncatingTail
+        title.autoresizingMask = [.width]
+        if let subtitle = item.subtitle {
+            title.frame = CGRect(x: x, y: 19, width: max(0, width - x - 12), height: 17)
+            let detail = NSTextField(labelWithString: subtitle); detail.font = .systemFont(ofSize: 11); detail.textColor = .secondaryLabelColor
+            detail.lineBreakMode = .byTruncatingTail; detail.autoresizingMask = [.width]
+            detail.frame = CGRect(x: x, y: 3, width: max(0, width - x - 12), height: 15); cell.addSubview(detail)
+            cell.setAccessibilityLabel("\(item.title), \(subtitle)")
+        } else {
+            title.frame = CGRect(x: x, y: 4, width: max(0, width - x - 12), height: 17)
+            cell.setAccessibilityLabel(item.title)
+        }
+        cell.addSubview(title); cell.textField = title
+        return cell
     }
 }

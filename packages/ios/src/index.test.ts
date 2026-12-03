@@ -987,6 +987,28 @@ writeFileSync(join(dir, 'ios-permissions.json'), JSON.stringify({ version: 1, ma
     expect(source).toContain('guard let self, let handler = self.nonEmptyHandler(events["onError"]) else { return }')
   })
 
+  it('anchors a suggestions list under a one-line field that sets suggestions (craft#623)', () => {
+    const source = readFileSync(join(import.meta.dir, '..', 'templates', 'CraftNativeScreen.swift'), 'utf8')
+    // Only a field with `suggestions` gets a list; every other field is left as it was.
+    expect(source).toContain('guard props["suggestions"] is [Any] else {\n            suggestionLists.removeValue(forKey: id)?.close()')
+    expect(source).toContain('configureSuggestions(field, props: props, events: events)')
+    // The list sits on the screen's view, follows enclosing scroll views, and keeps clear of the keyboard.
+    expect(source).toContain('list.configure(field: field, host: view, props: props)')
+    expect(source).toContain('scroll.observe(\\.contentOffset, options: [.new])')
+    expect(source).toContain('if let keyboard = keyboardFrame() { bottom = min(bottom, host.convert(keyboard, from: nil).minY) }')
+    // Typing reopens it, leaving the field closes it, Return picks a highlighted row instead of submitting.
+    expect(source).toContain('suggestionLists[id]?.edited()')
+    expect(source).toContain('suggestionLists[id]?.dismiss()')
+    expect(source).toContain('if let list = suggestionLists[ObjectIdentifier(textField)], list.key("return") { return false }')
+    // A hardware keyboard's arrows and Escape reach the list ahead of the system.
+    expect(source).toContain('command.wantsPriorityOverSystemBehavior = true')
+    for (const event of ['onSuggestionHighlight', 'onSuggestionSelect', 'onSuggestionsDismiss'])
+      expect(source).toContain(`fire("${event}"`)
+    // VoiceOver hears the count and the highlighted row; the list goes when its node does.
+    expect(source).toContain('UIAccessibility.post(notification: .announcement, argument: count == 0')
+    expect(source).toContain('if let list = suggestionLists.removeValue(forKey: id) { list.close()')
+  })
+
   it('keeps sound playing with the screen locked only when the app asks for it', () => {
     const config = { appName: 'HQ.training', bundleId: 'training.hq.app' }
     expect(renderBackgroundModes(config)).toBe('')

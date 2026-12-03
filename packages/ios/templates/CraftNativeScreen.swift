@@ -7637,6 +7637,247 @@ private final class CraftNativeSelectableTextView: UITextView {
     }
 }
 
+/// One row of a `TextInput`'s `suggestions`: `{ id, title, subtitle?, icon? }`. A number id is read as its text.
+struct CraftSuggestion: Equatable {
+    let id: String, title: String, subtitle: String?, icon: String?
+    static func parse(_ raw: Any?) -> [CraftSuggestion]? {
+        guard let list = raw as? [Any] else { return nil }
+        return list.compactMap { item in
+            guard let item = item as? [String: Any], let title = item["title"] as? String else { return nil }
+            let id: String
+            if let text = item["id"] as? String { id = text } else if let number = item["id"] as? NSNumber { id = number.stringValue } else { return nil }
+            return CraftSuggestion(id: id, title: title, subtitle: (item["subtitle"] as? String).flatMap { $0.isEmpty ? nil : $0 }, icon: item["icon"] as? String)
+        }
+    }
+}
+
+/// The list a one-line `TextInput` with `suggestions` shows under itself (craft#623). It sits on the
+/// screen's own view, above everything, so it overlaps the content below the field; it follows the field
+/// when a scroll view around it scrolls or the screen lays out again, keeps clear of the keyboard (above
+/// the field when there is no room below), and is as tall as its rows up to `suggestionsMaxHeight` (320).
+/// A tap picks a row; a hardware keyboard's arrows move the highlight, Return picks it and Escape closes
+/// the list, while the field keeps the keyboard.
+final class CraftNativeSuggestionsView: UIView, UITableViewDataSource, UITableViewDelegate {
+    weak var field: UITextField?
+    /// The screen's view the list is placed in, and where the keyboard is (screen coordinates).
+    weak var host: UIView?
+    var keyboardFrame: () -> CGRect? = { nil }
+    /// Reports `onSuggestionHighlight`, `onSuggestionSelect` and `onSuggestionsDismiss` by their prop names.
+    var fire: (String, [String: Any]) -> Void = { _, _ in }
+    let table = UITableView(frame: .zero, style: .plain)
+    private(set) var rows: [CraftSuggestion] = []
+    private(set) var loading = false
+    private(set) var emptyText: String?
+    private(set) var highlighted = -1
+    /// Closed by Escape, a pick or leaving the field; the next edit opens it again.
+    private(set) var dismissed = false
+    private var maxHeight: CGFloat = 320
+    private var watched: [NSKeyValueObservation] = []
+    /// The scroll views watched, so a field that moved into another one is watched there.
+    private var watchedChain: [ObjectIdentifier] = []
+    private var announcedCount: Int?
+    static let gap: CGFloat = 4
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        layer.shadowColor = UIColor.black.cgColor; layer.shadowOpacity = 0.18; layer.shadowRadius = 12; layer.shadowOffset = CGSize(width: 0, height: 4)
+        table.backgroundColor = .secondarySystemGroupedBackground
+        table.layer.cornerRadius = 10; table.layer.cornerCurve = .continuous; table.clipsToBounds = true
+        table.dataSource = self; table.delegate = self
+        table.keyboardDismissMode = .none
+        table.sectionHeaderTopPadding = 0
+        table.accessibilityLabel = "Suggestions"
+        addSubview(table)
+        isHidden = true
+        accessibilityIdentifier = "craft-suggestions"
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    var isShowing: Bool { !isHidden && superview != nil }
+    private var wanted: Bool {
+        guard !dismissed, let field, field.window != nil, field.isFirstResponder else { return false }
+        return !rows.isEmpty || loading || (emptyText != nil && !(field.text ?? "").isEmpty)
+    }
+    private var statusRow: String? {
+        guard rows.isEmpty else { return nil }
+        return loading ? "Searching…" : emptyText
+    }
+
+    func configure(field: UITextField, host: UIView, props: [String: Any]) {
+        self.field = field; self.host = host
+        let next = CraftSuggestion.parse(props["suggestions"]) ?? []
+        let keep = highlighted >= 0 && highlighted < rows.count ? rows[highlighted].id : nil
+        let changed = next != rows
+        let statusChanged = loading != (props["suggestionsLoading"] as? Bool == true) || emptyText != (props["suggestionsEmptyText"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        rows = next
+        loading = props["suggestionsLoading"] as? Bool == true
+        emptyText = (props["suggestionsEmptyText"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        if let height = props["suggestionsMaxHeight"] as? NSNumber, height.doubleValue > 0 { maxHeight = CGFloat(height.doubleValue) }
+        if changed { highlighted = keep.flatMap { id in rows.firstIndex { $0.id == id } } ?? -1 }
+        if changed || statusChanged { table.reloadData(); syncSelection() }
+        field.accessibilityHint = rows.isEmpty ? nil : (rows.count == 1 ? "1 suggestion below" : "\(rows.count) suggestions below")
+        refresh()
+    }
+
+    /// Something was typed, or the field took focus: a list closed by Escape or a pick opens again.
+    func edited() { dismissed = false; refresh() }
+
+    func refresh() {
+        guard wanted, let field, let host else { hide(); return }
+        watch()
+        if superview !== host { host.addSubview(self) }
+        host.bringSubviewToFront(self)
+        isHidden = false
+        place(field: field, host: host)
+        announceCount()
+    }
+
+    func hide() {
+        guard !isHidden else { return }
+        isHidden = true
+        announcedCount = nil
+    }
+
+    /// Rows follow the text size: a title row, or a taller one with a subtitle.
+    func rowHeight(_ row: Int) -> CGFloat {
+        UIFontMetrics.default.scaledValue(for: row < rows.count && rows[row].subtitle != nil ? 56 : 44)
+    }
+    private var contentHeight: CGFloat {
+        let count = rows.isEmpty ? (statusRow == nil ? 0 : 1) : rows.count
+        return (0..<count).reduce(0) { $0 + rowHeight($1) }
+    }
+
+    /// Under the field and clear of the keyboard, or above it when there is more room there.
+    func place(field: UITextField, host: UIView) {
+        let anchor = field.convert(field.bounds, to: host)
+        // Scrolled out of sight: nothing to anchor to.
+        let visible = field.convert(field.bounds, to: nil).intersection(field.window?.bounds ?? .zero)
+        if visible.height < anchor.height / 2 { isHidden = true; return }
+        var bottom = host.bounds.maxY - host.safeAreaInsets.bottom
+        if let keyboard = keyboardFrame() { bottom = min(bottom, host.convert(keyboard, from: nil).minY) }
+        let top = host.safeAreaInsets.top
+        let below = bottom - anchor.maxY - Self.gap, above = anchor.minY - Self.gap - top
+        var height = min(contentHeight, maxHeight)
+        let y: CGFloat
+        if height <= below || below >= above { height = min(height, max(below, 0)); y = anchor.maxY + Self.gap }
+        else { height = min(height, above); y = anchor.minY - Self.gap - height }
+        let width = max(anchor.width, min(260, host.bounds.width - 16))
+        let x = min(max(anchor.minX, 8), max(8, host.bounds.width - 8 - width))
+        let next = CGRect(x: x, y: y, width: width, height: height)
+        if frame != next { frame = next }
+        table.frame = bounds
+        layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: 10).cgPath
+        table.isScrollEnabled = contentHeight > height + 0.5
+    }
+
+    /// Every scroll view around the field moves the list with it.
+    private func watch() {
+        var scrolls: [UIScrollView] = []
+        var view = field?.superview
+        while let current = view { if let scroll = current as? UIScrollView { scrolls.append(scroll) }; view = current.superview }
+        let chain = scrolls.map(ObjectIdentifier.init)
+        guard chain != watchedChain else { return }
+        watched.forEach { $0.invalidate() }
+        watchedChain = chain
+        watched = scrolls.map { scroll in scroll.observe(\.contentOffset, options: [.new]) { [weak self] _, _ in self?.followField() } }
+    }
+
+    func followField() {
+        guard superview != nil else { return }
+        if wanted { refresh() } else { hide() }
+    }
+
+    /// A hardware key from the field: "up", "down", "escape" or "return". Returns whether the list used it.
+    func key(_ name: String) -> Bool {
+        guard isShowing else {
+            if name == "down", dismissed, !rows.isEmpty { dismissed = false; refresh(); return isShowing }
+            return false
+        }
+        switch name {
+        case "down": move(by: 1); return true
+        case "up": move(by: -1); return true
+        case "escape": dismiss(); return true
+        case "return":
+            guard highlighted >= 0 else { return false }
+            select(highlighted); return true
+        default: return false
+        }
+    }
+
+    func move(by step: Int) {
+        guard !rows.isEmpty else { return }
+        var next = highlighted + step
+        if next >= rows.count { next = -1 } else if next < -1 { next = rows.count - 1 }
+        highlighted = next
+        syncSelection()
+        if highlighted >= 0 {
+            let row = rows[highlighted]
+            fire("onSuggestionHighlight", ["id": row.id, "index": highlighted])
+            UIAccessibility.post(notification: .announcement, argument: [row.title, row.subtitle].compactMap { $0 }.joined(separator: ", ") + ", \(highlighted + 1) of \(rows.count)")
+        }
+    }
+
+    func select(_ index: Int) {
+        guard index >= 0, index < rows.count else { return }
+        let row = rows[index]
+        dismissed = true; highlighted = -1; syncSelection(); hide()
+        fire("onSuggestionSelect", ["id": row.id, "index": index, "title": row.title])
+    }
+
+    func dismiss() {
+        let was = isShowing
+        dismissed = true; highlighted = -1; syncSelection(); hide()
+        if was { fire("onSuggestionsDismiss", [:]) }
+    }
+
+    func close() {
+        watched.forEach { $0.invalidate() }
+        watched.removeAll(); watchedChain = []
+        field?.accessibilityHint = nil
+        removeFromSuperview()
+    }
+
+    private func syncSelection() {
+        if highlighted >= 0, highlighted < table.numberOfRows(inSection: 0) {
+            let path = IndexPath(row: highlighted, section: 0)
+            table.selectRow(at: path, animated: false, scrollPosition: .none)
+            table.scrollToRow(at: path, at: .none, animated: false)
+        } else if let selected = table.indexPathForSelectedRow { table.deselectRow(at: selected, animated: false) }
+    }
+
+    private func announceCount() {
+        let count = rows.count
+        guard announcedCount != count, !loading || count > 0 else { return }
+        announcedCount = count
+        UIAccessibility.post(notification: .announcement, argument: count == 0 ? (emptyText ?? "No suggestions") : count == 1 ? "1 suggestion" : "\(count) suggestions")
+    }
+
+    // MARK: Table
+
+    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { rows.isEmpty ? (statusRow == nil ? 0 : 1) : rows.count }
+    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
+        cell.backgroundColor = .clear
+        guard indexPath.row < rows.count else {
+            cell.textLabel?.text = statusRow; cell.textLabel?.textColor = .secondaryLabel
+            cell.selectionStyle = .none; cell.accessibilityTraits = .staticText
+            return cell
+        }
+        let item = rows[indexPath.row]
+        cell.textLabel?.text = item.title
+        cell.detailTextLabel?.text = item.subtitle; cell.detailTextLabel?.textColor = .secondaryLabel
+        if let icon = item.icon { cell.imageView?.image = UIImage(systemName: icon); cell.imageView?.tintColor = .secondaryLabel }
+        cell.accessibilityLabel = [item.title, item.subtitle].compactMap { $0 }.joined(separator: ", ")
+        cell.accessibilityTraits = .button
+        cell.accessibilityHint = "Suggestion \(indexPath.row + 1) of \(rows.count)"
+        return cell
+    }
+    func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat { rowHeight(indexPath.row) }
+    func tableView(_ tableView: UITableView, shouldHighlightRowAt indexPath: IndexPath) -> Bool { indexPath.row < rows.count }
+    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) { select(indexPath.row) }
+}
+
 /// A one-line TextInput. Its style's padding is where the text and the
 /// placeholder start, as in a web input; UITextField has no padding of its own.
 final class CraftNativeTextField: UITextField {
@@ -7668,6 +7909,24 @@ final class CraftNativeTextField: UITextField {
             }
         }
         return super.becomeFirstResponder()
+    }
+
+    /// Set while the field shows suggestions (craft#623): a hardware keyboard's arrows and Escape go to the list.
+    var suggestionKeys: ((String) -> Bool)?
+
+    override var keyCommands: [UIKeyCommand]? {
+        guard suggestionKeys != nil else { return super.keyCommands }
+        let commands = [UIKeyCommand.inputUpArrow, UIKeyCommand.inputDownArrow, UIKeyCommand.inputEscape].map { input -> UIKeyCommand in
+            let command = UIKeyCommand(input: input, modifierFlags: [], action: #selector(suggestionKey(_:)))
+            command.wantsPriorityOverSystemBehavior = true
+            return command
+        }
+        return (super.keyCommands ?? []) + commands
+    }
+
+    @objc private func suggestionKey(_ command: UIKeyCommand) {
+        let name = command.input == UIKeyCommand.inputUpArrow ? "up" : command.input == UIKeyCommand.inputDownArrow ? "down" : "escape"
+        _ = suggestionKeys?(name)
     }
 
     var padding = UIEdgeInsets.zero {
@@ -8386,6 +8645,8 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
     private var blurHandlers: [ObjectIdentifier: String] = [:]
     private var endEditingHandlers: [ObjectIdentifier: String] = [:]
     private var submitHandlers: [ObjectIdentifier: String] = [:]
+    /// The suggestions list of each one-line field that sets `suggestions` (craft#623).
+    private var suggestionLists: [ObjectIdentifier: CraftNativeSuggestionsView] = [:]
     private var inputIdentities: [ObjectIdentifier: String] = [:]
     private var inputDrafts: [String: String] = [:]
     private var longPressHandlers: [ObjectIdentifier: String] = [:]
@@ -8948,6 +9209,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         sendViewportIfChanged()
         scheduleKeyboardInsets()
         scheduleFloatingClearance()
+        suggestionLists.values.forEach { $0.followField() }
     }
 
     /// The width the bundle last heard, so a layout pass at the same size says nothing.
@@ -10895,6 +11157,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         keyboardSafeAreaInset = inset
         keyboardScreenFrame = keyboardFrame
         updateKeyboardAvoidingViews()
+        suggestionLists.values.forEach { $0.followField() }
         UIView.animate(withDuration: duration, delay: 0, options: UIView.AnimationOptions(rawValue: UInt(curve << 16))) {
             if safeAreaChanged {
                 self.additionalSafeAreaInsets.bottom = globalInset
@@ -12025,6 +12288,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
             updateAuxiliaryHandler(events["onBlur"], in: &blurHandlers, for: field)
             updateAuxiliaryHandler(events["onEndEditing"], in: &endEditingHandlers, for: field)
             updateAuxiliaryHandler(events["onSubmitEditing"], in: &submitHandlers, for: field)
+            configureSuggestions(field, props: props, events: events)
             applyAutoFocus(props["autoFocus"], to: field, node: current)
         case "SegmentedControl":
             let control = result as! CraftNativeSegmentedControl
@@ -13053,6 +13317,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         blurHandlers.removeValue(forKey: id)
         endEditingHandlers.removeValue(forKey: id)
         submitHandlers.removeValue(forKey: id)
+        if let list = suggestionLists.removeValue(forKey: id) { list.close(); (node.view as? CraftNativeTextField)?.suggestionKeys = nil }
         inputIdentities.removeValue(forKey: id)
         unechoedText.removeValue(forKey: id)
         inputEventCounts.removeValue(forKey: id)
@@ -14646,6 +14911,8 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
     }
 
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+        // Return with a highlighted suggestion picks it, and the field keeps the keyboard.
+        if let list = suggestionLists[ObjectIdentifier(textField)], list.key("return") { return false }
         guard textField.returnKeyType == .next, submitHandlers[ObjectIdentifier(textField)] == nil,
               let next = inputAfter(textField) else { return true }
         next.becomeFirstResponder()
@@ -14752,9 +15019,34 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         }
     }
 
+    /// `suggestions` (even an empty array) gives a one-line field its list; without it the field is as before.
+    private func configureSuggestions(_ field: UITextField, props: [String: Any], events: [String: String]) {
+        let id = ObjectIdentifier(field)
+        guard props["suggestions"] is [Any] else {
+            suggestionLists.removeValue(forKey: id)?.close()
+            (field as? CraftNativeTextField)?.suggestionKeys = nil
+            return
+        }
+        let list = suggestionLists[id] ?? CraftNativeSuggestionsView()
+        suggestionLists[id] = list
+        var names: [String: String] = [:]
+        for name in ["onSuggestionHighlight", "onSuggestionSelect", "onSuggestionsDismiss"] { names[name] = nonEmptyHandler(events[name]) }
+        list.fire = { [weak self] name, payload in
+            guard let self, let handler = names[name] else { return }
+            self.send(type: "EVENT", payload: ["handlerName": handler, "nativeEvent": payload])
+        }
+        list.keyboardFrame = { [weak self] in self?.keyboardScreenFrame }
+        (field as? CraftNativeTextField)?.suggestionKeys = { [weak list] key in list?.key(key) ?? false }
+        list.configure(field: field, host: view, props: props)
+    }
+
+    /// The suggestions list of a field, for XCTest.
+    func suggestionList(for field: UITextField) -> CraftNativeSuggestionsView? { suggestionLists[ObjectIdentifier(field)] }
+
     @objc private func textChanged(_ sender: UITextField) {
         lastFocusedInput = sender
         let id = ObjectIdentifier(sender)
+        suggestionLists[id]?.edited()
         inputIdentities[id].map { inputDrafts[$0] = sender.text ?? "" }
         let focused = sender.isFirstResponder ? sender : firstResponder(in: rootStack)
         guard let handler = handlers[id] else { return }
@@ -14960,6 +15252,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
 
     @objc private func textFocused(_ sender: UITextField) {
         lastFocusedInput = sender
+        suggestionLists[ObjectIdentifier(sender)]?.edited()
         // Moving between fields does not move the keyboard, so nothing else
         // brings the next one up from under it.
         if keyboardScreenFrame != nil { DispatchQueue.main.async { self.scrollFocusedInputIntoView(animated: true) } }
@@ -14969,6 +15262,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
 
     @objc private func textBlurred(_ sender: UITextField) {
         let id = ObjectIdentifier(sender)
+        suggestionLists[id]?.dismiss()
         let nativeEvent: [String: Any] = ["text": sender.text ?? ""]
         if let handler = blurHandlers[id] {
             send(type: "EVENT", payload: ["handlerName": handler, "nativeEvent": nativeEvent])

@@ -1412,6 +1412,45 @@ settings do not remove safe-area clearance or change the chrome's layout.
 After upgrading Craft, regenerate the iOS shell before rebuilding: existing
 generated Swift sources do not change just because the package version changed.
 
+### Text field suggestions
+
+A one-line `TextInput` with `suggestions` shows them in a list anchored under the
+field on macOS, iOS and Android: an array of `{ id, title, subtitle?, icon? }`
+(`TextInputSuggestion`; a number `id` is reported as its text, and `icon` is an SF
+Symbol name, mapped to the bundled icon of that name on Android). Setting the prop,
+even to an empty array, turns the list on; the screen supplies the rows, usually from
+`onChangeText`, and nothing is fetched by the host.
+
+```html
+<TextInput :value="query" placeholder="Address"
+  :suggestions="results" :suggestionsLoading="searching" suggestionsEmptyText="No matches"
+  @input="search" @suggestion-select="pick" @suggestions-dismiss="results = []" />
+```
+
+| | macOS | iOS | Android |
+|---|---|---|---|
+| List | child window of the field's window | view on the screen, above the content | `ListPopupWindow` anchored to the field |
+| Follows the field | window resize and move, enclosing scroll views | enclosing scroll views, layout, keyboard | scroll and layout of the field |
+| Keyboard | arrows, Return, Escape | hardware arrows, Return, Escape | hardware arrows, Enter, Escape |
+
+The list sits below the field (above it when there is no room below, the keyboard
+counted), is as wide as the field and no narrower than 220 (macOS) or 260 points,
+and grows with its rows up to `suggestionsMaxHeight` (320). The field keeps focus
+and the keyboard throughout. `onSuggestionHighlight({ id, index })` reports the
+highlight, which wraps through "nothing highlighted"; `onSuggestionSelect({ id,
+index, title })` reports a tap, click or Return on a row and closes the list;
+`onSuggestionsDismiss()` reports Escape, leaving the field, or the system closing
+it (a tap outside on Android). A picked or dismissed list stays closed until the
+next edit or focus, so a screen that writes the picked title back into `value`
+does not reopen it. Return with nothing highlighted still fires
+`onSubmitEditing`. `suggestionsLoading` shows a "Searching…" row while there are
+no rows; `suggestionsEmptyText` is shown for an empty result once something has
+been typed, and without it an empty list hides. VoiceOver and TalkBack hear the
+number of results when it changes and the highlighted row as it moves; rows are
+labelled with their title and subtitle and their position. A field without
+`suggestions` is unchanged, and on macOS its arrows and Tab still reach
+`onKeyPress` for a screen that draws its own list.
+
 ## An all-native iOS app: paths, tabs and an app script
 
 On its own, `renderer: "native"` is one screen and the stack it pushes. Add

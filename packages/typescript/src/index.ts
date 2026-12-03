@@ -241,6 +241,7 @@ export type {
   ScrollViewProps,
   PressableProps,
   TextInputProps,
+  TextInputSuggestion,
   KeyboardType,
   ReturnKeyType,
   SwitchProps,

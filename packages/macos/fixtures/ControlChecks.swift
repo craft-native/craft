@@ -48,8 +48,9 @@ final class CraftMacRuntime {
         formChecks(renderer, runtime)
         tableChecks(renderer, runtime, window)
         splitChecks(renderer, runtime, window)
+        suggestionChecks(renderer, runtime, window)
         require(runtime.errors.isEmpty, "The renderer reported an unsupported control: \(runtime.errors)")
-        print("PASS native drawings, segmented controls, sliders and date pickers, tables, split views")
+        print("PASS native drawings, segmented controls, sliders and date pickers, tables, split views, suggestions")
     }
 
     // MARK: Svg (#618)
@@ -461,5 +462,143 @@ final class CraftMacRuntime {
         // A split with no flex grows to its tallest pane, as the flex container it replaced did.
         renderer.render(node("root", "View", ["flexGrow": 1], [node("natural", "SplitView", [:], [node("n1", "View", ["height": 80]), node("n2", "View", ["height": 50])])])); layout()
         require(renderer.boxes["natural"]!.frame.height == 80 && (renderer.boxes["natural"]!.control as! CraftMacSplit).currentSizes()[0] == (400 - 1) / 2, "A natural split did not size to its panes: \(renderer.boxes["natural"]!.frame)")
+    }
+    // MARK: Suggestions under a text field (#623)
+
+    static func suggestionScreen(_ suggestions: Any?, loading: Bool = false, empty: String? = nil, top: CGFloat = 20, keys: Bool = false, value: String = "") -> [String: Any] {
+        var props: [String: Any] = ["placeholder": "Address", "value": value]
+        if let suggestions { props["suggestions"] = suggestions }
+        if loading { props["suggestionsLoading"] = true }
+        if let empty { props["suggestionsEmptyText"] = empty }
+        var events = ["onChangeText": "typed", "onSuggestionHighlight": "highlight", "onSuggestionSelect": "select", "onSuggestionsDismiss": "dismiss", "onSubmitEditing": "submit"]
+        if keys { events["onKeyPress"] = "key" }
+        return node("root", "View", ["flexGrow": 1, "paddingTop": top, "paddingLeft": 20], [
+            node("address", "TextInput", ["width": 260], props: props, events: events),
+            node("below", "Text", ["height": 40], props: ["text": "Content under the field"]),
+        ])
+    }
+    static let places: [[String: Any]] = [
+        ["id": "a1", "title": "1 Main Street", "subtitle": "Springfield, IL", "icon": "mappin"],
+        ["id": 42, "title": "1 Main Avenue"],
+        ["id": "a3", "title": "1 Maine Road", "subtitle": "Portland, ME"],
+    ]
+
+    static func suggestionChecks(_ renderer: CraftMacRenderer, _ runtime: CraftMacRuntime, _ window: NSWindow) {
+        window.setFrame(CGRect(x: 200, y: 300, width: 400, height: 400), display: false)
+        window.orderFront(nil)
+        defer { window.orderOut(nil) }
+        renderer.render(suggestionScreen(nil, keys: true))
+        renderer.root.layoutSubtreeIfNeeded()
+        var box = renderer.boxes["address"]!
+        var field = box.control as! NSTextField
+        require(window.makeFirstResponder(field), "The field did not take focus")
+
+        // A screen without `suggestions` is unaffected: no list, and the arrows still reach onKeyPress.
+        require(box.suggestions == nil, "A field without suggestions made a list")
+        runtime.events.removeAll()
+        _ = box.control(field, textView: field.currentEditor() as! NSTextView, doCommandBy: #selector(NSResponder.moveDown(_:)))
+        require(runtime.events.last?.0 == "key" && runtime.events.last?.1["key"] as? String == "ArrowDown", "ArrowDown no longer reaches onKeyPress: \(runtime.events)")
+
+        // Suggestions show an anchored list under the field, in a child window, sized to its rows.
+        renderer.render(suggestionScreen(places))
+        renderer.root.layoutSubtreeIfNeeded()
+        box = renderer.boxes["address"]!; field = box.control as! NSTextField
+        let list = box.suggestions!
+        require(list.isShowing && list.panel.parent === window, "The suggestions list did not show in a child window")
+        require(list.table.numberOfRows == 3 && list.rows[1].id == "42", "The rows were not read: \(list.rows)")
+        let anchor = window.convertToScreen(field.convert(field.bounds, to: nil))
+        require(abs(list.panel.frame.maxY - (anchor.minY - CraftMacSuggestions.gap)) < 1.5 && abs(list.panel.frame.minX - anchor.minX) < 1.5, "The list is not under the field: \(list.panel.frame) vs \(anchor)")
+        require(list.panel.frame.width == anchor.width && list.panel.frame.height == 38 + 26 + 38 + CraftMacSuggestions.inset * 2, "The list is not sized to its rows: \(list.panel.frame)")
+        require(!list.panel.canBecomeKey && window.firstResponder === field.currentEditor(), "The list took focus from the field")
+        require(field.accessibilitySharedFocusElements()?.first as? NSTableView === list.table, "The field does not expose its list")
+
+        // Arrows move the highlight and report it; focus stays in the field.
+        runtime.events.removeAll()
+        let editor = field.currentEditor() as! NSTextView
+        require(box.control(field, textView: editor, doCommandBy: #selector(NSResponder.moveDown(_:))), "ArrowDown was not handled")
+        require(list.highlighted == 0 && list.table.selectedRow == 0 && runtime.events.last?.0 == "highlight" && runtime.events.last?.1["id"] as? String == "a1", "ArrowDown did not highlight the first row: \(runtime.events)")
+        _ = box.control(field, textView: editor, doCommandBy: #selector(NSResponder.moveDown(_:)))
+        _ = box.control(field, textView: editor, doCommandBy: #selector(NSResponder.moveDown(_:)))
+        _ = box.control(field, textView: editor, doCommandBy: #selector(NSResponder.moveUp(_:)))
+        require(list.highlighted == 1 && runtime.events.last?.1["id"] as? String == "42", "The highlight did not move: \(list.highlighted)")
+        require(!runtime.events.contains { $0.0 == "key" } && window.firstResponder === editor, "The arrows left the field or reached onKeyPress")
+
+        // New suggestions keep the highlight on the same row.
+        renderer.render(suggestionScreen([places[2], places[1]]))
+        require(list.highlighted == 1 && list.rows[1].id == "42", "The highlight did not follow its row")
+
+        // Return picks the highlighted row, fires onSuggestionSelect with its id and closes the list.
+        runtime.events.removeAll()
+        require(box.control(field, textView: editor, doCommandBy: #selector(NSResponder.insertNewline(_:))), "Return was not handled")
+        require(runtime.events.map(\.0) == ["select"] && runtime.events[0].1["id"] as? String == "42", "Return did not select: \(runtime.events)")
+        require(!list.isShowing && list.panel.parent == nil, "Selecting did not close the list")
+        // Closed until the next edit, even when the screen sends the same rows again.
+        renderer.render(suggestionScreen([places[2], places[1]]))
+        require(!list.isShowing, "A picked list opened again by itself")
+        box.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
+        require(list.isShowing, "Typing did not open the list again")
+
+        // With nothing highlighted, Return submits as before.
+        runtime.events.removeAll()
+        require(!box.control(field, textView: editor, doCommandBy: #selector(NSResponder.insertNewline(_:))) || runtime.events.contains { $0.0 == "submit" }, "Return did not submit")
+        require(runtime.events.contains { $0.0 == "submit" } && !runtime.events.contains { $0.0 == "select" }, "Return with no highlight selected a row: \(runtime.events)")
+
+        // Escape closes the list and reports it, and does not reach the window's own Escape.
+        runtime.events.removeAll(); runtime.sent.removeAll()
+        require(box.control(field, textView: editor, doCommandBy: #selector(NSResponder.cancelOperation(_:))), "Escape was not handled")
+        require(runtime.events.map(\.0) == ["dismiss"] && runtime.sent.isEmpty && !list.isShowing, "Escape did not dismiss: \(runtime.events) \(runtime.sent)")
+        // Down opens it again.
+        require(box.control(field, textView: editor, doCommandBy: #selector(NSResponder.moveDown(_:))) && list.isShowing, "Down did not reopen the list")
+
+        // A click on a row selects it.
+        runtime.events.removeAll()
+        list.select(0)
+        require(runtime.events.last?.0 == "select" && runtime.events.last?.1["id"] as? String == "a3" && !list.isShowing, "A picked row was not reported")
+
+        // The list follows the field when the window resizes or moves.
+        box.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
+        window.setFrame(CGRect(x: 260, y: 240, width: 500, height: 420), display: true)
+        renderer.root.frame = CGRect(origin: .zero, size: window.contentLayoutRect.size); renderer.root.layoutSubtreeIfNeeded()
+        let moved = window.convertToScreen(field.convert(field.bounds, to: nil))
+        require(abs(list.panel.frame.maxY - (moved.minY - CraftMacSuggestions.gap)) < 1.5 && abs(list.panel.frame.minX - moved.minX) < 1.5, "The list did not follow the window: \(list.panel.frame) vs \(moved)")
+
+        // Loading shows a status row; an empty result shows the empty text once something is typed.
+        renderer.render(suggestionScreen([], loading: true))
+        require(list.isShowing && list.table.numberOfRows == 1 && list.loading, "Loading did not show a status row")
+        renderer.render(suggestionScreen([], empty: "No matches", value: "zzz"))
+        require(list.isShowing && list.table.numberOfRows == 1, "The empty text did not show")
+        renderer.render(suggestionScreen([]))
+        require(!list.isShowing, "An empty list without empty text still showed")
+
+        // Leaving the field closes it; removing `suggestions` takes the list away and the plain keys come back.
+        renderer.render(suggestionScreen(places))
+        require(list.isShowing, "The list did not come back")
+        runtime.events.removeAll()
+        box.controlTextDidEndEditing(Notification(name: NSControl.textDidEndEditingNotification, object: field))
+        require(!list.isShowing && runtime.events.contains { $0.0 == "dismiss" }, "Leaving the field did not close the list")
+        renderer.render(suggestionScreen(nil, keys: true))
+        require(box.suggestions == nil && list.panel.parent == nil, "Removing suggestions kept the list")
+
+        // In a scroll view, the list moves with the field as the content scrolls, and goes when the field leaves sight.
+        let scrolled = node("root", "View", ["flexGrow": 1], [node("scroller", "ScrollView", ["flexGrow": 1], [
+            node("spacer", "View", ["height": 60]),
+            node("field2", "TextInput", ["width": 240], props: ["suggestions": places, "value": ""], events: ["onSuggestionSelect": "select"]),
+            node("tall", "View", ["height": 1200]),
+        ])])
+        renderer.render(scrolled)
+        renderer.root.layoutSubtreeIfNeeded()
+        let inner = renderer.boxes["field2"]!, innerField = inner.control as! NSTextField
+        require(window.makeFirstResponder(innerField), "The scrolled field did not take focus")
+        inner.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: innerField))
+        let scrolledList = inner.suggestions!
+        require(scrolledList.isShowing, "The list in a scroll view did not show")
+        let before = scrolledList.panel.frame
+        let clip = (renderer.boxes["scroller"]!.control as! NSScrollView).contentView
+        clip.scroll(to: CGPoint(x: 0, y: clip.isFlipped ? 30 : clip.bounds.origin.y - 30))
+        let after = window.convertToScreen(innerField.convert(innerField.bounds, to: nil))
+        require(abs(scrolledList.panel.frame.maxY - (after.minY - CraftMacSuggestions.gap)) < 1.5 && scrolledList.panel.frame != before, "The list did not follow the scrolled field: \(scrolledList.panel.frame) vs \(after)")
+        clip.scroll(to: CGPoint(x: 0, y: clip.isFlipped ? 600 : clip.bounds.origin.y - 600))
+        require(!scrolledList.isShowing, "The list stayed after its field scrolled out of sight")
+        renderer.render(node("root", "View", ["flexGrow": 1], []))
     }
 }

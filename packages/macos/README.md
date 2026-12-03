@@ -327,6 +327,27 @@ desktop command `escape` (`craft.desktop.onCommand`), unless a ghost completion 
 showing. With `--titlebar-style transparent` the content runs under the title bar
 (full-size content view): leave room for the traffic lights.
 
+## Suggestions under a text field
+
+A single-line `TextInput` (the `search` type too) with `suggestions` shows them in a
+list anchored under the field: an array of `{ id, title, subtitle?, icon? }`, where
+`icon` is an SF Symbol name. The list is a child window of the field's, so it
+overlaps the content below and moves with the window; it follows the field when the
+window resizes or a scroll view around it scrolls, sits above the field when the
+screen has no room below, and is as tall as its rows up to `suggestionsMaxHeight`
+(320). Focus stays in the field: ArrowDown and ArrowUp move the highlight
+(`onSuggestionHighlight({ id, index })`), Return picks it
+(`onSuggestionSelect({ id, index, title })`) and Escape closes the list
+(`onSuggestionsDismiss()`); a click picks a row too, and leaving the field closes it.
+A picked or dismissed list stays closed until the next edit (or ArrowDown). With
+nothing highlighted, Return still fires `onSubmitEditing`.
+`suggestionsLoading` shows a "Searching…" row while there are no rows, and
+`suggestionsEmptyText` is shown for an empty result once something is typed. Text
+changes still arrive through `onChangeText`; the screen fetches and supplies the
+rows. VoiceOver hears the number of results and the highlighted row, and the list
+is the field's shared-focus element. A field without `suggestions` is unchanged: its
+arrows and Tab still reach `onKeyPress`, for a screen that draws its own list.
+
 ## Tables: selectable, keyboard-driven lists
 
 A `FlatList` or `SectionList` becomes an `NSTableView` when it asks for a desktop
