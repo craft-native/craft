@@ -87,6 +87,7 @@ try {
         { id: '/fifth', title: 'Fifth', symbol: 'person' },
       ],
       enableDeepLinks: true,
+      enableLiveActivities: true,
       enableLocalDatabase: true,
       enableLocalNotifications: true,
       enableSecureStorage: true,
