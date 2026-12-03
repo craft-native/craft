@@ -793,12 +793,12 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("src/android_dispatch.zig"),
             .target = target,
             .optimize = optimize,
+            .link_libc = true,
         }),
     });
     // The shared UUID primitive's Darwin test calls Foundation's real NSUUID
     // on a Mac host, even when reached through the Android JNI test root.
     if (target.result.os.tag.isDarwin()) {
-        android_bridge_tests.root_module.link_libc = true;
         android_bridge_tests.root_module.linkSystemLibrary("objc", .{});
         android_bridge_tests.root_module.linkFramework("Foundation", .{});
     }
@@ -1205,6 +1205,7 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("test/cli_test.zig"),
             .target = target,
             .optimize = optimize,
+            .link_libc = true,
             .imports = &.{
                 .{ .name = "../src/cli.zig", .module = cli_module },
             },
@@ -1216,6 +1217,7 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("test/native_sidebar_test.zig"),
             .target = target,
             .optimize = optimize,
+            .link_libc = true,
             .imports = &.{
                 .{ .name = "../src/cli.zig", .module = cli_module },
                 .{ .name = "javascript", .module = javascript_module },
