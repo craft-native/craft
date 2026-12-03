@@ -477,14 +477,15 @@ internal class CraftNativeServices(
 
     // MARK: Location
 
-    private val locationClient by lazy { com.google.android.gms.location.LocationServices.getFusedLocationProviderClient(context) }
-    private var watchCallback: com.google.android.gms.location.LocationCallback? = null
     private var pendingLocationPermission: ((Boolean) -> Unit)? = null
-
 
     private fun hasLocation(): Boolean =
         ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
             || ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+    // CRAFT_NATIVE_LOCATION_START
+    private val locationClient by lazy { com.google.android.gms.location.LocationServices.getFusedLocationProviderClient(context) }
+    private var watchCallback: com.google.android.gms.location.LocationCallback? = null
 
     /** Location, asked for once a person starts something that needs it. */
     private fun withLocation(done: (CraftNativeCapabilityResult) -> Unit, then: () -> Unit) {
@@ -549,6 +550,7 @@ internal class CraftNativeServices(
             else -> done(failure("UNKNOWN_ACTION", "Unsupported Location method"))
         }
     }
+    // CRAFT_NATIVE_LOCATION_END
 
     // MARK: Heart rate (CraftHeartRate.kt)
 
@@ -836,8 +838,10 @@ internal class CraftNativeServices(
 
     fun close() {
         cancelVoice()
+        // CRAFT_NATIVE_LOCATION_CLOSE_START
         watchCallback?.let(locationClient::removeLocationUpdates)
         watchCallback = null
+        // CRAFT_NATIVE_LOCATION_CLOSE_END
         pendingLocationPermission = null
         health?.close()
         speech?.shutdown()

@@ -479,7 +479,7 @@ pub const COREWEBVIEW2_PERMISSION_STATE = enum(c_int) {
 // ============================================================================
 
 /// Permission policy for Windows WebView2 (secure by default: camera/mic/geo denied).
-pub const PermissionPolicy = struct {
+pub const PermissionPolicy = extern struct {
     allow_camera: bool = false,
     allow_microphone: bool = false,
     allow_geolocation: bool = false,
@@ -975,7 +975,7 @@ fn validateJsNavigationUrl(sender_id: usize, url: []const u8) !void {
     const is_http = (std.ascii.eqlIgnoreCase(candidate.scheme, "https") or
         std.ascii.eqlIgnoreCase(candidate.scheme, "http")) and candidate.host.len > 0;
     if (!is_http) return error.UrlSchemeNotAllowed;
-    const trusted = trustedOriginFor(sender_id) orelse return error.PermissionDenied;
+    const trusted = trustedOriginFor(@intCast(sender_id)) orelse return error.PermissionDenied;
     const allow = if (trusted.inline_html)
         bridge_origin.sameOrigin(trusted.url, candidate)
     else

@@ -345,9 +345,9 @@ class CraftBridge(
     private val oneShotLocationCallbacks = mutableSetOf<LocationCallback>()
     private val oneShotLocationHandler = Handler(Looper.getMainLooper())
     private val oneShotLocationTimeouts = mutableMapOf<LocationCallback, Runnable>()
-    private val currentPositionSequence = java.util.concurrent.atomic.AtomicLong(0)
     private var watchId = 0
     // CRAFT_LOCATION_FIELDS_END
+    private val currentPositionSequence = java.util.concurrent.atomic.AtomicLong(0)
     private val pendingPermissionRequests = mutableMapOf<Int, PendingPermissionRequest>()
     private var nextPermissionRequestCode = PERMISSION_REQUEST_START
 

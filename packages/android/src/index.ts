@@ -1118,6 +1118,15 @@ import com.google.android.gms.pay.PayClient` : '')
             done(failure("PUSH_UNAVAILABLE", error.message ?: "Firebase Cloud Messaging is not configured"))
         }`
       : '        done(failure("CAPABILITY_DISABLED", "Push notifications are disabled"))'))
+  if (!config.enableGeolocation && !config.enableBackgroundLocation) {
+    const servicesPath = join(javaDir, 'CraftNativeServices.kt')
+    const servicesSource = readFileSync(servicesPath, 'utf-8')
+      .replace(/    \/\/ CRAFT_NATIVE_LOCATION_START[\s\S]*?    \/\/ CRAFT_NATIVE_LOCATION_END/, () => `    private fun location(method: String, args: JSONArray, done: (CraftNativeCapabilityResult) -> Unit) {
+        done(failure("CAPABILITY_DISABLED", "Location is disabled"))
+    }`)
+      .replace(/        \/\/ CRAFT_NATIVE_LOCATION_CLOSE_START[\s\S]*?        \/\/ CRAFT_NATIVE_LOCATION_CLOSE_END\n?/g, '')
+    writeFileSync(servicesPath, servicesSource)
+  }
   syncOptional(Boolean(config.enableSounds || config.enableAudioRecording), 'CraftNativeSounds.kt.template', 'CraftNativeSounds.kt')
   if (config.enablePushNotifications) write('CraftNativeMessagingService.kt.template', 'CraftNativeMessagingService.kt')
   else rmSync(join(javaDir, 'CraftNativeMessagingService.kt'), { force: true })
@@ -1372,13 +1381,31 @@ export async function init(options: InitOptions): Promise<void> {
   }
 
   // Copy templates
+  const hasNativeMaps = config.renderer === 'native' && Boolean(config.enableMaps || config.mapProvider || config.mapsApiKey)
   const mainActivityTemplate = readFileSync(join(
     TEMPLATES_DIR,
     config.renderer === 'native' ? 'MainActivityNative.kt.template' : 'MainActivity.kt.template',
   ), 'utf-8')
+  const mapStubHost = `
+internal data class CraftNativeMapPoint(val latitude: Double, val longitude: Double)
+
+internal class CraftNativeMapView(context: Context) : FrameLayout(context) {
+    var onMapPress: ((CraftNativeMapPoint) -> Unit)? = null
+    var onRegionChangeComplete: ((JSONObject) -> Unit)? = null
+    fun configure(
+        @Suppress("UNUSED_PARAMETER") props: JSONObject,
+        @Suppress("UNUSED_PARAMETER") children: JSONArray,
+        @Suppress("UNUSED_PARAMETER") onMarkerPress: (String) -> Unit,
+    ) {}
+    fun markerHandler(@Suppress("UNUSED_PARAMETER") id: String): String? = null
+    fun refreshThemeDefaults() {}
+    fun lowMemory() {}
+    fun destroy() {}
+}
+`
   const mainActivity = mainActivityTemplate
-    .replace(/\{\{NATIVE_MAP_IMPORTS\}\}/g, () => androidMapHost(config.mapProvider).imports)
-    .replace(/\{\{NATIVE_MAP_HOST\}\}/g, () => readFileSync(join(TEMPLATES_DIR, androidMapHost(config.mapProvider).template), 'utf8'))
+    .replace(/\{\{NATIVE_MAP_IMPORTS\}\}/g, () => hasNativeMaps ? androidMapHost(config.mapProvider).imports : '')
+    .replace(/\{\{NATIVE_MAP_HOST\}\}/g, () => hasNativeMaps ? readFileSync(join(TEMPLATES_DIR, androidMapHost(config.mapProvider).template), 'utf8') : mapStubHost)
     .replace(/\{\{PACKAGE_NAME\}\}/g, finalPackageName)
     .replace(/\{\{APP_NAME\}\}/g, name)
 
@@ -1784,6 +1811,154 @@ export async function init(options: InitOptions): Promise<void> {
       rmSync(target, { force: true })
     }
   }
+
+  // Zero-dependency compile-time stubs for pruned optional Kotlin files so
+  // shared call-sites compile cleanly when a feature is disabled (R8 strips them).
+  const featureStubs: string[] = []
+  if (!config.crashReporting?.key) {
+    featureStubs.push(`
+internal object CraftCrashReporter {
+    const val enabled: Boolean = false
+    fun start(@Suppress("UNUSED_PARAMETER") context: android.content.Context) {}
+    fun debugCrashTestRequested(@Suppress("UNUSED_PARAMETER") test: String?, @Suppress("UNUSED_PARAMETER") onMessage: (String) -> Unit) {}
+    fun screenAppeared(@Suppress("UNUSED_PARAMETER") route: String) {}
+    fun capture(@Suppress("UNUSED_PARAMETER") event: org.json.JSONObject): Boolean = false
+    fun captureJavaScript(
+        @Suppress("UNUSED_PARAMETER") name: String?,
+        @Suppress("UNUSED_PARAMETER") message: String,
+        @Suppress("UNUSED_PARAMETER") stack: String?,
+        @Suppress("UNUSED_PARAMETER") route: String,
+        @Suppress("UNUSED_PARAMETER") headless: Boolean,
+    ) {}
+    fun setUser(@Suppress("UNUSED_PARAMETER") id: String?) {}
+    fun addBreadcrumb(@Suppress("UNUSED_PARAMETER") crumb: org.json.JSONObject) {}
+    fun requestFlush() {}
+    fun context(): org.json.JSONObject = org.json.JSONObject().put("enabled", false)
+}`)
+  }
+  if (!config.enableHeartRate) {
+    featureStubs.push(`
+internal class CraftHeartRateException(val code: String, message: String) : Exception(message)
+
+internal class CraftHeartRate private constructor() {
+    val sinks: MutableMap<String, (org.json.JSONObject) -> Unit> = mutableMapOf()
+    fun onPermissions(@Suppress("UNUSED_PARAMETER") requestCode: Int): Boolean = false
+    fun perform(
+        @Suppress("UNUSED_PARAMETER") method: String,
+        @Suppress("UNUSED_PARAMETER") options: org.json.JSONObject,
+        @Suppress("UNUSED_PARAMETER") activity: android.app.Activity?,
+        done: (Result<Any?>) -> Unit,
+    ) {
+        done(Result.failure(CraftHeartRateException("CAPABILITY_DISABLED", "Heart rate is disabled")))
+    }
+    companion object {
+        private val instance = CraftHeartRate()
+        fun get(@Suppress("UNUSED_PARAMETER") context: android.content.Context): CraftHeartRate = instance
+    }
+}`)
+  }
+  if (config.renderer === 'native' && !config.enableBluetooth) {
+    featureStubs.push(`
+internal class CraftBluetooth(@Suppress("UNUSED_PARAMETER") context: android.content.Context) {
+    fun onPermissions(@Suppress("UNUSED_PARAMETER") requestCode: Int) {}
+    fun perform(
+        @Suppress("UNUSED_PARAMETER") method: String,
+        @Suppress("UNUSED_PARAMETER") args: org.json.JSONArray,
+        done: (CraftNativeCapabilityResult) -> Unit,
+    ) {
+        done(CraftNativeCapabilityResult(code = "CAPABILITY_DISABLED", message = "Bluetooth is disabled"))
+    }
+    fun disconnect() {}
+}`)
+  }
+  if (config.renderer === 'native' && !config.enableMotionSensors && !config.enableBarometer && !config.enablePedometer) {
+    featureStubs.push(`
+internal class CraftAndroidMotionSource(@Suppress("UNUSED_PARAMETER") context: android.content.Context)
+
+internal class CraftNativeMotion(@Suppress("UNUSED_PARAMETER") source: CraftAndroidMotionSource) {
+    var emit: (org.json.JSONObject) -> Unit = {}
+    fun perform(@Suppress("UNUSED_PARAMETER") method: String, @Suppress("UNUSED_PARAMETER") args: org.json.JSONArray): CraftNativeCapabilityResult =
+        CraftNativeCapabilityResult(code = "CAPABILITY_DISABLED", message = "Motion sensors are disabled")
+    fun stopAll() {}
+    fun close() { emit = {} }
+}
+
+internal class CraftNativeBarometer(@Suppress("UNUSED_PARAMETER") source: CraftAndroidMotionSource) {
+    var emit: (org.json.JSONObject) -> Unit = {}
+    fun perform(@Suppress("UNUSED_PARAMETER") method: String, @Suppress("UNUSED_PARAMETER") args: org.json.JSONArray): CraftNativeCapabilityResult =
+        CraftNativeCapabilityResult(code = "CAPABILITY_DISABLED", message = "Barometer is disabled")
+    fun stop(@Suppress("UNUSED_PARAMETER") reason: String): Boolean = false
+    fun close() { emit = {} }
+}
+
+internal class CraftNativePedometer(
+    @Suppress("UNUSED_PARAMETER") source: CraftAndroidMotionSource,
+    @Suppress("UNUSED_PARAMETER") hasPermission: () -> Boolean,
+) {
+    var emit: (org.json.JSONObject) -> Unit = {}
+    fun perform(@Suppress("UNUSED_PARAMETER") method: String, @Suppress("UNUSED_PARAMETER") args: org.json.JSONArray): CraftNativeCapabilityResult =
+        CraftNativeCapabilityResult(code = "CAPABILITY_DISABLED", message = "Pedometer is disabled")
+    fun stop(@Suppress("UNUSED_PARAMETER") reason: String): Boolean = false
+    fun close() { emit = {} }
+}`)
+  }
+  if (config.renderer === 'native' && !config.enableSounds && !config.enableAudioRecording) {
+    featureStubs.push(`
+internal class CraftNativeSounds(@Suppress("UNUSED_PARAMETER") context: android.content.Context) {
+    var emit: ((org.json.JSONObject) -> Unit)? = null
+    fun play(
+        @Suppress("UNUSED_PARAMETER") id: String,
+        @Suppress("UNUSED_PARAMETER") address: String,
+        @Suppress("UNUSED_PARAMETER") options: org.json.JSONObject,
+        done: (CraftNativeCapabilityResult) -> Unit,
+    ) {
+        done(CraftNativeCapabilityResult(code = "CAPABILITY_DISABLED", message = "Sounds are disabled"))
+    }
+    fun cancellation(@Suppress("UNUSED_PARAMETER") id: String): () -> Unit = {}
+    fun pause(@Suppress("UNUSED_PARAMETER") id: String): Boolean = false
+    fun resume(@Suppress("UNUSED_PARAMETER") id: String): Boolean = false
+    fun setVolume(@Suppress("UNUSED_PARAMETER") id: String, @Suppress("UNUSED_PARAMETER") volume: Double, @Suppress("UNUSED_PARAMETER") fade: Double): Boolean = false
+    fun fadeOut(@Suppress("UNUSED_PARAMETER") options: org.json.JSONObject?): Double = 0.0
+    fun stop(@Suppress("UNUSED_PARAMETER") id: String, @Suppress("UNUSED_PARAMETER") fadeOut: Double): Boolean = false
+    fun stopAll(@Suppress("UNUSED_PARAMETER") fadeOut: Double): Boolean = false
+    fun close() { emit = null }
+}`)
+  }
+  const featureStubsFile = join(output, 'app/src/main/java', packagePath, 'CraftFeatureStubs.kt')
+  if (featureStubs.length > 0) {
+    writeFileSync(featureStubsFile, `package ${finalPackageName}\n${featureStubs.join('\n')}\n`)
+  }
+  else {
+    rmSync(featureStubsFile, { force: true })
+  }
+
+  const runtimeStubsFile = join(nativeDir, 'CraftRuntimeStubs.kt')
+  if (!config.enableGeolocation && !config.enableBackgroundLocation) {
+    writeFileSync(runtimeStubsFile, `package com.craft.runtime
+
+import android.content.Context
+import android.location.Location
+
+internal class CraftRecordingException(val code: String, message: String) : Exception(message)
+
+internal class LocationRecordingService {
+    companion object {
+        const val ACTION_START = "com.craft.runtime.action.LOCATION_RECORDING_START"
+        const val ACTION_STOP = "com.craft.runtime.action.LOCATION_RECORDING_STOP"
+    }
+}
+
+internal object CraftLocationRecordingStore {
+    var nativeListener: ((Location, String) -> Unit)? = null
+    fun perform(@Suppress("UNUSED_PARAMETER") context: Context, @Suppress("UNUSED_PARAMETER") method: String, @Suppress("UNUSED_PARAMETER") optionsJson: String): String =
+        "{\\"ok\\":false,\\"code\\":\\"CAPABILITY_DISABLED\\",\\"message\\":\\"Location is disabled\\"}"
+    fun listen(@Suppress("UNUSED_PARAMETER") context: Context, @Suppress("UNUSED_PARAMETER") id: String, @Suppress("UNUSED_PARAMETER") onPoint: (Location, String) -> Unit) {}
+}
+`)
+  }
+  else {
+    rmSync(runtimeStubsFile, { force: true })
+  }
   // Write backup / data extraction exclusion rules (keeps secure storage out of cloud backups & D2D transfer)
   const xmlResDir = join(output, 'app/src/main/res/xml')
   mkdirSync(xmlResDir, { recursive: true })
@@ -1891,7 +2066,6 @@ ${cleartextDomains.map(d => `        <domain includeSubdomains="false">${escapeX
 
   // Create build.gradle.kts (app level)
   const appGradleTemplate = readFileSync(join(TEMPLATES_DIR, 'build.gradle.kts.app.template'), 'utf-8')
-  const hasNativeMaps = config.renderer === 'native' && Boolean(config.enableMaps || config.mapProvider || config.mapsApiKey)
   const appGradle = appGradleTemplate
     .replace(/\{\{RECYCLERVIEW_DEPENDENCY\}\}/g, config.renderer === 'native'
       ? '    implementation("androidx.recyclerview:recyclerview:1.3.2")'
