@@ -1,5 +1,19 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.575...v0.0.576)
+
+## 🚀 Features
+
+- **native**: anchored suggestions under a TextInput on macOS, iOS and Android ([f20370e](https://github.com/craft-native/craft/commit/f20370e)) _(by Chris Breuer)_ ([#623](https://github.com/craft-native/craft/issues/623))
+
+## 🐛 Bug Fixes
+
+- **types,tests**: declare MAP_ERROR, sync hostile-numbers map keys, and drain background script queue in iOS navigation setUp ([1919fa9](https://github.com/craft-native/craft/commit/1919fa9)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.574...v0.0.575)
 
 ## 🚀 Features
