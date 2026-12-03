@@ -26,6 +26,10 @@
 // string only the shim writes, delivered back through Zig's own reply path.
 // Together they show both arms of the dispatcher reaching the same page over
 // one protocol.
+#ifndef CRAFT_SLICE_DOWNLOAD_URL
+#define CRAFT_SLICE_DOWNLOAD_URL "http://127.0.0.1:18080/slice-dl.txt"
+#endif
+
 const char craft_slice_page[] =
     "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
     "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
@@ -449,10 +453,10 @@ const char craft_slice_page[] =
     "  PDF += 'biAKMDAwMDAwMDA1NCAwMDAwMCBuIAowMDAwMDAwMTA1IDAwMDAwIG4gCnRyYWlsZXIKPDwv';\n"
     "  PDF += 'U2l6ZSA0L1Jvb3QgMSAwIFI+PgpzdGFydHhyZWYKMTcwCiUlRU9GCg==';\n"
     "  bridge.postMessage({t:'mobile', a:'openPDF', d: JSON.stringify({source:PDF}), i:98});\n"
-    "  // A data: URL, so the download needs no network. NSURLSession handles\n"
-    "  // data: for download tasks, and the reply is the destination path.\n"
+    "  // A loopback http:// URL served by build-and-run.sh so downloadFile\n"
+    "  // passes validateDownloadUrl without external network access.\n"
     "  bridge.postMessage({t:'mobile', a:'downloadFile', d: JSON.stringify({\n"
-    "    url:'data:text/plain;base64,aGVsbG8gY3JhZnQ=', filename:'slice-dl.txt'}), i:100});\n"
+    "    url:'" CRAFT_SLICE_DOWNLOAD_URL "', filename:'slice-dl.txt'}), i:100});\n"
     "  // No paired watch on a simulator, so this must refuse — the same and\n"
     "  // only branch the Swift shim reaches there.\n"
     "  bridge.postMessage({t:'mobile', a:'sendToWatch',\n"

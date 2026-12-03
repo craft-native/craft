@@ -26,6 +26,32 @@ rm -rf "$OUT"; mkdir -p "$APP"
 # them from its own working directory, not this script's.
 OUT="$(cd "$OUT" && pwd)"; APP="$OUT/CraftSlice.app"
 
+echo "==> starting loopback fixture server for downloadFile"
+DL_PORT_FILE="$OUT/dl-port"
+python3 - "$DL_PORT_FILE" <<'PY' &
+import http.server, socketserver, sys
+port_file = sys.argv[1]
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = b"hello craft"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, format, *args):
+        pass
+server = socketserver.TCPServer(("127.0.0.1", 0), Handler)
+with open(port_file, "w") as f:
+    f.write(str(server.server_address[1]))
+server.serve_forever()
+PY
+DL_SERVER_PID=$!
+trap 'kill "$DL_SERVER_PID" 2>/dev/null || true' EXIT
+for _ in $(seq 1 50); do [ -s "$DL_PORT_FILE" ] && break; sleep 0.1; done
+DL_PORT="$(cat "$DL_PORT_FILE")"
+[ -n "$DL_PORT" ] || { echo "FAIL: loopback download server did not start"; exit 1; }
+
 echo "==> compiling the fixture"
 # The ObjC translation units first, then swiftc drives the link. swiftc is the
 # linker rather than clang because Swift auto-links compatibility shims
@@ -34,6 +60,7 @@ echo "==> compiling the fixture"
 clang -isysroot "$SDK" -target "$TRIPLE" -fobjc-arc -O1 -c \
     "$FIXTURE/main.m" -o "$OUT/main.o"
 clang -isysroot "$SDK" -target "$TRIPLE" -fobjc-arc -O1 -c \
+    -DCRAFT_SLICE_DOWNLOAD_URL="\"http://127.0.0.1:${DL_PORT}/slice-dl.txt\"" \
     "$FIXTURE/page.m" -o "$OUT/page.o"
 
 # Simulator keychain identity. On the simulator, application-identifier and

@@ -365,7 +365,12 @@ final class CraftMacRuntime {
 
         // A moved divider is reported once it settles.
         runtime.events.removeAll()
-        split.setPosition(230, ofDividerAt: 0); settle()
+        split.setPosition(230, ofDividerAt: 0)
+        let deadline = Date().addingTimeInterval(CraftMacSplit.reportDelay + 1.0)
+        while runtime.events.filter({ $0.0 == "resize" }).isEmpty && Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+        }
+        settle()
         sizes = split.currentSizes()
         require(sizes[0] == 230, "The divider did not move: \(sizes)")
         let resized = runtime.events.filter { $0.0 == "resize" }
