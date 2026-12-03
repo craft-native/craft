@@ -1,5 +1,15 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.572...v0.0.573)
+
+## 🐛 Bug Fixes
+
+- **ios,zig,ci**: avoid variadic sqlite3_db_config arm64 crash, wire minified JS imports on iOS libs, and build create-craft before verify:packages ([9a8eac9](https://github.com/craft-native/craft/commit/9a8eac9)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.571...v0.0.572)
 
 ## 🐛 Bug Fixes
