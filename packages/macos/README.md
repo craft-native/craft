@@ -327,6 +327,37 @@ desktop command `escape` (`craft.desktop.onCommand`), unless a ghost completion 
 showing. With `--titlebar-style transparent` the content runs under the title bar
 (full-size content view): leave room for the traffic lights.
 
+## Tables: selectable, keyboard-driven lists
+
+A `FlatList` or `SectionList` becomes an `NSTableView` when it asks for a desktop
+table: it sets `selectionMode`, `selectedKeys`, `columns` or `table`. Other lists
+keep the scrolling column of rows, which supports `autoScrollBottom` and
+`scrollPosition`.
+
+- **Row reuse.** Only rows on screen have views; ten thousand rows cost the dozen
+  that show. Rows are keyed by their authored `key` (the compiler's `keyExtractor`
+  result), or their id.
+- **Selection.** `selectionMode` is `single`, `multiple` or `none`. `selectedKeys`
+  makes it controlled. `onSelectionChange({ selectedKeys })` fires when the person
+  changes it. A selection the screen applies is not reported back, and it follows
+  its keys when rows are inserted, removed or reordered. When rows that held
+  selected keys go away, `onSelectionChange` fires with
+  `{ selectedKeys, removedKeys, reason: 'rowsRemoved' }`, so the screen's own
+  state can drop them.
+- **Keyboard.** Arrow keys move the selection, Return (or a double-click) fires
+  `onRowActivate({ key, index })`, typing selects by `typeSelectText` or `title`,
+  and Command-A selects every row in `multiple` mode.
+- **Columns.** `columns: [{ key, title, width, minWidth, sortable }]` adds
+  headers. A row's children are its cells, matched by their `column` prop or by
+  position. A click on a sortable header fires
+  `onSortChange({ key, ascending, direction })`; sorting the rows is the
+  screen's job. `onRowContextMenu({ key, index, x, y })` fires on right-click.
+- **Row height.** Every row is `rowHeight` tall, or as tall as the first row
+  measures. `rowHeight="auto"` sizes each row to its content: a row is measured
+  when it is first shown and estimated until then, and rows on screen measure
+  again after their content or the table's width changes.
+- **Sections.** A row with `sectionHeader` is a group row that cannot be selected.
+
 ## Parsed bundle cache
 
 The host keeps each screen bundle's parsed tree in

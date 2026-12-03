@@ -1408,7 +1408,9 @@ final class CraftMacTableView: NSTableView {
 /// `columns`, `onRowActivate` or `table`. Rows are the list's child nodes, keyed by their authored key (the
 /// compiler's `keyExtractor` result) or their id. Only rows on screen have boxes: a row's box is made when the
 /// table shows it and released when the table drops it, so ten thousand rows cost the dozen on screen.
-/// Every row is `rowHeight` tall (default: the first row's measured height). With `columns`
+/// Every row is `rowHeight` tall (default: the first row's measured height); `rowHeight: "auto"` sizes each row
+/// to its content, measured when the row is first shown (until then it is estimated at the first row's height).
+/// With `columns`
 /// (`{ key, title, width, minWidth, sortable }`) a row's children are its cells, matched by a `column` prop or
 /// by position. A row with `sectionHeader` is a group row (a SectionList's header) and is not selectable.
 final class CraftMacTable: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
@@ -1419,6 +1421,11 @@ final class CraftMacTable: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     private var columnKeys: [String] = []
     private var columnsFingerprint = ""
     private var uniformHeight: CGFloat = 28
+    /// `rowHeight: "auto"`: each row's measured height, by key, at `measuredWidth`.
+    private var autoHeights = false
+    private var heights: [String: CGFloat] = [:]
+    private var measuredWidth: CGFloat = 0
+    private var pendingHeights = IndexSet()
     /// The boxes on screen, by the node id of the row (or cell) they draw.
     private(set) var live: [String: CraftMacBox] = [:]
     /// Applying the screen's selection must not report it back as the person's.
@@ -1467,8 +1474,10 @@ final class CraftMacTable: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         for (id, cell) in live {
             if let node = wanted[id] { _ = renderer.reconcile(node, retained: &retained) } else { renderer.release(cell); live.removeValue(forKey: id) }
         }
+        autoHeights = props["rowHeight"] as? String == "auto"
         uniformHeight = number(props["rowHeight"]) ?? (props["rowHeight"] as? String).flatMap(Double.init).map { CGFloat($0) } ?? measuredHeight(renderer)
         table.rowHeight = max(8, uniformHeight)
+        if autoHeights { let current = Set(keys); heights = heights.filter { current.contains($0.key) } } else { heights.removeAll() }
         // Rows keep their place: the same keys in the same order insert and remove in place, which keeps the
         // scroll position; anything else reloads. Either way the selection follows its keys.
         // Changing the rows moves AppKit's selection; that is not the person's choice and is not reported.
@@ -1486,7 +1495,51 @@ final class CraftMacTable: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         }
         applyingSelection = false
         let controlled = (props["selectedKeys"] as? [Any])?.compactMap { $0 as? String ?? ($0 as? NSNumber)?.stringValue }
-        applySelection(controlled ?? selectedBefore)
+        let expected = controlled ?? selectedBefore
+        applySelection(expected)
+        // Rows that went took their selection with them. The screen is told, so what it holds matches what is
+        // shown (a controlled screen can drop the keys; an uncontrolled one learns the selection shrank).
+        let dropped = expected.filter { !keys.contains($0) }
+        if !dropped.isEmpty {
+            let selected = selectedKeys()
+            reportedSelection = selected
+            box?.fire("onSelectionChange", ["selectedKeys": selected, "removedKeys": dropped, "reason": "rowsRemoved", "nativeEvent": ["selectedKeys": selected, "removedKeys": dropped, "reason": "rowsRemoved"]])
+        }
+        // Rows on screen may have changed size with their content.
+        if autoHeights { for row in visibleRowIndexes() { measure(row: row) } }
+    }
+
+    private func visibleRowIndexes() -> [Int] {
+        let range = table.rows(in: table.visibleRect)
+        return range.length > 0 ? Array(range.location..<(range.location + range.length)) : []
+    }
+
+    /// `rowHeight: "auto"`: measure a shown row and, when its height changed, have the table lay it out again on
+    /// the next turn (never from inside the table's own row callbacks).
+    private func measure(row: Int) {
+        guard autoHeights, rows.indices.contains(row) else { return }
+        let width = max(100, table.tableColumns.isEmpty ? contentSize.width : table.tableColumns.reduce(0) { $0 + $1.width })
+        var height: CGFloat = 0
+        for cell in cells(of: rows[row]) {
+            // A view the table has hidden while it re-tiles measures as nothing; its row keeps what it had.
+            guard let id = cell["id"] as? String, let shown = live[id], !shown.isHidden else { continue }
+            let columnWidth = columnKeys == ["row"] ? width : (table.tableColumns.first { $0.identifier.rawValue == ((cell["props"] as? [String: Any])?["column"] as? String ?? "") }?.width ?? width)
+            height = max(height, shown.measure(width: columnWidth).height)
+        }
+        guard height > 0 else { return }
+        let key = keys[row]
+        if let known = heights[key], abs(known - height) < 0.5 { return }
+        heights[key] = max(8, height)
+        let first = pendingHeights.isEmpty
+        pendingHeights.insert(row)
+        if first {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.pendingHeights.isEmpty else { return }
+                let changed = self.pendingHeights.filteredIndexSet { $0 < self.rows.count }
+                self.pendingHeights.removeAll()
+                self.table.noteHeightOfRows(withIndexesChanged: changed)
+            }
+        }
     }
 
     private func configureColumns(_ props: [String: Any]) {
@@ -1537,6 +1590,13 @@ final class CraftMacTable: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
+    func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
+        guard autoHeights, keys.indices.contains(row) else { return tableView.rowHeight }
+        return heights[keys[row]] ?? tableView.rowHeight
+    }
+    func tableView(_ tableView: NSTableView, didAdd rowView: NSTableRowView, forRow row: Int) {
+        if autoHeights { measure(row: row) }
+    }
     func tableView(_ tableView: NSTableView, isGroupRow row: Int) -> Bool { Self.isHeader(rows[row]) }
     func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { !Self.isHeader(rows[row]) && box?.props["selectionMode"] as? String != "none" }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
@@ -1594,6 +1654,15 @@ final class CraftMacTable: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     override func layout() {
         super.layout()
         if columnKeys == ["row"] { table.tableColumns.first?.width = contentSize.width }
+        // Text wraps differently at another width. Heights measured at the old one stay as estimates; rows on
+        // screen measure again once the table has laid out at the new width, and others when they are shown.
+        if autoHeights, abs(contentSize.width - measuredWidth) >= 0.5 {
+            measuredWidth = contentSize.width
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                for row in self.visibleRowIndexes() { self.measure(row: row) }
+            }
+        }
     }
 }
 

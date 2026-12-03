@@ -275,6 +275,48 @@ final class CraftMacRuntime {
         columned.contextMenu(row: 3, at: .zero)
         require(runtime.events.last?.0 == "menu" && runtime.events.last?.1["key"] as? String == "k3", "A row's context menu did not reach the screen")
 
+        // Rows that go take their selection with them, and the screen is told which keys went.
+        renderer.render(list(Array(0..<6)))
+        let shrinking = renderer.boxes["keys"]!.control as! CraftMacTable
+        shrinking.applySelection(["k1", "k3"])
+        runtime.events.removeAll()
+        renderer.render(list([0, 1, 2, 4, 5]))
+        let shrunk = runtime.events.last { $0.0 == "select" }?.1
+        require(shrinking.selectedKeys() == ["k1"] && shrunk?["selectedKeys"] as? [String] == ["k1"] && shrunk?["removedKeys"] as? [String] == ["k3"] && shrunk?["reason"] as? String == "rowsRemoved", "Removing a selected row did not report the smaller selection: \(String(describing: shrunk))")
+        runtime.events.removeAll()
+        renderer.render(list([0, 1, 2], selected: ["k1", "k4"]))
+        require(runtime.events.last { $0.0 == "select" }?.1["removedKeys"] as? [String] == ["k4"], "A controlled key with no row was not reported")
+        runtime.events.removeAll()
+        renderer.render(list([2, 1, 0], selected: ["k1"]))
+        require(!runtime.events.contains { $0.0 == "select" }, "A selection that lost nothing was reported")
+
+        // rowHeight "auto": each row as tall as its content once shown, estimated until then.
+        let mixed: [[String: Any]] = (0..<200).map { index in node("tall\(index)", "View", ["height": index % 2 == 0 ? 20 : 56], props: ["key": "t\(index)"]) }
+        renderer.render(node("root", "View", ["flexGrow": 1], [node("keys", "FlatList", ["flexGrow": 1], mixed, props: ["selectionMode": "single", "rowHeight": "auto"])]))
+        window.layoutIfNeeded(); renderer.root.layoutSubtreeIfNeeded()
+        let sized = renderer.boxes["keys"]!.control as! CraftMacTable
+        sized.table.layoutSubtreeIfNeeded(); sized.table.displayIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        sized.table.layoutSubtreeIfNeeded(); sized.table.displayIfNeeded()
+        require(abs(sized.table.rect(ofRow: 0).height - 20) < 1 && abs(sized.table.rect(ofRow: 1).height - 56) < 1, "Auto row heights were not measured: \(sized.table.rect(ofRow: 0).height), \(sized.table.rect(ofRow: 1).height)")
+        sized.table.scrollRowToVisible(151); sized.table.layoutSubtreeIfNeeded(); sized.table.displayIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        require(abs(sized.table.rect(ofRow: 151).height - 56) < 1 && sized.live.count < 80, "A row scrolled to was not measured, or every row was")
+
+        // Scrolling the whole of a 10,000 row table, a screenful at a time: bounded row views and a time budget.
+        renderer.render(list(Array(0..<10_000)))
+        let long = renderer.boxes["keys"]!.control as! CraftMacTable
+        long.table.layoutSubtreeIfNeeded(); long.table.displayIfNeeded()
+        let started = Date()
+        var mostLive = 0
+        for row in stride(from: 0, to: 10_000, by: 40) {
+            long.table.scrollRowToVisible(row); long.table.layoutSubtreeIfNeeded(); long.table.displayIfNeeded()
+            mostLive = max(mostLive, long.live.count)
+        }
+        let elapsed = Date().timeIntervalSince(started)
+        print("table scroll: 250 screens of a 10,000 row table in \(Int(elapsed * 1000)) ms, at most \(mostLive) row views")
+        require(mostLive < 80 && elapsed < 10, "Scrolling 10,000 rows kept \(mostLive) row views or took \(elapsed)s")
+
         // A list that asks for no table keeps the stack of rows.
         renderer.render(node("root", "View", ["flexGrow": 1], [node("plain", "FlatList", ["flexGrow": 1], [node("p1", "View", ["height": 20])])]))
         require(renderer.boxes["plain"]!.control is NSScrollView && !(renderer.boxes["plain"]!.control is CraftMacTable) && renderer.boxes["p1"]!.superview === renderer.boxes["plain"]!.flow, "A plain list stopped being a column of rows")
