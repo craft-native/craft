@@ -1,5 +1,15 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.566...v0.0.567)
+
+## 🐛 Bug Fixes
+
+- **release**: fix pruned Android Kotlin stubs, ts-maps paths, Windows extern struct, and cross-spawn CVE ([ac184c3](https://github.com/craft-native/craft/commit/ac184c3)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.565...v0.0.566)
 
 ## 🚀 Features
