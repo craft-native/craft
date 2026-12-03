@@ -507,7 +507,8 @@ final class CraftNativeFlatList: UICollectionView, UICollectionViewDelegateFlowL
         renderItem: @escaping RenderItem,
         recycleItem: @escaping (String) -> Void,
         removeItem: @escaping (String) -> Void,
-        endReached: (() -> Void)?
+        endReached: (() -> Void)?,
+        versionOf: ((String) -> Int?)? = nil
     ) {
         if isApplyingSnapshot {
             pendingApply = { [weak self] in
@@ -546,7 +547,12 @@ final class CraftNativeFlatList: UICollectionView, UICollectionViewDelegateFlowL
             let identity = Self.uniqueIdentity(base, seen: &seen, taken: &taken)
             let props = node["props"] as? [String: Any] ?? [:]
             let role = props["listRole"] as? String
-            let signature = (try? JSONSerialization.data(withJSONObject: node, options: [.sortedKeys])) ?? Data()
+            let signature: Data
+            if let nodeId = node["id"] as? String, let v = versionOf?(nodeId) {
+                signature = Data("v:\(v)".utf8)
+            } else {
+                signature = (try? JSONSerialization.data(withJSONObject: node, options: [.sortedKeys])) ?? Data()
+            }
             return Item(identity: identity, node: node, signature: signature, isChrome: role != nil && role != "item")
         }
         if inverted { next.reverse() }
@@ -605,9 +611,12 @@ final class CraftNativeFlatList: UICollectionView, UICollectionViewDelegateFlowL
         }
 
         let dataItems = next.filter { !$0.isChrome }
-        let contentSignature = dataItems.map {
-            let encoded = $0.signature.base64EncodedString()
-            return "\($0.identity.utf8.count):\($0.identity)\(encoded.utf8.count):\(encoded)"
+        let contentSignature = dataItems.map { item -> String in
+            if item.signature.starts(with: [118, 58]), let token = String(data: item.signature, encoding: .utf8) {
+                return "\(item.identity.utf8.count):\(item.identity)\(token.utf8.count):\(token)"
+            }
+            let encoded = item.signature.base64EncodedString()
+            return "\(item.identity.utf8.count):\(item.identity)\(encoded.utf8.count):\(encoded)"
         }.joined()
         dataContentSignature = contentSignature
         if contentSignature != endReachedSignature { endReachedSignature = nil }

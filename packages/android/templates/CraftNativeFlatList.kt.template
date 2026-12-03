@@ -441,12 +441,15 @@ internal class CraftNativeFlatList(context: Context) : RecyclerView(context) {
         val padding = craftNativePadding(style, "padding", 0, density)
         val horizontal = craftNativePadding(style, "paddingHorizontal", padding, density)
         val vertical = craftNativePadding(style, "paddingVertical", padding, density)
-        setPadding(
-            craftNativePadding(style, "paddingLeft", horizontal, density),
-            craftNativePadding(style, "paddingTop", vertical, density),
-            craftNativePadding(style, "paddingRight", horizontal, density),
-            craftNativePadding(style, "paddingBottom", vertical, density),
-        )
+        val left = craftNativePadding(style, "paddingLeft", horizontal, density)
+        val top = craftNativePadding(style, "paddingTop", vertical, density)
+        val right = craftNativePadding(style, "paddingRight", horizontal, density)
+        val bottom = craftNativePadding(style, "paddingBottom", vertical, density)
+        var changed = false
+        if (left != paddingLeft || top != paddingTop || right != paddingRight || bottom != paddingBottom) {
+            setPadding(left, top, right, bottom)
+            changed = true
+        }
         val gap = craftNativePadding(style, "gap", 0, density)
         val nextRowGap = craftNativePadding(style, "rowGap", gap, density)
         val nextColumnGap = craftNativePadding(style, "columnGap", gap, density)
@@ -459,10 +462,16 @@ internal class CraftNativeFlatList(context: Context) : RecyclerView(context) {
             } else if (gapDecorationAdded) {
                 invalidateItemDecorations()
             }
+            changed = true
         }
-        clipToPadding = false
-        requestLayout()
+        if (clipToPadding) {
+            clipToPadding = false
+            changed = true
+        }
+        if (changed) requestLayout()
     }
+
+    private var dataPositions: IntArray = IntArray(0)
 
     fun apply(
         nodes: List<JSONObject>,
@@ -474,6 +483,7 @@ internal class CraftNativeFlatList(context: Context) : RecyclerView(context) {
         recycleItem: (String) -> Unit,
         removeItem: (String) -> Unit,
         endReached: (() -> Unit)?,
+        versionOf: ((String) -> Int?)? = null,
     ) {
         this.renderItem = renderItem
         this.recycleItem = recycleItem
@@ -502,13 +512,22 @@ internal class CraftNativeFlatList(context: Context) : RecyclerView(context) {
             val base = identity(node) ?: "index:$index"
             val unique = uniqueIdentity(base, seen, taken)
             val role = node.optJSONObject("props")?.optString("listRole").orEmpty()
-            Item(unique, node, node.toString(), role.isNotBlank() && role != "item")
+            val nodeId = node.optString("id")
+            val version = if (nodeId.isNotEmpty()) versionOf?.invoke(nodeId) else null
+            val signature = if (version != null) "v:$version" else node.toString()
+            Item(unique, node, signature, role.isNotBlank() && role != "item")
         }.let { if (inverted) it.reversed() else it }
 
         val oldIds = submittedIds
         val nextIds = next.mapTo(mutableSetOf()) { it.identity }
         (oldIds - nextIds).forEach(removeItem)
         submittedIds = nextIds
+        val positions = IntArray(next.count { !it.chrome })
+        var cursor = 0
+        for (i in next.indices) {
+            if (!next[i].chrome) positions[cursor++] = i
+        }
+        dataPositions = positions
         val dataItems = next.filterNot { it.chrome }
         val contentSignature = dataItems.joinToString("") {
             "${it.identity.length}:${it.identity}${it.signature.length}:${it.signature}"
@@ -647,12 +666,12 @@ internal class CraftNativeFlatList(context: Context) : RecyclerView(context) {
     }
 
     private fun evaluateEndReached() {
-        if (isSubmittingList) return
+        if (isSubmittingList || endReached == null) return
         val manager = layoutManager as? LinearLayoutManager ?: return
         val lastVisible = manager.findLastVisibleItemPosition()
-        val dataPositions = listAdapter.currentList.indices.filter { !listAdapter.currentList[it].chrome }
+        if (dataPositions.isEmpty()) return
         val lastDataOrdinal = dataPositions.indexOfLast { it <= lastVisible }
-        if (dataPositions.isEmpty() || lastDataOrdinal < 0 || endReached == null) return
+        if (lastDataOrdinal < 0) return
         val remaining = dataPositions.size - lastDataOrdinal - 1
         val thresholdItems = maxOf(1, ceil(dataPositions.size * threshold).toInt())
         if (remaining > thresholdItems) return

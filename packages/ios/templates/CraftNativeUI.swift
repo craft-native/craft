@@ -97,6 +97,41 @@ enum CraftPresenter {
 
 // MARK: - CSS colours
 
+private final class CraftParsedCssColor: NSObject {
+    let r: CGFloat
+    let g: CGFloat
+    let b: CGFloat
+    let a: CGFloat
+    let displayP3: Bool
+    let valid: Bool
+
+    init(r: CGFloat, g: CGFloat, b: CGFloat, a: CGFloat, displayP3: Bool, valid: Bool = true) {
+        self.r = r
+        self.g = g
+        self.b = b
+        self.a = a
+        self.displayP3 = displayP3
+        self.valid = valid
+    }
+
+    static let invalid = CraftParsedCssColor(r: 0, g: 0, b: 0, a: 0, displayP3: false, valid: false)
+    static let cache: NSCache<NSString, CraftParsedCssColor> = {
+        let c = NSCache<NSString, CraftParsedCssColor>()
+        c.countLimit = 512
+        return c
+    }()
+    static let named: [String: (CGFloat, CGFloat, CGFloat, CGFloat)] = [
+        "transparent": (0, 0, 0, 0),
+        "black": (0, 0, 0, 1),
+        "white": (1, 1, 1, 1),
+        "red": (1, 0, 0, 1),
+        "green": (0, 0.5, 0, 1),
+        "blue": (0, 0, 1, 1),
+        "gray": (0.5, 0.5, 0.5, 1),
+        "grey": (0.5, 0.5, 0.5, 1),
+    ]
+}
+
 extension UIColor {
     /// A colour as a page writes it in CSS: `#rgb`, `#rgba`, `#rrggbb`,
     /// `#rrggbbaa`, `rgb()` and `rgba()` (numbers or percentages, commas or
@@ -104,6 +139,16 @@ extension UIColor {
     /// native chrome. Nil for anything else, so a caller can say it did not
     /// apply rather than paint the wrong colour.
     convenience init?(css value: String) {
+        let cacheKey = value as NSString
+        if let cached = CraftParsedCssColor.cache.object(forKey: cacheKey) {
+            guard cached.valid else { return nil }
+            if cached.displayP3 {
+                self.init(displayP3Red: cached.r, green: cached.g, blue: cached.b, alpha: cached.a)
+            } else {
+                self.init(red: cached.r, green: cached.g, blue: cached.b, alpha: cached.a)
+            }
+            return
+        }
         let text = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         // `color(display-p3 r g b)` or `color(display-p3 r g b / a)`, each
         // channel 0 to 1 or a percentage (#579): the wide-gamut colours an
@@ -111,18 +156,28 @@ extension UIColor {
         if text.hasPrefix("color("), text.hasSuffix(")") {
             let inner = text.dropFirst("color(".count).dropLast()
             let halves = inner.split(separator: "/", omittingEmptySubsequences: false).map { $0.split(whereSeparator: { $0 == " " || $0 == "," }).map(String.init) }
-            guard halves.count <= 2, let parts = halves.first, parts.count == 4, parts[0] == "display-p3" else { return nil }
+            guard halves.count <= 2, let parts = halves.first, parts.count == 4, parts[0] == "display-p3" else {
+                CraftParsedCssColor.cache.setObject(.invalid, forKey: cacheKey)
+                return nil
+            }
             func channel(_ part: String) -> CGFloat? {
                 let number = part.hasSuffix("%") ? Double(part.dropLast()).map { $0 / 100 } : Double(part)
                 guard let number, number.isFinite else { return nil }
                 return CGFloat(min(max(number, 0), 1))
             }
-            guard let r = channel(parts[1]), let g = channel(parts[2]), let b = channel(parts[3]) else { return nil }
+            guard let r = channel(parts[1]), let g = channel(parts[2]), let b = channel(parts[3]) else {
+                CraftParsedCssColor.cache.setObject(.invalid, forKey: cacheKey)
+                return nil
+            }
             var alpha: CGFloat = 1
             if halves.count == 2 {
-                guard halves[1].count == 1, let a = channel(halves[1][0]) else { return nil }
+                guard halves[1].count == 1, let a = channel(halves[1][0]) else {
+                    CraftParsedCssColor.cache.setObject(.invalid, forKey: cacheKey)
+                    return nil
+                }
                 alpha = a
             }
+            CraftParsedCssColor.cache.setObject(CraftParsedCssColor(r: r, g: g, b: b, a: alpha, displayP3: true), forKey: cacheKey)
             self.init(displayP3Red: r, green: g, blue: b, alpha: alpha)
             return
         }
@@ -132,45 +187,55 @@ extension UIColor {
             switch hex.count {
             case 3, 4: digits = hex.map { "\($0)\($0)" }.joined()
             case 6, 8: digits = hex
-            default: return nil
+            default:
+                CraftParsedCssColor.cache.setObject(.invalid, forKey: cacheKey)
+                return nil
             }
-            guard let packed = UInt64(digits, radix: 16) else { return nil }
+            guard let packed = UInt64(digits, radix: 16) else {
+                CraftParsedCssColor.cache.setObject(.invalid, forKey: cacheKey)
+                return nil
+            }
             let alpha = digits.count == 8
             let shift: UInt64 = alpha ? 8 : 0
-            self.init(
-                red: CGFloat((packed >> (16 + shift)) & 0xFF) / 255,
-                green: CGFloat((packed >> (8 + shift)) & 0xFF) / 255,
-                blue: CGFloat((packed >> shift) & 0xFF) / 255,
-                alpha: alpha ? CGFloat(packed & 0xFF) / 255 : 1
-            )
+            let r = CGFloat((packed >> (16 + shift)) & 0xFF) / 255
+            let g = CGFloat((packed >> (8 + shift)) & 0xFF) / 255
+            let b = CGFloat((packed >> shift) & 0xFF) / 255
+            let a = alpha ? CGFloat(packed & 0xFF) / 255 : 1
+            CraftParsedCssColor.cache.setObject(CraftParsedCssColor(r: r, g: g, b: b, a: a, displayP3: false), forKey: cacheKey)
+            self.init(red: r, green: g, blue: b, alpha: a)
             return
         }
         if text.hasPrefix("rgb"), let open = text.firstIndex(of: "("), let close = text.lastIndex(of: ")"), open < close {
             let parts = text[text.index(after: open)..<close]
                 .split(whereSeparator: { $0 == "," || $0 == " " || $0 == "/" })
                 .map(String.init)
-            guard parts.count == 3 || parts.count == 4 else { return nil }
+            guard parts.count == 3 || parts.count == 4 else {
+                CraftParsedCssColor.cache.setObject(.invalid, forKey: cacheKey)
+                return nil
+            }
             func channel(_ part: String, scale: CGFloat) -> CGFloat? {
                 if part.hasSuffix("%") { return Double(part.dropLast()).map { CGFloat($0) / 100 } }
                 return Double(part).map { CGFloat($0) / scale }
             }
-            guard let r = channel(parts[0], scale: 255), let g = channel(parts[1], scale: 255), let b = channel(parts[2], scale: 255) else { return nil }
+            guard let r = channel(parts[0], scale: 255), let g = channel(parts[1], scale: 255), let b = channel(parts[2], scale: 255) else {
+                CraftParsedCssColor.cache.setObject(.invalid, forKey: cacheKey)
+                return nil
+            }
             let a = parts.count == 4 ? channel(parts[3], scale: 1) : 1
-            guard let a else { return nil }
-            self.init(red: min(max(r, 0), 1), green: min(max(g, 0), 1), blue: min(max(b, 0), 1), alpha: min(max(a, 0), 1))
+            guard let a else {
+                CraftParsedCssColor.cache.setObject(.invalid, forKey: cacheKey)
+                return nil
+            }
+            let cr = min(max(r, 0), 1), cg = min(max(g, 0), 1), cb = min(max(b, 0), 1), ca = min(max(a, 0), 1)
+            CraftParsedCssColor.cache.setObject(CraftParsedCssColor(r: cr, g: cg, b: cb, a: ca, displayP3: false), forKey: cacheKey)
+            self.init(red: cr, green: cg, blue: cb, alpha: ca)
             return
         }
-        let named: [String: (CGFloat, CGFloat, CGFloat, CGFloat)] = [
-            "transparent": (0, 0, 0, 0),
-            "black": (0, 0, 0, 1),
-            "white": (1, 1, 1, 1),
-            "red": (1, 0, 0, 1),
-            "green": (0, 0.5, 0, 1),
-            "blue": (0, 0, 1, 1),
-            "gray": (0.5, 0.5, 0.5, 1),
-            "grey": (0.5, 0.5, 0.5, 1),
-        ]
-        guard let (r, g, b, a) = named[text] else { return nil }
+        guard let (r, g, b, a) = CraftParsedCssColor.named[text] else {
+            CraftParsedCssColor.cache.setObject(.invalid, forKey: cacheKey)
+            return nil
+        }
+        CraftParsedCssColor.cache.setObject(CraftParsedCssColor(r: r, g: g, b: b, a: a, displayP3: false), forKey: cacheKey)
         self.init(red: r, green: g, blue: b, alpha: a)
     }
 }

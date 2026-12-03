@@ -52,6 +52,7 @@ final class CraftNativeMutationDocument {
         var textPositions: [Int]? = nil
         var children: [String]
         var parent: String?
+        var version: Int = 0
     }
 
     /// Copy-on-write overlay over committed nodes so unchanged nodes are not copied.
@@ -92,14 +93,30 @@ final class CraftNativeMutationDocument {
             count -= 1
         }
 
-        func commit(into target: inout [String: Node]) {
+        func commit(into target: inout [String: Node], version: Int) {
             for id in removed { target.removeValue(forKey: id) }
-            for (id, node) in overrides { target[id] = node }
+            for (id, var node) in overrides {
+                node.version = version
+                target[id] = node
+            }
+            // Bubble monotonic version upward so container/row nodes detect descendant
+            // updates in O(depth) without JSON serialization.
+            var visited = Set<String>()
+            for id in overrides.keys {
+                var cursor = target[id]?.parent
+                while let ancestorId = cursor, visited.insert(ancestorId).inserted {
+                    guard var ancestor = target[ancestorId] else { break }
+                    ancestor.version = version
+                    target[ancestorId] = ancestor
+                    cursor = ancestor.parent
+                }
+            }
         }
     }
 
     private var nodes: [String: Node] = [:]
     private var rootId: String?
+    private var versionClock = 0
     private(set) var revision = 0
 
     /// The normalized committed tree, whose root need not be named "root".
@@ -108,8 +125,10 @@ final class CraftNativeMutationDocument {
     }
 
     func replace(with document: [String: Any]) {
+        versionClock += 1
         var replacement: [String: Node] = [:]
         let root = importNode(document, preferredId: "root", parent: nil, nodes: &replacement)
+        for id in replacement.keys { replacement[id]?.version = versionClock }
         nodes = replacement
         rootId = root
         revision = 0
@@ -209,13 +228,14 @@ final class CraftNativeMutationDocument {
                 guard let root = staged[candidateRoot], root.parent == nil else {
                     throw CraftNativeMutationFailure("INVALID_TREE", "root node must not have a parent")
                 }
-                guard descendants(of: candidateRoot, nodes: staged).count + 1 == staged.count else {
+                guard countReachable(from: candidateRoot, nodes: staged) == staged.count else {
                     throw CraftNativeMutationFailure("INVALID_TREE", "all nodes must be reachable from the root")
                 }
             }
         }
 
-        staged.commit(into: &nodes)
+        versionClock += 1
+        staged.commit(into: &nodes, version: versionClock)
         rootId = candidateRoot
         revision = nextRevision
         return CraftNativeMutationResult(
@@ -233,6 +253,11 @@ final class CraftNativeMutationDocument {
 
     func node(_ id: String) -> [String: Any]? {
         materialize(id, nodes: nodes)
+    }
+
+    /// Monotonic version for a committed subtree: bumped on any mutation to this node or its descendants.
+    func nodeVersion(_ id: String) -> Int? {
+        nodes[id]?.version
     }
 
     /// The committed parent of a node: nil for the root or a node it does not hold.
@@ -500,12 +525,26 @@ final class CraftNativeMutationDocument {
         return false
     }
 
-    private func descendants(of id: String, nodes: StagedNodes) -> Set<String> {
-        guard let node = nodes[id] else { return [] }
-        return node.children.reduce(into: Set<String>()) { result, child in
-            result.insert(child)
-            result.formUnion(descendants(of: child, nodes: nodes))
+    private func countReachable(from id: String, nodes: StagedNodes) -> Int {
+        var visited = Set<String>()
+        visited.reserveCapacity(nodes.count)
+        var stack = [id]
+        while let current = stack.popLast() {
+            guard visited.insert(current).inserted, let node = nodes[current] else { continue }
+            for child in node.children { stack.append(child) }
         }
+        return visited.count
+    }
+
+    private func descendants(of id: String, nodes: StagedNodes) -> Set<String> {
+        guard let root = nodes[id] else { return [] }
+        var result = Set<String>()
+        var stack = root.children
+        while let current = stack.popLast() {
+            guard result.insert(current).inserted, let node = nodes[current] else { continue }
+            for child in node.children { stack.append(child) }
+        }
+        return result
     }
 
     private func materialize(_ id: String, nodes: [String: Node]) -> [String: Any]? {

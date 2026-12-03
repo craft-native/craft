@@ -34,7 +34,8 @@ class CraftNativeMutationDocument {
         var text: MutableList<String>,
         var children: MutableList<String>,
         var parent: String?,
-        val key: String? = null
+        val key: String? = null,
+        var version: Int = 0
     ) {
         fun duplicate(): Node = copy(
             props = copyJsonObject(props),
@@ -85,20 +86,35 @@ class CraftNativeMutationDocument {
             size -= 1
         }
 
-        fun commitInto(target: MutableMap<String, Node>) {
+        fun commitInto(target: MutableMap<String, Node>, version: Int) {
             removed.forEach { target.remove(it) }
-            clones.forEach { (id, node) -> target[id] = node }
+            clones.forEach { (id, node) ->
+                node.version = version
+                target[id] = node
+            }
+            val visited = hashSetOf<String>()
+            clones.keys.forEach { id ->
+                var cursor = target[id]?.parent
+                while (cursor != null && visited.add(cursor)) {
+                    val ancestor = target[cursor] ?: break
+                    ancestor.version = version
+                    cursor = ancestor.parent
+                }
+            }
         }
     }
 
     private var nodes = linkedMapOf<String, Node>()
     private var rootId: String? = null
+    private var versionClock: Int = 0
     var revision: Int = 0
         private set
 
     fun replace(document: JSONObject) {
+        versionClock += 1
         val replacement = linkedMapOf<String, Node>()
         val root = importNode(document, "root", null, replacement)
+        replacement.values.forEach { it.version = versionClock }
         nodes = replacement
         rootId = root
         revision = 0
@@ -195,13 +211,14 @@ class CraftNativeMutationDocument {
                 if (root == null || root.parent != null) {
                     fail("INVALID_TREE", "root node must not have a parent")
                 }
-                if (descendants(candidateRoot, staged).size + 1 != staged.size) {
+                if (countReachable(candidateRoot, staged) != staged.size) {
                     fail("INVALID_TREE", "all nodes must be reachable from the root")
                 }
             }
         }
 
-        staged.commitInto(nodes)
+        versionClock += 1
+        staged.commitInto(nodes, versionClock)
         rootId = candidateRoot
         revision = nextRevision!!
         val committedRoot = rootId
@@ -219,6 +236,9 @@ class CraftNativeMutationDocument {
     fun document(): JSONObject? = rootId?.let { materialize(it, nodes) }
 
     fun node(id: String): JSONObject? = materialize(id, nodes)
+
+    /** Monotonic version for a committed subtree, bumped on any change to it or its descendants. */
+    fun nodeVersion(id: String): Int? = nodes[id]?.version
 
     /** Reserve surviving protocol nodes before reusing an authored keyed slot. */
     fun containsNode(id: String): Boolean = nodes.containsKey(id)
@@ -277,7 +297,7 @@ class CraftNativeMutationDocument {
         val childRead = nodes[childId] ?: fail("UNKNOWN_NODE", "node $childId does not exist")
         if (!acceptsChildren(parentRead.type)) fail("INVALID_PARENT", "node $parentId cannot contain child nodes")
         if (childRead.parent != null) fail("NODE_ATTACHED", "node $childId already has a parent")
-        if (parentId == childId || parentId in descendants(childId, nodes)) {
+        if (parentId == childId || isAncestor(childId, parentId, nodes)) {
             fail("CYCLE", "inserting node $childId would create a cycle")
         }
         val index = insertionIndex(operation, parentRead.children.size)
@@ -312,7 +332,7 @@ class CraftNativeMutationDocument {
             fail("INVALID_TREE", "node $childId has a missing parent")
         }
         if (!acceptsChildren(parentRead.type)) fail("INVALID_PARENT", "node $parentId cannot contain child nodes")
-        if (parentId == childId || parentId in descendants(childId, nodes)) {
+        if (parentId == childId || isAncestor(childId, parentId, nodes)) {
             fail("CYCLE", "reparenting node $childId would create a cycle")
         }
         if (parentId == previousParentId) fail("SAME_PARENT", "node $childId is already a child of $parentId")
@@ -341,7 +361,7 @@ class CraftNativeMutationDocument {
             }
             if (childId in childIds) fail("DUPLICATE_CHILD", "child $childId appears more than once")
             val child = nodes[childId] ?: fail("UNKNOWN_NODE", "node $childId does not exist")
-            if (childId == parentId || parentId in descendants(childId, nodes)) {
+            if (childId == parentId || isAncestor(childId, parentId, nodes)) {
                 fail("CYCLE", "attaching node $childId would create a cycle")
             }
             if (child.parent != null && child.parent != parentId) {
@@ -442,11 +462,41 @@ class CraftNativeMutationDocument {
         }
     }
 
+    /** O(depth) zero-allocation cycle check walking parent pointers upward. */
+    private fun isAncestor(ancestorId: String, nodeId: String, nodes: StagedNodes): Boolean {
+        var current: String? = nodeId
+        var hops = 0
+        val limit = nodes.size + 1
+        while (current != null) {
+            if (current == ancestorId) return true
+            hops += 1
+            if (hops > limit) return true
+            current = nodes[current]?.parent
+        }
+        return false
+    }
+
+    private fun countReachable(id: String, nodes: StagedNodes): Int {
+        val visited = HashSet<String>(nodes.size)
+        val stack = ArrayDeque<String>()
+        stack.addLast(id)
+        while (stack.isNotEmpty()) {
+            val current = stack.removeLast()
+            if (!visited.add(current)) continue
+            nodes[current]?.children?.forEach { stack.addLast(it) }
+        }
+        return visited.size
+    }
+
     private fun descendants(id: String, nodes: StagedNodes): Set<String> {
+        val root = nodes[id] ?: return emptySet()
         val result = linkedSetOf<String>()
-        nodes[id]?.children?.forEach { child ->
-            result.add(child)
-            result.addAll(descendants(child, nodes))
+        val stack = ArrayDeque<String>(root.children.size)
+        root.children.forEach { stack.addLast(it) }
+        while (stack.isNotEmpty()) {
+            val current = stack.removeLast()
+            if (!result.add(current)) continue
+            nodes[current]?.children?.forEach { stack.addLast(it) }
         }
         return result
     }

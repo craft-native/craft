@@ -7491,7 +7491,8 @@ class MainActivity : AppCompatActivity() {
             screen.view.removeAllViews()
             screen.view.addView(tree)
         }
-        releaseViewState(screen, screen.controls.values.filter { it !in next.values })
+        val nextViews = next.values.toHashSet()
+        releaseViewState(screen, screen.controls.values.filter { it !in nextViews })
         screen.controls.clear()
         screen.controls.putAll(next)
         screen.handlers.keys.retainAll(retainedViews(screen))
@@ -8951,7 +8952,8 @@ class MainActivity : AppCompatActivity() {
                 // Rows are drawn later, as they scroll in: each takes the
                 // list's family from this render's closure.
                 val view = makeView(screen, node, "$path.$itemIdentity", next, previous, fontFamily)
-                releaseViewState(screen, previous.values.filter { it !in next.values })
+                val nextViews = next.values.toHashSet()
+                releaseViewState(screen, previous.values.filter { it !in nextViews })
                 rows[itemIdentity] = next
                 view
             },
@@ -8966,6 +8968,7 @@ class MainActivity : AppCompatActivity() {
             endReached = craftNativeEventName(events, "onEndReached").takeIf { it.isNotBlank() }?.let { handler ->
                 { send(screen, "EVENT", JSONObject().put("handlerName", handler).put("nativeEvent", JSONObject())) }
             },
+            versionOf = { id -> screen.mutations.nodeVersion(id) },
         )
         list.setScrollIndicators(
             craftNativeBoolean(props.opt("showsVerticalScrollIndicator"), true),
@@ -9518,16 +9521,32 @@ class MainActivity : AppCompatActivity() {
             return
         }
         if (!uri.startsWith("/") && !uri.contains(':')) {
-            view.setImageDrawable(null)
-            imageDidChange(view)
-            emitImageEvent(screen, view, screen.imageLoadStartHandlers[view])
-            val bitmap = runCatching { assets.open(uri).use { decodeSampledBitmap(it.readBytes(), targetWidth, targetHeight) } }.getOrNull()
-            if (bitmap != null) {
-                view.setImageBitmap(bitmap)
+            val assetKey = "asset:$uri@${targetWidth}x$targetHeight"
+            decodedImages.get(assetKey)?.takeIf { !it.isRecycled }?.let { cached ->
+                emitImageEvent(screen, view, screen.imageLoadStartHandlers[view])
+                view.setImageBitmap(cached)
                 imageDidChange(view)
                 emitImageEvent(screen, view, screen.imageLoadHandlers[view])
                 emitImageEvent(screen, view, screen.imageLoadEndHandlers[view])
-            } else imageFailure(screen, view, uri, "Bundled image was not found")
+                return
+            }
+            view.setImageDrawable(null)
+            imageDidChange(view)
+            emitImageEvent(screen, view, screen.imageLoadStartHandlers[view])
+            imageJobs[view] = imageExecutor.submit {
+                val bitmap = runCatching { assets.open(uri).use { decodeSampledBitmap(it.readBytes(), targetWidth, targetHeight) } }.getOrNull()
+                if (bitmap != null) decodedImages.put(assetKey, bitmap)
+                runOnUiThread {
+                    if (imageSources[view] != requestKey) return@runOnUiThread
+                    imageJobs.remove(view)
+                    if (bitmap != null) {
+                        view.setImageBitmap(bitmap)
+                        imageDidChange(view)
+                        emitImageEvent(screen, view, screen.imageLoadHandlers[view])
+                        emitImageEvent(screen, view, screen.imageLoadEndHandlers[view])
+                    } else imageFailure(screen, view, uri, "Bundled image was not found")
+                }
+            }
             return
         }
         if (!loadsImage(Uri.parse(requestUri))) {

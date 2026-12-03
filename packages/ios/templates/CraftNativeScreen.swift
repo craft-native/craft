@@ -3187,6 +3187,12 @@ enum CraftNativeFlexLayout {
             let listWidth = width ?? maxWidth
             return CGSize(width: listWidth, height: height ?? list.fittingHeight(width: listWidth))
         case let label as UILabel:
+            // Fast paths avoid unnecessary CoreText passes when dimensions are known.
+            if let width, let height { return CGSize(width: width, height: height) }
+            if let width {
+                let fitted = label.sizeThatFits(CGSize(width: width, height: unbounded))
+                return CGSize(width: width, height: ceil(fitted.height))
+            }
             // Text takes the width it needs up to the room there is, and
             // wraps or truncates inside it rather than widening its parent.
             let limit = width ?? maxWidth
@@ -12683,7 +12689,8 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
             },
             endReached: nonEmptyHandler(events["onEndReached"]).map { [weak self] handler in
                 { self?.send(type: "EVENT", payload: ["handlerName": handler, "nativeEvent": [:]]) }
-            }
+            },
+            versionOf: { [weak self] id in self?.mutationDocument.nodeVersion(id) }
         )
         let horizontal = props["horizontal"] as? Bool == true
         list.showsVerticalScrollIndicator = props["showsVerticalScrollIndicator"] as? Bool ?? true
@@ -13836,8 +13843,14 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
             for: size,
             compatibleWith: traitCollection
         )
-        let families = (style["fontFamily"] as? String ?? "").split(separator: ",").map {
-            $0.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+        let rawFamily = style["fontFamily"] as? String ?? ""
+        let isItalic = style["fontStyle"] as? String == "italic"
+        let fontKey = "\(scaledSize)|\(weight.rawValue)|\(rawFamily)|\(isItalic ? 1 : 0)" as NSString
+        if let cached = Self.resolvedFontCache.object(forKey: fontKey) {
+            return cached
+        }
+        let families = rawFamily.split(separator: ",").map {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: Self.fontQuoteCharacters)
         }
         let selectedFont = families.lazy.compactMap { family -> UIFont? in
             switch family.lowercased() {
@@ -13856,12 +13869,20 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
             }
         }.first
         var font = selectedFont ?? .systemFont(ofSize: scaledSize, weight: weight)
-        if style["fontStyle"] as? String == "italic",
+        if isItalic,
            let descriptor = font.fontDescriptor.withSymbolicTraits(font.fontDescriptor.symbolicTraits.union(.traitItalic)) {
             font = UIFont(descriptor: descriptor, size: scaledSize)
         }
+        Self.resolvedFontCache.setObject(font, forKey: fontKey)
         return font
     }
+
+    private static let fontQuoteCharacters = CharacterSet(charactersIn: "\"'")
+    private static let resolvedFontCache: NSCache<NSString, UIFont> = {
+        let c = NSCache<NSString, UIFont>()
+        c.countLimit = 256
+        return c
+    }()
 
     private func textAlignment(_ value: Any?) -> NSTextAlignment {
         switch value as? String {
