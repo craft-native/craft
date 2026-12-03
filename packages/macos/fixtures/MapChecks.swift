@@ -1,0 +1,176 @@
+import AppKit
+import MapKit
+
+// `Map` through the real renderer and a real MKMapView, built the way `buildMacOSNative({ maps: true })`
+// builds it: children become pins, lines and polygons, clicks and marker presses reach their handlers
+// with the iOS host's payloads, and the camera moves on request (#619, #622). Nothing here needs tiles.
+final class FixtureNetwork {
+    let session = URLSession.shared
+    func request(_ options: [String: Any]) -> URLRequest? { nil }
+    func resume(_ task: URLSessionTask) { task.resume() }
+}
+final class CraftMacRuntime {
+    var errors: [String] = []
+    let network = FixtureNetwork()
+    var events: [(String, [String: Any])] = []
+    func event(_ handler: String?, payload: [String: Any]) { if let handler { events.append((handler, payload)) } }
+    func send(_ type: String, _ payload: [String: Any], correlation: String? = nil) {}
+}
+
+@main struct MapChecks {
+    static func require(_ condition: @autoclosure () -> Bool, _ message: String) {
+        if !condition() { FileHandle.standardError.write(Data((message + "\n").utf8)); exit(1) }
+    }
+    static func wait(_ seconds: TimeInterval = 10, until condition: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        while !condition() && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+        return condition()
+    }
+    static func settle(_ seconds: TimeInterval = 0.3) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
+    static func node(_ id: String, _ type: String = "View", _ style: [String: Any] = [:], _ children: [Any] = [], props: [String: Any] = [:], events: [String: String] = [:]) -> [String: Any] {
+        ["id": id, "type": type, "style": style, "props": props, "children": children, "events": events]
+    }
+    static func near(_ a: Double, _ b: Double, _ tolerance: Double) -> Bool { abs(a - b) <= tolerance }
+    static func call(_ method: String, _ options: [String: Any], _ renderer: CraftMacRenderer) -> String? {
+        var failure: String?
+        CraftMacMapView.perform(method, options: options, renderer: renderer, answer: { _ in }, fail: { code, _ in failure = code })
+        return failure
+    }
+
+    static func main() {
+        _ = NSApplication.shared
+        let runtime = CraftMacRuntime()
+        let renderer = CraftMacRenderer(runtime: runtime)
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 600, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.contentView = renderer.root; renderer.window = window
+        renderer.root.frame = CGRect(x: 0, y: 0, width: 600, height: 500)
+        window.orderBack(nil)
+
+        // Children as stx compiles them: flat [lat, lng, …] geometry, per-marker handlers.
+        func screen(markerA: [Double] = [52.52, 13.405], lines: Bool = true, region: [String: Any]? = nil, fit: Bool = false, extra: [String: Any] = [:]) -> [String: Any] {
+            var children: [Any] = [
+                node("pin-a", "MapMarker", props: ["id": "a", "geometry": markerA, "title": "Berlin", "pinColor": "purple"], events: ["onPress": "a-press"]),
+                node("pin-b", "MapMarker", props: ["id": "b", "geometry": [48.137, 11.575], "title": "Munich"]),
+                node("area", "MapPolygon", props: ["id": "zone", "geometry": [50, 8, 51, 9, 50, 10], "fillColor": "#ff0000", "strokeColor": "#00ff00"]),
+            ]
+            if lines { children.append(node("route", "MapPolyline", props: ["id": "route", "geometry": [52.52, 13.405, 50.11, 8.68, 48.137, 11.575], "strokeColor": "#0000ff", "strokeWidth": 4])) }
+            var props: [String: Any] = ["accessibilityLabel": "Germany"]
+            if let region { props["initialRegion"] = region }
+            if fit { props["fitToBounds"] = true }
+            props.merge(extra) { $1 }
+            return node("root", "View", ["flexGrow": 1], [
+                node("map", "Map", ["flexGrow": 1], children, props: props, events: ["onPress": "map-press", "onMarkerPress": "map-marker-press", "onRegionChangeComplete": "region-done", "onRegionChange": "region-moving"]),
+            ])
+        }
+
+        // Fit to what is drawn: every pin and line inside the visible map.
+        renderer.render(screen(fit: true))
+        renderer.root.layoutSubtreeIfNeeded()
+        guard let map = renderer.boxes["map"]?.control as? CraftMacMapView else { require(false, "Map did not draw an MKMapView: \(runtime.errors)"); return }
+        require(map.bounds.width > 500 && map.bounds.height > 400, "The map did not fill its box: \(map.bounds)")
+        require(map.markerIDs == ["a", "b"], "Markers were not drawn from children: \(map.markerIDs)")
+        require(map.polylineIDs == ["route"] && map.polygonIDs == ["zone"], "Lines and polygons were not drawn: \(map.polylineIDs) \(map.polygonIDs)")
+        require(renderer.boxes["pin-a"] == nil, "A marker child was given a box of its own")
+        require(wait { map.visibleMapRect.contains(MKMapPoint(CLLocationCoordinate2D(latitude: 52.52, longitude: 13.405))) && map.visibleMapRect.contains(MKMapPoint(CLLocationCoordinate2D(latitude: 48.137, longitude: 11.575))) && map.visibleMapRect.contains(MKMapPoint(CLLocationCoordinate2D(latitude: 50, longitude: 8))) }, "fitToBounds left something out of view: \(map.region)")
+        require(runtime.events.isEmpty, "Drawing the map reported events: \(runtime.events.map { $0.0 })")
+
+        // A click on the map reports where, as on iOS; a marker press goes to the marker's own handler, else the map's.
+        let middle = CGPoint(x: map.bounds.midX, y: map.bounds.midY)
+        map.simulateClick(at: middle)
+        let expected = map.convert(middle, toCoordinateFrom: map)
+        let press = runtime.events.last
+        require(press?.0 == "map-press" && near(press?.1["latitude"] as? Double ?? 0, expected.latitude, 1e-9) && near(press?.1["longitude"] as? Double ?? 0, expected.longitude, 1e-9), "A map click did not report its coordinate: \(String(describing: press))")
+        require((press?.1["nativeEvent"] as? [String: Any])?["latitude"] != nil, "A map click had no nativeEvent")
+        map.markerPressed("a")
+        require(runtime.events.last?.0 == "a-press" && runtime.events.last?.1["id"] as? String == "a", "Marker a did not reach its own handler: \(String(describing: runtime.events.last))")
+        map.markerPressed("b")
+        require(runtime.events.last?.0 == "map-marker-press" && runtime.events.last?.1["id"] as? String == "b", "Marker b did not reach the map's onMarkerPress")
+        // Activating a pin (VoiceOver, a UI test) presses it too.
+        if let annotation = map.annotation("a"), let view = map.view(for: annotation) as? CraftMacMarkerAnnotationView {
+            require(view.accessibilityLabel() == "Berlin", "A pin was not labelled with its title")
+            _ = view.accessibilityPerformPress()
+            require(runtime.events.last?.0 == "a-press", "Activating a pin did not press it")
+        }
+
+        // An update moves a pin in place and drops a line, keeping the rest.
+        let berlin = map.annotation("a")
+        renderer.render(screen(markerA: [53.55, 9.99], lines: false, fit: true))
+        require(map.annotation("a") === berlin && near(berlin?.coordinate.latitude ?? 0, 53.55, 1e-9), "A moved marker was not updated in place")
+        require(map.polylineIDs.isEmpty && map.polygonIDs == ["zone"], "A dropped line stayed: \(map.polylineIDs)")
+        require(map.polylineColor("route") == nil, "A dropped line kept its colour")
+
+        // A tile overlay is drawn only with its credit, and the credit shows.
+        renderer.render(screen(fit: true, extra: ["tileOverlay": ["urlTemplate": "https://tiles.example.test/{z}/{x}/{y}.png"]]))
+        require(map.tileOverlayTemplate == nil && map.attribution.isHidden, "A tile overlay without attribution was drawn")
+        renderer.render(screen(fit: true, extra: ["tileOverlay": ["urlTemplate": "https://tiles.example.test/{z}/{x}/{y}.png", "attribution": "© Example"]]))
+        renderer.root.layoutSubtreeIfNeeded()
+        require(map.tileOverlayTemplate != nil && !map.attribution.isHidden && map.attribution.stringValue == "© Example", "A credited tile overlay was not drawn with its credit")
+        renderer.render(screen(fit: true))
+        require(map.tileOverlayTemplate == nil, "A removed tile overlay stayed")
+
+        // flyTo jumps when asked for no time, and reports once, as the screen's move.
+        runtime.events.removeAll()
+        require(call("flyTo", ["nodeId": "map", "center": ["latitude": 40.7128, "longitude": -74.006], "zoom": 10, "duration": 0], renderer) == nil, "flyTo failed")
+        require(near(map.centerCoordinate.latitude, 40.7128, 0.01) && near(map.centerCoordinate.longitude, -74.006, 0.01), "flyTo did not move the map: \(map.centerCoordinate)")
+        require(map.region.span.longitudeDelta < 2, "flyTo zoom 10 did not zoom in: \(map.region.span)")
+        settle()
+        let completes = runtime.events.filter { $0.0 == "region-done" }
+        require(completes.count == 1 && completes[0].1["source"] as? String == "api", "flyTo did not report its end once as source api: \(completes.map { $0.1 })")
+
+        // An animated flyTo passes through frames, ends where it was sent, and reports once at the end.
+        runtime.events.removeAll()
+        _ = call("flyTo", ["nodeId": "map", "center": [2.3522, 48.8566], "zoom": 11, "duration": 400], renderer)
+        require(map.isMoving, "An animated flyTo was not under way")
+        settle(0.15)
+        let midway = map.centerCoordinate
+        require(!near(midway.latitude, 48.8566, 0.01) && !near(midway.latitude, 40.7128, 0.01), "An animated flyTo did not pass between its ends: \(midway)")
+        require(runtime.events.filter { $0.0 == "region-done" }.isEmpty, "flyTo reported its end before it ended")
+        require(wait(3) { !map.isMoving }, "An animated flyTo never ended")
+        require(near(map.centerCoordinate.latitude, 48.8566, 0.01) && near(map.centerCoordinate.longitude, 2.3522, 0.01), "An animated flyTo ended elsewhere: \(map.centerCoordinate)")
+        settle()
+        require(runtime.events.filter { $0.0 == "region-done" }.count == 1, "An animated flyTo did not report its end once: \(runtime.events.map { $0.0 })")
+        require(runtime.events.contains { $0.0 == "region-moving" && $0.1["source"] as? String == "api" }, "onRegionChange did not report the screen's move")
+
+        // A second move during the first replaces it: one report, at the second's end.
+        runtime.events.removeAll()
+        _ = call("flyTo", ["nodeId": "map", "center": [13.405, 52.52], "zoom": 9, "duration": 500], renderer)
+        settle(0.1)
+        _ = call("fitBounds", ["nodeId": "map", "bounds": [[11.5, 48.1], [13.5, 52.6]], "padding": 20, "duration": 200], renderer)
+        require(wait(3) { !map.isMoving }, "fitBounds never ended")
+        settle(0.7)
+        require(runtime.events.filter { $0.0 == "region-done" }.count == 1, "Two moves reported more than once: \(runtime.events.filter { $0.0 == "region-done" }.count)")
+        for point in [CLLocationCoordinate2D(latitude: 48.1, longitude: 11.5), CLLocationCoordinate2D(latitude: 52.6, longitude: 13.5)] {
+            require(map.visibleMapRect.contains(MKMapPoint(point)), "fitBounds left \(point) out of view")
+        }
+
+        // animateCamera turns and tilts (MapKit keeps a heading only below about 800 km up, so it comes down first).
+        require(call("animateCamera", ["nodeId": "map", "camera": ["distance": 200_000, "heading": 90, "pitch": 30], "duration": 0], renderer) == nil, "animateCamera failed")
+        require(near(map.camera.heading, 90, 0.5) && near(Double(map.camera.pitch), 30, 0.5) && near(map.camera.centerCoordinateDistance, 200_000, 2_000), "animateCamera did not move the camera: \(map.camera)")
+        require(!map.isRotateEnabled, "Turning the map in code let a person rotate it")
+
+        // Bad arguments are refused with a code, and a node that is no map is not found.
+        require(call("flyTo", ["nodeId": "map", "center": ["latitude": 123, "longitude": 0]], renderer) == "INVALID_ARGUMENT", "flyTo accepted a center outside the world")
+        require(call("fitBounds", ["nodeId": "map", "bounds": ["north": 1]], renderer) == "INVALID_ARGUMENT", "fitBounds accepted half a box")
+        require(call("flyTo", ["nodeId": "root", "center": [0, 0]], renderer) == "VIEW_NOT_FOUND", "flyTo moved a View")
+        require(call("spin", ["nodeId": "map"], renderer) == "CAPABILITY_DISABLED", "An unknown map operation was accepted")
+
+        // `region` with `animated` moves smoothly; without it, it jumps and reports nothing, as before.
+        runtime.events.removeAll()
+        let rome: [String: Any] = ["center": ["latitude": 41.9, "longitude": 12.5], "span": ["latitudeDelta": 0.5, "longitudeDelta": 0.5]]
+        renderer.render(screen(extra: ["region": rome]))
+        require(near(map.centerCoordinate.latitude, 41.9, 0.01) && !map.isMoving, "A region without animated did not jump")
+        settle()
+        require(runtime.events.filter { $0.0 == "region-done" }.isEmpty, "A controlled region change reported itself as a move")
+        let oslo: [String: Any] = ["center": ["latitude": 59.91, "longitude": 10.75], "span": ["latitudeDelta": 0.5, "longitudeDelta": 0.5]]
+        renderer.render(screen(extra: ["region": oslo, "animated": true]))
+        require(map.isMoving, "An animated region did not animate")
+        require(wait(3) { !map.isMoving } && near(map.centerCoordinate.latitude, 59.91, 0.05), "An animated region did not arrive: \(map.centerCoordinate)")
+
+        // Taking the map away stops its moves and lets go of its handlers.
+        _ = call("flyTo", ["nodeId": "map", "center": [0, 0], "zoom": 3, "duration": 2000], renderer)
+        renderer.render(node("root", "View", ["flexGrow": 1], []))
+        require(renderer.boxes["map"] == nil && !map.isMoving && map.markerHandlers.isEmpty, "A removed map kept moving or kept its handlers")
+        require(runtime.errors.isEmpty, "The renderer reported an unsupported control: \(runtime.errors)")
+        print("PASS native maps: markers, lines, polygons, presses, tiles, flyTo, fitBounds, animateCamera")
+    }
+}

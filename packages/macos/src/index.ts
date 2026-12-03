@@ -45,18 +45,25 @@ export interface MacOSNativeBuildOptions {
    */
   notifications?: boolean
   /**
+   * Link MapKit for `<Map>` with `MapMarker`, `MapPolyline` and `MapPolygon` children, and the
+   * `Map` module's animated camera (`flyTo`, `fitBounds`, `animateCamera`). Off by default so apps
+   * without a map link no MapKit; `Map` then reports itself unsupported.
+   */
+  maps?: boolean
+  /**
    * Compile the local `--test-dir` automation driver (`CRAFT_TEST_DRIVER`).
    * Off by default and must stay off for production builds.
    */
   testDriver?: boolean
 }
 
-export function macosFeatureSwiftFlags(options: Pick<MacOSNativeBuildOptions, 'webkit' | 'updater' | 'media' | 'notifications' | 'testDriver'>, templates: string): string[] {
+export function macosFeatureSwiftFlags(options: Pick<MacOSNativeBuildOptions, 'webkit' | 'updater' | 'media' | 'notifications' | 'maps' | 'testDriver'>, templates: string): string[] {
   const flags: string[] = []
   if (options.media) flags.push('-D', 'CRAFT_MEDIA', '-framework', 'AVKit')
   if (options.notifications) flags.push('-D', 'CRAFT_NOTIFICATIONS', '-framework', 'UserNotifications')
   if (options.webkit) flags.push('-D', 'CRAFT_WEBKIT', '-framework', 'WebKit', join(templates, 'CraftMacWebView.swift'))
   if (options.updater) flags.push('-D', 'CRAFT_UPDATER', join(templates, 'CraftMacUpdater.swift'))
+  if (options.maps) flags.push('-D', 'CRAFT_MAPS', '-framework', 'MapKit', '-framework', 'CoreLocation', join(templates, 'CraftMacMap.swift'))
   if (options.testDriver) flags.push('-D', 'CRAFT_TEST_DRIVER')
   return flags
 }

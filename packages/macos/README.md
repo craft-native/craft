@@ -468,6 +468,57 @@ launch. Screens change it at run time through `craft.desktop.statusItem` and
   reported. Shortcuts have no `enable`/`disable`: unregister and register
   instead.
 
+## Maps: `<Map>` and its camera
+
+Built with `maps: true`, the host links MapKit and draws `Map` as an
+`MKMapView`, with the iOS host's props, children and event payloads, so one
+screen draws the same map on both. Without it the host links no MapKit and
+`Map` reports itself unsupported.
+
+```ts
+await buildMacOSNative({ outdir: 'dist/native', nativeBundle: 'dist/native-screen.js', maps: true })
+```
+
+```html
+<Map ref="map" fitToBounds :edgePadding="{ top: 24, left: 24, bottom: 24, right: 24 }"
+     @press="dropPin($event)" @marker-press="select($event.id)" @region-change-complete="moved($event)">
+  <MapMarker id="home" :coordinate="{ latitude: 52.52, longitude: 13.405 }" title="Home" pinColor="purple" @press="openHome" />
+  <MapPolyline id="route" :coordinates="route" strokeColor="#2563eb" strokeWidth="4" />
+  <MapPolygon id="zone" :coordinates="zone" fillColor="#ef4444" strokeColor="#b91c1c" />
+</Map>
+```
+
+- **Children.** `MapMarker` (`title`, `subtitle`, `pinColor`, a `bearing` that
+  draws a heading chevron, an https `image` with `imageSize` and `imageShape`),
+  `MapPolyline` (`strokeColor`, `strokeWidth`, drawn in authored order) and
+  `MapPolygon` (`fillColor` at 28% opacity, `strokeColor`, `strokeWidth`) take a
+  flat `geometry` or `coordinate` / `coordinates`. They have no views of their
+  own: a changed marker moves its pin in place.
+- **Map props.** `region` (controlled), `initialRegion` (once) or `fitToBounds`,
+  then `cameraPitch`, `cameraHeading`, `edgePadding`, `basemap` (`standard`,
+  `outdoors`, `satellite`, `hybrid`) or `mapType`, a raster `tileOverlay`
+  (`{ urlTemplate, attribution }`, https, drawn only with its credit, tiles kept
+  on disk), `showsCompass`, `showsScale`, `showsZoomControls`,
+  `showsUserLocation` (only once location access is granted: a render never
+  prompts), and `scrollEnabled`, `zoomEnabled`, `rotateEnabled`, `pitchEnabled`
+  for a person's gestures.
+- **Events.** `onPress({ latitude, longitude })` for a click on the map,
+  a marker's own `onPress` or else the map's `onMarkerPress({ id })`, and
+  `onRegionChange` / `onRegionChangeComplete({ center, span, heading, pitch, source })`
+  where `source` is `user` for a person's drag, scroll, pinch or keys and `api`
+  for a move the screen made. A controlled `region` set without `animated`
+  jumps and reports nothing, as before.
+- **Animated camera.** `animated` on the map animates a `region` change or the
+  fit. The `Map` module (capability `mapCamera`) moves a mounted map by node id:
+  `flyTo({ center, zoom | span, pitch, heading, duration })` (`zoom` is the web
+  map zoom level, `duration` in milliseconds), `fitBounds(bounds, { padding, duration })`
+  with `{ north, south, east, west }` or `[[west, south], [east, north]]`, and
+  `animateCamera({ center, distance, pitch, heading }, { duration })`. A new move
+  replaces the one under way, a person's gesture stops it, and it reports
+  `onRegionChangeComplete` once, at its end, with `source: 'api'`. With Reduce
+  Motion on, moves jump. MapKit keeps a heading only below about 800 km of
+  altitude.
+
 ## Parsed bundle cache
 
 The host keeps each screen bundle's parsed tree in

@@ -523,6 +523,9 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         case "Sidebar": control = CraftMacSidebar(box: self)
         case "SplitView": control = CraftMacSplit(box: self)
         case "Svg": control = CraftMacSvgView()
+        #if CRAFT_MAPS
+        case "Map": control = CraftMacMapView(box: self)
+        #endif
         #if CRAFT_WEBKIT
         case "WebView": control = CraftMacWebHost(box: self)
         #endif
@@ -669,6 +672,9 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         if let segments = control as? NSSegmentedControl { configureSegments(segments, font: font) }
         if let slider = control as? NSSlider { configureSlider(slider) }
         if let picker = control as? NSDatePicker { configureDatePicker(picker) }
+        #if CRAFT_MAPS
+        if let map = control as? CraftMacMapView { map.configure(props: props, children: node["children"] as? [Any] ?? []) }
+        #endif
         if let drawing = control as? CraftMacSvgView {
             let previousBox = drawing.viewBox
             drawing.drawing = node
@@ -1007,7 +1013,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             if lines == 1 { size.height = max(18, (text.font?.pointSize ?? 13) + 5) }
             size.height += textPadding.top + textPadding.bottom
         } else if kind == "ScrollView" || kind == "FlatList" || kind == "SectionList" || kind == "Sidebar" { size = CGSize(width: limit, height: 100) }
-        else if kind == "WebView" { size = CGSize(width: limit, height: 300) }
+        else if kind == "WebView" || kind == "Map" { size = CGSize(width: limit, height: 300) }
         else if let split = control as? CraftMacSplit { size = split.fitting(width: limit) }
         // A drawing's height follows its viewBox's proportions when no style gives one, as on iOS.
         else if let drawing = control as? CraftMacSvgView { size = CGSize(width: limit, height: drawing.viewBox.map { limit * $0.height / $0.width } ?? 0) }
@@ -1123,6 +1129,8 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
     }
 
     func fire(_ name: String, _ payload: [String: Any] = [:]) { renderer?.runtime.event(events[name], payload: payload) }
+    /// A handler named outright, not by event: a map marker's own `onPress`, which is no event of this box's.
+    func fireHandler(_ handler: String, _ payload: [String: Any] = [:]) { renderer?.runtime.event(handler, payload: payload) }
     @objc func pressed() { fire("onPress") }
     /// The handler a value control reports to: `onValueChange`, else the DOM's `onChange`, as on iOS.
     func fireValue(_ event: [String: Any]) {
@@ -2260,6 +2268,10 @@ final class CraftMacRenderer {
 
     private func discard(_ box: CraftMacBox) {
         box.imageTask?.cancel()
+        #if CRAFT_MAPS
+        // Its moves, photo downloads and marker handlers go with it.
+        (box.control as? CraftMacMapView)?.destroy()
+        #endif
         guard box.superview != nil else { return }
         box.isHidden = true
         if leaving.isEmpty { DispatchQueue.main.async { [weak self] in self?.sweep() } }

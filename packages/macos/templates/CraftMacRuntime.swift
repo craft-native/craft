@@ -147,6 +147,9 @@ final class CraftMacRuntime {
         #if CRAFT_UPDATER
         list.append("updater")
         #endif
+        #if CRAFT_MAPS
+        list.append("mapCamera")
+        #endif
         return list
     }
     let route: String
@@ -611,6 +614,9 @@ final class CraftMacRuntime {
         case "Desktop": CraftMacApplication.shared.perform(method, args: args, scene: scene, reply: { [weak self] value in self?.answer(id, value) })
         case "StatusItem": CraftMacApplication.shared.statusItem(method, args: args, answer: { [weak self] value in self?.answer(id, value) }, fail: { [weak self] code, message in self?.fail(id, code, message) })
         case "Shortcuts": CraftMacApplication.shared.shortcuts(method, args: args, answer: { [weak self] value in self?.answer(id, value) }, fail: { [weak self] code, message in self?.fail(id, code, message) })
+        #if CRAFT_MAPS
+        case "Map": CraftMacMapView.perform(method, options: options, renderer: scene?.renderer, answer: { [weak self] value in self?.answer(id, value) }, fail: { [weak self] code, message in self?.fail(id, code, message) })
+        #endif
         case "Updater":
             CraftMacApplication.shared.updater(method) { [weak self] status, failure in
                 if let failure { self?.fail(id, "UPDATER_ERROR", failure) } else { self?.answer(id, status) }
