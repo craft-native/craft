@@ -8,12 +8,20 @@ import CoreImage
 import UserNotifications
 #endif
 import UniformTypeIdentifiers
+import Carbon.HIToolbox
 
 /// A window that tells its screen when Escape reaches it unhandled: the screen hears it as the desktop
 /// command `escape` (close the open item, dismiss a sheet).
 final class CraftMacWindow: NSWindow {
     weak var runtime: CraftMacRuntime?
-    override func cancelOperation(_ sender: Any?) { runtime?.send("CRAFT_EVENT", ["event": "craftDesktopCommand", "detail": ["id": "escape"]]) }
+    /// A status item's popover panel: borderless, yet it takes the keyboard, and Escape closes it.
+    var isPanel = false
+    var onEscape: (() -> Void)?
+    override var canBecomeKey: Bool { isPanel || super.canBecomeKey }
+    override func cancelOperation(_ sender: Any?) {
+        if let onEscape { onEscape(); return }
+        runtime?.send("CRAFT_EVENT", ["event": "craftDesktopCommand", "detail": ["id": "escape"]])
+    }
 }
 
 final class CraftMacScene: NSObject, NSWindowDelegate {
@@ -28,6 +36,9 @@ final class CraftMacScene: NSObject, NSWindowDelegate {
     var holdsQuit = false
     /// The content width the screen last heard, so a resize that changes nothing sends nothing.
     var reportedViewportWidth: CGFloat = -1
+    /// A status item's popover (`options.panel`): a borderless panel under the item, shown by the item.
+    let isPanel: Bool
+    weak var statusItem: CraftMacStatusItem?
     /// The split whose sidebar the View menu's sidebar item collapses when focus is outside every split:
     /// the outermost one with a collapsible sidebar pane. A split holding the focus answers first itself.
     var sidebarSplit: CraftMacSplit? {
@@ -61,8 +72,11 @@ final class CraftMacScene: NSObject, NSWindowDelegate {
         renderer = CraftMacRenderer(runtime: runtime)
         let lights = options["trafficLights"] as? [Any] ?? (name == "main" ? application.trafficLights : nil)
         trafficLights = lights.flatMap { values in values.count == 2 ? number(values[0]).flatMap { x in number(values[1]).map { CGPoint(x: x, y: $0) } } : nil }
-        let panel = CraftMacWindow(contentRect: CGRect(x: 0, y: 0, width: width, height: height), styleMask: transparent ? [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView] : [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: true)
+        isPanel = options["panel"] as? Bool == true
+        let style: NSWindow.StyleMask = isPanel ? [.borderless] : transparent ? [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView] : [.titled, .closable, .resizable, .miniaturizable]
+        let panel = CraftMacWindow(contentRect: CGRect(x: 0, y: 0, width: width, height: height), styleMask: style, backing: .buffered, defer: true)
         panel.runtime = runtime
+        panel.isPanel = isPanel
         window = panel
         CraftTrace.mark("window created")
         super.init()
@@ -72,13 +86,26 @@ final class CraftMacScene: NSObject, NSWindowDelegate {
             window.titlebarAppearsTransparent = true
             window.titleVisibility = .hidden
         }
-        window.minSize = CGSize(width: number(options["minWidth"]) ?? 640, height: number(options["minHeight"]) ?? 400)
+        window.minSize = isPanel ? CGSize(width: 1, height: 1) : CGSize(width: number(options["minWidth"]) ?? 640, height: number(options["minHeight"]) ?? 400)
         // A small window that stays above others (a link opened from another app, a quick look).
         if options["floating"] as? Bool == true { window.level = .floating; window.collectionBehavior.insert(.fullScreenAuxiliary) }
         window.isReleasedWhenClosed = false
         renderer.root.autoresizingMask = [.width, .height]
-        window.contentView = renderer.root
-        window.delegate = self; window.center()
+        if isPanel {
+            // A popover's look: the popover material, rounded, with a shadow, above other windows.
+            let material = NSVisualEffectView(frame: CGRect(x: 0, y: 0, width: width, height: height))
+            material.material = .popover; material.state = .active; material.blendingMode = .behindWindow
+            material.wantsLayer = true; material.layer?.cornerRadius = 10; material.layer?.masksToBounds = true
+            renderer.root.frame = material.bounds
+            material.addSubview(renderer.root)
+            window.contentView = material
+            window.isOpaque = false; window.backgroundColor = .clear; window.hasShadow = true
+            window.level = .popUpMenu; window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+            panel.onEscape = { [weak self] in self?.statusItem?.escape() }
+        } else {
+            window.contentView = renderer.root
+        }
+        window.delegate = self; if !isPanel { window.center() }
         if let autosave = Self.autosaveName(name: name, application: application) { window.setFrameAutosaveName(autosave) }
         // Whatever the screen drew while the window was made is in it before it shows. A screen that has not
         // drawn yet gets a moment to, so the window opens with its content rather than blank.
@@ -94,7 +121,8 @@ final class CraftMacScene: NSObject, NSWindowDelegate {
     /// it opens without the zoom AppKit plays for a new window, which runs a display link and draws it in
     /// over several frames. Later showings animate as usual.
     func show() {
-        guard !shown else { return }
+        // A popover panel shows when its item is clicked, not when its screen first draws.
+        guard !shown, !isPanel else { return }
         shown = true
         let behavior = window.animationBehavior
         window.animationBehavior = .none
@@ -156,7 +184,7 @@ final class CraftMacScene: NSObject, NSWindowDelegate {
     func windowDidResize(_ notification: Notification) { placeTrafficLights(); reportViewport() }
     func windowDidExitFullScreen(_ notification: Notification) { placeTrafficLights(); reportViewport() }
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        if name == "main" { sender.orderOut(nil); return false }
+        if name == "main" || statusItem != nil { sender.orderOut(nil); return false }
         return true
     }
     func windowWillClose(_ notification: Notification) {
@@ -167,7 +195,11 @@ final class CraftMacScene: NSObject, NSWindowDelegate {
         CraftMacApplication.shared.quitReady(scene: name)
     }
     func windowDidBecomeKey(_ notification: Notification) { runtime.send("SCREEN_FOCUS", ["focused": true]) }
-    func windowDidResignKey(_ notification: Notification) { runtime.send("SCREEN_FOCUS", ["focused": false]) }
+    func windowDidResignKey(_ notification: Notification) {
+        runtime.send("SCREEN_FOCUS", ["focused": false])
+        // Another app or window took the focus: a click outside the popover.
+        statusItem?.outsideClick()
+    }
 }
 
 final class CraftMacMenuTarget: NSObject {
@@ -193,6 +225,14 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
     var mainWindowOptions: [String: Any] = [:]
     /// The Dock icon's menu (`craft-app.json` `dockMenu`): each item sends its action as a desktop command.
     var dockMenu: [[String: Any]] = []
+    /// `menuBarOnly` in `craft-app.json` (`--menu-bar-only`): no Dock icon and no window at launch; the app
+    /// lives in its status items, and opens windows when a screen asks.
+    var menuBarOnly = false
+    /// `statusItems` and `globalShortcuts` in `craft-app.json`: made and registered at launch.
+    var declaredStatusItems: [[String: Any]] = []
+    var declaredShortcuts: [[String: Any]] = []
+    let hotKeys = CraftMacHotKeys()
+    var statusItems: [String: CraftMacStatusItem] = [:]
     /// Links and files other apps opened with this one, waiting for a screen to take them (`takeOpenedURLs`).
     var openedURLs: [String] = []
     var network: CraftMacNetwork!
@@ -289,8 +329,13 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
         appearanceObservation = NSApp.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
             DispatchQueue.main.async { self?.appearanceChanged() }
         }
-        NSApp.activate(ignoringOtherApps: true)
-        open(name: "main", route: initialRoute, options: mainOptions)
+        hotKeys.onPress = { [weak self] id in self?.broadcastEvent("craftGlobalShortcut", ["id": id, "accelerator": self?.hotKeys.accelerator(of: id) ?? ""]) }
+        hotKeys.registerDeclared(declaredShortcuts)
+        for raw in declaredStatusItems { _ = try? makeStatusItem(raw) }
+        if !menuBarOnly {
+            NSApp.activate(ignoringOtherApps: true)
+            open(name: "main", route: initialRoute, options: mainOptions)
+        }
         if preparedColorScheme != (CraftMacColor.isDark ? "dark" : "light") { appearanceChanged() }
         #if DEBUG || CRAFT_TEST_DRIVER
         startTestDriver()
@@ -316,7 +361,12 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
     private func sessionFailed(_ message: String) {
         let alert = NSAlert(); alert.messageText = "Could not connect to the app"; alert.informativeText = message; alert.runModal(); NSApp.terminate(nil)
     }
-    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { scenes["main"]?.window.makeKeyAndOrderFront(nil); return true }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        // Opened again from Finder: a menu-bar app shows its first popover, else its main window.
+        if menuBarOnly, let item = statusItems.values.sorted(by: { $0.id < $1.id }).first(where: { $0.popover != nil }) { item.show(); return false }
+        if let main = scenes["main"] { main.window.makeKeyAndOrderFront(nil) } else if menuBarOnly { NSApp.activate(ignoringOtherApps: true); open(name: "main", route: initialRoute, options: mainOptions) }
+        return true
+    }
     /// Links from other apps (this app as the default browser) and files dropped on the Dock icon.
     /// A screen hears `craftDesktopOpenURL`; ones that arrive before any screen listens wait for `takeOpenedURLs`.
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -340,6 +390,7 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
         return handler.standardizedFileURL == Bundle.main.bundleURL.standardizedFileURL
     }
     func applicationWillTerminate(_ notification: Notification) {
+        hotKeys.unregisterAll()
         scenes.values.forEach { $0.runtime.dispose() }
         #if DEBUG || CRAFT_TEST_DRIVER
         testTimer?.invalidate()
@@ -466,8 +517,9 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
         for number in 1...12 { keys["f\(number)"] = String(UnicodeScalar(0xF703 + number)!) }
         return keys
     }()
-    private func menuItem(_ raw: [String: Any], target: AnyObject, action: Selector) -> NSMenuItem {
-        if raw["separator"] as? Bool == true { return .separator() }
+    func menuItem(_ raw: [String: Any], target: AnyObject, action: Selector) -> NSMenuItem {
+        // `separator: true` and `disabled: true`, or the web-view tray's `type: 'separator'` and `enabled: false`.
+        if raw["separator"] as? Bool == true || raw["type"] as? String == "separator" { return .separator() }
         let parts = (raw["shortcut"] as? String ?? "").lowercased().split(separator: "+").map(String.init)
         let key = Self.namedKeys[parts.last ?? ""] ?? parts.last ?? ""
         let item = NSMenuItem(title: raw["label"] as? String ?? raw["title"] as? String ?? "", action: action, keyEquivalent: key)
@@ -477,11 +529,68 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
         if parts.contains("ctrl") { item.keyEquivalentModifierMask.insert(.control) }
         if parts.contains("shift") { item.keyEquivalentModifierMask.insert(.shift) }
         if parts.contains("alt") { item.keyEquivalentModifierMask.insert(.option) }
-        item.isEnabled = raw["disabled"] as? Bool != true
+        item.isEnabled = raw["disabled"] as? Bool != true && raw["enabled"] as? Bool != false
         item.state = raw["checked"] as? Bool == true ? .on : .off
         if let symbol = raw["icon"] as? String { item.image = CraftMacSymbols.image(symbol) }
         return item
     }
+    /// A CRAFT_EVENT for every screen, the main one included while it still waits for its window.
+    func broadcastEvent(_ event: String, _ detail: [String: Any]) {
+        for runtime in scenes.values.map(\.runtime) + [preparedMain].compactMap({ $0 }) { runtime.send("CRAFT_EVENT", ["event": event, "detail": detail]) }
+    }
+    func statusItemEvent(_ id: String, _ type: String) { broadcastEvent("craftStatusItem", ["id": id, "type": type]) }
+
+    /// `craft.desktop.shortcuts`: `register`, `unregister`, `unregisterAll`, `isRegistered`, `list`.
+    func shortcuts(_ method: String, args: [Any], answer: @escaping (Any) -> Void, fail: @escaping (String, String) -> Void) {
+        let options = args.first as? [String: Any] ?? [:]
+        switch method {
+        case "register":
+            let id = options["id"] as? String ?? "", accelerator = options["accelerator"] as? String ?? ""
+            do { try hotKeys.register(id: id, accelerator: accelerator); answer(["id": id, "accelerator": accelerator]) }
+            catch let failure as CraftMacHotKeys.Failure { fail(failure.code, failure.message) }
+            catch { fail("SHORTCUT_FAILED", error.localizedDescription) }
+        case "unregister": answer(hotKeys.unregister(args.first as? String ?? ""))
+        case "unregisterAll": hotKeys.unregisterAll(); answer(true)
+        case "isRegistered": answer(hotKeys.isRegistered(args.first as? String ?? ""))
+        case "list": answer(hotKeys.list)
+        default: fail("CAPABILITY_DISABLED", "Unsupported shortcuts operation: \(method)")
+        }
+    }
+
+    @discardableResult func makeStatusItem(_ options: [String: Any]) throws -> CraftMacStatusItem {
+        guard let id = options["id"] as? String, !id.isEmpty else { throw CraftMacHotKeys.Failure(code: "INVALID_ARGUMENT", message: "A status item needs an id.") }
+        let item = statusItems[id] ?? CraftMacStatusItem(id: id)
+        statusItems[id] = item
+        item.configure(options, replace: true)
+        return item
+    }
+    /// `craft.desktop.statusItem`: `create` (again with the same id replaces it), `update`, `remove`,
+    /// `show` and `hide` (the popover), `setPinned`, `list`.
+    func statusItem(_ method: String, args: [Any], answer: @escaping (Any) -> Void, fail: @escaping (String, String) -> Void) {
+        let options = args.first as? [String: Any] ?? [:]
+        let id = options["id"] as? String ?? args.first as? String ?? ""
+        if method == "create" {
+            do { answer(try makeStatusItem(options).snapshot) }
+            catch let failure as CraftMacHotKeys.Failure { fail(failure.code, failure.message) }
+            catch { fail("STATUS_ITEM_FAILED", error.localizedDescription) }
+            return
+        }
+        if method == "list" { answer(statusItems.values.sorted { $0.id < $1.id }.map(\.snapshot)); return }
+        guard let item = statusItems[id] else { fail("NOT_FOUND", "No status item \"\(id)\"."); return }
+        switch method {
+        case "update": item.configure(options, replace: false); answer(item.snapshot)
+        case "remove": item.remove(); statusItems.removeValue(forKey: id); answer(true)
+        case "show":
+            guard item.popover != nil else { fail("INVALID_ARGUMENT", "Status item \"\(id)\" has no popover."); return }
+            item.show(); answer(true)
+        case "hide": item.hide(); answer(true)
+        case "setPinned":
+            let pinned = args.count > 1 ? args[1] as? Bool : options["pinned"] as? Bool
+            item.setPinned(pinned ?? true); answer(item.pinned)
+        default: fail("CAPABILITY_DISABLED", "Unsupported status item operation: \(method)")
+        }
+    }
+
     func perform(_ method: String, args: [Any], scene: CraftMacScene?, reply: @escaping (Any) -> Void) {
         let options = args.first as? [String: Any] ?? [:]
         switch method {
@@ -686,6 +795,15 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
             return answer ?? ["ok": false, "error": "The page did not answer within 5 s"]
         }
         #endif
+        if kind == "statusItemClick", let item = statusItems[action["id"] as? String ?? ""] {
+            let right = action["button"] as? String == "right"
+            statusItemEvent(item.id, right ? "rightClick" : "click"); item.click(right: right)
+            return ["ok": true]
+        }
+        if kind == "outsideClick", let item = statusItems[action["id"] as? String ?? ""] { item.outsideClick(); return ["ok": true] }
+        if kind == "escape", let window = scenes[action["window"] as? String ?? ""]?.window { window.cancelOperation(nil); return ["ok": true] }
+        // The press a registered shortcut's key combination makes, without a keyboard.
+        if kind == "globalShortcut" { return ["ok": hotKeys.simulatePress(action["id"] as? String ?? "")] }
         if kind == "appearance" {
             NSApp.appearance = NSAppearance(named: action["value"] as? String == "dark" ? .darkAqua : .aqua)
             appearanceChanged(); return ["ok": true]
@@ -788,12 +906,299 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
                 return node
             }
             func classes(_ view: NSView) -> [String] { [String(describing: type(of: view))] + view.subviews.flatMap(classes) }
-            return ["name": scene.name, "title": scene.window.title, "route": scene.runtime.route, "contextClass": String(describing: ZigJSContext.self), "nodes": nodes, "viewClasses": classes(scene.renderer.root), "viewportWidth": Double(scene.reportedViewportWidth), "errors": scene.runtime.errors]
+            return ["name": scene.name, "title": scene.window.title, "route": scene.runtime.route, "contextClass": String(describing: ZigJSContext.self), "nodes": nodes, "viewClasses": classes(scene.renderer.root), "viewportWidth": Double(scene.reportedViewportWidth), "errors": scene.runtime.errors, "shown": scene.window.isVisible, "panel": scene.isPanel]
         }
         let webViews = windows.reduce(0) { count, window in count + ((window["viewClasses"] as? [String] ?? []).filter { $0.contains("WKWebView") || $0 == "WebView" }.count) }
-        return ["renderer": "appkit", "scriptEngine": "zig-js", "appearance": CraftMacColor.isDark ? "dark" : "light", "windows": windows, "webViews": webViews, "menu": testMenu, "updater": updaterStatus()]
+        return ["renderer": "appkit", "scriptEngine": "zig-js", "appearance": CraftMacColor.isDark ? "dark" : "light", "windows": windows, "webViews": webViews, "menu": testMenu, "updater": updaterStatus(),
+                "statusItems": statusItems.values.sorted { $0.id < $1.id }.map(\.snapshot), "shortcuts": hotKeys.list,
+                "activationPolicy": NSApp.activationPolicy() == .accessory ? "accessory" : "regular"]
     }
     #endif
+}
+
+// MARK: Global shortcuts (`craft.desktop.shortcuts`)
+
+/// System-wide shortcuts through Carbon's `RegisterEventHotKey`: a press reaches the app while another app
+/// is frontmost, with no Accessibility or Input Monitoring permission, inside the App Sandbox and in a Mac
+/// App Store build. Registration is exclusive, so a combination another app holds is refused rather than
+/// shared, and one macOS itself uses (System Settings › Keyboard › Keyboard Shortcuts) is refused too.
+final class CraftMacHotKeys {
+    struct Accelerator: Equatable { let keyCode: UInt32; let modifiers: UInt32 }
+    struct Failure: Error { let code: String; let message: String }
+    private struct Entry { let accelerator: String; let parsed: Accelerator; let number: UInt32; let ref: EventHotKeyRef? }
+    private var entries: [String: Entry] = [:]
+    private var order: [String] = []
+    /// Shortcuts the desktop config declared that could not be registered at launch, and why.
+    private(set) var failures: [String: (accelerator: String, error: String)] = [:]
+    private var nextNumber: UInt32 = 1
+    private var handler: EventHandlerRef?
+    var onPress: ((String) -> Void)?
+    static let signature: OSType = 0x4352_4654 // 'CRFT'
+
+    static let keyCodes: [String: Int] = {
+        var keys: [String: Int] = [
+            "a": kVK_ANSI_A, "b": kVK_ANSI_B, "c": kVK_ANSI_C, "d": kVK_ANSI_D, "e": kVK_ANSI_E, "f": kVK_ANSI_F, "g": kVK_ANSI_G,
+            "h": kVK_ANSI_H, "i": kVK_ANSI_I, "j": kVK_ANSI_J, "k": kVK_ANSI_K, "l": kVK_ANSI_L, "m": kVK_ANSI_M, "n": kVK_ANSI_N,
+            "o": kVK_ANSI_O, "p": kVK_ANSI_P, "q": kVK_ANSI_Q, "r": kVK_ANSI_R, "s": kVK_ANSI_S, "t": kVK_ANSI_T, "u": kVK_ANSI_U,
+            "v": kVK_ANSI_V, "w": kVK_ANSI_W, "x": kVK_ANSI_X, "y": kVK_ANSI_Y, "z": kVK_ANSI_Z,
+            "0": kVK_ANSI_0, "1": kVK_ANSI_1, "2": kVK_ANSI_2, "3": kVK_ANSI_3, "4": kVK_ANSI_4, "5": kVK_ANSI_5, "6": kVK_ANSI_6,
+            "7": kVK_ANSI_7, "8": kVK_ANSI_8, "9": kVK_ANSI_9,
+            "-": kVK_ANSI_Minus, "minus": kVK_ANSI_Minus, "=": kVK_ANSI_Equal, "equal": kVK_ANSI_Equal, "plus": kVK_ANSI_Equal,
+            "[": kVK_ANSI_LeftBracket, "]": kVK_ANSI_RightBracket, ";": kVK_ANSI_Semicolon, "'": kVK_ANSI_Quote,
+            ",": kVK_ANSI_Comma, ".": kVK_ANSI_Period, "/": kVK_ANSI_Slash, "\\": kVK_ANSI_Backslash, "`": kVK_ANSI_Grave,
+            "space": kVK_Space, "return": kVK_Return, "enter": kVK_Return, "tab": kVK_Tab, "escape": kVK_Escape, "esc": kVK_Escape,
+            "backspace": kVK_Delete, "delete": kVK_Delete, "forwarddelete": kVK_ForwardDelete,
+            "up": kVK_UpArrow, "down": kVK_DownArrow, "left": kVK_LeftArrow, "right": kVK_RightArrow,
+            "home": kVK_Home, "end": kVK_End, "pageup": kVK_PageUp, "pagedown": kVK_PageDown,
+        ]
+        let functionKeys = [kVK_F1, kVK_F2, kVK_F3, kVK_F4, kVK_F5, kVK_F6, kVK_F7, kVK_F8, kVK_F9, kVK_F10,
+                            kVK_F11, kVK_F12, kVK_F13, kVK_F14, kVK_F15, kVK_F16, kVK_F17, kVK_F18, kVK_F19, kVK_F20]
+        for (index, code) in functionKeys.enumerated() { keys["f\(index + 1)"] = code }
+        return keys
+    }()
+
+    /// `cmd+shift+k`, as menu `shortcut` values are written, or `CommandOrControl+Shift+K`, as the web-view
+    /// runtime's shortcuts are: modifiers in any order and case, the key last.
+    static func parse(_ text: String) throws -> Accelerator {
+        let parts = text.lowercased().split(separator: "+", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
+        guard let key = parts.last, !key.isEmpty, !parts.dropLast().contains("") else { throw Failure(code: "INVALID_ACCELERATOR", message: "\"\(text)\" is not a shortcut: write it as modifiers and a key, like cmd+shift+k.") }
+        var modifiers: UInt32 = 0
+        for part in parts.dropLast() {
+            switch part {
+            case "cmd", "command", "meta", "super", "cmdorctrl", "commandorcontrol", "commandorctrl", "cmdorcontrol": modifiers |= UInt32(cmdKey)
+            case "ctrl", "control": modifiers |= UInt32(controlKey)
+            case "alt", "option", "opt": modifiers |= UInt32(optionKey)
+            case "shift": modifiers |= UInt32(shiftKey)
+            default: throw Failure(code: "INVALID_ACCELERATOR", message: "\"\(part)\" in \"\(text)\" is not a modifier: use cmd, ctrl, alt or shift.")
+            }
+        }
+        guard let code = keyCodes[key] else { throw Failure(code: "INVALID_ACCELERATOR", message: "\"\(key)\" in \"\(text)\" is not a key a shortcut can use.") }
+        // A key alone would take it from every app's typing; function keys are the exception.
+        let functionKey = key.count > 1 && key.hasPrefix("f") && Int(key.dropFirst()) != nil
+        guard modifiers & UInt32(cmdKey | controlKey | optionKey) != 0 || functionKey else {
+            throw Failure(code: "INVALID_ACCELERATOR", message: "\"\(text)\" needs cmd, ctrl or alt: without one it would take the key from every app's typing.")
+        }
+        return Accelerator(keyCode: UInt32(code), modifiers: modifiers)
+    }
+
+    /// The combinations macOS itself answers, from the symbolic hot keys it has enabled.
+    static func systemShortcuts() -> [Accelerator] {
+        var unmanaged: Unmanaged<CFArray>?
+        guard CopySymbolicHotKeys(&unmanaged) == noErr, let list = unmanaged?.takeRetainedValue() as? [[String: Any]] else { return [] }
+        let relevant = UInt32(cmdKey | controlKey | optionKey | shiftKey)
+        return list.compactMap { entry in
+            guard entry[kHISymbolicHotKeyEnabled as String] as? Bool == true,
+                  let code = entry[kHISymbolicHotKeyCode as String] as? Int, let modifiers = entry[kHISymbolicHotKeyModifiers as String] as? Int else { return nil }
+            return Accelerator(keyCode: UInt32(code), modifiers: UInt32(modifiers) & relevant)
+        }
+    }
+
+    private func installHandler() {
+        guard handler == nil else { return }
+        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        InstallEventHandler(GetApplicationEventTarget(), { _, event, context in
+            guard let event, let context else { return OSStatus(eventNotHandledErr) }
+            var hotKey = EventHotKeyID()
+            GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &hotKey)
+            Unmanaged<CraftMacHotKeys>.fromOpaque(context).takeUnretainedValue().pressed(number: hotKey.id)
+            return noErr
+        }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), &handler)
+    }
+    private func pressed(number: UInt32) {
+        guard let id = entries.first(where: { $0.value.number == number })?.key else { return }
+        onPress?(id)
+    }
+    /// What a press of `id` does, without the keyboard: the test driver's way in.
+    func simulatePress(_ id: String) -> Bool {
+        guard let entry = entries[id] else { return false }
+        pressed(number: entry.number); return true
+    }
+
+    /// Registers `accelerator` under `id`, replacing what `id` held; throws a `Failure` that says why not.
+    func register(id: String, accelerator: String) throws {
+        guard !id.isEmpty else { throw Failure(code: "INVALID_ARGUMENT", message: "A global shortcut needs an id.") }
+        let parsed = try Self.parse(accelerator)
+        if let existing = entries[id], existing.parsed == parsed { return }
+        if let (other, _) = entries.first(where: { $0.key != id && $0.value.parsed == parsed }) {
+            throw Failure(code: "SHORTCUT_TAKEN", message: "\(accelerator) is already registered by this app as \"\(other)\".")
+        }
+        if Self.systemShortcuts().contains(parsed) {
+            throw Failure(code: "SHORTCUT_TAKEN", message: "\(accelerator) is used by macOS (System Settings › Keyboard › Keyboard Shortcuts).")
+        }
+        installHandler()
+        let number = nextNumber; nextNumber += 1
+        var ref: EventHotKeyRef?
+        let status = RegisterEventHotKey(parsed.keyCode, parsed.modifiers, EventHotKeyID(signature: Self.signature, id: number), GetApplicationEventTarget(), OptionBits(kEventHotKeyExclusive), &ref)
+        if status == OSStatus(eventHotKeyExistsErr) { throw Failure(code: "SHORTCUT_TAKEN", message: "\(accelerator) is already used by another app.") }
+        guard status == noErr else { throw Failure(code: "SHORTCUT_FAILED", message: "macOS refused \(accelerator) (status \(status)).") }
+        if let old = entries[id] { UnregisterEventHotKey(old.ref) } else { order.append(id) }
+        entries[id] = Entry(accelerator: accelerator, parsed: parsed, number: number, ref: ref)
+        failures.removeValue(forKey: id)
+    }
+    /// The desktop config's shortcuts, at launch: one that cannot be registered is kept with its reason.
+    func registerDeclared(_ list: [[String: Any]]) {
+        for raw in list {
+            guard let id = raw["id"] as? String, let accelerator = raw["accelerator"] as? String else { continue }
+            do { try register(id: id, accelerator: accelerator) }
+            catch let failure as Failure { failures[id] = (accelerator, failure.message); NSLog("Craft: global shortcut %@ (%@) was not registered: %@", id, accelerator, failure.message) }
+            catch {}
+        }
+    }
+    @discardableResult func unregister(_ id: String) -> Bool {
+        failures.removeValue(forKey: id)
+        guard let entry = entries.removeValue(forKey: id) else { return false }
+        UnregisterEventHotKey(entry.ref); order.removeAll { $0 == id }
+        return true
+    }
+    func unregisterAll() { for id in order { if let entry = entries[id] { UnregisterEventHotKey(entry.ref) } }; entries.removeAll(); order.removeAll(); failures.removeAll() }
+    func isRegistered(_ id: String) -> Bool { entries[id] != nil }
+    func accelerator(of id: String) -> String? { entries[id]?.accelerator }
+    var list: [[String: Any]] {
+        order.compactMap { id in entries[id].map { ["id": id, "accelerator": $0.accelerator, "registered": true] } }
+            + failures.sorted { $0.key < $1.key }.map { ["id": $0.key, "accelerator": $0.value.accelerator, "registered": false, "error": $0.value.error] }
+    }
+}
+
+// MARK: Status items (`craft.desktop.statusItem`)
+
+/// An item in the menu bar: a template icon and/or a title, and on a click a menu (the `setMenus` item
+/// shape, its choices sent as desktop commands) or a popover that shows a native screen. With both, a left
+/// click opens the popover and a right click the menu. The popover is a panel under the item, holding a
+/// screen like any window's; it closes on a click outside it and on Escape, unless pinned.
+final class CraftMacStatusItem: NSObject {
+    let id: String
+    let item: NSStatusItem
+    private(set) var options: [String: Any] = [:]
+    private(set) var menuItems: [[String: Any]] = []
+    var popover: [String: Any]? { options["popover"] as? [String: Any] }
+    private(set) var pinned = false
+    /// Clicks in other apps while the popover is open. A click on this item is the app's own, so it reaches
+    /// `clicked` (which closes the popover) and not this monitor; the menu bar never takes the panel's focus.
+    private var outsideMonitor: Any?
+    var sceneName: String { "statusItem:\(id)" }
+    var scene: CraftMacScene? { CraftMacApplication.shared.scenes[sceneName] }
+    var isShown: Bool { scene?.window.isVisible == true }
+
+    init(id: String) {
+        self.id = id
+        item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        super.init()
+        item.button?.target = self
+        item.button?.action = #selector(clicked)
+        item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+    }
+
+    /// `create` passes every option; `update` only those that change.
+    func configure(_ changes: [String: Any], replace: Bool) {
+        options = replace ? changes : options.merging(changes) { _, new in new }
+        guard let button = item.button else { return }
+        let title = options["title"] as? String ?? ""
+        let tooltip = options["tooltip"] as? String
+        button.title = title
+        if let symbol = options["icon"] as? String, let image = CraftMacSymbols.image(symbol, description: tooltip ?? (title.isEmpty ? id : title)) {
+            // Template: drawn in the menu bar's own colour, light, dark or tinted.
+            image.isTemplate = options["template"] as? Bool != false
+            button.image = image
+            button.imagePosition = title.isEmpty ? .imageOnly : .imageLeading
+        } else { button.image = nil }
+        button.toolTip = tooltip
+        button.setAccessibilityLabel(options["accessibilityLabel"] as? String ?? tooltip ?? (title.isEmpty ? id : title))
+        menuItems = options["menu"] as? [[String: Any]] ?? []
+        if changes["popover"] != nil || replace { pinned = popover?["pinned"] as? Bool == true }
+        item.isVisible = options["visible"] as? Bool != false
+        if popover == nil, isShown { hide() }
+        if let scene, let size = popoverSize { scene.window.setContentSize(size) }
+    }
+    private var popoverSize: CGSize? {
+        guard let popover else { return nil }
+        return CGSize(width: number(popover["width"]) ?? 320, height: number(popover["height"]) ?? 420)
+    }
+
+    @objc func clicked() {
+        let event = NSApp.currentEvent
+        let right = event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true
+        CraftMacApplication.shared.statusItemEvent(id, right ? "rightClick" : "click")
+        click(right: right)
+    }
+    /// What a click does after it is reported: the popover or the menu, as described above.
+    func click(right: Bool) {
+        if right && !menuItems.isEmpty || popover == nil && !menuItems.isEmpty { showMenu(); return }
+        guard popover != nil else { return }
+        if isShown { hide() } else { show() }
+    }
+    private func showMenu() {
+        let application = CraftMacApplication.shared
+        #if DEBUG || CRAFT_TEST_DRIVER
+        // Under the test driver no menu opens (it would wait for a click): the items are recorded.
+        if application.testDirectory != nil { application.testMenu = menuItems; return }
+        #endif
+        let menu = NSMenu(); menu.autoenablesItems = false
+        for raw in menuItems { menu.addItem(application.menuItem(raw, target: application, action: #selector(CraftMacApplication.command(_:)))) }
+        // Set for one click, so the menu opens from the item as the system's own do, then cleared so the
+        // next click reaches `clicked` again.
+        item.menu = menu
+        item.button?.performClick(nil)
+        item.menu = nil
+    }
+
+    /// Opens the popover under the item, making its screen's panel the first time.
+    func show() {
+        guard let popover, let size = popoverSize else { return }
+        let application = CraftMacApplication.shared
+        if scene == nil {
+            var options: [String: Any] = ["width": size.width, "height": size.height, "panel": true, "title": application.appName]
+            if let params = popover["params"] { options["params"] = params }
+            application.open(name: sceneName, route: popover["route"] as? String ?? application.initialRoute, options: options)
+            scene?.statusItem = self
+        }
+        guard let scene else { return }
+        scene.window.setContentSize(size)
+        scene.window.setFrameOrigin(origin(for: scene.window.frame.size))
+        NSApp.activate(ignoringOtherApps: true)
+        scene.window.makeKeyAndOrderFront(nil)
+        item.button?.highlight(true)
+        watchOutside()
+        application.statusItemEvent(id, "popoverShow")
+    }
+    func hide() {
+        guard let scene, scene.window.isVisible else { return }
+        scene.window.orderOut(nil)
+        item.button?.highlight(false)
+        stopWatchingOutside()
+        CraftMacApplication.shared.statusItemEvent(id, "popoverHide")
+    }
+    func setPinned(_ value: Bool) { pinned = value; if value { stopWatchingOutside() } else if isShown { watchOutside() } }
+    /// A click outside the panel, in another app or on the desktop, or the panel losing the key focus.
+    func outsideClick() {
+        guard !pinned, isShown else { return }
+        hide()
+    }
+    func escape() { if !pinned { hide() } }
+    private func watchOutside() {
+        guard !pinned, outsideMonitor == nil else { return }
+        outsideMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in self?.outsideClick() }
+    }
+    private func stopWatchingOutside() { if let outsideMonitor { NSEvent.removeMonitor(outsideMonitor) }; outsideMonitor = nil }
+
+    /// Under the item, centred on it, kept on its screen.
+    private func origin(for size: CGSize) -> CGPoint {
+        guard let button = item.button, let window = button.window else { return .zero }
+        let frame = window.convertToScreen(button.convert(button.bounds, to: nil))
+        let visible = (window.screen ?? NSScreen.main)?.visibleFrame ?? frame
+        let x = min(max(visible.minX + 8, frame.midX - size.width / 2), visible.maxX - size.width - 8)
+        return CGPoint(x: x, y: frame.minY - size.height - 6)
+    }
+
+    func remove() {
+        stopWatchingOutside()
+        if let scene { scene.statusItem = nil; scene.window.orderOut(nil); scene.window.close() }
+        NSStatusBar.system.removeStatusItem(item)
+    }
+    var snapshot: [String: Any] {
+        ["id": id, "title": item.button?.title ?? "", "tooltip": item.button?.toolTip ?? "", "icon": options["icon"] ?? NSNull(),
+         "template": item.button?.image?.isTemplate ?? false, "visible": item.isVisible, "menu": menuItems.count,
+         "popover": popover?["route"] ?? NSNull(), "shown": isShown, "pinned": pinned]
+    }
 }
 
 @main struct CraftMacMain {
@@ -829,6 +1234,9 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
         application.titlebarStyle = argument("--titlebar-style", key: "titlebarStyle", fallback: "standard")
         // `18,18` on the command line; `[18, 18]` in craft-app.json.
         application.dockMenu = packaged["dockMenu"] as? [[String: Any]] ?? []
+        application.menuBarOnly = (allowCliOverrides && CommandLine.arguments.contains("--menu-bar-only")) || packaged["menuBarOnly"] as? Bool == true
+        application.declaredStatusItems = packaged["statusItems"] as? [[String: Any]] ?? []
+        application.declaredShortcuts = packaged["globalShortcuts"] as? [[String: Any]] ?? []
         let lights = argument("--traffic-lights", key: "trafficLights").split(separator: ",").compactMap { Double($0.trimmingCharacters(in: CharacterSet(charactersIn: " []"))) }
         if lights.count == 2 { application.trafficLights = lights }
         let noSessionFlag = allowCliOverrides && CommandLine.arguments.contains("--no-session")
@@ -844,8 +1252,9 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
         application.updates = packaged["updates"]
         application.prepareUpdater()
         if application.requiresSession { application.authorize() }
-        application.prepareMainScreen()
+        // A menu-bar app opens no window at launch, so its main screen starts when one is asked for.
+        if !application.menuBarOnly { application.prepareMainScreen() }
         let app = NSApplication.shared
-        app.setActivationPolicy(.regular); app.delegate = application; app.run()
+        app.setActivationPolicy(application.menuBarOnly ? .accessory : .regular); app.delegate = application; app.run()
     }
 }

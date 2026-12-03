@@ -137,7 +137,7 @@ final class CraftMacScriptThread: Thread {
 final class CraftMacRuntime {
     /// What this host offers a screen. `web` (tabs in a `<WebView>`) only in a build made with `webkit: true`.
     static var capabilities: [String] {
-        var list = ["desktop", "fetch", "eventStream", "storage", "secureStorage", "clipboard", "dialog", "linking", "haptics"]
+        var list = ["desktop", "statusItem", "globalShortcuts", "fetch", "eventStream", "storage", "secureStorage", "clipboard", "dialog", "linking", "haptics"]
         #if CRAFT_NOTIFICATIONS
         list.append("notifications")
         #endif
@@ -609,6 +609,8 @@ final class CraftMacRuntime {
         case "Web": CraftMacWebTabs.shared.perform(method, args, owner: self, answer: { [weak self] value in self?.answer(id, value) }, fail: { [weak self] code, message in self?.fail(id, code, message) })
         #endif
         case "Desktop": CraftMacApplication.shared.perform(method, args: args, scene: scene, reply: { [weak self] value in self?.answer(id, value) })
+        case "StatusItem": CraftMacApplication.shared.statusItem(method, args: args, answer: { [weak self] value in self?.answer(id, value) }, fail: { [weak self] code, message in self?.fail(id, code, message) })
+        case "Shortcuts": CraftMacApplication.shared.shortcuts(method, args: args, answer: { [weak self] value in self?.answer(id, value) }, fail: { [weak self] code, message in self?.fail(id, code, message) })
         case "Updater":
             CraftMacApplication.shared.updater(method) { [weak self] status, failure in
                 if let failure { self?.fail(id, "UPDATER_ERROR", failure) } else { self?.answer(id, status) }

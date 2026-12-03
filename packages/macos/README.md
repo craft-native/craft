@@ -396,6 +396,78 @@ flex container.
   in the app's defaults, and a split opened later under the same name starts
   from them.
 
+## Menu-bar apps: status items and global shortcuts
+
+A native-screen app can live in the menu bar and answer system-wide shortcuts.
+`craft-app.json` (written from the Stacks desktop config) declares what exists at
+launch. Screens change it at run time through `craft.desktop.statusItem` and
+`craft.desktop.shortcuts`, which the host advertises as the `statusItem` and
+`globalShortcuts` capabilities.
+
+```json
+{
+  "menuBarOnly": true,
+  "statusItems": [{
+    "id": "geocode",
+    "icon": "mappin.and.ellipse",
+    "tooltip": "Quick geocode",
+    "popover": { "route": "QuickGeocode", "width": 320, "height": 420 },
+    "menu": [{ "id": "open-studio", "label": "Open Studio" }, { "separator": true }, { "id": "quit", "label": "Quit" }]
+  }],
+  "globalShortcuts": [{ "id": "summon", "accelerator": "cmd+shift+space" }]
+}
+```
+
+- **Menu-bar-only mode.** `menuBarOnly` (or `--menu-bar-only` in development)
+  runs the app as an accessory: no Dock icon and no window at launch. The main
+  screen starts when something opens it (`craft.desktop.openWindow`, or the app
+  being opened again from Finder when it has no popover). Set `LSUIElement` in
+  the bundle's Info.plist too, so the Dock icon never appears for a moment; the
+  Stacks build does this.
+- **Status items.** `create({ id, title?, icon?, tooltip?, template?, menu?,
+  popover?, visible? })` adds one, and creating it again with the same id
+  replaces it. `update({ id, ...changes })`, `remove(id)` and `list()` do what
+  they say. `icon` is an SF Symbol drawn as a template image (`template: false`
+  keeps its own colours), so it follows light, dark and tinted menu bars.
+- **Menu or popover.** `menu` takes the `setMenus` item shape, and its choices
+  arrive as desktop commands (`craft.desktop.onCommand`). The web-view tray's
+  spelling also works (`type: 'separator'`, `enabled: false`). `popover: {
+  route, width, height, params?, pinned? }` shows a native screen in a panel
+  under the item. With both, a left click opens the popover and a right click
+  opens the menu. `show(id)` and `hide(id)` open and close the popover from a
+  screen.
+- **Dismissal.** The popover closes on Escape and on a click outside it (in
+  another app, or anything that takes its focus). `setPinned(id, true)`, or
+  `pinned: true` in `popover`, keeps it open through both.
+- **Events.** Every screen hears `onClick`, `onRightClick`, `onPopoverShow` and
+  `onPopoverHide` with the item's id.
+- **Global shortcuts.** `register(id, accelerator)` (or `register({ id,
+  accelerator })`), `unregister(id)`, `unregisterAll()`, `isRegistered(id)` and
+  `list()`. The accelerator syntax is the same as menu `shortcut` values and the
+  web-view runtime's shortcuts: `cmd+shift+k` or `CommandOrControl+Shift+K`.
+  Every screen hears a press through `craft.desktop.onGlobalShortcut(({ id,
+  accelerator }) => …)`, whichever app is frontmost.
+- **Conflicts.** Registration rejects, with a code and a readable message:
+  - `SHORTCUT_TAKEN`: another app holds the combination, macOS itself uses it
+    (System Settings › Keyboard › Keyboard Shortcuts), or this app already
+    registered it under another id.
+  - `INVALID_ACCELERATOR`: an unknown modifier or key, or a key with no cmd,
+    ctrl or alt (that would take the key from every app's typing; function keys
+    are allowed alone).
+
+  A shortcut from `globalShortcuts` that cannot be registered at launch is kept
+  in `list()` with `registered: false` and the reason. Every shortcut is
+  released when the app quits.
+- **Sandbox and App Store.** Shortcuts use Carbon's `RegisterEventHotKey`, which
+  needs no Accessibility or Input Monitoring permission, works in the App
+  Sandbox, and is allowed in Mac App Store builds. Registration is exclusive: a
+  combination another app has registered is refused, never shared.
+- **Differences from the web-view tray.** A popover here hosts a native screen
+  by route, not an HTML page. There is one menu-bar mode per app, not per
+  window. `TrayClickEvent`'s pointer position and modifier keys are not
+  reported. Shortcuts have no `enable`/`disable`: unregister and register
+  instead.
+
 ## Parsed bundle cache
 
 The host keeps each screen bundle's parsed tree in
