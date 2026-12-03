@@ -1,5 +1,15 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.567...v0.0.568)
+
+## 🐛 Bug Fixes
+
+- **release**: separate batched Windows init scripts with semicolon, declare craft-native types for ts-maps build, and enable geolocation in navigation E2E fixture ([ee217c7](https://github.com/craft-native/craft/commit/ee217c7)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.566...v0.0.567)
 
 ## 🐛 Bug Fixes
