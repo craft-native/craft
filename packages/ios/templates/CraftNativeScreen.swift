@@ -12079,8 +12079,10 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         }
         if !applied.isEmpty {
             // A targeted mutation can change geometry without causing UIKit
-            // to call viewDidLayoutSubviews again. Keep onLayout delivery
-            // aligned with Android's post-mutation layout pass.
+            // to call viewDidLayoutSubviews again. A newly visible scroller
+            // must take over bar tracking, and a revealed fixed footer must
+            // restore the root's safe-area bottom before layout is reported.
+            trackContentScrollView()
             scheduleLayoutEvents()
         }
         restoreFocus(focused)

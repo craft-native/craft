@@ -626,6 +626,14 @@ padding. The maintained native-navigation fixture uses `top` and `bottom`
 only, so both mobile E2E hosts exercise selective edges rather than just the
 default all-edge case.
 
+On iOS, a visible vertical scroller can extend under native navigation and
+tab bars, with UIKit providing its content insets. A fixed footer outside
+that scroller retains bottom safe-area clearance. Showing or hiding sibling
+scroll views and the footer with `:show` recalculates this clearance after
+the mutation batch; it does not require remounting the screen. The
+[`Footer.stx` navigation fixture](../../packages/ios/fixtures/native-navigation/Footer.stx)
+exercises a menu/form switch and a basket action revealed above the tabs.
+
 The host validates the complete batch against a copy of its retained tree. It
 commits and advances the revision only if every operation succeeds, then sends:
 

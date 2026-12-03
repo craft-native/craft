@@ -609,6 +609,63 @@ final class NativeNavigationUnitTests: XCTestCase {
         XCTAssertNil(home.contentScrollView(for: .bottom))
     }
 
+    func testTargetedVisibilitySwitchRetracksScrollAndReservesFooterSpace() async throws {
+        let home = try XCTUnwrap(stack("/")?.topViewController as? CraftNativeScreenController)
+        await renderFrames()
+        func scroller(_ id: String, hidden: Bool) -> [String: Any] {
+            ["id": id, "type": "ScrollView", "props": ["testID": id],
+             "style": ["flex": 1, "display": hidden ? "none" : "flex"],
+             "children": [["id": id + "-text", "type": "Text", "children": [id]]]]
+        }
+        home.render(["id": "restaurant", "type": "View", "style": ["flex": 1], "children": [
+            scroller("menu", hidden: false), scroller("form", hidden: true),
+            ["id": "footer", "type": "View", "props": ["testID": "footer"],
+             "style": ["height": 64, "display": "none"],
+             "children": [["type": "Text", "children": ["View basket"]]]],
+        ]])
+        await renderFrames()
+        func find(_ id: String, in view: UIView) -> UIView? {
+            if view.accessibilityIdentifier == id { return view }
+            return view.subviews.lazy.compactMap { find(id, in: $0) }.first
+        }
+        let menu = try XCTUnwrap(find("menu", in: home.view) as? UIScrollView)
+        let form = try XCTUnwrap(find("form", in: home.view) as? UIScrollView)
+        let footer = try XCTUnwrap(find("footer", in: home.view))
+        var revision = 0
+        func switchToForm(_ editing: Bool) throws {
+            let result = try home.applyMutation([
+                "version": 1, "batchId": "footer-\(revision)", "baseRevision": revision, "revision": revision + 1,
+                "operations": [
+                    ["op": "updateNode", "id": "menu", "patch": ["style": ["flex": 1, "display": editing ? "none" : "flex"]]],
+                    ["op": "updateNode", "id": "form", "patch": ["style": ["flex": 1, "display": editing ? "flex" : "none"]]],
+                    ["op": "updateNode", "id": "footer", "patch": ["style": ["height": 64, "display": editing ? "none" : "flex"]]],
+                ],
+            ])
+            revision += 1
+            XCTAssertFalse(result.requiresFullRender, "Exercise targeted reconciliation, not the full-render tracking path")
+        }
+        XCTAssertTrue(home.contentScrollView(for: .bottom) === menu)
+        for _ in 0..<3 {
+            try switchToForm(true)
+            // Ownership must update with the mutation, without requiring a
+            // parent view-controller layout callback (the original gap).
+            XCTAssertTrue(home.contentScrollView(for: .top) === form)
+            XCTAssertTrue(home.contentScrollView(for: .bottom) === form)
+            await renderFrames()
+            XCTAssertTrue(footer.isHidden)
+            try switchToForm(false)
+            XCTAssertTrue(home.contentScrollView(for: .top) === menu)
+            XCTAssertTrue(home.contentScrollView(for: .bottom) === menu)
+            await renderFrames()
+            XCTAssertFalse(footer.isHidden)
+            let frame = footer.convert(footer.bounds, to: window)
+            let bar = shell.tabBar.convert(shell.tabBar.bounds, to: window)
+            XCTAssertEqual(frame.height, 64, accuracy: 0.5)
+            XCTAssertLessThanOrEqual(frame.maxY, bar.minY + 0.5)
+            XCTAssertTrue(find("menu", in: home.view) === menu, "Targeted updates retain the scroll view")
+        }
+    }
+
     func testSystemTabTapUsesCraftRoutingAndRetainsTheOtherStack() async throws {
         let home = try XCTUnwrap(stack("/"))
         let items = try XCTUnwrap(shell.viewControllers)
