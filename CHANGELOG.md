@@ -1,5 +1,28 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.573...v0.0.574)
+
+## 🚀 Features
+
+- **macos**: status items, menu-bar-only apps and global shortcuts for native screens ([20b501d](https://github.com/craft-native/craft/commit/20b501d)) _(by Chris Breuer)_ ([#626](https://github.com/craft-native/craft/issues/626), [#627](https://github.com/craft-native/craft/issues/627))
+- **macos**: back SplitView with NSSplitView ([b2925bb](https://github.com/craft-native/craft/commit/b2925bb)) _(by Chris Breuer)_ ([#625](https://github.com/craft-native/craft/issues/625))
+- **macos**: auto row heights, dropped-selection reports and scroll checks for tables ([108583d](https://github.com/craft-native/craft/commit/108583d)) _(by Chris Breuer)_ ([#624](https://github.com/craft-native/craft/issues/624))
+- **macos**: table-backed FlatList and SectionList ([0dfbc0f](https://github.com/craft-native/craft/commit/0dfbc0f)) _(by Chris Breuer)_ ([#624](https://github.com/craft-native/craft/issues/624))
+- **macos**: SegmentedControl, Slider and DatePicker in the native-screen host ([9a09179](https://github.com/craft-native/craft/commit/9a09179)) _(by Chris Breuer)_ ([#620](https://github.com/craft-native/craft/issues/620))
+- **macos**: draw Svg nodes in the native-screen host ([c5ceba8](https://github.com/craft-native/craft/commit/c5ceba8)) _(by Chris Breuer)_ ([#618](https://github.com/craft-native/craft/issues/618))
+
+## 🐛 Bug Fixes
+
+- **ios**: enable Metal in NativeRender E2E fixture for render surface unit tests ([2d04b10](https://github.com/craft-native/craft/commit/2d04b10)) _(by Chris Breuer)_
+
+## 🧪 Tests
+
+- **macos**: declare explicit timeout budget on menubar afterAll cleanup ([b3e855d](https://github.com/craft-native/craft/commit/b3e855d)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.572...v0.0.573)
 
 ## 🐛 Bug Fixes
