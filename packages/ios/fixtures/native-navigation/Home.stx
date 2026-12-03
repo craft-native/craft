@@ -610,6 +610,7 @@ function openDetailsThenUpdateBackground() {
     </View>
     <Text testID="home-title">Home</Text>
     <Button testID="solid-title-root" @click="globalThis.craft.navigation.replace('solid-title')">Open solid title root</Button>
+    <Button testID="footer-detail" @click="globalThis.craft.navigation.push('footer')">Open restaurant</Button>
     <Text testID="selectable-native-text" selectable>Long press to copy this native text.</Text>
     <Button testID="toggle-safe-area" @click="toggleSafeAreaEdges()">Toggle safe edges</Button>
     <Text testID="safe-area-status" :text="safeAreaBottomOnly() ? 'Safe edges: bottom' : 'Safe edges: top,bottom'" />

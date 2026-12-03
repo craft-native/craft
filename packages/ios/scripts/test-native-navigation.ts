@@ -79,6 +79,7 @@ try {
         '/fourth': 'details',
         '/fifth': 'summary',
         '/feedback': 'feedback',
+        '/footer': 'footer',
       },
       tabs: [
         { id: '/', title: 'Home', symbol: 'house' },

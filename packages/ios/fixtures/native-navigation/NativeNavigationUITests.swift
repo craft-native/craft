@@ -2,6 +2,57 @@ import XCTest
 import UIKit
 
 final class NativeNavigationUITests: XCTestCase {
+    func testFooterClearsTabBarAfterSwitchingVisibleScrollViews() throws {
+        try checkRevealedFooter(switchScrollViews: true)
+    }
+
+    func testFooterClearsTabBarWithTheSameVisibleScrollView() throws {
+        try checkRevealedFooter(switchScrollViews: false)
+    }
+
+    /// #634: hiding the menu, showing a dish form, then revealing the menu
+    /// and basket together must refresh the native bar's scroll ownership.
+    private func checkRevealedFooter(switchScrollViews: Bool) throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launch()
+        let open = app.buttons["footer-detail"]
+        XCTAssertTrue(open.waitForExistence(timeout: 20))
+        open.tap()
+        let menu = app.scrollViews["footer-menu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["footer-view-basket"].exists)
+        let tabBar = app.tabBars.firstMatch
+        XCTAssertTrue(tabBar.exists)
+
+        for count in 1...3 {
+            if switchScrollViews {
+                app.buttons["footer-select-dish"].tap()
+                XCTAssertTrue(app.scrollViews["footer-form"].waitForExistence(timeout: 10))
+                XCTAssertFalse(menu.exists)
+                XCTAssertFalse(app.buttons["footer-view-basket"].exists)
+                XCTAssertTrue(tabBar.exists, "The detail remains in the native tab stack")
+                app.buttons["footer-add-dish"].tap()
+            } else {
+                app.buttons["footer-direct-add"].tap()
+            }
+            let basket = app.buttons["footer-view-basket"]
+            XCTAssertTrue(basket.waitForExistence(timeout: 10))
+            XCTAssertTrue(menu.exists)
+            let picture = XCTAttachment(screenshot: app.screenshot())
+            picture.name = "Footer \(switchScrollViews ? "switched" : "single") pass \(count)"
+            picture.lifetime = .keepAlways
+            add(picture)
+            print("FOOTER_CLEARANCE switched=\(switchScrollViews) pass=\(count) button=\(basket.frame) tabBar=\(tabBar.frame)")
+            XCTAssertGreaterThan(basket.frame.height, 0)
+            XCTAssertLessThanOrEqual(basket.frame.maxY, tabBar.frame.minY, "The fixed action must clear native tabs")
+            guard basket.frame.maxY <= tabBar.frame.minY else { return }
+            XCTAssertTrue(basket.isHittable)
+            basket.tap()
+            XCTAssertTrue(waitForLabel(app.staticTexts["footer-opened"], "Basket opened: \(count)"))
+        }
+    }
+
     /// Capture the real compositor through the SwiftUI-hosted app, rather than
     /// asking a bare UIKit test window to redraw the title in software.
     func testSolidLargeTitlePaintsAtRootAndAfterReturning() throws {

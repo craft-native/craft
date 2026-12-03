@@ -1,0 +1,28 @@
+<script>
+const editing = state(false)
+const basket = state(0)
+const opened = state(0)
+function addDish() {
+  basket.update(value => value + 1)
+  editing.set(false)
+}
+globalThis.craft.navigation.setOptions({ title: 'Restaurant', largeTitle: false, tabBarHidden: false })
+</script>
+
+<template>
+  <View class="flex-1">
+    <ScrollView :show="!editing()" testID="footer-menu" class="flex-1" :contentContainerStyle="{ padding: 16 }">
+      <Text>Restaurant menu</Text>
+      <Button testID="footer-select-dish" @click="editing.set(true)">Select dish</Button>
+      <Button testID="footer-direct-add" @click="addDish()">Add without changing scroll views</Button>
+      <Text testID="footer-opened" :text="'Basket opened: ' + opened" />
+    </ScrollView>
+    <ScrollView :show="editing()" testID="footer-form" class="flex-1" :contentContainerStyle="{ padding: 16 }">
+      <Text>Dish form</Text>
+      <Button testID="footer-add-dish" @click="addDish()">Add dish</Button>
+    </ScrollView>
+    <View :show="basket() > 0 && !editing()" testID="basket-footer" class="p-4">
+      <Button testID="footer-view-basket" @click="opened.update(value => value + 1)">View basket</Button>
+    </View>
+  </View>
+</template>

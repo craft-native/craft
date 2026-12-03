@@ -7,7 +7,8 @@
     "capabilities": "Capabilities.stx",
     "details": "Details.stx",
     "summary": "Summary.stx",
-    "feedback": "Feedback.stx"
+    "feedback": "Feedback.stx",
+    "footer": "Footer.stx"
   },
   "app": "NotificationApp.ts"
 }
