@@ -1,5 +1,15 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.569...v0.0.570)
+
+## 🐛 Bug Fixes
+
+- **ci**: link libc for Linux zig tests and verify Android map assertions with enableMaps ([96fa860](https://github.com/craft-native/craft/commit/96fa860)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.568...v0.0.569)
 
 ## 🤖 Continuous Integration
