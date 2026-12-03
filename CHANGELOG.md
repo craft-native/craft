@@ -1,5 +1,15 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.571...v0.0.572)
+
+## 🐛 Bug Fixes
+
+- **ios**: enable Live Activities in native navigation E2E fixture for unit tests ([46c3e20](https://github.com/craft-native/craft/commit/46c3e20)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.570...v0.0.571)
 
 ## 🐛 Bug Fixes
