@@ -136,7 +136,7 @@ test('a declared code only one host constructs says so in its note', async () =>
   // `code: "X"`, `code = "X"`, a Swift default (`var code: String = "X"`),
   // Kotlin's `.put("code", "X")`, and the error/failure constructors.
   const constructed = (source: string) => new Set(
-    [...source.matchAll(/(?:\bcode\b\s*(?::\s*\w+\s*)?[:=]\s*|\.put\("code",\s*|\b(?:fail|failure|Failure|\w*Exception|\w*Error)\(\s*)"([A-Z][A-Z0-9_]*)"/g)].map(found => found[1]!),
+    [...source.matchAll(/(?:\bcode\b\s*(?::\s*\w+\s*)?[:=]\s*|\.put\("code",\s*|\b(?:fail|failure|Failure|\w*Exception|\w*Error)\(\s*|\breturn\s+)"([A-Z][A-Z0-9_]*)"(?=\s*(?:[,)\n]|to\b))/g)].map(found => found[1]!),
   )
   const ios = constructed(swift), android = constructed(kotlin)
   expect(ios.size).toBeGreaterThan(30)

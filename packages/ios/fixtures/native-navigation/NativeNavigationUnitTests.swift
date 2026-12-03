@@ -128,6 +128,10 @@ final class NativeNavigationUnitTests: XCTestCase {
         XCTAssertNotNil(window.windowScene, "hosted UIKit tests need a connected scene")
         shell.view.frame = window.bounds
         shell.view.layoutIfNeeded()
+        // Drain the initial background route script render so it cannot land
+        // after a test replaces the root tree with its own `home.render(...)`.
+        CraftNativeScriptThread.queue.sync {}
+        await renderFrames()
     }
 
     override func tearDown() {

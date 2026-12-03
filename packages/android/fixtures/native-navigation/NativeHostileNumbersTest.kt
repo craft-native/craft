@@ -60,7 +60,7 @@ class NativeHostileNumbersTest {
             "resizeMode", "returnKeyType", "rotateEnabled", "scale", "scrollEnabled", "scrollTarget", "secureTextEntry",
             "selectable", "selectedDetent", "selectedValue", "selectionColor", "sheetDetents", "showsCompass",
             "showsHorizontalScrollIndicator", "showsScale", "showsUserLocation", "showsVerticalScrollIndicator", "size",
-            "source", "src", "step", "stickyHeaderIndices", "stroke", "strokeWidth", "swipeDirection", "swipeEnabled", "swipeOpen", "swipeReveal",
+            "source", "src", "step", "stickyHeaderIndices", "stroke", "strokeWidth", "suggestions", "suggestionsEmptyText", "suggestionsLoading", "suggestionsMaxHeight", "swipeDirection", "swipeEnabled", "swipeOpen", "swipeReveal",
             "symbol", "testID", "textAnchor",
             "textContentType", "threshold", "thumbColor", "thumbTintColor", "tileOverlay", "tintColor", "title",
             "titleColor", "to", "trackColor", "transitionID", "transparent", "underlayColor", "value", "viewBox", "visible",
@@ -69,17 +69,17 @@ class NativeHostileNumbersTest {
 
         val styles = listOf(
             "alignContent", "alignItems", "alignSelf", "aspectRatio", "backgroundColor", "borderColor", "borderRadius",
-            "borderStyle", "borderWidth", "bottom", "color", "columnGap", "display", "elevation", "fill", "flex",
+            "borderStyle", "borderWidth", "bottom", "color", "columnGap", "display", "east", "elevation", "fill", "flex",
             "flexBasis", "flexDirection", "flexGrow", "flexShrink", "flexWrap", "fontFamily", "fontSize", "fontStyle",
             "fontWeight", "gap", "gradientDirection", "gradientFrom", "gradientTo", "gradientVia", "gridAutoRows",
             "gridColumns", "gridTemplateColumns", "gridTemplateRows", "height", "justifyContent", "left",
             "letterSpacing", "lineHeight", "margin", "marginBottom", "marginHorizontal", "marginLeft", "marginRight",
-            "marginTop", "marginVertical", "maxHeight", "maxWidth", "minHeight", "minWidth", "objectFit", "objectPosition", "opacity", "order",
+            "marginTop", "marginVertical", "maxHeight", "maxWidth", "minHeight", "minWidth", "north", "objectFit", "objectPosition", "opacity", "order",
             "overflow", "padding", "paddingBottom", "paddingHorizontal", "paddingLeft", "paddingRight", "paddingTop",
             "paddingVertical", "pointerEvents", "position", "resizeMode", "right", "rowGap", "shadowColor",
-            "shadowOffset", "shadowOpacity", "shadowRadius", "stroke", "strokeWidth", "textAlign", "textDecorationColor",
+            "shadowOffset", "shadowOpacity", "shadowRadius", "south", "stroke", "strokeWidth", "textAlign", "textDecorationColor",
             "textDecorationLine", "textDecorationStyle", "textShadowColor", "textShadowOffset", "textShadowRadius",
-            "textTransform", "tintColor", "top", "transform", "width", "zIndex",
+            "textTransform", "tintColor", "top", "transform", "west", "width", "zIndex",
         )
 
         val types = listOf(

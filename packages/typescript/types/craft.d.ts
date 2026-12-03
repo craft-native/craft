@@ -1459,6 +1459,7 @@ export type CraftErrorCode = NativeBridgeErrorCode
   | 'STORAGE_UNSUPPORTED'
   | 'STORAGE_SCOPE_CHANGED'
   | 'STORAGE_CORRUPT'
+  | 'MAP_ERROR'
   | 'CRAFT_ERROR'           // Generic error
   | 'PERMISSION_DENIED'     // Permission not granted
   | 'NOT_AVAILABLE'         // Feature not available on device
