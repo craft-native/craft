@@ -1,5 +1,15 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.570...v0.0.571)
+
+## 🐛 Bug Fixes
+
+- **ios**: guard CoreLocation types and delegate conformance with CRAFT_PERMISSION_LOCATION ([e830eed](https://github.com/craft-native/craft/commit/e830eed)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.569...v0.0.570)
 
 ## 🐛 Bug Fixes
