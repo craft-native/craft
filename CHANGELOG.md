@@ -1,5 +1,82 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.565...v0.0.566)
+
+## 🚀 Features
+
+- **android**: replace security-crypto with Keystore AES-GCM and fix pruned SDK compilation ([cce8f01](https://github.com/craft-native/craft/commit/cce8f01)) _(by Chris Breuer)_
+- **zig**: add build-time JS minifier and comptime desktop/iOS bridge pruning ([803479c](https://github.com/craft-native/craft/commit/803479c)) _(by Chris Breuer)_
+- **macos**: harden WebView inspection/navigation and gate optional frameworks ([df1c7a5](https://github.com/craft-native/craft/commit/df1c7a5)) _(by Chris Breuer)_
+- **android**: harden WebView bridges, add CoW mutations, isolate pooling, and prune SDKs ([cd28808](https://github.com/craft-native/craft/commit/cd28808)) _(by Chris Breuer)_
+- **ios**: harden WebView security, throttle scroll, and prune unused frameworks ([b742dc6](https://github.com/craft-native/craft/commit/b742dc6)) _(by Chris Breuer)_
+- **sdk**: optimize tree-shaking, CLI dev/build, and capability forwarding ([4ad3ee0](https://github.com/craft-native/craft/commit/4ad3ee0)) _(by Chris Breuer)_
+- **zig**: add fail-closed desktop capability gating and fs root scoping ([3896405](https://github.com/craft-native/craft/commit/3896405)) _(by Chris Breuer)_
+
+## 🐛 Bug Fixes
+
+- **ios**: draw a floating action that is off in the label colour ([bc97a9c](https://github.com/craft-native/craft/commit/bc97a9c)) _(by glennmichael123)_
+- **templates**: harden Fastfiles, project template CSP/DOM handling, and db capabilities ([a1a4197](https://github.com/craft-native/craft/commit/a1a4197)) _(by Chris Breuer)_
+- **cli**: harden desktop packaging, CLI watch/cache behavior, and create-craft distribution ([6c9fbe1](https://github.com/craft-native/craft/commit/6c9fbe1)) _(by Chris Breuer)_
+- **sdk**: fix offline queue, navigation serialization, virtual list grid, http retries, and dev servers ([a25b730](https://github.com/craft-native/craft/commit/a25b730)) _(by Chris Breuer)_
+- **sdk**: fix wire protocols across fs/shell/db/window/tray/sidebar and decouple notifications subpath ([3c5acf8](https://github.com/craft-native/craft/commit/3c5acf8)) _(by Chris Breuer)_
+- **sdk**: harden plugins, security primitives, sidebar templates, and auto-updater ([7517b14](https://github.com/craft-native/craft/commit/7517b14)) _(by Chris Breuer)_
+- **macos**: gate packaged CLI/profile overrides, bound WebView crash reloads, and enable ThinLTO ([3de410e](https://github.com/craft-native/craft/commit/3de410e)) _(by Chris Breuer)_
+- **ios**: harden SQLite limits, Keychain scoping, Share confinement, and streaming fetch redirects ([287ff8a](https://github.com/craft-native/craft/commit/287ff8a)) _(by Chris Breuer)_
+- **android**: harden secure preferences, bridge origin checks, SQLite, networking, and bitmaps ([a265dbe](https://github.com/craft-native/craft/commit/a265dbe)) _(by Chris Breuer)_
+- **zig**: harden mobile Zig bridges with URL/path confinement, SQL validation, and JNI/ObjC leak fixes ([9aecea2](https://github.com/craft-native/craft/commit/9aecea2)) _(by Chris Breuer)_
+- **zig**: fix Objective-C MRC leaks, NSRect reads, dialog UAF, and location ABI across desktop bridges ([7100651](https://github.com/craft-native/craft/commit/7100651)) _(by Chris Breuer)_
+- **zig**: harden desktop bridges for fs containment, keychain boundaries, concurrency, and SIGPIPE ([dd5db7f](https://github.com/craft-native/craft/commit/dd5db7f)) _(by Chris Breuer)_
+- **zig**: fix desktop WebView navigation origin guards, Linux policy check, and Windows path canonicalization ([226ad93](https://github.com/craft-native/craft/commit/226ad93)) _(by Chris Breuer)_
+- **ios**: place a render's content before ending its refresh ([5f65238](https://github.com/craft-native/craft/commit/5f65238)) _(by Chris Breuer)_
+- **adapters**: fix binary filesystem, database paths, SSR safety, and store cleanup in React, Vue, and Svelte ([a8e888b](https://github.com/craft-native/craft/commit/a8e888b)) _(by Chris Breuer)_
+- **sdk**: harden security storage, CORS, updater, HTTP, crypto, fs, db, browser, and packaging ([533a8fb](https://github.com/craft-native/craft/commit/533a8fb)) _(by Chris Breuer)_
+- **sdk**: align clipboard/dialog/app bridge wire envelopes and extract lightweight invoke ([9963d8a](https://github.com/craft-native/craft/commit/9963d8a)) _(by Chris Breuer)_
+- **cli**: harden craft build CSP hashes, dev/preview servers, init validation, and create-craft templates ([ad70883](https://github.com/craft-native/craft/commit/ad70883)) _(by Chris Breuer)_
+- **macos**: gate test driver behind build flag and harden WebView, networking, keychain, and release builds ([f5c3b7e](https://github.com/craft-native/craft/commit/f5c3b7e)) _(by Chris Breuer)_
+- **android**: harden manifest network/backup rules, ProGuard, config cache, and sensor throttling ([9d867ab](https://github.com/craft-native/craft/commit/9d867ab)) _(by Chris Breuer)_
+- **ios**: harden Keychain scoping, shared items gate, SQLite limits, and release flags ([74a683e](https://github.com/craft-native/craft/commit/74a683e)) _(by Chris Breuer)_
+- **zig**: harden mobile Keychain scoping, biometric expiry, SQLite limits, and JNI dispatch ([3fe3990](https://github.com/craft-native/craft/commit/3fe3990)) _(by Chris Breuer)_
+- **zig**: fix IPC queue/shm safety and Objective-C retain leaks in desktop bridges ([0258bfb](https://github.com/craft-native/craft/commit/0258bfb)) _(by Chris Breuer)_
+- **zig**: harden shell, keychain, AppleScript, local server, and screen capture bridges ([4b69684](https://github.com/craft-native/craft/commit/4b69684)) _(by Chris Breuer)_
+- **zig**: enforce --fs-root confinement across desktop file bridges ([db8ba87](https://github.com/craft-native/craft/commit/db8ba87)) _(by Chris Breuer)_
+- **zig**: harden desktop host origins, bridge dispatch, and Windows path checks ([3f8ccb8](https://github.com/craft-native/craft/commit/3f8ccb8)) _(by Chris Breuer)_
+- **templates**: eliminate DOM XSS, add strict CSP, and adopt craft-native/client ([1b2c136](https://github.com/craft-native/craft/commit/1b2c136)) _(by Chris Breuer)_
+- **sdk**: harden security primitives, updater, signing, and packaging ([a7a0dda](https://github.com/craft-native/craft/commit/a7a0dda)) _(by Chris Breuer)_
+- **sdk**: harden db, process, sidebar, browser storage, and make managers lazy ([af2cf2a](https://github.com/craft-native/craft/commit/af2cf2a)) _(by Chris Breuer)_
+- **sdk**: harden bridge messaging, request correlation, and remove node:events polyfill ([8534f2a](https://github.com/craft-native/craft/commit/8534f2a)) _(by Chris Breuer)_
+- **zig**: harden database, crypto, keychain, and plugin security APIs ([2de7a3c](https://github.com/craft-native/craft/commit/2de7a3c)) _(by Chris Breuer)_
+- **zig**: fix memory leaks, UAFs, and pipe deadlocks in desktop bridges ([8b7849d](https://github.com/craft-native/craft/commit/8b7849d)) _(by Chris Breuer)_
+- **zig**: eliminate JS eval injection and leaks across native bridges ([887b2ea](https://github.com/craft-native/craft/commit/887b2ea)) _(by Chris Breuer)_
+- **zig**: harden fs, shell, serial, and local server desktop bridges ([fa3464f](https://github.com/craft-native/craft/commit/fa3464f)) _(by Chris Breuer)_
+- **zig**: harden desktop webview origin isolation, permissions, and startup ([5a2f168](https://github.com/craft-native/craft/commit/5a2f168)) _(by Chris Breuer)_
+
+## ⚡ Performance Improvements
+
+- **native**: versioned FlatList diffing, zero-alloc scroll/mutation checks, iOS font/color/UILabel caches, and async Android asset decoding ([a4f4a75](https://github.com/craft-native/craft/commit/a4f4a75)) _(by Chris Breuer)_
+- **adapters**: migrate React, Vue, and Svelte adapters to granular craft-native subpaths and fix lifecycle bugs ([00e0487](https://github.com/craft-native/craft/commit/00e0487)) _(by Chris Breuer)_
+- **ts-maps**: externalize craft-native and ts-maps dependencies and harden tile backend and WebGL probing ([6dd615e](https://github.com/craft-native/craft/commit/6dd615e)) _(by Chris Breuer)_
+- **ios**: cache date formatters, bound bar image cache, and prune unused optional Swift files ([b72579a](https://github.com/craft-native/craft/commit/b72579a)) _(by Chris Breuer)_
+- **android**: enable R8 full mode, gate unused dependencies, and prune unused Kotlin sources ([dc7e0a8](https://github.com/craft-native/craft/commit/dc7e0a8)) _(by Chris Breuer)_
+- **zig**: prune optional bridges cleanly in -Dbridges=core and minify all embedded JS ([77813d7](https://github.com/craft-native/craft/commit/77813d7)) _(by Chris Breuer)_
+- **sdk**: minify dist builds, add granular subpath exports, and improve tree-shaking ([f8eb210](https://github.com/craft-native/craft/commit/f8eb210)) _(by Chris Breuer)_
+- **ios**: fix pruned Swift compilation, optimize CoW mutations, and add swiftc checks ([1ac5613](https://github.com/craft-native/craft/commit/1ac5613)) _(by Chris Breuer)_
+- **adapters**: eliminate polling loops, fix StrictMode/reactivity, and enable tree-shaking ([f905145](https://github.com/craft-native/craft/commit/f905145)) _(by Chris Breuer)_
+- **zig**: shrink desktop release binary and harden macOS release entitlements ([4459ddf](https://github.com/craft-native/craft/commit/4459ddf)) _(by Chris Breuer)_
+- **zig**: optimize iOS and Android bridge dispatch, event delivery, and validation ([02a18ee](https://github.com/craft-native/craft/commit/02a18ee)) _(by Chris Breuer)_
+
+## 🧪 Tests
+
+- **sdk**: add security, minimalism, and storage regression coverage ([c96ba94](https://github.com/craft-native/craft/commit/c96ba94)) _(by Chris Breuer)_
+
+## 🧹 Chores
+
+- **benchmarks**: add full-load startup mode and JS/TS bundle size benchmarks ([7e4527d](https://github.com/craft-native/craft/commit/7e4527d)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+- _glennmichael123_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.564...v0.0.565)
 
 ## 🐛 Bug Fixes
