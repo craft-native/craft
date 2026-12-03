@@ -404,6 +404,10 @@ final class NativeNavigationUnitTests: XCTestCase {
         XCTAssertLessThan(row.width, full.width - frame.width, "the bar narrowed to make room")
         XCTAssertTrue(button.showsMenuAsPrimaryAction)
         XCTAssertEqual(button.accessibilityValue, "2")
+        // The glyph is the label colour, as the bar's own unselected items
+        // are, never the app's tint (HQ: a blue + on glass).
+        XCTAssertEqual(button.tintColor, .label)
+        XCTAssertEqual(button.configuration?.baseForegroundColor, .label)
         XCTAssertNil(shell.view.subviews.first { $0.accessibilityIdentifier == "craft-tab-companion:/m/messages" }, "beside, the primary action stands alone")
         shoot("Beside, light")
         shell.overrideUserInterfaceStyle = .dark

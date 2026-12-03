@@ -1728,7 +1728,10 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
     /// One action's symbol, tint and state. An action that is on (its
     /// destination is showing, or the app says so) is drawn in the tint and,
     /// where the symbol has one, filled: Maps' location arrow while tracking.
-    /// Off, a grouped action is the label colour, as the map controls are.
+    /// Off, every action is the label colour, as the map controls and the
+    /// system's own glass buttons are. A lone action left to UIKit took the
+    /// app's tint, and the + beside HQ's tab bar was a blue glyph on glass
+    /// next to a bar whose own unselected items are the label colour.
     private func styleAccessory(_ button: UIButton, for action: CraftChrome.Tab, grouped: Bool) {
         let active = CraftChrome.shared.accessoryActive(action)
         let filled = active && !action.symbol.hasSuffix(".fill") ? UIImage(systemName: action.symbol + ".fill") : nil
@@ -1737,10 +1740,10 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
         button.configuration?.preferredSymbolConfigurationForImage = Self.accessorySymbol(grouped: grouped)
         // Said to the configuration as well as the view: glass draws its
         // content in the label colour unless the content names its own.
-        button.configuration?.baseForegroundColor = active ? tint : grouped ? .label : nil
+        button.configuration?.baseForegroundColor = active ? tint : .label
         // A group places each symbol itself, when it lays out.
         if !grouped { button.configuration?.contentInsets = .zero }
-        button.tintColor = active ? tint : grouped ? .label : nil
+        button.tintColor = active ? tint : .label
         button.accessibilityTraits = active ? [.button, .selected] : [.button]
     }
 
