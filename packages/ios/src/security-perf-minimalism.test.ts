@@ -245,7 +245,7 @@ describe('iOS minimalism', () => {
     expect(actions).toContain('SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX')
     expect(actions).toContain('PRAGMA journal_mode=WAL;')
     expect(actions).toContain('sqlite3_busy_timeout(handle, 5_000)')
-    expect(actions).toContain('SQLITE_DBCONFIG_DEFENSIVE')
+    expect(actions).toContain('PRAGMA trusted_schema=OFF; PRAGMA cell_size_check=ON;')
     expect(actions).toContain('sqlite3_limit(handle, SQLITE_LIMIT_ATTACHED, 0)')
     expect(actions).toContain('sqlite3_limit(handle, SQLITE_LIMIT_LENGTH, 16 * 1024 * 1024)')
     expect(actions).toContain('sqlite3_limit(handle, SQLITE_LIMIT_EXPR_DEPTH, 128)')

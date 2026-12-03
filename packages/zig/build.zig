@@ -2888,6 +2888,7 @@ pub fn build(b: *std.Build) void {
     // them, and the failure is undefined symbols in whoever consumes the lib.
     ios_device_lib.bundle_compiler_rt = true;
     ios_device_lib.root_module.addOptions("ios-permission-options", ios_permission_options);
+    addMinifiedJsImports(ios_device_lib.root_module);
     // The db actions run on the vendored SQLite, same flags as every other
     // target — an iOS archive without it would push the whole amalgamation
     // onto the consuming app's build instead.
@@ -2906,6 +2907,7 @@ pub fn build(b: *std.Build) void {
     } else if (iosSdkPath(b, "iphoneos")) |sdk_path| {
         applySdkPaths(b, ios_device_lib.root_module, sdk_path);
     }
+    ios_device_lib.step.dependOn(&bridge_js_wf.step);
     ios_device_lib.root_module.link_libc = true;
     // Frameworks are linked at the app level in Xcode, not in the static library
     const ios_device_install = b.addInstallArtifact(ios_device_lib, .{});
@@ -2940,6 +2942,7 @@ pub fn build(b: *std.Build) void {
     // them, and the failure is undefined symbols in whoever consumes the lib.
     ios_sim_arm64_lib.bundle_compiler_rt = true;
     ios_sim_arm64_lib.root_module.addOptions("ios-permission-options", ios_permission_options);
+    addMinifiedJsImports(ios_sim_arm64_lib.root_module);
     // The db actions run on the vendored SQLite, same flags as every other
     // target — an iOS archive without it would push the whole amalgamation
     // onto the consuming app's build instead.
@@ -2958,6 +2961,7 @@ pub fn build(b: *std.Build) void {
     } else if (iosSdkPath(b, "iphonesimulator")) |sdk_path| {
         applySdkPaths(b, ios_sim_arm64_lib.root_module, sdk_path);
     }
+    ios_sim_arm64_lib.step.dependOn(&bridge_js_wf.step);
     ios_sim_arm64_lib.root_module.link_libc = true;
     const ios_sim_arm64_install = b.addInstallArtifact(ios_sim_arm64_lib, .{});
     build_ios_simulator.dependOn(&ios_sim_arm64_install.step);
@@ -2991,6 +2995,7 @@ pub fn build(b: *std.Build) void {
     // them, and the failure is undefined symbols in whoever consumes the lib.
     ios_sim_x64_lib.bundle_compiler_rt = true;
     ios_sim_x64_lib.root_module.addOptions("ios-permission-options", ios_permission_options);
+    addMinifiedJsImports(ios_sim_x64_lib.root_module);
     // The db actions run on the vendored SQLite, same flags as every other
     // target — an iOS archive without it would push the whole amalgamation
     // onto the consuming app's build instead.
@@ -3009,6 +3014,7 @@ pub fn build(b: *std.Build) void {
     } else if (iosSdkPath(b, "iphonesimulator")) |sdk_path| {
         applySdkPaths(b, ios_sim_x64_lib.root_module, sdk_path);
     }
+    ios_sim_x64_lib.step.dependOn(&bridge_js_wf.step);
     ios_sim_x64_lib.root_module.link_libc = true;
     const ios_sim_x64_install = b.addInstallArtifact(ios_sim_x64_lib, .{});
     build_ios_simulator.dependOn(&ios_sim_x64_install.step);

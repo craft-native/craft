@@ -287,10 +287,6 @@ enum CraftNativeActions {
     #if CRAFT_FEATURE_DATABASE
     private static var database: OpaquePointer?
     private static let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-    private static let sqliteDefensiveConfig: (@convention(c) (OpaquePointer?, Int32, Int32, UnsafeMutablePointer<Int32>?) -> Int32)? = {
-        guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "sqlite3_db_config") else { return nil }
-        return unsafeBitCast(sym, to: (@convention(c) (OpaquePointer?, Int32, Int32, UnsafeMutablePointer<Int32>?) -> Int32).self)
-    }()
     #endif
 
     static func capabilities(config: CraftConfig) -> [String] {
@@ -1920,13 +1916,15 @@ enum CraftNativeActions {
         try? dbURL.setResourceValues(resourceValues)
         try? FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: path)
         sqlite3_exec(handle, "PRAGMA journal_mode=WAL;", nil, nil, nil)
+        sqlite3_exec(handle, "PRAGMA trusted_schema=OFF; PRAGMA cell_size_check=ON;", nil, nil, nil)
         sqlite3_busy_timeout(handle, 5_000)
-        _ = sqliteDefensiveConfig?(handle, SQLITE_DBCONFIG_DEFENSIVE, 1, nil)
         sqlite3_limit(handle, SQLITE_LIMIT_ATTACHED, 0)
         sqlite3_limit(handle, SQLITE_LIMIT_LENGTH, 16 * 1024 * 1024)
         sqlite3_limit(handle, SQLITE_LIMIT_EXPR_DEPTH, 128)
-        sqlite3_set_authorizer(handle, { _, actionCode, _, _, _, _ in
-            (actionCode == SQLITE_ATTACH || actionCode == SQLITE_DETACH) ? SQLITE_DENY : SQLITE_OK
+        sqlite3_set_authorizer(handle, { _, actionCode, arg1, _, _, _ in
+            if actionCode == SQLITE_ATTACH || actionCode == SQLITE_DETACH { return SQLITE_DENY }
+            if actionCode == SQLITE_PRAGMA, let arg1, strcasecmp(arg1, "writable_schema") == 0 { return SQLITE_DENY }
+            return SQLITE_OK
         }, nil)
         database = handle
         return true

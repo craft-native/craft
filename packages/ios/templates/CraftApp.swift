@@ -3021,11 +3021,6 @@ struct CraftWebView: UIViewRepresentable {
         }
 
         #if CRAFT_FEATURE_DATABASE
-        private static let sqliteDefensiveConfig: (@convention(c) (OpaquePointer?, Int32, Int32, UnsafeMutablePointer<Int32>?) -> Int32)? = {
-            guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "sqlite3_db_config") else { return nil }
-            return unsafeBitCast(sym, to: (@convention(c) (OpaquePointer?, Int32, Int32, UnsafeMutablePointer<Int32>?) -> Int32).self)
-        }()
-
         private func setupDatabase() {
             let documentsPath = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             var dbURL = documentsPath.appendingPathComponent("craft.db")
@@ -3040,12 +3035,14 @@ struct CraftWebView: UIViewRepresentable {
                     try? FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: dbPath)
                     sqlite3_busy_timeout(handle, 5000)
                     sqlite3_exec(handle, "PRAGMA journal_mode=WAL;", nil, nil, nil)
-                    _ = Self.sqliteDefensiveConfig?(handle, SQLITE_DBCONFIG_DEFENSIVE, 1, nil)
+                    sqlite3_exec(handle, "PRAGMA trusted_schema=OFF; PRAGMA cell_size_check=ON;", nil, nil, nil)
                     sqlite3_limit(handle, SQLITE_LIMIT_ATTACHED, 0)
                     sqlite3_limit(handle, SQLITE_LIMIT_LENGTH, 16 * 1024 * 1024)
                     sqlite3_limit(handle, SQLITE_LIMIT_EXPR_DEPTH, 128)
-                    sqlite3_set_authorizer(handle, { _, actionCode, _, _, _, _ in
-                        (actionCode == SQLITE_ATTACH || actionCode == SQLITE_DETACH) ? SQLITE_DENY : SQLITE_OK
+                    sqlite3_set_authorizer(handle, { _, actionCode, arg1, _, _, _ in
+                        if actionCode == SQLITE_ATTACH || actionCode == SQLITE_DETACH { return SQLITE_DENY }
+                        if actionCode == SQLITE_PRAGMA, let arg1, strcasecmp(arg1, "writable_schema") == 0 { return SQLITE_DENY }
+                        return SQLITE_OK
                     }, nil)
                     self.db = handle
                     print("Database opened at \(dbPath)")

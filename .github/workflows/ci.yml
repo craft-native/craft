@@ -1040,6 +1040,10 @@ jobs:
         working-directory: packages/ts-maps
         run: bun run build
 
+      - name: Build create-craft package
+        working-directory: packages/create-craft
+        run: bun run build
+
       - name: Verify publish surfaces
         run: bun run verify:packages
 
