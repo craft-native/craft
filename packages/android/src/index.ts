@@ -1392,6 +1392,7 @@ internal data class CraftNativeMapPoint(val latitude: Double, val longitude: Dou
 internal class CraftNativeMapView(context: Context) : FrameLayout(context) {
     var onMapPress: ((CraftNativeMapPoint) -> Unit)? = null
     var onRegionChangeComplete: ((JSONObject) -> Unit)? = null
+    var onError: ((JSONObject) -> Unit)? = null
     fun configure(
         @Suppress("UNUSED_PARAMETER") props: JSONObject,
         @Suppress("UNUSED_PARAMETER") children: JSONArray,
@@ -2110,7 +2111,7 @@ ${cleartextDomains.map(d => `        <domain includeSubdomains="false">${escapeX
       ? '    implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.1.0")'
       : '')
     .replace(/\{\{NATIVE_MAP_DEPENDENCY\}\}/g, hasNativeMaps
-      ? `    // Native STX Map overlays and trail routes\n    implementation("${androidMapHost(config.mapProvider).dependency}")`
+      ? `    // Native STX Map overlays and trail routes\n${[androidMapHost(config.mapProvider).dependency, ...androidMapHost(config.mapProvider).compileDependencies].map(name => `    implementation("${name}")`).join('\n')}`
       : '')
     .replace(/\{\{HEALTH_CONNECT_DEPENDENCIES\}\}/g, config.enableHealthConnect
       ? `    implementation("androidx.health.connect:connect-client:1.1.0")

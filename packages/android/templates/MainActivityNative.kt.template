@@ -1123,6 +1123,38 @@ private class CraftNativeSvgView(context: Context) : View(context) {
     private data class Quadruple<T1, T2, T3, T4>(val first: T1, val second: T2, val third: T3, val fourth: T4)
 }
 
+/**
+ * A map's `requestHeaders` (craft#621), for an authenticated tile host: sent only to the hosts the
+ * map's own sources name (its `styleUrl`, `vectorTiles` and `tileOverlay`), over https, never to a
+ * glyph, sprite or other host a style points at.
+ */
+internal object CraftMapRequestHeaders {
+    private val token = Regex("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
+    /** Headers the HTTP stack owns, or that would carry the app's own state to a tile host. */
+    private val refused = setOf("host", "content-length", "transfer-encoding", "connection", "cookie", "upgrade")
+
+    /** The headers, and a reason when some were refused. */
+    fun parse(value: Any?): Pair<Map<String, String>, String?> {
+        val raw = value as? JSONObject ?: return emptyMap<String, String>() to null
+        val headers = linkedMapOf<String, String>()
+        val dropped = mutableListOf<String>()
+        raw.keys().forEach { name ->
+            val text = raw.opt(name) as? String
+            if (text == null || !token.matches(name) || name.lowercase() in refused || text.any { it == '\r' || it == '\n' || it.code > 0x7e || (it.code < 0x20 && it != '\t') }) dropped += name
+            else headers[name] = text
+        }
+        return headers to dropped.takeIf { it.isNotEmpty() }?.let { "requestHeaders refused: ${it.joinToString()}. Names are HTTP tokens, values printable ASCII on one line, and Host, Cookie and framing headers are not set by a map." }
+    }
+
+    /** The host an https source URL names, lower-cased; null for any other URL. */
+    fun host(url: String?): String? = runCatching { Uri.parse(url ?: return null) }.getOrNull()
+        ?.takeIf { it.scheme.equals("https", ignoreCase = true) && it.userInfo == null }?.host?.lowercase()
+}
+
+/** A map's `onError` payload (craft#621): `{ code, message, url? }`. */
+internal fun craftMapError(code: String, message: String, url: String? = null): JSONObject =
+    JSONObject().put("code", code).put("message", message).apply { if (url != null) put("url", url) }
+
 /** A `Map` module move refused, with the code the iOS and macOS hosts use. */
 internal class CraftMapCameraError(val code: String, override val message: String) : Exception(message)
 
@@ -8436,6 +8468,11 @@ class MainActivity : AppCompatActivity() {
                 onRegionChangeComplete = { region ->
                     craftNativeOptionalString(events.opt("onRegionChangeComplete"))?.let { handler ->
                         send(screen, "EVENT", JSONObject().put("handlerName", handler).put("nativeEvent", region))
+                    }
+                }
+                onError = { error ->
+                    craftNativeOptionalString(events.opt("onError"))?.let { handler ->
+                        send(screen, "EVENT", JSONObject().put("handlerName", handler).put("nativeEvent", error))
                     }
                 }
                 configure(props, children) { markerId ->

@@ -28,10 +28,23 @@ final class CraftMacCachedTileOverlay: MKTileOverlay {
         configuration.httpMaximumConnectionsPerHost = 8
         return URLSession(configuration: configuration)
     }()
+    /// The map's `requestHeaders`, sent to this template's own host only (craft#621).
+    var headers: [String: String] = [:]
+    /// A tile that failed: the reason, on the main queue.
+    var onFailure: ((String) -> Void)?
+
     override func loadTile(at path: MKTileOverlayPath, result: @escaping (Data?, Error?) -> Void) {
-        let request = URLRequest(url: url(forTilePath: path), cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 20)
+        var request = URLRequest(url: url(forTilePath: path), cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 20)
+        for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
+        let failed = onFailure
         Self.session.dataTask(with: request) { data, response, error in
-            if let status = (response as? HTTPURLResponse)?.statusCode, !(200..<300).contains(status) { result(nil, error ?? URLError(.badServerResponse)); return }
+            if let status = (response as? HTTPURLResponse)?.statusCode, !(200..<300).contains(status) {
+                // A missing tile is the edge of the tileset, not a failure.
+                if status != 404 && status != 204 { DispatchQueue.main.async { failed?("The tile host answered \(status)") } }
+                result(nil, error ?? URLError(.badServerResponse))
+                return
+            }
+            if let error, (error as? URLError)?.code != .cancelled { DispatchQueue.main.async { failed?("A tile did not load: \(error.localizedDescription)") } }
             result(data, error)
         }.resume()
     }
@@ -94,6 +107,17 @@ final class CraftMacMapView: MKMapView, MKMapViewDelegate {
     private var tileTemplate: String?
     private var tileReplacesMap = true
     private var appliedBasemap: CraftMacBasemap?
+    private var tileHeaders: [String: String] = [:]
+    private var reportedErrorKey: String?
+    /// `onError({ code, message, url? })`, once for each distinct problem (craft#621).
+    private func reportError(_ code: String, _ message: String, url: String? = nil) {
+        let key = "\(code)|\(url ?? "")|\(message)"
+        guard key != reportedErrorKey else { return }
+        reportedErrorKey = key
+        var event: [String: Any] = ["code": code, "message": message]
+        if let url { event["url"] = url }
+        fire("onError", event)
+    }
     let attribution: NSTextField = {
         let label = NSTextField(labelWithString: "")
         label.font = .systemFont(ofSize: 9); label.textColor = .secondaryLabelColor
@@ -137,7 +161,12 @@ final class CraftMacMapView: MKMapView, MKMapViewDelegate {
         } else {
             appliedBasemap = nil
             mapType = Self.mapType(props["mapType"] as? String)
-            configureTiles(props["tileOverlay"] as? [String: Any])
+            let (headers, problem) = Self.requestHeaders(props["requestHeaders"])
+            if let problem { reportError("INVALID_HEADERS", problem) }
+            configureTiles(props["tileOverlay"] as? [String: Any], headers: headers)
+        }
+        if let vector = (props["styleUrl"] as? String).flatMap({ $0.isEmpty ? nil : $0 }) ?? ((props["vectorTiles"] as? [String: Any]).map { $0["url"] as? String ?? "vectorTiles" }) {
+            reportError("UNSUPPORTED_SOURCE", Self.vectorRefusal, url: vector)
         }
         showsCompass = props["showsCompass"] as? Bool ?? false
         showsScale = props["showsScale"] as? Bool ?? false
@@ -330,16 +359,18 @@ final class CraftMacMapView: MKMapView, MKMapViewDelegate {
 
     /// An authored raster `tileOverlay` (https, `{z}/{x}/{y}`, with its attribution) replaces Apple's map; a
     /// basemap's topography draws over it. A template without attribution is not drawn: credit is required.
-    private func configureTiles(_ options: [String: Any]?, replacesMap: Bool = true) {
+    private func configureTiles(_ options: [String: Any]?, replacesMap: Bool = true, headers: [String: String] = [:]) {
         let template = options?["urlTemplate"] as? String
         let credit = options?["attribution"] as? String ?? ""
         let valid = template.map { value in value.hasPrefix("https://") && ["{z}", "{x}", "{y}"].allSatisfy { value.contains($0) } } ?? false
         let next = valid && !credit.isEmpty ? template : nil
-        if tileTemplate != next || tileReplacesMap != replacesMap {
+        if tileTemplate != next || tileReplacesMap != replacesMap || tileHeaders != headers {
             if let overlay = tileOverlay { removeOverlay(overlay) }
-            tileOverlay = nil; tileTemplate = next; tileReplacesMap = replacesMap
+            tileOverlay = nil; tileTemplate = next; tileReplacesMap = replacesMap; tileHeaders = headers
             if let next {
                 let overlay = CraftMacCachedTileOverlay(urlTemplate: next)
+                overlay.headers = headers
+                overlay.onFailure = { [weak self] reason in self?.reportError("TILE_LOAD_FAILED", reason, url: next) }
                 overlay.canReplaceMapContent = replacesMap
                 overlay.maximumZ = 19
                 tileOverlay = overlay
@@ -351,6 +382,7 @@ final class CraftMacMapView: MKMapView, MKMapViewDelegate {
         needsLayout = true
     }
     var tileOverlayTemplate: String? { tileTemplate }
+    var tileOverlayHeaders: [String: String] { (tileOverlay as? CraftMacCachedTileOverlay)?.headers ?? [:] }
 
     private func applyCameraOrientation(animated: Bool = false) {
         guard bounds.width > 0, bounds.height > 0 else { return }
@@ -826,6 +858,22 @@ final class CraftMacMapView: MKMapView, MKMapViewDelegate {
         default: return .standard
         }
     }
+    /// `requestHeaders`: HTTP token names and one-line printable values; Host, Cookie and framing headers are
+    /// the HTTP stack's. The headers kept, and a reason when some were refused.
+    static func requestHeaders(_ value: Any?) -> (headers: [String: String], problem: String?) {
+        guard let raw = value as? [String: Any] else { return ([:], nil) }
+        let token = CharacterSet(charactersIn: "!#$%&'*+.^_`|~0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-")
+        let refused: Set<String> = ["host", "content-length", "transfer-encoding", "connection", "cookie", "upgrade"]
+        var headers: [String: String] = [:], dropped: [String] = []
+        for (name, value) in raw {
+            guard let text = value as? String, !name.isEmpty, name.unicodeScalars.allSatisfy(token.contains), !refused.contains(name.lowercased()),
+                  text.unicodeScalars.allSatisfy({ ($0.value >= 0x20 && $0.value <= 0x7e) || $0 == "\t" }) else { dropped.append(name); continue }
+            headers[name] = text
+        }
+        return (headers, dropped.isEmpty ? nil : "requestHeaders refused: \(dropped.sorted().joined(separator: ", ")). Names are HTTP tokens, values printable ASCII on one line, and Host, Cookie and framing headers are not set by a map.")
+    }
+    /// MapKit draws raster tiles only: a vector style or tileset is refused with what to do instead (craft#621).
+    static let vectorRefusal = "MapKit cannot draw a vector style or vector tiles. Give a raster tileOverlay (https, {z}/{x}/{y}, with its attribution), or show this map on Android built with mapProvider: 'maplibre'."
     static func locationPermissionGranted() -> Bool {
         let status = CLLocationManager().authorizationStatus
         return status == .authorizedAlways || status == .authorized

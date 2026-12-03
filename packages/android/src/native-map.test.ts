@@ -48,6 +48,12 @@ fun main() {
     expect(source).not.toContain('GoogleMap')
     expect(source).not.toContain('{{NATIVE_MAP_')
     expect(gradle).toContain('org.maplibre.gl:android-sdk:13.7.1')
+    // #621: styleUrl and vectorTiles, requestHeaders through MapLibre's own HTTP client, onError.
+    expect(gradle).toContain('implementation("com.squareup.okhttp3:okhttp:4.12.0")')
+    expect(source).toContain('Style.Builder().fromUri(nextStyle.removePrefix(vectorStylePrefix))')
+    expect(source).toContain('private fun vectorTilesStyle(options: JSONObject): String?')
+    expect(source).toContain('HttpRequestUtil.setOkHttpClient')
+    expect(source).toContain('reportError("STYLE_LOAD_FAILED"')
     expect(gradle).not.toContain('play-services-maps')
     expect(manifest).not.toContain('com.google.android.geo.API_KEY')
     expect(JSON.parse(readFileSync(join(output, 'craft.config.json'), 'utf8')).mapProvider).toBe('maplibre')
@@ -68,6 +74,10 @@ fun main() {
     expect(gradle).toContain('com.google.android.gms:play-services-maps:18.2.0')
     expect(gradle).not.toContain('org.maplibre.gl:android-sdk')
     expect(manifest).toContain('android:name="com.google.android.geo.API_KEY" android:value="restricted-fixture-key"')
+    // #621: Google draws raster tiles only; a vector source is refused with the way forward.
+    expect(source).toContain('reportError("UNSUPPORTED_SOURCE", "Google Maps cannot draw a vector style or vector tiles.')
+    expect(source).toContain('sent.forEach { (name, value) -> connection.setRequestProperty(name, value) }')
+    expect(gradle).not.toContain('okhttp')
   })
 
   it('does not emit an unused Google map key for a MapLibre app', async () => {

@@ -979,6 +979,14 @@ writeFileSync(join(dir, 'ios-permissions.json'), JSON.stringify({ version: 1, ma
     expect(renderPermissionSource(actions, {})).toContain('#if false\n        // #622')
   })
 
+  it('refuses vector sources on MapKit and sends requestHeaders with raster tiles (craft#621)', () => {
+    const source = readFileSync(join(import.meta.dir, '..', 'templates', 'CraftNativeScreen.swift'), 'utf8')
+    expect(source).toContain('reportError("UNSUPPORTED_SOURCE", Self.vectorRefusal, url: vector)')
+    expect(source).toContain('for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }')
+    expect(source).toContain('overlay.onFailure = { [weak self] reason in self?.reportError("TILE_LOAD_FAILED", reason, url: next) }')
+    expect(source).toContain('guard let self, let handler = self.nonEmptyHandler(events["onError"]) else { return }')
+  })
+
   it('keeps sound playing with the screen locked only when the app asks for it', () => {
     const config = { appName: 'HQ.training', bundleId: 'training.hq.app' }
     expect(renderBackgroundModes(config)).toBe('')

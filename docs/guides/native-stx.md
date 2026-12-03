@@ -400,6 +400,44 @@ Coordinates must be finite and within latitude [-90, 90] and longitude
 [-180, 180]; invalid overlay points are ignored. Region spans must be
 positive, no wider than 360 degrees, no taller than 180 degrees, and must not
 cross a pole, so malformed input cannot reach either platform map SDK.
+
+### Map sources, request headers and errors
+
+`styleUrl` (a MapLibre or Mapbox style JSON over https) or `vectorTiles`
+(`{ url | tiles, minzoom, maxzoom, attribution, layers }`, where `url` is a
+TileJSON and `tiles` are `{z}/{x}/{y}` templates) replace the basemap with
+vector tiles. Without `layers`, `vectorTiles` draws plain fills and lines for
+the OpenMapTiles schema (the one planetiler and OpenMapTiles builds write),
+following light and dark mode; it draws no labels, since a style without
+glyphs cannot set text. The credit is the `attribution` prop, or else the
+loaded style's own sources' attribution, and stays on the map.
+
+| Source | iOS (MapKit) | macOS (MapKit, `maps: true`) | Android MapLibre | Android Google Maps |
+|---|---|---|---|---|
+| `basemap` presets | yes | yes | yes | yes |
+| raster `tileOverlay` | yes | yes | yes | yes |
+| `styleUrl` | refused | refused | yes | refused |
+| `vectorTiles` | refused | refused | yes | refused |
+| `requestHeaders` | raster tiles | raster tiles | style, tiles and TileJSON | raster tiles |
+
+Refused means the map keeps drawing its basemap and fires `onError` with
+`code: 'UNSUPPORTED_SOURCE'` and a message naming the way forward: a raster
+`tileOverlay`, or an Android build with `mapProvider: 'maplibre'`. MapKit and
+Google Maps draw raster tiles only.
+
+`requestHeaders` (`{ Authorization: 'Bearer …' }`) is for a tile host that
+wants a key. It is sent only to the hosts the map's own sources name (its
+`styleUrl`, `vectorTiles` and `tileOverlay`) and only over https, never to a
+glyph, sprite or other host a style points at. Names must be HTTP tokens and
+values printable ASCII on one line; `Host`, `Cookie` and the framing headers
+are not set by a map. Refused headers are dropped and reported.
+
+`onError({ code, message, url })` fires once for each distinct problem:
+`UNSUPPORTED_SOURCE`, `INVALID_SOURCE` (a `styleUrl` or `vectorTiles` URL that
+is not https, or a template without `{z}`, `{x}` and `{y}`), `INVALID_HEADERS`,
+`STYLE_LOAD_FAILED` (MapLibre could not load the style; the message carries its
+reason) and `TILE_LOAD_FAILED` (a raster tile host answered with an error or
+could not be reached; a 404 is the edge of a tileset and is not reported).
 `KeyboardAvoidingView` responds to the native keyboard/IME inset. Its
 `behavior` may be `padding`, `position`, or `height`, and
 `keyboardVerticalOffset` subtracts from the overlap on both hosts.

@@ -1,7 +1,7 @@
 /** Build-time native map selection. Both providers are native Android views. */
 export type AndroidMapProvider = 'google' | 'maplibre'
 
-export function androidMapHost(provider: AndroidMapProvider = 'google'): { template: string, imports: string, dependency: string } {
+export function androidMapHost(provider: AndroidMapProvider = 'google'): { template: string, imports: string, dependency: string, compileDependencies: string[] } {
   if (provider === 'google') return {
     template: 'CraftNativeMapGoogle.kt.template',
     imports: `import com.google.android.gms.maps.CameraUpdateFactory
@@ -18,6 +18,7 @@ import com.google.android.gms.maps.model.PolygonOptions
 import com.google.android.gms.maps.model.Polyline
 import com.google.android.gms.maps.model.PolylineOptions`,
     dependency: 'com.google.android.gms:play-services-maps:18.2.0',
+    compileDependencies: [],
   }
   if (provider === 'maplibre') return {
     template: 'CraftNativeMapLibre.kt.template',
@@ -39,6 +40,8 @@ import org.maplibre.android.style.layers.SymbolLayer
 import org.maplibre.android.style.layers.PropertyFactory.*
 import org.maplibre.android.style.sources.GeoJsonSource`,
     dependency: 'org.maplibre.gl:android-sdk:13.7.1',
+    // MapLibre's own HTTP client, which it keeps off its API: the map's `requestHeaders` hook into it.
+    compileDependencies: ['com.squareup.okhttp3:okhttp:4.12.0'],
   }
   throw new Error(`Unknown Android native map provider: ${provider}. Expected google or maplibre.`)
 }

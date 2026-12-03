@@ -59,7 +59,7 @@ final class CraftMacRuntime {
             if fit { props["fitToBounds"] = true }
             props.merge(extra) { $1 }
             return node("root", "View", ["flexGrow": 1], [
-                node("map", "Map", ["flexGrow": 1], children, props: props, events: ["onPress": "map-press", "onMarkerPress": "map-marker-press", "onRegionChangeComplete": "region-done", "onRegionChange": "region-moving"]),
+                node("map", "Map", ["flexGrow": 1], children, props: props, events: ["onPress": "map-press", "onMarkerPress": "map-marker-press", "onRegionChangeComplete": "region-done", "onRegionChange": "region-moving", "onError": "map-error"]),
             ])
         }
 
@@ -107,6 +107,25 @@ final class CraftMacRuntime {
         require(map.tileOverlayTemplate != nil && !map.attribution.isHidden && map.attribution.stringValue == "© Example", "A credited tile overlay was not drawn with its credit")
         renderer.render(screen(fit: true))
         require(map.tileOverlayTemplate == nil, "A removed tile overlay stayed")
+
+        // A vector style or tileset is refused once, with what to do instead (#621); headers reach the tile overlay.
+        runtime.events.removeAll()
+        renderer.render(screen(fit: true, extra: ["styleUrl": "https://tiles.example.test/style.json"]))
+        renderer.render(screen(fit: true, extra: ["styleUrl": "https://tiles.example.test/style.json"]))
+        let refusals = runtime.events.filter { $0.0 == "map-error" }
+        require(refusals.count == 1 && refusals[0].1["code"] as? String == "UNSUPPORTED_SOURCE" && refusals[0].1["url"] as? String == "https://tiles.example.test/style.json"
+            && (refusals[0].1["message"] as? String ?? "").contains("tileOverlay"), "A vector style was not refused once with a way forward: \(refusals.map { $0.1 })")
+        renderer.render(screen(fit: true, extra: ["vectorTiles": ["url": "https://tiles.example.test/tiles.json"]]))
+        require(runtime.events.last?.1["url"] as? String == "https://tiles.example.test/tiles.json", "vectorTiles was not refused")
+        let credited: [String: Any] = ["urlTemplate": "https://tiles.example.test/{z}/{x}/{y}.png", "attribution": "© Example"]
+        renderer.render(screen(fit: true, extra: ["tileOverlay": credited, "requestHeaders": ["Authorization": "Bearer abc", "X-Key": "1"]]))
+        require(map.tileOverlayHeaders == ["Authorization": "Bearer abc", "X-Key": "1"], "requestHeaders did not reach the tile overlay: \(map.tileOverlayHeaders)")
+        runtime.events.removeAll()
+        renderer.render(screen(fit: true, extra: ["tileOverlay": credited, "requestHeaders": ["Cookie": "session=1", "Bad Name": "x", "X-Line": "a\r\nb", "X-Key": "2"]]))
+        require(map.tileOverlayHeaders == ["X-Key": "2"], "Refused headers reached the tile overlay: \(map.tileOverlayHeaders)")
+        require(runtime.events.last?.0 == "map-error" && runtime.events.last?.1["code"] as? String == "INVALID_HEADERS"
+            && (runtime.events.last?.1["message"] as? String ?? "").contains("Bad Name, Cookie, X-Line"), "Refused headers were not reported: \(String(describing: runtime.events.last))")
+        renderer.render(screen(fit: true))
 
         // flyTo jumps when asked for no time, and reports once, as the screen's move.
         runtime.events.removeAll()
@@ -171,6 +190,6 @@ final class CraftMacRuntime {
         renderer.render(node("root", "View", ["flexGrow": 1], []))
         require(renderer.boxes["map"] == nil && !map.isMoving && map.markerHandlers.isEmpty, "A removed map kept moving or kept its handlers")
         require(runtime.errors.isEmpty, "The renderer reported an unsupported control: \(runtime.errors)")
-        print("PASS native maps: markers, lines, polygons, presses, tiles, flyTo, fitBounds, animateCamera")
+        print("PASS native maps: markers, lines, polygons, presses, tiles, sources, headers, flyTo, fitBounds, animateCamera")
     }
 }

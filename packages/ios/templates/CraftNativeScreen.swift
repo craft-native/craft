@@ -1887,13 +1887,23 @@ final class CraftCachedTileOverlay: MKTileOverlay {
         return URLSession(configuration: configuration)
     }()
 
+    /// The map's `requestHeaders`, sent to this template's own host only (craft#621).
+    var headers: [String: String] = [:]
+    /// A tile that failed: the reason, on the main queue.
+    var onFailure: ((String) -> Void)?
+
     override func loadTile(at path: MKTileOverlayPath, result: @escaping (Data?, Error?) -> Void) {
-        let request = URLRequest(url: url(forTilePath: path), cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 20)
+        var request = URLRequest(url: url(forTilePath: path), cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 20)
+        for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
+        let failed = onFailure
         Self.session.dataTask(with: request) { data, response, error in
             if let status = (response as? HTTPURLResponse)?.statusCode, !(200..<300).contains(status) {
+                // A missing tile is the edge of the tileset, not a failure.
+                if status != 404 && status != 204 { DispatchQueue.main.async { failed?("The tile host answered \(status)") } }
                 result(nil, error ?? URLError(.badServerResponse))
                 return
             }
+            if let error, (error as? URLError)?.code != .cancelled { DispatchQueue.main.async { failed?("A tile did not load: \(error.localizedDescription)") } }
             result(data, error)
         }.resume()
     }
@@ -1948,6 +1958,18 @@ private final class CraftNativeMapView: MKMapView, MKMapViewDelegate {
     private(set) var markerHandlers: [String: String] = [:]
     var onMarkerTap: ((String) -> Void)?
     var onMapPress: ((CLLocationCoordinate2D) -> Void)?
+    /// `{ code, message, url? }` when a source cannot be drawn or its tiles fail (craft#621).
+    var onError: (([String: Any]) -> Void)?
+    private var reportedErrorKey: String?
+    private var tileHeaders: [String: String] = [:]
+    private func reportError(_ code: String, _ message: String, url: String? = nil) {
+        let key = "\(code)|\(url ?? "")|\(message)"
+        guard key != reportedErrorKey else { return }
+        reportedErrorKey = key
+        var event: [String: Any] = ["code": code, "message": message]
+        if let url { event["url"] = url }
+        onError?(event)
+    }
     /// The settled region, heading and pitch, and who moved it: `user` or `api` (a move the screen asked for).
     var onRegionChangeComplete: ((MKCoordinateRegion, Double, Double, String) -> Void)?
     private var userChangingCamera = false
@@ -2052,7 +2074,12 @@ private final class CraftNativeMapView: MKMapView, MKMapViewDelegate {
         } else {
             appliedBasemap = nil
             mapType = Self.mapType(props["mapType"] as? String)
-            configureTiles(props["tileOverlay"] as? [String: Any])
+            let (headers, problem) = Self.requestHeaders(props["requestHeaders"])
+            if let problem { reportError("INVALID_HEADERS", problem) }
+            configureTiles(props["tileOverlay"] as? [String: Any], headers: headers)
+        }
+        if let vector = (props["styleUrl"] as? String).flatMap({ $0.isEmpty ? nil : $0 }) ?? ((props["vectorTiles"] as? [String: Any]).map { $0["url"] as? String ?? "vectorTiles" }) {
+            reportError("UNSUPPORTED_SOURCE", Self.vectorRefusal, url: vector)
         }
         showsCompass = props["showsCompass"] as? Bool ?? false
         showsScale = props["showsScale"] as? Bool ?? false
@@ -2304,6 +2331,7 @@ private final class CraftNativeMapView: MKMapView, MKMapViewDelegate {
         onMarkerTap = nil
         onMapPress = nil
         onRegionChangeComplete = nil
+        onError = nil
         markerHandlers.removeAll()
         markerBearings.removeAll()
         markerPinColors.removeAll()
@@ -2360,18 +2388,21 @@ private final class CraftNativeMapView: MKMapView, MKMapViewDelegate {
     /// always has. A basemap's topography draws over it instead, above its
     /// labels, so ground whose tiles have not come yet shows the map rather
     /// than an empty grid.
-    private func configureTiles(_ options: [String: Any]?, replacesMap: Bool = true) {
+    private func configureTiles(_ options: [String: Any]?, replacesMap: Bool = true, headers: [String: String] = [:]) {
         let template = options?["urlTemplate"] as? String
         let credit = options?["attribution"] as? String ?? ""
         let valid = template.map { value in value.hasPrefix("https://") && ["{z}", "{x}", "{y}"].allSatisfy { value.contains($0) } } ?? false
         let next = valid && !credit.isEmpty ? template : nil
-        if tileTemplate != next || tileReplacesMap != replacesMap {
+        if tileTemplate != next || tileReplacesMap != replacesMap || tileHeaders != headers {
             if let overlay = tileOverlay { removeOverlay(overlay) }
             tileOverlay = nil
             tileTemplate = next
             tileReplacesMap = replacesMap
+            tileHeaders = headers
             if let next {
                 let overlay = CraftCachedTileOverlay(urlTemplate: next)
+                overlay.headers = headers
+                overlay.onFailure = { [weak self] reason in self?.reportError("TILE_LOAD_FAILED", reason, url: next) }
                 overlay.canReplaceMapContent = replacesMap
                 overlay.maximumZ = 19
                 tileOverlay = overlay
@@ -2892,6 +2923,23 @@ private final class CraftNativeMapView: MKMapView, MKMapViewDelegate {
         default: return .standard
         }
     }
+
+    /// `requestHeaders`: HTTP token names and one-line printable values; Host, Cookie and framing headers are
+    /// the HTTP stack's. The headers kept, and a reason when some were refused.
+    static func requestHeaders(_ value: Any?) -> (headers: [String: String], problem: String?) {
+        guard let raw = value as? [String: Any] else { return ([:], nil) }
+        let token = CharacterSet(charactersIn: "!#$%&'*+.^_`|~0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-")
+        let refused: Set<String> = ["host", "content-length", "transfer-encoding", "connection", "cookie", "upgrade"]
+        var headers: [String: String] = [:], dropped: [String] = []
+        for (name, value) in raw {
+            guard let text = value as? String, !name.isEmpty, name.unicodeScalars.allSatisfy(token.contains), !refused.contains(name.lowercased()),
+                  text.unicodeScalars.allSatisfy({ ($0.value >= 0x20 && $0.value <= 0x7e) || $0 == "\t" }) else { dropped.append(name); continue }
+            headers[name] = text
+        }
+        return (headers, dropped.isEmpty ? nil : "requestHeaders refused: \(dropped.sorted().joined(separator: ", ")). Names are HTTP tokens, values printable ASCII on one line, and Host, Cookie and framing headers are not set by a map.")
+    }
+    /// MapKit draws raster tiles only: a vector style or tileset is refused with what to do instead (craft#621).
+    static let vectorRefusal = "MapKit cannot draw a vector style or vector tiles. Give a raster tileOverlay (https, {z}/{x}/{y}, with its attribution), or show this map on Android built with mapProvider: 'maplibre'."
 
     private static func locationPermissionGranted() -> Bool {
         #if CRAFT_PERMISSION_LOCATION
@@ -12348,6 +12396,10 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
                     "span": ["latitudeDelta": region.span.latitudeDelta, "longitudeDelta": region.span.longitudeDelta],
                     "heading": heading, "pitch": pitch, "source": source,
                 ]])
+            }
+            map.onError = { [weak self] error in
+                guard let self, let handler = self.nonEmptyHandler(events["onError"]) else { return }
+                self.send(type: "EVENT", payload: ["handlerName": handler, "nativeEvent": error])
             }
             map.configure(props: props, children: children) { [weak self, weak map] markerID in
                 guard let self, let map,

@@ -1,6 +1,42 @@
 /** A key-free native Android map. STX geometry never enters a WebView. */
+/**
+ * Every live MapLibre map's `requestHeaders`, by the hosts its sources name. MapLibre has one HTTP
+ * client for the process, so one interceptor adds each map's headers to requests for its hosts only.
+ */
+private object CraftMapLibreHeaders {
+    private val entries = java.util.concurrent.ConcurrentHashMap<Int, Pair<Set<String>, Map<String, String>>>()
+    private var installed = false
+
+    fun set(owner: Int, hosts: Set<String>, headers: Map<String, String>) {
+        if (hosts.isEmpty() || headers.isEmpty()) { entries.remove(owner); return }
+        entries[owner] = hosts to headers
+        install()
+    }
+
+    fun remove(owner: Int) { entries.remove(owner) }
+
+    @Synchronized private fun install() {
+        if (installed) return
+        installed = true
+        org.maplibre.android.module.http.HttpRequestUtil.setOkHttpClient(okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val host = request.url.host.lowercase()
+            val matching = if (request.url.isHttps) entries.values.filter { host in it.first } else emptyList()
+            if (matching.isEmpty()) chain.proceed(request)
+            else chain.proceed(request.newBuilder().apply { matching.forEach { (_, headers) -> headers.forEach { (name, value) -> header(name, value) } } }.build())
+        }.build())
+    }
+}
+
 internal class CraftNativeMapView(context: Context) : FrameLayout(context), OnMapReadyCallback {
     companion object { const val CAMERA_MOVES = true }
+    /** `{ code, message, url? }` when a style or source cannot be used or fails to load (craft#621). */
+    var onError: ((JSONObject) -> Unit)? = null
+    private var reportedErrorKey: String? = null
+    /** The style URL being loaded, named in a load failure. */
+    private var loadingStyleUrl: String? = null
+    /** Whether the attribution comes from the loaded style's own sources. */
+    private var attributionFromStyle = false
     override fun dispatchTouchEvent(event: MotionEvent): Boolean =
         CraftNativePointers.dispatch(this, event) { super.dispatchTouchEvent(it) }
 
@@ -87,9 +123,19 @@ internal class CraftNativeMapView(context: Context) : FrameLayout(context), OnMa
         readyStyle?.let { updateOverlays(it) }
     }
 
+    private fun reportError(code: String, message: String, url: String? = null) {
+        val key = "$code|$url|$message"
+        if (key == reportedErrorKey) return
+        reportedErrorKey = key
+        onError?.invoke(craftMapError(code, message, url))
+    }
+
     override fun onMapReady(nativeMap: MapLibreMap) {
         if (destroyed) return
         map = nativeMap
+        mapView.addOnDidFailLoadingMapListener { message ->
+            if (!destroyed) reportError("STYLE_LOAD_FAILED", "The map style did not load: $message", loadingStyleUrl)
+        }
         nativeMap.addOnMapClickListener { point ->
             val screen = nativeMap.projection.toScreenLocation(point)
             val radius = 18 * resources.displayMetrics.density
@@ -210,6 +256,7 @@ internal class CraftNativeMapView(context: Context) : FrameLayout(context), OnMa
         nativeMap.uiSettings.isAttributionEnabled = false
         nativeMap.uiSettings.isLogoEnabled = false
         applyPadding()
+        applyRequestHeaders()
         val nextStyle = basemapStyle()
         if (styleKey != nextStyle) {
             styleKey = nextStyle
@@ -220,6 +267,12 @@ internal class CraftNativeMapView(context: Context) : FrameLayout(context), OnMa
             val builder = if (nextStyle.startsWith(vectorStylePrefix)) Style.Builder().fromUri(nextStyle.removePrefix(vectorStylePrefix)) else Style.Builder().fromJson(nextStyle)
             nativeMap.setStyle(builder) { loaded ->
                 if (!destroyed && version == styleVersion) {
+                    reportedErrorKey = null
+                    if (attributionFromStyle) {
+                        // A style's credit is its sources' attribution, which may be HTML.
+                        attribution.text = loaded.sources.mapNotNull { it.attribution?.takeIf(String::isNotBlank) }.distinct()
+                            .joinToString(" · ") { android.text.Html.fromHtml(it, android.text.Html.FROM_HTML_MODE_LEGACY).toString().trim() }
+                    }
                     readyStyle = loaded
                     installOverlays(loaded)
                     applyPending()
@@ -258,7 +311,84 @@ internal class CraftNativeMapView(context: Context) : FrameLayout(context), OnMa
         updateScale()
     }
 
+    /** `requestHeaders` go to the hosts this map's own sources name, and nowhere else. */
+    private fun applyRequestHeaders() {
+        val (headers, problem) = CraftMapRequestHeaders.parse(pendingProps.opt("requestHeaders"))
+        if (problem != null) reportError("INVALID_HEADERS", problem)
+        val vector = pendingProps.optJSONObject("vectorTiles")
+        val urls = listOfNotNull(pendingProps.optString("styleUrl").takeIf { it.isNotBlank() }, vector?.optString("url")?.takeIf { it.isNotBlank() }, pendingProps.optJSONObject("tileOverlay")?.optString("urlTemplate")) +
+            vector?.optJSONArray("tiles")?.let { list -> (0 until list.length()).mapNotNull { list.opt(it) as? String } }.orEmpty()
+        CraftMapLibreHeaders.set(System.identityHashCode(this), urls.mapNotNull(CraftMapRequestHeaders::host).toSet(), headers)
+    }
+
+    /** `styleUrl`, a MapLibre or Mapbox style JSON over https, replaces the basemap. */
+    private fun authoredStyleUrl(): String? {
+        val raw = pendingProps.optString("styleUrl", "").trim()
+        if (raw.isEmpty()) return null
+        if (CraftMapRequestHeaders.host(raw) == null) { reportError("INVALID_SOURCE", "styleUrl must be an https URL", raw); return null }
+        return raw
+    }
+
+    /**
+     * `vectorTiles` (`{ url | tiles, minzoom, maxzoom, attribution, layers }`): a vector source with the
+     * screen's `layers`, or, without them, plain fills and lines for the OpenMapTiles schema that
+     * planetiler and OpenMapTiles builds write. No labels: a style without glyphs cannot draw text.
+     */
+    private fun vectorTilesStyle(options: JSONObject): String? {
+        val url = options.optString("url", "").trim().takeIf { it.isNotEmpty() }
+        val tiles = options.optJSONArray("tiles")?.let { list -> (0 until list.length()).mapNotNull { list.opt(it) as? String } }.orEmpty()
+        if (url == null && tiles.isEmpty()) { reportError("INVALID_SOURCE", "vectorTiles needs a TileJSON url or tiles templates"); return null }
+        val bad = (listOfNotNull(url) + tiles).firstOrNull { CraftMapRequestHeaders.host(it) == null }
+        if (bad != null) { reportError("INVALID_SOURCE", "vectorTiles URLs must be https", bad); return null }
+        if (tiles.any { template -> listOf("{z}", "{x}", "{y}").any { it !in template } }) { reportError("INVALID_SOURCE", "vectorTiles tiles templates need {z}, {x} and {y}"); return null }
+        val credit = options.optString("attribution", "")
+        val source = JSONObject().put("type", "vector")
+        if (url != null) source.put("url", url) else source.put("tiles", JSONArray(tiles))
+        (options.opt("minzoom") as? Number)?.let { source.put("minzoom", it) }
+        (options.opt("maxzoom") as? Number)?.let { source.put("maxzoom", it) }
+        if (credit.isNotBlank()) source.put("attribution", credit)
+        attribution.text = credit
+        attributionFromStyle = credit.isBlank()
+        val authored = options.optJSONArray("layers")
+        val layers = if (authored != null && authored.length() > 0) JSONArray().apply {
+            for (index in 0 until authored.length()) authored.optJSONObject(index)?.let { layer ->
+                put(JSONObject(layer.toString()).apply { if (optString("type") != "background" && !has("source")) put("source", "vector") })
+            }
+        } else openMapTilesLayers()
+        return JSONObject().put("version", 8).put("sources", JSONObject().put("vector", source)).put("layers", layers).toString()
+    }
+
+    private fun openMapTilesLayers(): JSONArray {
+        val dark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        fun color(light: String, night: String) = if (dark) night else light
+        fun layer(id: String, type: String, sourceLayer: String?, paint: JSONObject, filter: JSONArray? = null, minzoom: Int? = null) = JSONObject()
+            .put("id", id).put("type", type).put("paint", paint)
+            .apply { if (sourceLayer != null) { put("source", "vector"); put("source-layer", sourceLayer) }; filter?.let { put("filter", it) }; minzoom?.let { put("minzoom", it) } }
+        val roadWidth = JSONArray("""["interpolate",["exponential",1.5],["zoom"],5,0.4,12,1.5,18,14]""")
+        return JSONArray()
+            .put(layer("background", "background", null, JSONObject().put("background-color", color("#f2efe9", "#1d1f21"))))
+            .put(layer("landcover", "fill", "landcover", JSONObject().put("fill-color", color("#d8e8c8", "#25322a")).put("fill-opacity", 0.6)))
+            .put(layer("park", "fill", "park", JSONObject().put("fill-color", color("#d8e8c8", "#25322a")).put("fill-opacity", 0.7)))
+            .put(layer("water", "fill", "water", JSONObject().put("fill-color", color("#a0c8f0", "#1f3446"))))
+            .put(layer("waterway", "line", "waterway", JSONObject().put("line-color", color("#a0c8f0", "#1f3446")).put("line-width", 1.2)))
+            .put(layer("building", "fill", "building", JSONObject().put("fill-color", color("#ddd6cf", "#2c2c2e")), minzoom = 13))
+            .put(layer("boundary", "line", "boundary", JSONObject().put("line-color", color("#9e9cab", "#5b5a66")).put("line-dasharray", JSONArray("[3,2]")).put("line-width", 1),
+                filter = JSONArray("""["<=",["get","admin_level"],4]""")))
+            .put(layer("road", "line", "transportation", JSONObject().put("line-color", color("#ffffff", "#4a4a4c")).put("line-width", roadWidth),
+                filter = JSONArray("""["match",["get","class"],["motorway","trunk","primary","secondary","tertiary","minor","service"],true,false]""")))
+    }
+
     private fun basemapStyle(): String {
+        attributionFromStyle = false
+        loadingStyleUrl = null
+        authoredStyleUrl()?.let { url ->
+            val credit = pendingProps.optString("attribution", "")
+            attribution.text = credit
+            attributionFromStyle = credit.isBlank()
+            loadingStyleUrl = url
+            return vectorStylePrefix + url
+        }
+        pendingProps.optJSONObject("vectorTiles")?.let { options -> vectorTilesStyle(options)?.let { return it } }
         // `basemap`: the named presets, drawn as well as each can be here.
         // Standard is OpenFreeMap's vector style - sharp at any density, no
         // key - where it was raster tiles from tile.openstreetmap.org, whose
@@ -621,7 +751,8 @@ internal class CraftNativeMapView(context: Context) : FrameLayout(context), OnMa
         styleVersion++
         moveGeneration++; programmaticMove = false
         map?.cancelTransitions()
-        onMarkerTap = null; onMapPress = null; onRegionChangeComplete = null
+        CraftMapLibreHeaders.remove(System.identityHashCode(this))
+        onMarkerTap = null; onMapPress = null; onRegionChangeComplete = null; onError = null
         markerHandlers.clear(); geometryPoints = emptyList()
         lifecycleOwner?.lifecycle?.removeObserver(lifecycleObserver)
         lifecycleOwner = null

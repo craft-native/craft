@@ -41,6 +41,17 @@ private class CraftNativeMapView(context: Context) : FrameLayout(context), OnMap
     private var animatedRegionKey: String? = null
 
     companion object { const val CAMERA_MOVES = true }
+    /** `{ code, message, url? }` when a source cannot be used or its tiles fail (craft#621). */
+    var onError: ((JSONObject) -> Unit)? = null
+    private var reportedErrorKey: String? = null
+    private var tileHeaders: Map<String, String> = emptyMap()
+
+    private fun reportError(code: String, message: String, url: String? = null) {
+        val key = "$code|$url|$message"
+        if (key == reportedErrorKey) return
+        reportedErrorKey = key
+        onError?.invoke(craftMapError(code, message, url))
+    }
 
     init {
         addView(mapView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
@@ -365,15 +376,41 @@ private class CraftNativeMapView(context: Context) : FrameLayout(context), OnMap
 
     private fun applyTileOverlay() {
         val map = googleMap ?: return
+        // Google Maps draws raster tiles only: a vector style or tileset needs `mapProvider: 'maplibre'`.
+        val vectorSource = pendingProps.optString("styleUrl").takeIf { it.isNotBlank() } ?: pendingProps.optJSONObject("vectorTiles")?.let { it.optString("url").ifBlank { "vectorTiles" } }
+        if (vectorSource != null) reportError("UNSUPPORTED_SOURCE", "Google Maps cannot draw a vector style or vector tiles. Build with mapProvider: 'maplibre', or give a raster tileOverlay.", vectorSource)
+        val (headers, problem) = CraftMapRequestHeaders.parse(pendingProps.opt("requestHeaders"))
+        if (problem != null) reportError("INVALID_HEADERS", problem)
         val options = pendingProps.optJSONObject("tileOverlay")
         val template = options?.optString("urlTemplate").orEmpty()
         val credit = options?.optString("attribution").orEmpty()
         val next = template.takeIf { it.startsWith("https://") && listOf("{z}", "{x}", "{y}").all { key -> it.contains(key) } && credit.isNotBlank() }
-        if (next != tileTemplate) {
-            tileOverlay?.remove(); tileOverlay = null; tileTemplate = next
+        if (next != tileTemplate || headers != tileHeaders) {
+            tileOverlay?.remove(); tileOverlay = null; tileTemplate = next; tileHeaders = headers
             if (next != null) {
-                val provider = object : com.google.android.gms.maps.model.UrlTileProvider(256, 256) {
-                    override fun getTileUrl(x: Int, y: Int, zoom: Int): java.net.URL? = runCatching { java.net.URL(next.replace("{x}", x.toString()).replace("{y}", y.toString()).replace("{z}", zoom.toString())) }.getOrNull()
+                // Fetched here, not by UrlTileProvider: the template's own host gets `requestHeaders`,
+                // and a failing tile is reported once through onError.
+                val sent = headers
+                val provider = com.google.android.gms.maps.model.TileProvider { x, y, zoom ->
+                    val address = next.replace("{x}", x.toString()).replace("{y}", y.toString()).replace("{z}", zoom.toString())
+                    runCatching {
+                        val connection = java.net.URL(address).openConnection() as javax.net.ssl.HttpsURLConnection
+                        connection.connectTimeout = 15_000; connection.readTimeout = 20_000
+                        connection.instanceFollowRedirects = false
+                        sent.forEach { (name, value) -> connection.setRequestProperty(name, value) }
+                        try {
+                            val status = connection.responseCode
+                            if (status == 404 || status == 204) return@runCatching com.google.android.gms.maps.model.TileProvider.NO_TILE
+                            if (status !in 200..299) {
+                                post { reportError("TILE_LOAD_FAILED", "The tile host answered $status", next) }
+                                return@runCatching null
+                            }
+                            com.google.android.gms.maps.model.Tile(256, 256, connection.inputStream.use { it.readBytes() })
+                        } finally { connection.disconnect() }
+                    }.getOrElse { error ->
+                        post { reportError("TILE_LOAD_FAILED", "A tile did not load: ${error.message ?: error.javaClass.simpleName}", next) }
+                        null
+                    }
                 }
                 tileOverlay = map.addTileOverlay(com.google.android.gms.maps.model.TileOverlayOptions().tileProvider(provider).zIndex(-1f))
             }
@@ -547,6 +584,7 @@ private class CraftNativeMapView(context: Context) : FrameLayout(context), OnMap
         onMarkerTap = null
         onMapPress = null
         onRegionChangeComplete = null
+        onError = null
         directionIcon = null
         pinIcons.clear(); markerPinColors.clear()
         tileOverlay?.remove(); tileOverlay = null
