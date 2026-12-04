@@ -101,6 +101,10 @@ try {
 
   mkdirSync(join(output, 'UnitTests'))
   copyFileSync(join(fixture, 'NativeNavigationUnitTests.swift'), join(output, 'UnitTests', 'NativeNavigationUnitTests.swift'))
+  // The activity timeline tests are pure logic over the shared attributes,
+  // which the app only carries with enableLiveActivities (and its widget
+  // extension). Compile that one file into the test bundle instead.
+  copyFileSync(join(import.meta.dir, '..', 'templates', 'CraftActivityAttributes.swift'), join(output, 'UnitTests', 'CraftActivityAttributes.swift'))
   mkdirSync(join(output, 'UITests'))
   copyFileSync(join(fixture, 'NativeNavigationUITests.swift'), join(output, 'UITests', 'NativeNavigationUITests.swift'))
   const project = join(output, 'project.yml')

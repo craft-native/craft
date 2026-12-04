@@ -884,24 +884,29 @@ final class NativeLayoutUnitTests: XCTestCase {
         XCTAssertTrue(controller.evaluateScript("craft.snapshots.get('../escape') === null")?.toBool() == true)
         CraftSnapshots.write("layout-test", json: nil)
 
-        // The web page's secureStorage.set writes a generic password scoped
-        // to the app's `.secure` Keychain service whose account is the key.
+        // The web page's secureStorage.set writes a generic password whose
+        // account is the key, under `<bundleId>.secure` (CraftSecureItems).
+        // v0.0.565 wrote it with no service, which getSync still reads until
+        // the launch migration moves it.
         let account = "layout.test.token"
-        let webService = "\(Bundle.main.bundleIdentifier ?? "craft").secure"
-        let base: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: webService, kSecAttrAccount as String: account]
-        // Written and deleted behind secure storage's back, so the test
-        // forgets what it changed, as every writer does (CraftKeychain).
-        SecItemDelete(base as CFDictionary)
-        var item = base
-        item[kSecValueData as String] = Data("secret-token".utf8)
-        let added = SecItemAdd(item as CFDictionary, nil)
-        CraftKeychain.forget(account: account)
-        // An unsigned simulator test host has no Keychain entitlement.
-        if added != errSecMissingEntitlement {
-            XCTAssertEqual(added, errSecSuccess)
-            XCTAssertEqual(controller.evaluateScript("craft.secureStorage.getSync('\(account)')")?.toString(), "secret-token")
+        let base: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrAccount as String: account]
+        for service in [CraftSecureItems.webService, nil] as [String?] {
+            // Written and deleted behind secure storage's back, so the test
+            // forgets what it changed, as every writer does (CraftKeychain).
             SecItemDelete(base as CFDictionary)
+            var item = base
+            if let service { item[kSecAttrService as String] = service }
+            item[kSecValueData as String] = Data("secret-token".utf8)
+            item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            let added = SecItemAdd(item as CFDictionary, nil)
             CraftKeychain.forget(account: account)
+            // An unsigned simulator test host has no Keychain entitlement.
+            if added != errSecMissingEntitlement {
+                XCTAssertEqual(added, errSecSuccess)
+                XCTAssertEqual(controller.evaluateScript("craft.secureStorage.getSync('\(account)')")?.toString(), "secret-token", service ?? "no service")
+                SecItemDelete(base as CFDictionary)
+                CraftKeychain.forget(account: account)
+            }
         }
         XCTAssertTrue(controller.evaluateScript("craft.secureStorage.getSync('\(account)') === null")?.toBool() == true)
 

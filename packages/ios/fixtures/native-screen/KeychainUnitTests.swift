@@ -121,7 +121,7 @@ final class BiometricVaultUnitTests: XCTestCase {
         XCTAssertTrue(CFEqual(stored as CFTypeRef, expected), "stored \(stored), expected \(expected)")
         XCTAssertEqual((attributes as? [String: Any])?[kSecAttrAccessible as String] as? String, kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly as String)
         // Nor is it among the session's items.
-        let session: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "dev.craft.native.secure", kSecAttrAccount as String: key]
+        let session: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: CraftSecureItems.nativeService, kSecAttrAccount as String: key]
         XCTAssertEqual(SecItemCopyMatching(session as CFDictionary, nil), errSecItemNotFound)
 
         // The read through a prompt. On a device it shows Face ID and returns

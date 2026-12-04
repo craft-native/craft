@@ -265,8 +265,13 @@ describe('iOS minimalism', () => {
     expect(actions).toContain('legacySecureStorageService = "dev.craft.native.secure"')
     expect(actions).toContain('"\\(Bundle.main.bundleIdentifier ?? "dev.craft.native").biometric"')
     expect(actions).toContain('legacyService = "dev.craft.native.biometric"')
-    expect(actions).toContain('UIApplication.didEnterBackgroundNotification')
-    expect(actions).toContain('UIApplication.protectedDataWillBecomeUnavailableNotification')
+    // The cache refreshes on the return to the foreground, and keeps the token
+    // through background and lock: the Keychain refuses reads while locked, so
+    // dropping it then signs a locked-phone workout out until unlock.
+    const keychainLifecycle = actions.slice(actions.indexOf('private static func observeLifecycle()'), actions.indexOf('enum CraftSession'))
+    expect(keychainLifecycle).toContain('UIApplication.willEnterForegroundNotification')
+    expect(keychainLifecycle).not.toContain('UIApplication.didEnterBackgroundNotification')
+    expect(keychainLifecycle).not.toContain('UIApplication.protectedDataWillBecomeUnavailableNotification')
 
     // CraftNativeShare hardening
     expect(services).toContain('private static func allowedShareFile(_ raw: String) -> URL?')
