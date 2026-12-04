@@ -557,6 +557,14 @@ enum CraftNativeActions {
                     let written = method == "set" || method == "setIfAbsent"
                     CraftHybrid.shared.nativeWroteShared(nativeKey: key, value: written && args.count > 1 ? args[1] as? String : nil)
                 }
+                // A clear removes the shared keys too: their page copy
+                // (`<bundleId>.secure`), which getSync reads first, would
+                // otherwise keep a cleared sign-in.
+                if wrote, method == "clear" {
+                    for key in Set((config.shareStorage ?? [:]).values) {
+                        CraftHybrid.shared.nativeWroteShared(nativeKey: key, value: nil)
+                    }
+                }
                 return result
             }
             // A write that moves the sign-in token is the account's change:
@@ -1625,10 +1633,13 @@ enum CraftNativeActions {
             let legacyStatus = service == legacyService
                 ? errSecItemNotFound
                 : SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: legacyService] as CFDictionary)
+            // And the page's unserviced items from before the split, which
+            // getSync and the session still fall back to until migrated.
+            let unservicedOk = CraftSecureItems.deleteLegacy(account: nil)
             CraftKeychain.forget(account: nil)
             let scopedOk = scopedStatus == errSecSuccess || scopedStatus == errSecItemNotFound
             let legacyOk = legacyStatus == errSecSuccess || legacyStatus == errSecItemNotFound
-            guard scopedOk && legacyOk else {
+            guard scopedOk && legacyOk && unservicedOk else {
                 return failure("SECURE_STORAGE_ERROR", "Secure storage could not be cleared")
             }
             return .success(true)
@@ -1712,9 +1723,11 @@ enum CraftNativeActions {
         case "remove":
             let status = SecItemDelete(base as CFDictionary)
             let legacyStatus = service == legacyService ? errSecItemNotFound : SecItemDelete(legacyBase as CFDictionary)
+            let unservicedOk = CraftSecureItems.deleteLegacy(account: key)
             CraftKeychain.forget(account: key)
             let ok = (status == errSecSuccess || status == errSecItemNotFound)
                 && (legacyStatus == errSecSuccess || legacyStatus == errSecItemNotFound)
+                && unservicedOk
             return ok ? .success(true) : failure("SECURE_STORAGE_ERROR", "Secure storage could not be removed")
         default:
             return failure("UNKNOWN_ACTION", "Unsupported SecureStorage method")
@@ -2457,24 +2470,361 @@ extension CraftNativeActions {
         } catch { return false }
     }
 
-    /// The Keychain item the web page's `craft.secureStorage` wrote under
-    /// `key`: a generic password whose account is the key, as CraftApp's
-    /// `secureStore` writes it. Nil when there is none.
+    /// The secure-storage value under `key`, as `craft.secureStorage.getSync`,
+    /// `CraftSession.token` and the native gate read it: the web page's item
+    /// (CraftApp's `secureStore`, service `<bundleId>.secure`), else the native
+    /// screens' (`<bundleId>.native.secure`), else one v0.0.565 left that the
+    /// launch migration has not moved yet (`CraftSecureItems.syncValue`). Nil
+    /// when there is none.
     static func webSecureValue(forKey key: String) -> String? {
         guard let key = validKey(key) else { return nil }
-        let webService = "\(Bundle.main.bundleIdentifier ?? "craft").secure"
-        return CraftKeychain.value(account: key, service: webService) {
-            let query: [String: Any] = [
-                kSecClass as String: kSecClassGenericPassword,
-                kSecAttrService as String: webService,
-                kSecAttrAccount as String: key,
-                kSecReturnData as String: true,
-                kSecMatchLimit as String: kSecMatchLimitOne,
-            ]
-            var result: AnyObject?
-            guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess, let data = result as? Data else { return nil }
-            return String(data: data, encoding: .utf8)
+        return CraftSecureItems.syncValue(account: key)
+    }
+}
+
+/// Where the app's secure storage lives in the Keychain, and the items older
+/// releases left there.
+///
+/// Every item is a generic password whose account is the key:
+/// - the web page's `craft.secureStorage` (CraftApp): service `<bundleId>.secure`;
+/// - native screens' asynchronous `craft.secureStorage`: `<bundleId>.native.secure`;
+/// - a `shareStorage` key (`CraftHybridKeychain`): both.
+/// `getSync`, `CraftSession.token` and the native gate read the first, then
+/// the second (`syncValue`).
+///
+/// v0.0.565 and earlier wrote the page's items (and `CraftHybridKeychain`'s
+/// first copy) with no service, the native screens' under
+/// `dev.craft.native.secure`, and read them by account alone. `migrate()`
+/// moves them to the services above once, at launch. Until it has (a launch
+/// while the phone is locked cannot read them), every reader still finds them
+/// and every remove and clear deletes them, so an update signs nobody out and
+/// a sign-out cannot bring an older token back.
+enum CraftSecureItems {
+    static var webService: String { "\(Bundle.main.bundleIdentifier ?? "craft").secure" }
+    static var nativeService: String { "\(Bundle.main.bundleIdentifier ?? "dev.craft.native").native.secure" }
+    static let legacyNativeService = "dev.craft.native.secure"
+    /// UserDefaults: set once every legacy item has been moved.
+    static let migratedKey = "craft.secureStorage.legacyItemsMigrated"
+    private static let groupProbeService = "dev.craft.keychain-group-probe"
+
+    static var isMigrated: Bool { UserDefaults.standard.bool(forKey: migratedKey) }
+
+    // MARK: Reading
+
+    /// `account`'s value: the page's item, the native screens', then a legacy
+    /// one. A read the Keychain refused (the phone is locked) is nil and not
+    /// remembered, so the next read asks again.
+    static func syncValue(account: String) -> String? {
+        CraftKeychain.lookup(account: account, service: webService) {
+            let (status, found) = items(account: account)
+            if status == errSecItemNotFound { return (nil, true) }
+            guard status == errSecSuccess else { return (nil, false) }
+            let web = webService, native = nativeService
+            let ranked = found.filter { service(of: $0) == web }
+                + found.filter { service(of: $0) == native }
+                + found.filter { isLegacyUnserviced($0) }
+                + found.filter { service(of: $0) == legacyNativeService }
+            for item in ranked {
+                let (read, data) = self.data(of: item)
+                if read == errSecItemNotFound { continue }
+                guard read == errSecSuccess, let data else { return (nil, false) }
+                return (String(data: data, encoding: .utf8), true)
+            }
+            return (nil, true)
         }
+    }
+
+    /// What v0.0.565 left under `account` that the migration has not moved:
+    /// the page's unserviced item, else the native screens' old one. Not
+    /// remembered: it is only asked for when the current item is missing.
+    static func legacyValue(account: String) -> String? {
+        guard !isMigrated else { return nil }
+        let (status, found) = items(account: account)
+        guard status == errSecSuccess else { return nil }
+        for item in found.filter({ isLegacyUnserviced($0) }) + found.filter({ service(of: $0) == legacyNativeService }) {
+            let (read, data) = self.data(of: item)
+            if read == errSecSuccess, let data { return String(data: data, encoding: .utf8) }
+        }
+        return nil
+    }
+
+    // MARK: Deleting
+
+    /// Delete what v0.0.565 left for `account` (nil: for every account), so a
+    /// remove, a clear or a sign-out cannot leave an older token for a reader
+    /// to fall back to. False when one could not be deleted. Nothing to do
+    /// once the migration has run.
+    @discardableResult
+    static func deleteLegacy(account: String?) -> Bool {
+        guard !isMigrated else { return true }
+        let (status, found) = items(account: account)
+        if status == errSecItemNotFound { return true }
+        guard status == errSecSuccess else { return false }
+        var ok = true
+        for item in found {
+            // One that cannot be told apart yet may be the token: not done.
+            guard let legacy = legacyVerdict(item) else { ok = false; continue }
+            guard legacy else { continue }
+            let removed = delete(item)
+            if removed != errSecSuccess && removed != errSecItemNotFound { ok = false }
+        }
+        if ok, account == nil { UserDefaults.standard.set(true, forKey: migratedKey) }
+        return ok
+    }
+
+    /// Delete `account`'s items that have no service in `accessGroup` (nil:
+    /// any of the app's groups): the copies `setSharedItem` wrote before its
+    /// items had a service, which `getSharedItem` still falls back to.
+    @discardableResult
+    static func deleteUnserviced(account: String, accessGroup: String?) -> Bool {
+        let (status, found) = items(account: account, accessGroup: accessGroup)
+        if status == errSecItemNotFound { return true }
+        guard status == errSecSuccess else { return false }
+        var ok = true
+        for item in found where (service(of: item) ?? "").isEmpty {
+            let removed = delete(item)
+            if removed != errSecSuccess && removed != errSecItemNotFound { ok = false }
+        }
+        return ok
+    }
+
+    /// `account`'s item under `service`. Nil when there is none or it could
+    /// not be read.
+    static func value(service: String, account: String) -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var result: AnyObject?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess, let data = result as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    /// Delete `account`'s item under `service` (nil: every account's). True
+    /// when none is left.
+    @discardableResult
+    static func delete(service: String, account: String?) -> Bool {
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+        ]
+        if let account { query[kSecAttrAccount as String] = account }
+        let status = SecItemDelete(query as CFDictionary)
+        return status == errSecSuccess || status == errSecItemNotFound
+    }
+
+    // MARK: Migration
+
+    private static let retryLock = NSLock()
+    private static var retryObservers: [NSObjectProtocol] = []
+
+    /// At launch, before the gate or a first screen reads the sign-in, on the
+    /// main thread. Only an app that can have secure storage. A launch while
+    /// the phone is locked (a silent push, a refresh, a recording's location)
+    /// cannot read the items: it tries again once the phone is unlocked or
+    /// the app comes forward, and until then every reader still finds them
+    /// where they are.
+    ///
+    /// On `CraftKeychain.queue`, waited for: native screens' secure storage
+    /// runs there and the page's on the main thread, so neither can remove an
+    /// item between the migration reading it and writing its copy.
+    static func migrateAtLaunch(_ config: CraftConfig) {
+        guard config.enableSecureStorage || config.shareStorage?.isEmpty == false || config.nativeGate != nil else { return }
+        guard !attemptOnMain() else { return }
+        retryLock.lock()
+        defer { retryLock.unlock() }
+        guard retryObservers.isEmpty else { return }
+        let names: [Notification.Name] = [
+            UIApplication.protectedDataDidBecomeAvailableNotification,
+            UIApplication.willEnterForegroundNotification,
+        ]
+        retryObservers = names.map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
+                guard attemptOnMain() else { return }
+                retryLock.lock()
+                let observers = retryObservers
+                retryObservers = []
+                retryLock.unlock()
+                observers.forEach { NotificationCenter.default.removeObserver($0) }
+            }
+        }
+    }
+
+    /// Whether the migration is done. Not tried while the phone is locked: a
+    /// Keychain that cannot be read must not be taken for one with nothing
+    /// left to move.
+    private static func attemptOnMain() -> Bool {
+        if isMigrated { return true }
+        guard UIApplication.shared.isProtectedDataAvailable else { return false }
+        return CraftKeychain.queue.sync { migrate() }
+    }
+
+    /// Move every legacy item to the service its reader now uses: an item
+    /// with no service to `<bundleId>.secure`, one under
+    /// `dev.craft.native.secure` to `<bundleId>.native.secure`, with its value,
+    /// protection and access group. A value already in the new service is
+    /// newer and stays. The old item is deleted once its value is safe, and
+    /// one that could not be read or copied stays where it is for the next
+    /// try. True once nothing is left; then it does nothing again.
+    @discardableResult
+    static func migrate() -> Bool {
+        guard !isMigrated else { return true }
+        let (status, found) = items(account: nil)
+        guard status == errSecSuccess || status == errSecItemNotFound else { return false }
+        var complete = true
+        var moved = false
+        for item in found {
+            // Undecidable until the app's own access group is known: left
+            // where it is, and the migration tries again later.
+            guard let legacy = legacyVerdict(item) else { complete = false; continue }
+            guard legacy, let account = item[kSecAttrAccount as String] as? String else { continue }
+            let (read, data) = self.data(of: item)
+            if read == errSecItemNotFound { continue }
+            guard read == errSecSuccess, let data else { complete = false; continue }
+            var add: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: service(of: item) == legacyNativeService ? nativeService : webService,
+                kSecAttrAccount as String: account,
+                kSecValueData as String: data,
+                kSecAttrAccessible as String: item[kSecAttrAccessible as String] ?? kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+            ]
+            if let group = item[kSecAttrAccessGroup as String] as? String, !group.isEmpty {
+                add[kSecAttrAccessGroup as String] = group
+            }
+            var added = SecItemAdd(add as CFDictionary, nil)
+            if added == errSecMissingEntitlement, add[kSecAttrAccessGroup as String] != nil {
+                add.removeValue(forKey: kSecAttrAccessGroup as String)
+                added = SecItemAdd(add as CFDictionary, nil)
+            }
+            guard added == errSecSuccess || added == errSecDuplicateItem else {
+                NSLog("[craft keychain] could not move %@ to its new service (%d)", account, added)
+                complete = false
+                continue
+            }
+            let removed = delete(item)
+            if removed != errSecSuccess && removed != errSecItemNotFound { complete = false }
+            moved = true
+        }
+        if moved { CraftKeychain.forget(account: nil) }
+        if complete { UserDefaults.standard.set(true, forKey: migratedKey) }
+        return complete
+    }
+
+    // MARK: Items
+
+    private static func service(of item: [String: Any]) -> String? {
+        item[kSecAttrService as String] as? String
+    }
+
+    /// Left by v0.0.565: under the native screens' old service, or the page's
+    /// unserviced item. Nil when that cannot be told yet (`legacyUnservicedVerdict`).
+    private static func legacyVerdict(_ item: [String: Any]) -> Bool? {
+        service(of: item) == legacyNativeService ? true : legacyUnserviced(item)
+    }
+
+    private static func isLegacyUnserviced(_ item: [String: Any]) -> Bool {
+        legacyUnserviced(item) == true
+    }
+
+    private static func legacyUnserviced(_ item: [String: Any]) -> Bool? {
+        let group = item[kSecAttrAccessGroup as String] as? String
+        return legacyUnservicedVerdict(
+            service: service(of: item),
+            accessible: item[kSecAttrAccessible as String] as? String,
+            group: group,
+            // Probed only for a candidate that carries a group.
+            ownGroup: { defaultAccessGroup })
+    }
+
+    /// Whether an item is one v0.0.565's page storage, `CraftHybridKeychain`
+    /// or `setSharedItem` without a group wrote: no service, the protection
+    /// they gave it, in the app's own access group (`ownGroup`, where an item
+    /// added without one lands). One in another group is a shared group's,
+    /// and an item protected another way is not Craft's: neither is moved or
+    /// deleted. Nil when the item has a group and the app's own could not be
+    /// learned: it is not taken for Craft's, and nothing counts as finished
+    /// until it can be told.
+    static func legacyUnservicedVerdict(service: String?, accessible: String?, group: String?, ownGroup: () -> String?) -> Bool? {
+        guard (service ?? "").isEmpty,
+              accessible == kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String else { return false }
+        guard let group, !group.isEmpty else { return true }
+        guard let own = ownGroup(), !own.isEmpty else { return nil }
+        return group == own
+    }
+
+    private static let probeLock = NSLock()
+    private static var probedGroup: String?
+
+    /// The access group an item written without one lands in (the first of
+    /// the app's keychain-access-groups). Asked of the Keychain with a
+    /// throwaway item, once it answers; nil while it cannot.
+    static var defaultAccessGroup: String? {
+        probeLock.lock()
+        defer { probeLock.unlock() }
+        if let known = probedGroup { return known }
+        let base: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: groupProbeService,
+            kSecAttrAccount as String: "probe",
+        ]
+        var add = base
+        add[kSecValueData as String] = Data()
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        add[kSecReturnAttributes as String] = true
+        var result: AnyObject?
+        var status = SecItemAdd(add as CFDictionary, &result)
+        if status == errSecDuplicateItem {
+            var query = base
+            query[kSecReturnAttributes as String] = true
+            query[kSecMatchLimit as String] = kSecMatchLimitOne
+            status = SecItemCopyMatching(query as CFDictionary, &result)
+        }
+        SecItemDelete(base as CFDictionary)
+        guard status == errSecSuccess,
+              let group = (result as? [String: Any])?[kSecAttrAccessGroup as String] as? String, !group.isEmpty else { return nil }
+        probedGroup = group
+        return group
+    }
+
+    /// The generic passwords for `account` (nil: every account): attributes
+    /// and a persistent reference, not the data, so an item behind Face ID
+    /// is listed without asking for a face.
+    private static func items(account: String?, accessGroup: String? = nil) -> (OSStatus, [[String: Any]]) {
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecReturnAttributes as String: true,
+            kSecReturnPersistentRef as String: true,
+            kSecMatchLimit as String: kSecMatchLimitAll,
+        ]
+        if let account { query[kSecAttrAccount as String] = account }
+        if let accessGroup { query[kSecAttrAccessGroup as String] = accessGroup }
+        var result: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        guard status == errSecSuccess else { return (status, []) }
+        return (status, result as? [[String: Any]] ?? [])
+    }
+
+    private static func data(of item: [String: Any]) -> (OSStatus, Data?) {
+        guard let ref = item[kSecValuePersistentRef as String] as? Data else { return (errSecItemNotFound, nil) }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecValuePersistentRef as String: ref,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var result: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        return (status, result as? Data)
+    }
+
+    /// Exactly this item. Only its persistent reference: a query the Keychain
+    /// did not narrow by it must match nothing, never every item of the class.
+    private static func delete(_ item: [String: Any]) -> OSStatus {
+        guard let ref = item[kSecValuePersistentRef as String] as? Data else { return errSecItemNotFound }
+        return SecItemDelete([kSecValuePersistentRef as String: ref] as CFDictionary)
     }
 }
 
@@ -2509,6 +2859,14 @@ enum CraftKeychain {
     /// `account`'s value under `service` (nil: whichever service holds it),
     /// from memory when it was read before, else from `read`.
     static func value(account: String, service: String?, read: () -> String?) -> String? {
+        lookup(account: account, service: service) { (read(), true) }
+    }
+
+    /// The same, for a read that can fail: one whose `keep` is false (the
+    /// Keychain refused it, as it does while the phone is locked) is answered
+    /// and not remembered, so the read after it asks the Keychain again
+    /// rather than seeing a nil that was never the item's value.
+    static func lookup(account: String, service: String?, read: () -> (value: String?, keep: Bool)) -> String? {
         let key = cacheKey(account, service)
         lock.lock()
         if observers.isEmpty { observeLifecycle() }
@@ -2518,9 +2876,9 @@ enum CraftKeychain {
         }
         let started = generation
         lock.unlock()
-        let value = read()
+        let (value, keep) = read()
         lock.lock()
-        if generation == started { values[key] = .some(value) }
+        if keep, generation == started { values[key] = .some(value) }
         lock.unlock()
         return value
     }
@@ -2538,13 +2896,16 @@ enum CraftKeychain {
         lock.unlock()
     }
 
-    /// Called with `lock` held. Clears cached secrets on background, device lock, and foreground return.
+    /// Called with `lock` held. Reads again from the Keychain on the return to
+    /// the foreground, when the phone is unlocked and another process (an
+    /// extension, a restore) may have changed an item. Nothing is dropped on
+    /// background or device lock: secure items are readable only while the
+    /// phone is unlocked, so a token dropped then would read as signed out for
+    /// the rest of a workout recorded with the phone locked, as v0.0.565 never did.
     private static func observeLifecycle() {
         let center = NotificationCenter.default
         let names: [Notification.Name] = [
             UIApplication.willEnterForegroundNotification,
-            UIApplication.didEnterBackgroundNotification,
-            UIApplication.protectedDataWillBecomeUnavailableNotification,
         ]
         observers = names.map { name in
             center.addObserver(forName: name, object: nil, queue: nil) { _ in

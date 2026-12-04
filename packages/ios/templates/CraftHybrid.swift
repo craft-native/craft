@@ -286,9 +286,10 @@ enum CraftHybridMessage: Equatable {
 }
 
 /// A key the page shares with native screens, in the Keychain twice: as the
-/// web's `secureStorage` writes it (generic password, account = key, no
-/// service), which `craft.secureStorage.getSync` reads, and under the native
-/// screens' own service, which their async `craft.secureStorage.get` reads.
+/// web's `secureStorage` writes it (generic password, account = key, service
+/// `<bundleId>.secure`), which `craft.secureStorage.getSync` reads first, and
+/// under the native screens' own service, which their async
+/// `craft.secureStorage.get` reads (`CraftSecureItems`).
 enum CraftHybridKeychain {
     static var webService: String { "\(Bundle.main.bundleIdentifier ?? "craft").secure" }
     static var nativeService: String { "\(Bundle.main.bundleIdentifier ?? "craft").native.secure" }
@@ -305,6 +306,10 @@ enum CraftHybridKeychain {
                 kSecAttrAccount as String: key,
             ] as CFDictionary)
         }
+        // And the copies v0.0.565 wrote (no service, and the old native
+        // service), which readers fall back to until the launch migration has
+        // moved them: a sign-out must not leave one to come back.
+        CraftSecureItems.deleteLegacy(account: key)
         CraftKeychain.forget(account: key)
         guard let value else { return }
         for service in [webService, nativeService] {
@@ -526,8 +531,8 @@ final class CraftHybrid: NSObject {
     private func applyGate(_ config: CraftConfig) {
         guard let gate = config.nativeGate, let redirect = gate.redirect, !redirect.isEmpty else { return }
         guard !Self.gateAdmits(startPath, public: gate.publicPaths ?? []) else { return }
-        let key = gate.token ?? config.sessionTokenKey ?? "auth.token"
-        guard (CraftNativeActions.webSecureValue(forKey: key) ?? "").isEmpty else { return }
+        guard !Self.gateSignedIn(config) else { return }
+        let key = Self.gateTokenKey(config)
         // A redirect nothing can draw would trade a private screen for a
         // blank one. Say so and leave the start path alone; the fallback
         // below then treats it as any other unroutable start.
@@ -544,10 +549,21 @@ final class CraftHybrid: NSObject {
               let redirect = gate.linkRedirect ?? gate.redirect, routes.match(redirect) != nil,
               let match = routes.match(path) else { return nil }
         let raw = path + (fragment.map { "#" + $0 } ?? "")
-        let key = gate.token ?? config.sessionTokenKey ?? "auth.token"
+        let config = config
         return Self.gatedLinkDestination(raw, path: match.path, protectedPaths: protectedPaths, redirect: redirect) {
-            !(CraftNativeActions.webSecureValue(forKey: key) ?? "").isEmpty
+            Self.gateSignedIn(config)
         }
+    }
+
+    /// The secure-storage key the native gate checks: `nativeGate.token`,
+    /// else `sessionTokenKey`, else `auth.token`.
+    static func gateTokenKey(_ config: CraftConfig) -> String {
+        config.nativeGate?.token ?? config.sessionTokenKey ?? "auth.token"
+    }
+
+    /// Whether the gate finds a sign-in: the same item `getSync` reads.
+    static func gateSignedIn(_ config: CraftConfig) -> Bool {
+        !(CraftNativeActions.webSecureValue(forKey: gateTokenKey(config)) ?? "").isEmpty
     }
 
     /// Scene launch intent is available before the first view is built. Use

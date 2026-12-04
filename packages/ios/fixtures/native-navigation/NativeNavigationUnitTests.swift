@@ -1,4 +1,5 @@
 import Combine
+import Security
 import UIKit
 import WebKit
 import XCTest
@@ -2134,5 +2135,434 @@ final class NativeNavigationUnitTests: XCTestCase {
             XCTAssertEqual(appearance.stackedLayoutAppearance.selected.iconColor, brandTint)
         }
         XCTAssertEqual(tabBar.tintColor, brandTint)
+    }
+}
+
+/// Secure storage an install of v0.0.565 left behind: the page's items (and
+/// CraftHybridKeychain's first copy) with no service, the native screens'
+/// under `dev.craft.native.secure`, all read by account alone. This release
+/// reads them from `<bundleId>.secure` and `<bundleId>.native.secure`
+/// (CraftSecureItems), so an update must move them without signing anyone
+/// out, and a sign-out must not leave one to come back.
+final class SecureStorageUpgradeUnitTests: XCTestCase {
+    private var key = ""
+    private var config = CraftConfig()
+    private var wasMigrated = false
+    private var previousCoordinator: CraftWebView.Coordinator?
+    private var coordinator: CraftWebView.Coordinator?
+    private var extraAccounts: [String] = []
+    private let unlockedThisDevice = kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String
+
+    override func setUp() {
+        super.setUp()
+        key = "upgrade-\(UUID().uuidString)"
+        config = CraftConfig()
+        config.enableSecureStorage = true
+        config.sessionTokenKey = key
+        config.nativeGate = CraftConfig.NativeGate(redirect: "/details")
+        wasMigrated = UserDefaults.standard.bool(forKey: CraftSecureItems.migratedKey)
+        // As after an update: the launch migration has not run yet.
+        UserDefaults.standard.removeObject(forKey: CraftSecureItems.migratedKey)
+        CraftKeychain.forget(account: nil)
+        previousCoordinator = CraftSwiftShim.coordinator
+        coordinator = CraftWebView.Coordinator(config: config)
+        CraftSwiftShim.coordinator = coordinator
+    }
+
+    override func tearDown() {
+        for account in [key] + extraAccounts {
+            SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrAccount as String: account] as CFDictionary)
+        }
+        extraAccounts = []
+        CraftSwiftShim.coordinator = previousCoordinator
+        coordinator = nil
+        UserDefaults.standard.set(wasMigrated, forKey: CraftSecureItems.migratedKey)
+        CraftKeychain.forget(account: nil)
+        super.tearDown()
+    }
+
+    // MARK: v0.0.565's writes, as it made them
+
+    /// CraftApp.secureStore, and CraftHybridKeychain.set's first copy.
+    private func write565Unserviced(_ value: String, account: String? = nil, accessible: CFString = kSecAttrAccessibleWhenUnlockedThisDeviceOnly) {
+        let add: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrAccount as String: account ?? key,
+            kSecValueData as String: Data(value.utf8),
+            kSecAttrAccessible as String: accessible,
+        ]
+        XCTAssertEqual(SecItemAdd(add as CFDictionary, nil), errSecSuccess)
+    }
+
+    /// Native screens' SecureStorage.set, and CraftHybridKeychain.set's second copy.
+    private func write565Native(_ value: String, account: String? = nil, accessible: CFString = kSecAttrAccessibleWhenUnlockedThisDeviceOnly) {
+        write(value, service: "dev.craft.native.secure", account: account ?? key, accessible: accessible)
+    }
+
+    private func write(_ value: String, service: String, account: String, accessible: CFString = kSecAttrAccessibleWhenUnlockedThisDeviceOnly) {
+        let add: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecValueData as String: Data(value.utf8),
+            kSecAttrAccessible as String: accessible,
+        ]
+        XCTAssertEqual(SecItemAdd(add as CFDictionary, nil), errSecSuccess)
+    }
+
+    /// Every item under `account`: its service ("" for none) and protection.
+    private func stored(_ account: String? = nil) -> [String: String] {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrAccount as String: account ?? key,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitAll,
+        ]
+        var result: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        guard status == errSecSuccess else {
+            XCTAssertEqual(status, errSecItemNotFound)
+            return [:]
+        }
+        var items: [String: String] = [:]
+        for item in result as? [[String: Any]] ?? [] {
+            items[item[kSecAttrService as String] as? String ?? ""] = item[kSecAttrAccessible as String] as? String ?? "?"
+        }
+        return items
+    }
+
+    private func value(service: String, account: String? = nil) -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account ?? key,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var result: AnyObject?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess, let data = result as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    // MARK: The three ways in: getSync, a native screen's get, the page's get
+
+    private func getSync() -> String? {
+        CraftNativeActions.webSecureValue(forKey: key)
+    }
+
+    private func native(_ method: String, _ args: [Any]) async throws -> Any {
+        try await withCheckedThrowingContinuation { continuation in
+            CraftNativeActions.perform(requestToken: UUID().uuidString, version: craftNativeCapabilityProtocolVersion,
+                module: "SecureStorage", method: method, args: args, config: config) { result in
+                continuation.resume(with: result)
+            }
+        }
+    }
+
+    private func page(_ action: String, _ body: [String: Any]) async throws -> Any {
+        try await withCheckedThrowingContinuation { continuation in
+            CraftWebServices.perform(action: action, body: body) { result in
+                continuation.resume(with: result)
+            }
+        }
+    }
+
+    private func nativeGet() async throws -> String? { try await native("get", [key]) as? String }
+    private func pageGet() async throws -> String? { try await page("secureGet", ["key": key]) as? String }
+
+    /// Signed out everywhere: no item under any service, and no reader finds one.
+    private func assertSignedOut(file: StaticString = #filePath, line: UInt = #line) async throws {
+        CraftKeychain.forget(account: nil)
+        XCTAssertEqual(stored(), [:], "an item is left", file: file, line: line)
+        XCTAssertNil(getSync(), file: file, line: line)
+        XCTAssertNil(CraftSession.token(config), file: file, line: line)
+        XCTAssertFalse(CraftHybrid.gateSignedIn(config), file: file, line: line)
+        let nativeValue = try await nativeGet()
+        XCTAssertNil(nativeValue, file: file, line: line)
+        let pageValue = try await pageGet()
+        XCTAssertNil(pageValue, file: file, line: line)
+    }
+
+    // MARK: Tests
+
+    func testAV0565SignInSurvivesTheUpdateAndIsMovedOnce() async throws {
+        // A shareStorage sign-in on v0.0.565 (HQ): both copies.
+        write565Unserviced("token-565")
+        write565Native("token-565")
+        XCTAssertEqual(stored(), ["": unlockedThisDevice, "dev.craft.native.secure": unlockedThisDevice])
+
+        CraftSecureItems.migrateAtLaunch(config)
+
+        XCTAssertTrue(CraftSecureItems.isMigrated)
+        XCTAssertEqual(stored(), [CraftSecureItems.webService: unlockedThisDevice, CraftSecureItems.nativeService: unlockedThisDevice])
+        XCTAssertEqual(value(service: CraftSecureItems.webService), "token-565")
+        XCTAssertEqual(value(service: CraftSecureItems.nativeService), "token-565")
+        XCTAssertEqual(getSync(), "token-565")
+        XCTAssertEqual(CraftSession.token(config), "token-565")
+        XCTAssertTrue(CraftHybrid.gateSignedIn(config))
+        // A protected link is let through rather than sent to sign-in.
+        let config = self.config
+        XCTAssertNil(CraftHybrid.gatedLinkDestination("/private", path: "/private", protectedPaths: ["/private"], redirect: "/details") {
+            CraftHybrid.gateSignedIn(config)
+        })
+        let nativeValue = try await nativeGet()
+        XCTAssertEqual(nativeValue, "token-565")
+        let pageValue = try await pageGet()
+        XCTAssertEqual(pageValue, "token-565")
+
+        // Once: a second run finds nothing to do and changes nothing.
+        XCTAssertTrue(CraftSecureItems.migrate())
+        XCTAssertEqual(stored(), [CraftSecureItems.webService: unlockedThisDevice, CraftSecureItems.nativeService: unlockedThisDevice])
+
+        // And a sign-out now signs out everywhere.
+        let answer1 = try await native("remove", [key]) as? Bool
+        XCTAssertEqual(answer1, true)
+        CraftHybridKeychain.set(key, value: nil)
+        try await assertSignedOut()
+    }
+
+    func testBeforeTheMigrationEveryReaderStillFindsTheV0565SignIn() async throws {
+        // A launch while locked could not move them yet.
+        write565Unserviced("token-565")
+        write565Native("token-565")
+        XCTAssertEqual(getSync(), "token-565")
+        XCTAssertEqual(CraftSession.token(config), "token-565")
+        XCTAssertTrue(CraftHybrid.gateSignedIn(config))
+        let nativeValue = try await nativeGet()
+        XCTAssertEqual(nativeValue, "token-565")
+        let pageValue = try await pageGet()
+        XCTAssertEqual(pageValue, "token-565")
+    }
+
+    func testTheMigrationNeverReplacesANewerValue() {
+        write("token-new", service: CraftSecureItems.webService, account: key)
+        write565Unserviced("token-old")
+        XCTAssertTrue(CraftSecureItems.migrate())
+        XCTAssertEqual(stored(), [CraftSecureItems.webService: unlockedThisDevice])
+        XCTAssertEqual(value(service: CraftSecureItems.webService), "token-new")
+        XCTAssertEqual(getSync(), "token-new")
+    }
+
+    func testANativeScreenSignInFromV0565IsWhatGetSyncAndTheSessionRead() {
+        // A native-only app without shareStorage: only the native copy.
+        write565Native("native-token", accessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly)
+        CraftSecureItems.migrateAtLaunch(config)
+        // Moved with the protection it had.
+        XCTAssertEqual(stored(), [CraftSecureItems.nativeService: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String])
+        XCTAssertEqual(getSync(), "native-token")
+        XCTAssertEqual(CraftSession.token(config), "native-token")
+        XCTAssertTrue(CraftHybrid.gateSignedIn(config))
+    }
+
+    func testThePagesSignOutRemovesTheV0565CopiesItWouldOtherwiseFallBackTo() async throws {
+        write565Unserviced("token-565")
+        write565Native("token-565")
+        let answer2 = try await page("secureRemove", ["key": key]) as? Bool
+        XCTAssertEqual(answer2, true)
+        try await assertSignedOut()
+    }
+
+    func testANativeSignOutRemovesTheV0565CopiesItWouldOtherwiseFallBackTo() async throws {
+        write565Unserviced("token-565")
+        write565Native("token-565")
+        let answer3 = try await native("remove", [key]) as? Bool
+        XCTAssertEqual(answer3, true)
+        try await assertSignedOut()
+    }
+
+    func testSigningOutAfterAnotherSignInCannotBringBackTheV0565Account() async throws {
+        write565Unserviced("token-A")
+        write565Native("token-A")
+        // Account B signs in after the update through a shared key, then out.
+        CraftHybridKeychain.set(key, value: "token-B")
+        XCTAssertEqual(stored(), [CraftSecureItems.webService: unlockedThisDevice, CraftSecureItems.nativeService: unlockedThisDevice])
+        XCTAssertEqual(getSync(), "token-B")
+        CraftHybridKeychain.set(key, value: nil)
+        try await assertSignedOut()
+
+        // The same through the page's own storage.
+        write565Unserviced("token-A")
+        let answer4 = try await page("secureSet", ["key": key, "value": "token-B"]) as? Bool
+        XCTAssertEqual(answer4, true)
+        XCTAssertEqual(stored(), [CraftSecureItems.webService: unlockedThisDevice])
+        let answer5 = try await page("secureRemove", ["key": key]) as? Bool
+        XCTAssertEqual(answer5, true)
+        try await assertSignedOut()
+    }
+
+    func testClearingRemovesEveryV0565ItemAndNothingThatIsNotCraftsOwn() async throws {
+        let other = "upgrade-other-\(UUID().uuidString)"
+        let sdk = "upgrade-sdk-\(UUID().uuidString)"
+        extraAccounts = [other, sdk]
+        write565Unserviced("token-565")
+        write565Native("token-565")
+        write565Native("other", account: other)
+        // Not Craft's: another protection with no service, and another service.
+        write565Unserviced("sdk", account: sdk, accessible: kSecAttrAccessibleAfterFirstUnlock)
+        write("sdk", service: "com.example.sdk", account: key)
+
+        let answer6 = try await page("secureClear", [:]) as? Bool
+
+        XCTAssertEqual(answer6, true)
+
+        XCTAssertEqual(stored(), ["com.example.sdk": unlockedThisDevice])
+        XCTAssertEqual(stored(other), [:])
+        XCTAssertEqual(stored(sdk), ["": kSecAttrAccessibleAfterFirstUnlock as String])
+        XCTAssertNil(getSync())
+        XCTAssertNil(CraftSession.token(config))
+        // Nothing is left to move.
+        XCTAssertTrue(CraftSecureItems.isMigrated)
+    }
+
+    func testANativeClearRemovesEveryV0565Item() async throws {
+        let other = "upgrade-other-\(UUID().uuidString)"
+        extraAccounts = [other]
+        write565Unserviced("token-565")
+        write565Native("token-565")
+        write565Unserviced("other", account: other)
+        let answer7 = try await native("clear", []) as? Bool
+        XCTAssertEqual(answer7, true)
+        XCTAssertEqual(stored(other), [:])
+        try await assertSignedOut()
+    }
+
+    func testTheMigrationLeavesItemsThatAreNotCraftsOwn() {
+        let sdk = "upgrade-sdk-\(UUID().uuidString)"
+        extraAccounts = [sdk]
+        write565Unserviced("sdk", account: sdk, accessible: kSecAttrAccessibleAfterFirstUnlock)
+        write("sdk", service: "com.example.sdk", account: key)
+        XCTAssertTrue(CraftSecureItems.migrate())
+        XCTAssertEqual(stored(sdk), ["": kSecAttrAccessibleAfterFirstUnlock as String])
+        XCTAssertEqual(stored(), ["com.example.sdk": unlockedThisDevice])
+        XCTAssertNil(getSync())
+    }
+
+    func testRemovingASharedItemRemovesItsV0565Copy() async throws {
+        // setSharedItem without a group wrote the same unserviced item.
+        write565Unserviced("shared-565")
+        let before = try await page("getSharedItem", ["key": key]) as? [String: Any]
+        XCTAssertEqual(before?["value"] as? String, "shared-565")
+        let removed = try await page("removeSharedItem", ["key": key]) as? [String: Any]
+        XCTAssertEqual(removed?["success"] as? Bool, true)
+        XCTAssertEqual(stored(), [:])
+        let after = try await page("getSharedItem", ["key": key]) as? [String: Any]
+        XCTAssertTrue(after?["value"] is NSNull)
+    }
+
+    /// The sign-out a page makes: the session's change, posted once.
+    private func signedOutChange(from previous: String) -> XCTestExpectation {
+        let key = self.key
+        return expectation(forNotification: CraftSession.changed, object: nil) { note in
+            note.userInfo?["key"] as? String == key && note.userInfo?["token"] is NSNull
+                && note.userInfo?["previous"] as? String == previous
+        }
+    }
+
+    func testThePagesRemoveAlsoDeletesTheNativeScreensCopyAndReportsTheSignOut() async throws {
+        // A native screen's sign-in, which getSync and the page both read.
+        let set = try await native("set", [key, "token-native"]) as? Bool
+        XCTAssertEqual(set, true)
+        XCTAssertEqual(stored(), [CraftSecureItems.nativeService: unlockedThisDevice])
+        let before = try await pageGet()
+        XCTAssertEqual(before, "token-native")
+        XCTAssertEqual(getSync(), "token-native")
+
+        let change = signedOutChange(from: "token-native")
+        let removed = try await page("secureRemove", ["key": key]) as? Bool
+        XCTAssertEqual(removed, true)
+        await fulfillment(of: [change], timeout: 2)
+        try await assertSignedOut()
+    }
+
+    func testThePagesClearAlsoClearsTheNativeScreensCopies() async throws {
+        let set = try await native("set", [key, "token-native"]) as? Bool
+        XCTAssertEqual(set, true)
+        let change = signedOutChange(from: "token-native")
+        let cleared = try await page("secureClear", [:]) as? Bool
+        XCTAssertEqual(cleared, true)
+        await fulfillment(of: [change], timeout: 2)
+        try await assertSignedOut()
+    }
+
+    func testThePageReadsAV0565NativeScreenValueBeforeAndAfterTheMigration() async throws {
+        // Written by a native screen on v0.0.565, not a shareStorage key.
+        write565Native("native-565")
+        let before = try await pageGet()
+        XCTAssertEqual(before, "native-565")
+        CraftKeychain.forget(account: nil)
+        XCTAssertTrue(CraftSecureItems.migrate())
+        XCTAssertEqual(stored(), [CraftSecureItems.nativeService: unlockedThisDevice])
+        let after = try await pageGet()
+        XCTAssertEqual(after, "native-565")
+        XCTAssertEqual(getSync(), "native-565")
+    }
+
+    func testAV0565SharedItemInTheAppsOwnGroupIsStillReadAndRemovedAfterTheMigration() async throws {
+        let ownGroup = try XCTUnwrap(CraftSecureItems.defaultAccessGroup)
+        for body in [["key": key], ["key": key, "group": ownGroup]] {
+            // setSharedItem with no group (or the app's own) on v0.0.565:
+            // the same unserviced item the page's secure storage wrote.
+            write565Unserviced("shared-565")
+            UserDefaults.standard.removeObject(forKey: CraftSecureItems.migratedKey)
+            XCTAssertTrue(CraftSecureItems.migrate())
+            XCTAssertEqual(stored(), [CraftSecureItems.webService: unlockedThisDevice])
+            let read = try await page("getSharedItem", body) as? [String: Any]
+            XCTAssertEqual(read?["value"] as? String, "shared-565", "\(body)")
+            let removed = try await page("removeSharedItem", body) as? [String: Any]
+            XCTAssertEqual(removed?["success"] as? Bool, true, "\(body)")
+            XCTAssertEqual(stored(), [:], "\(body)")
+            let after = try await page("getSharedItem", body) as? [String: Any]
+            XCTAssertTrue(after?["value"] is NSNull, "\(body)")
+        }
+    }
+
+    func testASharedItemFromV0566ToV0570IsStillReadAndThenSupersededOrRemoved() async throws {
+        let earlier = "\(Bundle.main.bundleIdentifier ?? "craft").shared"
+        // v0.0.566 to v0.0.570 kept shared items under the bundle's own service.
+        write("shared-570", service: earlier, account: key)
+        let read = try await page("getSharedItem", ["key": key]) as? [String: Any]
+        XCTAssertEqual(read?["value"] as? String, "shared-570", "an update loses no shared item")
+        // A new set lands under the fixed service and leaves no older copy behind.
+        _ = try await page("setSharedItem", ["key": key, "value": "shared-571"])
+        XCTAssertEqual(stored(), ["dev.craft.shared": unlockedThisDevice])
+        let reread = try await page("getSharedItem", ["key": key]) as? [String: Any]
+        XCTAssertEqual(reread?["value"] as? String, "shared-571")
+        // A remove takes the older copy too, so it cannot come back.
+        write("shared-570", service: earlier, account: key)
+        let removed = try await page("removeSharedItem", ["key": key]) as? [String: Any]
+        XCTAssertEqual(removed?["success"] as? Bool, true)
+        XCTAssertEqual(stored(), [:])
+        let after = try await page("getSharedItem", ["key": key]) as? [String: Any]
+        XCTAssertTrue(after?["value"] is NSNull)
+    }
+
+    func testAnUnservicedItemIsCraftsOnlyInTheAppsOwnGroupAndUnknownWhileThatIsUnknown() {
+        let aku = kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String
+        func verdict(_ service: String?, _ accessible: String?, _ group: String?, own: String?) -> Bool? {
+            CraftSecureItems.legacyUnservicedVerdict(service: service, accessible: accessible, group: group, ownGroup: { own })
+        }
+        // No group to compare: v0.0.565's, and the app's group is never asked.
+        XCTAssertEqual(CraftSecureItems.legacyUnservicedVerdict(service: nil, accessible: aku, group: nil, ownGroup: {
+            XCTFail("asked for the app's group without needing it"); return nil
+        }), true)
+        XCTAssertEqual(verdict("", aku, "", own: nil), true)
+        XCTAssertEqual(verdict(nil, aku, "TEAM.app", own: "TEAM.app"), true)
+        // A shared group's item is setSharedItem's, never moved or deleted.
+        XCTAssertEqual(verdict(nil, aku, "group.shared", own: "TEAM.app"), false)
+        // The app's group could not be learned: not taken for Craft's, and not settled.
+        XCTAssertNil(verdict(nil, aku, "group.shared", own: nil))
+        XCTAssertNil(verdict(nil, aku, "TEAM.app", own: ""))
+        // Not Craft's at all.
+        XCTAssertEqual(verdict("com.example.sdk", aku, "TEAM.app", own: "TEAM.app"), false)
+        XCTAssertEqual(verdict(nil, kSecAttrAccessibleAfterFirstUnlock as String, "TEAM.app", own: "TEAM.app"), false)
+        XCTAssertEqual(verdict(nil, nil, nil, own: nil), false)
+    }
+
+    func testAReadTheKeychainRefusedIsNotRemembered() {
+        var reads = 0
+        XCTAssertNil(CraftKeychain.lookup(account: key, service: "test") { reads += 1; return (nil, false) })
+        XCTAssertEqual(CraftKeychain.lookup(account: key, service: "test") { reads += 1; return ("token", true) }, "token")
+        XCTAssertEqual(CraftKeychain.lookup(account: key, service: "test") { reads += 1; return ("other", true) }, "token")
+        XCTAssertEqual(reads, 2)
     }
 }

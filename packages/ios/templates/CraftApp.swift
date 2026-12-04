@@ -436,6 +436,9 @@ final class CraftAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificatio
         UNUserNotificationCenter.current().setNotificationCategories(CraftNotificationCategory.registered(config.notificationCategories ?? []))
         // Before launch finishes, which is the only time iOS accepts it.
         CraftBackgroundWork.shared.registerRefresh(config)
+        // Secure storage written before v0.0.566 into the services its readers
+        // use now, before the gate below or a first screen reads the sign-in.
+        CraftSecureItems.migrateAtLaunch(config)
         // The shell, the app script and an all-native app's services now,
         // not when SwiftUI first draws: a launch in the background (a silent
         // push, a refresh, a route recording's location) draws nothing, and
@@ -7470,8 +7473,48 @@ struct CraftWebView: UIViewRepresentable {
             "\(Bundle.main.bundleIdentifier ?? "craft").secure"
         }
 
-        private static var sharedKeychainService: String {
+        /// One fixed service, not one per bundle id: an item shared through
+        /// an access group is read by another app or extension, whose bundle
+        /// id differs.
+        private static let sharedKeychainService = "dev.craft.shared"
+
+        /// Where v0.0.566 to v0.0.570 kept shared items. Read when the fixed
+        /// service has nothing, and deleted by every set and remove, so an
+        /// update loses no shared item and a removal cannot bring one back.
+        private static var perBundleSharedKeychainService: String {
             "\(Bundle.main.bundleIdentifier ?? "craft").shared"
+        }
+
+        private static func readSharedKeychainItem(service: String, account: String, accessGroup: String?) -> String? {
+            var query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: service,
+                kSecAttrAccount as String: account,
+                kSecReturnData as String: true,
+                kSecMatchLimit as String: kSecMatchLimitOne
+            ]
+            if let accessGroup {
+                query[kSecAttrAccessGroup as String] = accessGroup
+            }
+            var result: AnyObject?
+            guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+                  let data = result as? Data else { return nil }
+            return String(data: data, encoding: .utf8)
+        }
+
+        /// Deletes `account` under the v0.0.566 to v0.0.570 shared service;
+        /// false only when the Keychain refused (nothing there is fine).
+        private static func deletePerBundleSharedKeychainItem(account: String, accessGroup: String?) -> Bool {
+            var query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: perBundleSharedKeychainService,
+                kSecAttrAccount as String: account
+            ]
+            if let accessGroup {
+                query[kSecAttrAccessGroup as String] = accessGroup
+            }
+            let status = SecItemDelete(query as CFDictionary)
+            return status == errSecSuccess || status == errSecItemNotFound
         }
 
         private static func readLegacyUnservicedKeychainItem(account: String, accessGroup: String? = nil) -> String? {
@@ -7515,50 +7558,51 @@ struct CraftWebView: UIViewRepresentable {
                 kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
             ]
             let status = SecItemAdd(addQuery as CFDictionary, nil)
+            // The value v0.0.565 left (no service), if the launch migration
+            // has not moved it yet: a later remove must not uncover it.
+            if status == errSecSuccess { CraftSecureItems.deleteLegacy(account: key) }
             CraftKeychain.forget(account: key)
             return status == errSecSuccess
         }
 
+        /// What getSync reads, in the same order: the page's item, a native
+        /// screen's, then one v0.0.565 left, so the page's answer does not
+        /// change when the launch migration moves an item.
         private func secureRetrieve(key: String) -> String? {
-            let query: [String: Any] = [
-                kSecClass as String: kSecClassGenericPassword,
-                kSecAttrService as String: Self.secureStorageService,
-                kSecAttrAccount as String: key,
-                kSecReturnData as String: true,
-                kSecMatchLimit as String: kSecMatchLimitOne
-            ]
-
-            var result: AnyObject?
-            let status = SecItemCopyMatching(query as CFDictionary, &result)
-
-            if status == errSecSuccess, let data = result as? Data {
-                return String(data: data, encoding: .utf8)
-            }
-            if status == errSecItemNotFound {
-                return Self.readLegacyUnservicedKeychainItem(account: key)
-            }
-            return nil
+            CraftSecureItems.syncValue(account: key)
         }
 
+        /// Every copy a reader could find: the page's, the native screens'
+        /// (getSync falls back to it), and v0.0.565's, as v0.0.565's remove
+        /// deleted the key under every service. A sign-in it moves is the
+        /// account's change, as a native screen's removal is (CraftSession).
         private func secureRemove(key: String) -> Bool {
-            let query: [String: Any] = [
-                kSecClass as String: kSecClassGenericPassword,
-                kSecAttrService as String: Self.secureStorageService,
-                kSecAttrAccount as String: key
-            ]
-            let status = SecItemDelete(query as CFDictionary)
-            CraftKeychain.forget(account: key)
-            return status == errSecSuccess || status == errSecItemNotFound
+            CraftSession.observe(key: key, config: config) {
+                let query: [String: Any] = [
+                    kSecClass as String: kSecClassGenericPassword,
+                    kSecAttrService as String: Self.secureStorageService,
+                    kSecAttrAccount as String: key
+                ]
+                let status = SecItemDelete(query as CFDictionary)
+                let nativeOk = CraftSecureItems.delete(service: CraftSecureItems.nativeService, account: key)
+                let legacyOk = CraftSecureItems.deleteLegacy(account: key)
+                CraftKeychain.forget(account: key)
+                return (status == errSecSuccess || status == errSecItemNotFound) && nativeOk && legacyOk
+            }
         }
 
         private func secureClear() -> Bool {
-            let query: [String: Any] = [
-                kSecClass as String: kSecClassGenericPassword,
-                kSecAttrService as String: Self.secureStorageService
-            ]
-            let status = SecItemDelete(query as CFDictionary)
-            CraftKeychain.forget(account: nil)
-            return status == errSecSuccess || status == errSecItemNotFound
+            CraftSession.observe(key: nil, config: config) {
+                let query: [String: Any] = [
+                    kSecClass as String: kSecClassGenericPassword,
+                    kSecAttrService as String: Self.secureStorageService
+                ]
+                let status = SecItemDelete(query as CFDictionary)
+                let nativeOk = CraftSecureItems.delete(service: CraftSecureItems.nativeService, account: nil)
+                let legacyOk = CraftSecureItems.deleteLegacy(account: nil)
+                CraftKeychain.forget(account: nil)
+                return (status == errSecSuccess || status == errSecItemNotFound) && nativeOk && legacyOk
+            }
         }
 
         // MARK: - Permissions
@@ -10061,6 +10105,7 @@ struct CraftWebView: UIViewRepresentable {
                 deleteQuery[kSecAttrAccessGroup as String] = accessGroup
             }
             SecItemDelete(deleteQuery as CFDictionary)
+            _ = Self.deletePerBundleSharedKeychainItem(account: key, accessGroup: group)
 
             var addQuery: [String: Any] = [
                 kSecClass as String: kSecClassGenericPassword,
@@ -10083,6 +10128,15 @@ struct CraftWebView: UIViewRepresentable {
             }
         }
 
+        /// v0.0.565's setSharedItem with no group, or the app's own, wrote
+        /// the very item the page's secure storage did (no service), which
+        /// the launch migration moves to `<bundleId>.secure`. Such a shared
+        /// item is read and removed there too.
+        private static func sharedItemIsSecureStorage(group: String?) -> Bool {
+            guard let group, !group.isEmpty else { return true }
+            return group == CraftSecureItems.defaultAccessGroup
+        }
+
         private func getSharedKeychainItem(key: String, group: String?, callbackId: String?) {
             var query: [String: Any] = [
                 kSecClass as String: kSecClassGenericPassword,
@@ -10102,8 +10156,13 @@ struct CraftWebView: UIViewRepresentable {
             if status == errSecSuccess, let data = result as? Data, let value = String(data: data, encoding: .utf8) {
                 resolveCallback(callbackId, result: ["value": value, "key": key])
             } else if status == errSecItemNotFound {
-                if let legacy = Self.readLegacyUnservicedKeychainItem(account: key, accessGroup: group) {
+                if let earlier = Self.readSharedKeychainItem(service: Self.perBundleSharedKeychainService, account: key, accessGroup: group) {
+                    resolveCallback(callbackId, result: ["value": earlier, "key": key])
+                } else if let legacy = Self.readLegacyUnservicedKeychainItem(account: key, accessGroup: group) {
                     resolveCallback(callbackId, result: ["value": legacy, "key": key])
+                } else if Self.sharedItemIsSecureStorage(group: group),
+                          let migrated = CraftSecureItems.value(service: Self.secureStorageService, account: key) {
+                    resolveCallback(callbackId, result: ["value": migrated, "key": key])
                 } else {
                     resolveCallback(callbackId, result: ["value": NSNull(), "key": key])
                 }
@@ -10124,8 +10183,19 @@ struct CraftWebView: UIViewRepresentable {
             }
 
             let status = SecItemDelete(query as CFDictionary)
+            // The unserviced copy from before, which getSharedKeychainItem
+            // still falls back to: a removal must not bring it back. And, in
+            // the app's own group, where it was the page's secure-storage
+            // item, the copy the launch migration moved there.
+            let legacyOk = CraftSecureItems.deleteUnserviced(account: key, accessGroup: group)
+                && Self.deletePerBundleSharedKeychainItem(account: key, accessGroup: group)
+            let migratedOk = Self.sharedItemIsSecureStorage(group: group)
+                ? CraftSession.observe(key: key, config: config) {
+                    CraftSecureItems.delete(service: Self.secureStorageService, account: key)
+                }
+                : true
             CraftKeychain.forget(account: key)
-            if status == errSecSuccess || status == errSecItemNotFound {
+            if (status == errSecSuccess || status == errSecItemNotFound) && legacyOk && migratedOk {
                 resolveCallback(callbackId, result: ["success": true, "key": key])
             } else {
                 rejectCallback(callbackId, error: "Keychain error: \(status)")
