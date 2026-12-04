@@ -1,5 +1,25 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.580...v0.0.581)
+
+## 🚀 Features
+
+- **macos**: support atomic secure guest session creation ([600b95e](https://github.com/craft-native/craft/commit/600b95e)) _(by Chris)_
+
+## 🐛 Bug Fixes
+
+- **macos**: expose named pressable controls to accessibility ([3034948](https://github.com/craft-native/craft/commit/3034948)) _(by Chris)_
+- **ios**: retain accessibility evidence when taps cannot find controls ([9f1b899](https://github.com/craft-native/craft/commit/9f1b899)) _(by Chris)_
+- **macos**: apply authored button title colors ([72ba661](https://github.com/craft-native/craft/commit/72ba661)) _(by Chris)_
+
+## 🧪 Tests
+
+- **android**: update the non-tab startup fixture for route props ([2542326](https://github.com/craft-native/craft/commit/2542326)) _(by Chris)_
+
+## Contributors
+
+- _Chris_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.579...v0.0.580)
 
 ## 🚀 Features
