@@ -35,7 +35,11 @@ test('missing pieces are installed from Pantry, fetched at the pin and built onc
     calls.push(`${args[0]!.split('/').pop()} ${args.slice(1, 3).join(' ')}`)
     if (args[1] === 'install') { mkdirSync(join(zig, '..'), { recursive: true }); writeFileSync(zig, '') }
     if (args[1] === 'init') mkdirSync(join(cwd!, '.git'), { recursive: true })
-    if (args[1] === 'build') { mkdirSync(join(cwd!, 'zig-out/lib'), { recursive: true }); writeFileSync(join(cwd!, 'zig-out/lib/libzig-js.a'), '') }
+    if (args[1] === 'build') {
+      const prefix = args.includes('--prefix') ? args[args.indexOf('--prefix') + 1]! : join(cwd!, 'zig-out')
+      mkdirSync(join(prefix, 'lib'), { recursive: true })
+      writeFileSync(join(prefix, 'lib/libzig-js.a'), args.find(arg => arg.startsWith('-Dtarget=')) ?? 'default')
+    }
     return { exitCode: 0, stdout: args[1] === 'rev-parse' ? macosToolchain.sources['zig-js'].revision : '' }
   }
   try {
@@ -47,6 +51,14 @@ test('missing pieces are installed from Pantry, fetched at the pin and built onc
     // A second resolution finds everything in place and builds nothing.
     calls.length = 0
     await resolveMacOSToolchain({ cacheDir: cache, env: {}, run })
+    expect(calls.some(call => call.includes('build') || call.includes('install'))).toBe(false)
+
+    const target = 'aarch64-macos.13.0'
+    const targeted = await resolveMacOSToolchain({ cacheDir: cache, env: {}, run, target })
+    expect(targeted.zigJS.library).toBe(join(cache, 'sources/zig-js/zig-out', target, 'lib/libzig-js.a'))
+    expect(await Bun.file(targeted.zigJS.library).text()).toBe(`-Dtarget=${target}`)
+    calls.length = 0
+    await resolveMacOSToolchain({ cacheDir: cache, env: {}, run, target })
     expect(calls.some(call => call.includes('build') || call.includes('install'))).toBe(false)
   }
   finally { rmSync(cache, { recursive: true, force: true }) }

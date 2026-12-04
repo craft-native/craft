@@ -28,6 +28,8 @@ export type ToolchainRunner = (args: string[], cwd?: string) => Promise<{ exitCo
 export interface ResolveToolchainOptions {
   /** Where the compiler and sources are kept. Default: `$CRAFT_TOOLCHAIN_DIR`, else `~/.cache/craft/toolchain`. */
   cacheDir?: string
+  /** Zig target of the native host that will link the engine. */
+  target?: string
   env?: Record<string, string | undefined>
   run?: ToolchainRunner
   log?: (line: string) => void
@@ -101,12 +103,14 @@ export async function resolveMacOSToolchain(options: ResolveToolchainOptions = {
   const source = await fetchSource('zig-js', cache, run, options.log)
   await fetchSource('zig-regex', cache, run, options.log)
   await fetchSource('zig-gc', cache, run, options.log)
-  const library = join(source, 'zig-out/lib/libzig-js.a')
-  const stamp = join(source, 'zig-out/.craft-toolchain')
+  const prefix = options.target ? join(source, 'zig-out', options.target) : join(source, 'zig-out')
+  const library = join(prefix, 'lib/libzig-js.a')
+  const stamp = join(prefix, '.craft-toolchain')
   const wanted = `${macosToolchain.zig}\n${macosToolchain.sources['zig-js'].revision}\n${macosToolchain.sources['zig-regex'].revision}\n${macosToolchain.sources['zig-gc'].revision}\n`
   if (!existsSync(library) || !existsSync(stamp) || readFileSync(stamp, 'utf8') !== wanted) {
     options.log?.('Building the zig-js engine')
-    const result = await run([zig, 'build', 'home-tool-bootstrap', '-Doptimize=ReleaseFast'], source)
+    const targetArgs = options.target ? [`-Dtarget=${options.target}`, '--prefix', prefix] : []
+    const result = await run([zig, 'build', 'home-tool-bootstrap', '-Doptimize=ReleaseFast', ...targetArgs], source)
     if (result.exitCode !== 0 || !existsSync(library)) throw new Error(`zig-js did not build (${library}): ${result.stderr?.trim() ?? ''}`)
     writeFileSync(stamp, wanted)
   }

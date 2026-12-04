@@ -13,6 +13,8 @@ export interface MacOSNativeBuildOptions {
   outdir: string
   /** A compiled stx native route bundle, never HTML. */
   nativeBundle: string
+  /** Compile the host and its libraries for this minimum macOS version. */
+  minimumSystemVersion?: string
   /** Defaults to the pinned compiler, installed by Pantry (see `resolveMacOSToolchain`). */
   zig?: string
   /** zig-js checkout and its public static archive. Default: the pinned revision, fetched and built once. No system JSC fallback. */
@@ -79,26 +81,34 @@ export async function buildMacOSNative(options: MacOSNativeBuildOptions): Promis
   const mutation = existsSync(join(sourceRoot, 'ios/templates/CraftNativeMutation.swift'))
     ? join(sourceRoot, 'ios/templates/CraftNativeMutation.swift') : join(templates, 'CraftNativeMutation.swift')
   if (!existsSync(options.nativeBundle)) throw new Error(`Native STX bundle not found: ${options.nativeBundle}`)
+  const minimum = options.minimumSystemVersion
+  if (minimum !== undefined && !/^\d+(?:\.\d+){0,2}$/.test(minimum))
+    throw new Error('minimumSystemVersion must be a macOS version such as 13.0.')
+  const arch = process.arch === 'arm64' ? 'arm64' : 'x86_64'
+  const zigArch = arch === 'arm64' ? 'aarch64' : 'x86_64'
+  const zigTarget = minimum === undefined ? undefined : `${zigArch}-macos.${minimum}`
+  const zigTargetArgs = zigTarget ? ['-target', zigTarget] : []
+  const appleTargetArgs = minimum === undefined ? [] : ['-target', `${arch}-apple-macos${minimum}`]
   await mkdir(outdir, { recursive: true })
   async function run(args: string[]): Promise<void> {
     const child = Bun.spawn(args, { stdout: 'inherit', stderr: 'inherit' })
     if (await child.exited !== 0) throw new Error(`Native build failed: ${args[0]}`)
   }
-  const toolchain = options.zig && options.zigJS ? undefined : await resolveMacOSToolchain({ cacheDir: options.toolchainDir, log: line => console.log(line) })
+  const toolchain = options.zig && options.zigJS ? undefined : await resolveMacOSToolchain({ cacheDir: options.toolchainDir, target: zigTarget, log: line => console.log(line) })
   const zig = options.zig || toolchain!.zig
   const layoutLibrary = join(outdir, 'libcraft-layout.a')
-  await run([zig, 'build-lib', layout, '-O', 'ReleaseSmall', '-fstrip', '-static', '-lc', `-femit-bin=${layoutLibrary}`])
+  await run([zig, 'build-lib', layout, ...zigTargetArgs, '-O', 'ReleaseSmall', '-fstrip', '-static', '-lc', `-femit-bin=${layoutLibrary}`])
   const executable = join(outdir, 'craft-native-macos')
   const engine = options.zigJS || toolchain!.zigJS
   if (!existsSync(engine.library)) throw new Error(`Build zig-js first: ${engine.library}`)
   if (!existsSync(join(engine.source, 'include/module.modulemap'))) throw new Error('zig-js must expose its owned ZigJS Swift module.')
   const bridge = join(outdir, 'zig-js-objc.o')
   const dispatch = join(outdir, 'zig-js-dispatch.o')
-  const assembly = join(engine.source, `src/objc_abi_${process.arch === 'arm64' ? 'aarch64' : 'x86_64'}.S`)
-  await run(['xcrun', 'clang', '-Oz', '-fobjc-arc', '-fblocks', '-Wno-incomplete-implementation', '-I', join(engine.source, 'include'), '-include', join(engine.source, 'include/ZigJS.h'), '-c', join(engine.source, 'src/objc_bridge.m'), '-o', bridge])
-  await run([zig, 'build-obj', join(engine.source, 'src/objc_abi_dispatch.zig'), assembly, '-O', 'ReleaseSmall', '-fstrip', `-femit-bin=${dispatch}`])
+  const assembly = join(engine.source, `src/objc_abi_${zigArch}.S`)
+  await run(['xcrun', 'clang', ...appleTargetArgs, '-Oz', '-fobjc-arc', '-fblocks', '-Wno-incomplete-implementation', '-I', join(engine.source, 'include'), '-include', join(engine.source, 'include/ZigJS.h'), '-c', join(engine.source, 'src/objc_bridge.m'), '-o', bridge])
+  await run([zig, 'build-obj', join(engine.source, 'src/objc_abi_dispatch.zig'), assembly, ...zigTargetArgs, '-O', 'ReleaseSmall', '-fstrip', `-femit-bin=${dispatch}`])
   const featureFlags = macosFeatureSwiftFlags(options, templates)
-  await run(['swiftc', '-Osize', '-whole-module-optimization', '-lto=llvm-thin', '-swift-version', '5', '-I', join(engine.source, 'include'), '-framework', 'Cocoa', ...featureFlags,
+  await run(['swiftc', ...appleTargetArgs, '-Osize', '-whole-module-optimization', '-lto=llvm-thin', '-swift-version', '5', '-I', join(engine.source, 'include'), '-framework', 'Cocoa', ...featureFlags,
     join(templates, 'CraftMacRuntime.swift'), join(templates, 'CraftMacRenderer.swift'), join(templates, 'CraftMacApplication.swift'), mutation,
     bridge, dispatch, engine.library, layoutLibrary,
     '-Xlinker', '-u', '-Xlinker', '_craft_native_flex_row_justified',

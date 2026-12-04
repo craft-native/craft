@@ -127,7 +127,10 @@ class Driver {
 test.skipIf(process.platform !== 'darwin')('a menu-bar app shows a status item with a popover screen, a menu and global shortcuts', async () => {
   const bundleSource = join(scratch, 'native-screen.js')
   writeFileSync(bundleSource, screen)
-  const host = await buildMacOSNative({ outdir: join(scratch, 'host'), nativeBundle: bundleSource, testDriver: true })
+  const host = await buildMacOSNative({ outdir: join(scratch, 'host'), nativeBundle: bundleSource, minimumSystemVersion: '13.0', testDriver: true })
+  const buildVersion = Bun.spawnSync(['xcrun', 'vtool', '-show-build', host.executable])
+  expect(buildVersion.exitCode).toBe(0)
+  expect(buildVersion.stdout.toString()).toMatch(/\bminos 13\.0\s/)
 
   const app = join(scratch, 'Menubar.app')
   mkdirSync(join(app, 'Contents/MacOS'), { recursive: true })
