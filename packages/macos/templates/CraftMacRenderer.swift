@@ -628,6 +628,15 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             button.bezelStyle = props["variant"] as? String == "toolbar" ? .texturedRounded : .rounded
             button.isBordered = !["toolbar", "ghost"].contains(props["variant"] as? String ?? "")
             button.contentTintColor = CraftMacColor.parse(style["color"], fallback: .controlAccentColor)
+            if (kind == "Button" || kind == "Link"), !button.title.isEmpty, let color = style["color"] {
+                // AppKit uses contentTintColor for the symbol; the title needs its own foreground.
+                let paragraph = NSMutableParagraphStyle()
+                paragraph.alignment = button.alignment
+                paragraph.lineBreakMode = button.lineBreakMode
+                button.attributedTitle = NSAttributedString(string: title, attributes: [
+                    .font: font, .foregroundColor: CraftMacColor.parse(color), .paragraphStyle: paragraph,
+                ])
+            }
             if let symbol = props["symbol"] as? String { button.image = CraftMacSymbols.image(symbol, description: button.title); button.imagePosition = button.title.isEmpty ? .imageOnly : .imageLeading }
             if button.image != nil { button.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: number(style["fontSize"]) ?? 16, weight: .regular) }
             if props["variant"] as? String == "primary" { button.bezelColor = .controlAccentColor }

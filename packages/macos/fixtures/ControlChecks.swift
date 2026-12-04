@@ -45,12 +45,51 @@ final class CraftMacRuntime {
         window.isReleasedWhenClosed = false; window.contentView = renderer.root; renderer.window = window
         renderer.root.frame = CGRect(x: 0, y: 0, width: 400, height: 400)
         svgChecks(renderer, runtime)
+        buttonTitleChecks(renderer, window)
         formChecks(renderer, runtime)
         tableChecks(renderer, runtime, window)
         splitChecks(renderer, runtime, window)
         suggestionChecks(renderer, runtime, window)
         require(runtime.errors.isEmpty, "The renderer reported an unsupported control: \(runtime.errors)")
         print("PASS native drawings, segmented controls, sliders and date pickers, tables, split views, suggestions")
+    }
+
+    static func buttonTitleChecks(_ renderer: CraftMacRenderer, _ window: NSWindow) {
+        let originalAppearance = window.appearance
+        defer { window.appearance = originalAppearance }
+
+        func renderButton(color: String?, background: String, iconOnly: Bool = false) {
+            var style: [String: Any] = ["width": 260, "height": 48, "fontSize": 16, "backgroundColor": background]
+            if let color { style["color"] = color }
+            renderer.render(node("root", "View", ["flexGrow": 1], [
+                node("explore", "Button", style, props: [
+                    "title": "Explore all nearby places", "symbol": "magnifyingglass", "iconOnly": iconOnly,
+                ]),
+            ]))
+        }
+
+        let themes: [(NSAppearance.Name, String, String)] = [
+            (.aqua, "#ffffff", "#171717"), (.darkAqua, "#171717", "#ffffff"),
+        ]
+        for (appearance, foreground, background) in themes {
+            window.appearance = NSAppearance(named: appearance)
+            renderButton(color: foreground, background: background)
+            let button = renderer.boxes["explore"]!.control as! NSButton
+            require(window.makeFirstResponder(button), "The Explore button did not take keyboard focus")
+            let titleColor = button.attributedTitle.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+            require(titleColor == CraftMacColor.parse(foreground), "The focused title did not use the authored foreground in \(appearance.rawValue)")
+            require(button.contentTintColor == CraftMacColor.parse(foreground), "The button icon lost the authored foreground")
+            require(button.accessibilityLabel() == "Explore all nearby places", "The button lost its accessible name")
+        }
+
+        let button = renderer.boxes["explore"]!.control as! NSButton
+        renderButton(color: nil, background: "#ffffff")
+        require(renderer.boxes["explore"]!.control === button, "A color update recreated the button")
+        let defaultTitleColor = button.attributedTitle.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+        require(defaultTitleColor == .controlTextColor, "Removing the style did not restore the native title foreground")
+        renderButton(color: "#ffffff", background: "#171717", iconOnly: true)
+        require(button.attributedTitle.string.isEmpty && button.image != nil, "An icon-only button gained a visual title")
+        require(button.accessibilityLabel() == "Explore all nearby places", "The icon-only button lost its accessible name")
     }
 
     // MARK: Svg (#618)
