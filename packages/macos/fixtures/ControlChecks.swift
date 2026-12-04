@@ -46,12 +46,41 @@ final class CraftMacRuntime {
         renderer.root.frame = CGRect(x: 0, y: 0, width: 400, height: 400)
         svgChecks(renderer, runtime)
         buttonTitleChecks(renderer, window)
+        pressableChecks(renderer, runtime, window)
         formChecks(renderer, runtime)
         tableChecks(renderer, runtime, window)
         splitChecks(renderer, runtime, window)
         suggestionChecks(renderer, runtime, window)
         require(runtime.errors.isEmpty, "The renderer reported an unsupported control: \(runtime.errors)")
         print("PASS native drawings, segmented controls, sliders and date pickers, tables, split views, suggestions")
+    }
+
+    static func pressableChecks(_ renderer: CraftMacRenderer, _ runtime: CraftMacRuntime, _ window: NSWindow) {
+        func renderOptions(disabled: Bool = false) {
+            let caption = node("options-caption", "Text", props: ["text": "Options"])
+            let options = node("options", "Pressable", ["width": 100, "height": 40], [caption], props: [
+                "testID": "menu-item-options", "accessibilityLabel": "Options for Diner Coffee", "disabled": disabled,
+            ], events: ["onPress": "open-options"])
+            renderer.render(node("root", "View", ["flexGrow": 1], [options]))
+        }
+
+        renderOptions()
+        let options = renderer.boxes["options"]!
+        require(options.isAccessibilityElement() && options.accessibilityRole() == .button, "A labelled Pressable is missing its accessible button")
+        require(options.accessibilityIdentifier() == "menu-item-options" && options.accessibilityLabel() == "Options for Diner Coffee", "The Pressable lost its name or identifier")
+        require(window.makeFirstResponder(options), "The Pressable could not take keyboard focus")
+        let before = runtime.events.count
+        require(options.accessibilityPerformPress(), "The accessible Press action failed")
+        let space = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: " ", charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49)!
+        options.keyDown(with: space)
+        require(runtime.events.dropFirst(before).map(\.0) == ["open-options", "open-options"], "Accessibility and keyboard activation must each dispatch one press")
+
+        renderOptions(disabled: true)
+        require(renderer.boxes["options"] === options, "Updating a Pressable recreated it")
+        require(options.isAccessibilityElement() && !options.isAccessibilityEnabled(), "A disabled Pressable did not report its disabled state")
+        require(!options.acceptsFirstResponder && !options.accessibilityPerformPress(), "A disabled Pressable could still be activated")
+        require(runtime.events.count == before + 2, "The disabled Pressable dispatched an action")
     }
 
     static func buttonTitleChecks(_ renderer: CraftMacRenderer, _ window: NSWindow) {
