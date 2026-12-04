@@ -884,10 +884,11 @@ final class NativeLayoutUnitTests: XCTestCase {
         XCTAssertTrue(controller.evaluateScript("craft.snapshots.get('../escape') === null")?.toBool() == true)
         CraftSnapshots.write("layout-test", json: nil)
 
-        // The web page's secureStorage.set writes a generic password whose
-        // account is the key.
+        // The web page's secureStorage.set writes a generic password scoped
+        // to the app's `.secure` Keychain service whose account is the key.
         let account = "layout.test.token"
-        let base: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrAccount as String: account]
+        let webService = "\(Bundle.main.bundleIdentifier ?? "craft").secure"
+        let base: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: webService, kSecAttrAccount as String: account]
         // Written and deleted behind secure storage's back, so the test
         // forgets what it changed, as every writer does (CraftKeychain).
         SecItemDelete(base as CFDictionary)

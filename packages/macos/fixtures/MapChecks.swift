@@ -39,6 +39,8 @@ final class CraftMacRuntime {
 
     static func main() {
         _ = NSApplication.shared
+        // Headless CI runners can report Reduce Motion enabled, which makes animate() jump immediately.
+        CraftMacMapView.reducesMotionOverride = false
         let runtime = CraftMacRuntime()
         let renderer = CraftMacRenderer(runtime: runtime)
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 600, height: 500), styleMask: [.titled], backing: .buffered, defer: false)

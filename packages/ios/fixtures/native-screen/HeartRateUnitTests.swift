@@ -691,9 +691,10 @@ final class PersistentRecordingCheckpointUnitTests: XCTestCase {
             return config
         }()
         let key = "guest-" + UUID().uuidString
+        let nativeService = "\(Bundle.main.bundleIdentifier ?? "dev.craft.native").native.secure"
         let base: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "dev.craft.native.secure",
+            kSecAttrService as String: nativeService,
             kSecAttrAccount as String: key,
         ]
         defer {

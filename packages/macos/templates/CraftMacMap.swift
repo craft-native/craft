@@ -402,7 +402,8 @@ final class CraftMacMapView: MKMapView, MKMapViewDelegate {
     // MARK: Animated camera (`animated`, and the `Map` module's flyTo, fitBounds and animateCamera)
 
     /// Whether moves jump instead of animating: the person asked the system to reduce motion.
-    static var reducesMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    static var reducesMotionOverride: Bool?
+    static var reducesMotion: Bool { reducesMotionOverride ?? NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
     private func move(to region: MKCoordinateRegion, animated: Bool, duration: Double? = nil) {
         guard animated, !Self.reducesMotion, bounds.width > 0 else { cancelMove(); setRegion(region, animated: false); return }

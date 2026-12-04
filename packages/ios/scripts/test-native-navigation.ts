@@ -65,6 +65,7 @@ try {
     output,
     config: {
       renderer: 'native',
+      nativeScriptThread: 'main',
       nativeScreens: {
         '/': 'home',
         '/solid-title': 'solid-title',
