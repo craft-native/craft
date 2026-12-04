@@ -1,5 +1,22 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.581...v0.0.582)
+
+## 🚀 Features
+
+- **native**: add Apple Mail-style Liquid Glass floating search bar dock across iOS, macOS, and Android ([3935f13](https://github.com/craft-native/craft/commit/3935f13)) _(by Chris Breuer)_
+
+## 🐛 Bug Fixes
+
+- **macos**: compile native hosts for their deployment target ([6186e05](https://github.com/craft-native/craft/commit/6186e05)) _(by Chris)_
+- **ios**: compare XCTest scroll visibility by edge ([7986d4a](https://github.com/craft-native/craft/commit/7986d4a)) _(by Chris)_ ([#645](https://github.com/craft-native/craft/issues/645))
+- **macos**: persist a split collapse before closing ([b8eafe5](https://github.com/craft-native/craft/commit/b8eafe5)) _(by Chris)_
+
+## Contributors
+
+- _Chris_
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.580...v0.0.581)
 
 ## 🚀 Features
