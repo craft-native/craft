@@ -1,5 +1,23 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.577...v0.0.578)
+
+## 🐛 Bug Fixes
+
+- **ios**: build the secure-item read order a part at a time ([a6e8522](https://github.com/craft-native/craft/commit/a6e8522)) _(by glennmichael123)_
+- **ios**: read the native gate's token key as the renderer contract pins it ([f932d77](https://github.com/craft-native/craft/commit/f932d77)) _(by glennmichael123)_
+- **android**: native maps by default, speech queries and a wider network pool ([090086f](https://github.com/craft-native/craft/commit/090086f)) _(by glennmichael123)_
+- **android**: keep secure storage across the update from v0.0.565 ([74c896b](https://github.com/craft-native/craft/commit/74c896b)) _(by glennmichael123)_
+- **ios**: keep people signed in across the update from v0.0.565 ([2588817](https://github.com/craft-native/craft/commit/2588817)) _(by glennmichael123)_
+
+## 🧪 Tests
+
+- **ios**: Keychain tests write where secure storage lives now ([69a27eb](https://github.com/craft-native/craft/commit/69a27eb)) _(by glennmichael123)_
+
+## Contributors
+
+- _glennmichael123_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.576...v0.0.577)
 
 ## 🐛 Bug Fixes
