@@ -2515,15 +2515,18 @@ enum CraftSecureItems {
     /// one. A read the Keychain refused (the phone is locked) is nil and not
     /// remembered, so the next read asks again.
     static func syncValue(account: String) -> String? {
-        CraftKeychain.lookup(account: account, service: webService) {
+        CraftKeychain.lookup(account: account, service: webService) { () -> (value: String?, keep: Bool) in
             let (status, found) = items(account: account)
             if status == errSecItemNotFound { return (nil, true) }
             guard status == errSecSuccess else { return (nil, false) }
-            let web = webService, native = nativeService
-            let ranked = found.filter { service(of: $0) == web }
-                + found.filter { service(of: $0) == native }
-                + found.filter { isLegacyUnserviced($0) }
-                + found.filter { service(of: $0) == legacyNativeService }
+            let web: String = webService
+            let native: String = nativeService
+            // Built a part at a time: one `+` chain of four filters timed out
+            // Swift's type checker on CI's Xcode.
+            var ranked: [[String: Any]] = found.filter { (item: [String: Any]) -> Bool in service(of: item) == web }
+            ranked.append(contentsOf: found.filter { (item: [String: Any]) -> Bool in service(of: item) == native })
+            ranked.append(contentsOf: found.filter { (item: [String: Any]) -> Bool in isLegacyUnserviced(item) })
+            ranked.append(contentsOf: found.filter { (item: [String: Any]) -> Bool in service(of: item) == legacyNativeService })
             for item in ranked {
                 let (read, data) = self.data(of: item)
                 if read == errSecItemNotFound { continue }
@@ -2541,7 +2544,9 @@ enum CraftSecureItems {
         guard !isMigrated else { return nil }
         let (status, found) = items(account: account)
         guard status == errSecSuccess else { return nil }
-        for item in found.filter({ isLegacyUnserviced($0) }) + found.filter({ service(of: $0) == legacyNativeService }) {
+        var legacy: [[String: Any]] = found.filter { (item: [String: Any]) -> Bool in isLegacyUnserviced(item) }
+        legacy.append(contentsOf: found.filter { (item: [String: Any]) -> Bool in service(of: item) == legacyNativeService })
+        for item in legacy {
             let (read, data) = self.data(of: item)
             if read == errSecSuccess, let data { return String(data: data, encoding: .utf8) }
         }
