@@ -571,6 +571,30 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
         return nil
     }
 
+    /// Handles top-level STX navigation protocol messages (`NAVIGATE_OPEN`, `NAVIGATE`, `NAVIGATE_BACK`, `NAVIGATION_SET_OPTIONS`, ...).
+    func handleNavigationMessage(_ type: String, payload: [String: Any], scene: CraftMacScene?) {
+        let target = scene ?? scenes["main"]
+        switch type {
+        case "NAVIGATE_OPEN":
+            guard let rawPath = payload["path"] as? String, let entry = matchRoute(rawPath) else { return }
+            target?.navigate(to: entry, replace: false)
+        case "NAVIGATE", "NAVIGATE_REPLACE":
+            guard let screen = payload["screen"] as? String, !screen.isEmpty else { return }
+            let params = payload["params"] as? [String: Any] ?? [:]
+            let entry = CraftMacNavigationEntry(screen: screen, params: params, path: screen)
+            target?.navigate(to: entry, replace: type == "NAVIGATE_REPLACE")
+        case "NAVIGATE_BACK":
+            _ = target?.goBack()
+        case "NAVIGATE_POP_TO_ROOT":
+            _ = target?.popToRoot()
+        case "NAVIGATION_SET_OPTIONS":
+            if let title = payload["title"] as? String, !title.isEmpty {
+                target?.window.title = title
+            }
+        default: break
+        }
+    }
+
     func navigate(_ method: String, args: [Any], scene: CraftMacScene?, answer: @escaping (Any) -> Void, fail: @escaping (String, String) -> Void) {
         let target = scene ?? scenes["main"]
         switch method {

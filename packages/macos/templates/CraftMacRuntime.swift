@@ -478,6 +478,9 @@ final class CraftMacRuntime {
         let payload = message["payload"] as? [String: Any] ?? [:]
         switch message["type"] as? String {
         case "RENDER", "MUTATE": DispatchQueue.main.async { self.whenAttached { self.handle(message) } }
+        case "NAVIGATE", "NAVIGATE_REPLACE", "NAVIGATE_OPEN", "NAVIGATE_BACK", "NAVIGATE_POP_TO_ROOT", "NAVIGATION_SET_OPTIONS":
+            let messageType = message["type"] as? String ?? ""
+            DispatchQueue.main.async { self.whenAttached { CraftMacApplication.shared.handleNavigationMessage(messageType, payload: payload, scene: self.scene) } }
         case "API_REQUEST":
             guard let id = message["id"] as? String else { return }
             guard payload["version"] as? Int == 1 else { fail(id, "UNSUPPORTED_VERSION", "Native capability version must be 1"); return }

@@ -11,6 +11,7 @@ describe('macOS native host navigation, browser/share capabilities, and image co
     expect(runtime).toContain('"browser"')
     expect(runtime).toContain('"share"')
     expect(runtime).toContain('case "Navigation":')
+    expect(runtime).toContain('case "NAVIGATE", "NAVIGATE_REPLACE", "NAVIGATE_OPEN", "NAVIGATE_BACK", "NAVIGATE_POP_TO_ROOT", "NAVIGATION_SET_OPTIONS":')
     expect(runtime).toContain('case "Browser":')
     expect(runtime).toContain('case "Share":')
     expect(runtime).toContain('bridge["routeURL"] = routeURL')
