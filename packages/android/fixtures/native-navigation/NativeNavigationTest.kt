@@ -4829,12 +4829,13 @@ class NativeNavigationTest {
             val type = MainActivity::class.java
             val routes = type.getDeclaredField("routes").apply { isAccessible = true }.get(activity) as CraftNativeRoutes
             val tabStacks = type.getDeclaredField("tabStacks").apply { isAccessible = true }
-            val select = type.getDeclaredMethod("selectTab", Int::class.javaPrimitiveType, CraftNativeRouteMatch::class.java, Boolean::class.javaPrimitiveType)
+            val select = type.getDeclaredMethod("selectTab", Int::class.javaPrimitiveType, CraftNativeRouteMatch::class.java,
+                Boolean::class.javaPrimitiveType, JSONObject::class.java)
                 .apply { isAccessible = true }
             val path = type.getDeclaredField("visibleScreen").apply { isAccessible = true }
             lateinit var start: Any
             scenario.onActivity {
-                select.invoke(activity, 1, requireNotNull(routes.match("/identity")), false)
+                select.invoke(activity, 1, requireNotNull(routes.match("/identity")), false, JSONObject())
                 start = requireNotNull(path.get(activity))
                 assertEquals("/identity", start.javaClass.getDeclaredField("path").apply { isAccessible = true }.get(start))
                 assertEquals(listOf(start), (tabStacks.get(activity) as List<*>)[1])
@@ -4847,7 +4848,7 @@ class NativeNavigationTest {
                 val tabRoot = requireNotNull(path.get(activity))
                 assertNotSame(start, tabRoot)
                 assertEquals(listOf(tabRoot), (tabStacks.get(activity) as List<*>)[1])
-                select.invoke(activity, 2, requireNotNull(routes.match("/identity")), false)
+                select.invoke(activity, 2, requireNotNull(routes.match("/identity")), false, JSONObject())
             }
             awaitView(activity, "identity-title")
             scenario.onActivity {
