@@ -195,6 +195,17 @@ final class NativeNavigationUnitTests: XCTestCase {
         return find(shell.view)
     }
 
+    /// Until the bar's frame and its beside action have finished moving.
+    /// Their own layers only: iOS 26 keeps the glass under them animating.
+    private func besideSettled() async {
+        await displayWait("the bar and its beside action stop moving", diagnostic: { [self] in
+            "bar=\(shell.tabBar.layer.animationKeys() ?? []) buttons=\(accessoryButtons().map { $0.layer.animationKeys() ?? [] })"
+        }) { [self] in
+            (shell.tabBar.layer.animationKeys() ?? []).isEmpty
+                && accessoryButtons().allSatisfy { ($0.layer.animationKeys() ?? []).isEmpty }
+        }
+    }
+
     func testPrimaryAccessoryWithAMenuOpensItInsteadOfItsPath() async throws {
         let chrome = CraftChrome.shared
         chrome.updateTabAccessory(["path": "/m/add", "title": "Hinzufügen", "symbol": "plus", "badge": "2",
@@ -432,6 +443,83 @@ final class NativeNavigationUnitTests: XCTestCase {
 
         chrome.updateTabAccessory(nil)
         await displayWait("the bar takes its width back") { abs(platter().width - full.width) < 1 }
+    }
+
+    /// The round + beside the bar comes back as a pop to the screen that
+    /// asked for it starts, not after the page has settled: the bar is
+    /// already heading for its narrowed width, with a spring, and the +
+    /// is growing in. Afterwards it is exactly where a direct claim puts it.
+    func testBesideAccessoryNarrowsTheBarAsThePopStarts() async throws {
+        guard !UIAccessibility.isReduceMotionEnabled else { throw XCTSkip("Reduce Motion changes the width in one step") }
+        let home = try XCTUnwrap(stack("/"))
+        let root = try XCTUnwrap(home.topViewController as? CraftNativeScreenController)
+        let chrome = CraftChrome.shared
+        shell.view.layoutIfNeeded()
+        let full = shell.tabBar.frame
+        root.evaluateScript("craft.navigation.setOptions({tabAccessory:{path:'/capabilities',title:'Add',symbol:'plus',layout:'beside'}})")
+        defer { root.evaluateScript("craft.navigation.setOptions({tabAccessory:null})") }
+        await displayWait("the root's beside action is shown") {
+            chrome.tabAccessory?.accessoryLayout == "beside" && self.accessoryButtons().contains { !$0.isHidden && $0.alpha == 1 }
+        }
+        await besideSettled()
+        let narrowed = shell.tabBar.frame
+        XCTAssertLessThan(narrowed.width, full.width, "the bar made room")
+
+        shell.open("/linked-details")
+        await displayWait("details pushed") {
+            home.transitionCoordinator == nil
+                && (home.topViewController as? CraftNativeScreenController)?.routeParams["path"] as? String == "/linked-details"
+        }
+        // Details has a shelf of its own; null leaves nothing beside the bar.
+        let details = try XCTUnwrap(home.topViewController as? CraftNativeScreenController)
+        details.evaluateScript("craft.navigation.setOptions({tabAccessory:null})")
+        await displayWait("the pushed screen gives the action up") { chrome.tabAccessory == nil }
+        await besideSettled()
+        XCTAssertFalse(accessoryButtons().contains { !$0.isHidden && $0.window != nil && $0.alpha > 0 }, "no action beside the bar")
+        XCTAssertEqual(shell.tabBar.frame.width, full.width, accuracy: 0.5, "the bar has its width back")
+
+        home.popViewController(animated: true)
+        // UIKit asks its delegate once the pop has begun: the claim must land
+        // while the page is still moving, not after it has settled.
+        await displayWait("the root's action is claimed") { chrome.tabAccessory?.id == "/capabilities" }
+        XCTAssertNotNil(home.transitionCoordinator, "claimed while the pop is still running, not when it ends")
+        let button = try XCTUnwrap(accessoryButtons().first { !$0.isHidden && $0.window != nil }, "on its way in")
+        XCTAssertEqual(shell.tabBar.frame.width, narrowed.width, accuracy: 0.5, "the bar heads for its narrowed width at once")
+        XCTAssertFalse((shell.tabBar.layer.animationKeys() ?? []).isEmpty, "the bar narrows with a spring, not in one frame")
+        XCTAssertFalse((button.layer.animationKeys() ?? []).isEmpty, "the + grows in")
+
+        await displayWait("pop completed") { home.transitionCoordinator == nil && home.topViewController === root }
+        await besideSettled()
+        XCTAssertEqual(button.transform, .identity)
+        XCTAssertEqual(button.alpha, 1)
+        XCTAssertTrue(button.isUserInteractionEnabled)
+        for pass in 1...4 {
+            shell.viewDidLayoutSubviews()
+            XCTAssertEqual(shell.tabBar.frame, narrowed, "pass \(pass): the bar ends exactly at its narrowed frame")
+        }
+    }
+
+    /// Taken away and put straight back: the fade turns round and ends
+    /// shown. The leaving fade's completion must not hide an action that
+    /// came back, nor leave the bar at full width under it.
+    func testBesideAccessoryTakenAwayAndPutBackMidFadeEndsShown() async throws {
+        let chrome = CraftChrome.shared
+        let value: [String: Any] = ["path": "/m/add", "layout": "beside", "title": "Add", "symbol": "plus"]
+        chrome.updateTabAccessory(value, owner: shell)
+        defer { chrome.updateTabAccessory(nil) }
+        await displayWait("shown") { self.accessoryButtons().contains { !$0.isHidden && $0.alpha == 1 } }
+        await besideSettled()
+        let narrowed = shell.tabBar.frame
+        let button = try XCTUnwrap(accessoryButtons().first { !$0.isHidden })
+        chrome.updateTabAccessory(nil)
+        await displayWait("leaving") { button.alpha == 0 && !button.isUserInteractionEnabled }
+        chrome.updateTabAccessory(value, owner: shell)
+        await displayWait("coming back") { button.alpha == 1 }
+        await besideSettled()
+        XCTAssertFalse(button.isHidden)
+        XCTAssertTrue(button.isUserInteractionEnabled)
+        XCTAssertEqual(button.transform, .identity)
+        XCTAssertEqual(shell.tabBar.frame, narrowed, "the bar is narrowed again for it")
     }
 
     /// HQ build 214: every layout pass took the button's room off the bar's

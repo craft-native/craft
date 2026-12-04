@@ -10185,7 +10185,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
     private var tabBarHiddenApplied = false
 
     /// Whether the bar should be away for this screen as it stands now.
-    private var wantsTabBarHidden: Bool {
+    var wantsTabBarHidden: Bool {
         if tabBarHidden { return true }
         guard tabBarHiddenWhenPushed, let stack = navigationController?.viewControllers else { return false }
         guard let depth = stack.firstIndex(where: { $0 === self }) else { return false }
@@ -10201,6 +10201,14 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
     /// (`tabAccessory`, null included): until it has, the bar keeps showing
     /// the one it had (CraftChrome.releaseTabAccessory).
     private var tabAccessoryDeclared = false
+    /// What this screen has said about the tab accessory: nil until it has
+    /// said anything, `.some(nil)` for none. The shell claims it as a push or
+    /// pop to the screen starts, so the action beside the bar moves with the
+    /// page rather than after it (CraftHybridController.claimIncomingAccessory).
+    var declaredTabAccessory: [String: Any]?? {
+        guard !isAppScript, !runtimeDisposed, tabAccessoryDeclared else { return nil }
+        return .some(tabAccessory)
+    }
     /// Whether a back-swipe may leave this screen at all, the edge's
     /// included (`swipeBack: false`): a screen that steps through its own
     /// pages with a Back of its own (a first-run tour's questions) would

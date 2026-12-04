@@ -1395,6 +1395,19 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
     private var accessorySurfaceGrouped: Bool?
     private let accessoryBadge = UILabel()
     private let accessoryGlass = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
+    /// Where the round action beside the bar (`layout: "beside"`) is in its
+    /// coming and going. It grows in or shrinks away with a spring while the
+    /// bar gives up or takes back its room, so a push or pop never snaps the
+    /// pill to a new width with the action popping in or out beside it.
+    private enum BesidePhase { case absent, entering, present, leaving }
+    private var besidePhase: BesidePhase = .absent
+    /// Bumped by every change of direction, so a superseded completion does nothing.
+    private var besideGeneration = 0
+    /// Set while the action is placed for an entrance, so it starts where it
+    /// will stand rather than flying in from wherever it was last laid out.
+    private var besideAppearing = false
+    /// The glass's own material: a fade dematerializes it to nil and back.
+    private var accessoryRestingEffect: UIVisualEffect?
     private static let tabPictures = NSCache<NSURL, UIImage>()
     private var requestedTabPictures = Set<URL>()
     /// The path each native entry opened at.
@@ -1554,7 +1567,9 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
         }
         tabBar.tintColor = chrome.tint ?? config.tintColor.flatMap { UIColor(hex: $0) } ?? view.tintColor
         let hidden = !chrome.tabBarVisible || chrome.tabs.isEmpty
-        if #available(iOS 18.0, *) { setTabBarHidden(hidden, animated: false) }
+        // Only a real change: each chrome sync rewriting the same value laid
+        // the bar out again in the middle of the accessory's spring.
+        if #available(iOS 18.0, *) { if isTabBarHidden != hidden { setTabBarHidden(hidden, animated: false) } }
         else { tabBar.isHidden = hidden }
         updateSystemAccessory(hidden: hidden)
     }
@@ -1610,7 +1625,7 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
         return false
     }
 
-    private func updateSystemAccessory(hidden: Bool) {
+    private func updateSystemAccessory(hidden: Bool, animated: Bool = true) {
         let chrome = CraftChrome.shared
         let model = hidden ? nil : chrome.tabAccessory
         // Keep controls when only the selected destination or unread badge changes.
@@ -1679,14 +1694,18 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
             }
         }
 #if compiler(>=6.2)
-        if #available(iOS 26.0, *), model?.iconOnly != true {
+        // Only a shelf goes here. No model at all falls through, so a beside
+        // action leaving is faded and its room given back below, not left
+        // for some later layout pass to snap away.
+        if #available(iOS 26.0, *), let model, !model.iconOnly {
             if accessoryGlass.superview != nil {
+                resetBesidePresence()
                 accessoryGlass.removeFromSuperview()
                 accessoryBadge.removeFromSuperview()
                 accessoryButton.removeFromSuperview()
             }
-            if (model == nil) != (bottomAccessory == nil) {
-                bottomAccessory = model.map { _ in UITabAccessory(contentView: shelfAccessoryButton) }
+            if bottomAccessory == nil {
+                bottomAccessory = UITabAccessory(contentView: shelfAccessoryButton)
             }
             accessoryModel = model
             for nav in stacks.values { nav.additionalSafeAreaInsets.bottom = 0 }
@@ -1704,13 +1723,21 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
             actionHost.addSubview(accessoryButton)
             view.addSubview(accessoryBadge)
         }
-        accessoryButton.isHidden = model == nil
-        accessoryGlass.isHidden = model == nil
+        // A beside action comes and goes through setBesidePresence below;
+        // every other layout still shows or hides at once.
+        let besideNow = model?.accessoryLayout == "beside"
+        let besideChange = besideNow || (model == nil && besidePhase != .absent)
+        if !besideChange {
+            if besidePhase != .absent { resetBesidePresence() }
+            accessoryButton.isHidden = model == nil
+            accessoryGlass.isHidden = model == nil
+        }
         configureAccessorySurface(grouped: grouped)
         accessoryButton.backgroundColor = .clear
         accessoryButton.layer.cornerRadius = 24
-        accessoryBadge.text = model?.badge
-        accessoryBadge.isHidden = model?.badge == nil || model?.iconOnly != true
+        // A leaving action keeps its count while it fades.
+        if model != nil || !besideChange { accessoryBadge.text = model?.badge }
+        if !besideChange { accessoryBadge.isHidden = model?.badge == nil || model?.iconOnly != true }
         accessoryBadge.font = .systemFont(ofSize: 11, weight: .bold)
         accessoryBadge.textColor = .white
         accessoryBadge.backgroundColor = .systemRed
@@ -1730,7 +1757,8 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
             view.bringSubviewToFront(accessoryBadge)
         }
         for nav in stacks.values { nav.additionalSafeAreaInsets.bottom = safeAreaForTabBar() }
-        view.setNeedsLayout()
+        // A hidden bar takes its action with it at once (#530): never animated there.
+        if besideChange { setBesidePresence(besideNow, animated: animated && !hidden) } else { view.setNeedsLayout() }
     }
 
     /// Symbols in a group carry the weight of the system's own map controls,
@@ -1793,6 +1821,7 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
                 accessoryGlass.layer.borderColor = UIColor.white.withAlphaComponent(0.35).cgColor
                 accessoryGlass.clipsToBounds = true
             }
+            accessoryRestingEffect = accessoryGlass.effect
         }
         // Before iOS 26 the capsule follows the group's shorter side.
         if accessoryGlass.clipsToBounds {
@@ -1885,8 +1914,11 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
         // Hidden, not removed: the screen behind keeps the room it has and
         // does not move under the scrim.
         for action in actions {
-            action.alpha = blockedByModal ? 0 : 1
-            action.accessibilityElementsHidden = blockedByModal
+            // A beside action on its way out stays faded; the glass shows
+            // its presence through its material, not its alpha.
+            let leaving = besidePhase == .leaving && (action === accessoryButton || action === accessoryBadge)
+            action.alpha = blockedByModal || leaving ? 0 : 1
+            action.accessibilityElementsHidden = blockedByModal || leaving
         }
         guard blockedByModal else {
             (visibleStack?.topViewController as? CraftNativeScreenController)?.setModalScrimInsets(.zero)
@@ -1930,6 +1962,12 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
             return
         }
 #endif
+        // No action to place: a beside one fading out keeps the circle it
+        // had rather than turning into the stacked button below.
+        guard accessoryModel != nil else {
+            CraftChrome.shared.layoutChanged(tabBar.isHidden ? 0 : max(0, view.bounds.maxY - tabBar.frame.minY))
+            return
+        }
         let iconOnly = accessoryModel?.iconOnly == true
         if accessoryModel?.accessoryLayout == "beside" {
             layoutAccessoryBeside()
@@ -1997,20 +2035,118 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
         let room = diameter + gap + edge
         frame.size.width = max(0, full.width - room)
         if rightToLeft { frame.origin.x = full.origin.x + room }
-        tabBar.frame = frame
+        // Laid out only on a real change, so the items, the platter and the
+        // selection lens move together, inside whatever animation is running.
+        if tabBar.frame != frame { tabBar.frame = frame; tabBar.layoutIfNeeded() }
         besideTabBarFrames = (full, frame)
-        tabBar.layoutIfNeeded()
         let row = tabBarRow()
         let x = rightToLeft ? row.minX - gap - diameter : row.maxX + gap
         let circle = CGRect(x: x, y: row.midY - diameter / 2, width: diameter, height: diameter)
-        accessoryGlass.frame = circle
-        accessoryButton.frame = circle
+        // By bounds and centre: `frame` is undefined while a fade scales them.
+        let place = {
+            for part in [self.accessoryGlass, self.accessoryButton] as [UIView] {
+                part.bounds = CGRect(origin: .zero, size: circle.size)
+                part.center = CGPoint(x: circle.midX, y: circle.midY)
+            }
+            let badgeWidth = max(18, self.accessoryBadge.intrinsicContentSize.width + 8)
+            self.accessoryBadge.bounds = CGRect(x: 0, y: 0, width: badgeWidth, height: 18)
+            self.accessoryBadge.center = CGPoint(x: circle.maxX - badgeWidth / 2 + 2, y: circle.minY + 7)
+        }
+        // An entrance starts where the action will stand, not where it last was.
+        if besideAppearing { UIView.performWithoutAnimation(place) } else { place() }
 #if compiler(>=6.2)
         if #available(iOS 26.0, *) { accessoryGlass.cornerConfiguration = .capsule() }
 #endif
         if accessoryGlass.clipsToBounds { accessoryGlass.layer.cornerRadius = diameter / 2 }
-        let badgeWidth = max(18, accessoryBadge.intrinsicContentSize.width + 8)
-        accessoryBadge.frame = CGRect(x: circle.maxX - badgeWidth + 2, y: circle.minY - 2, width: badgeWidth, height: 18)
+    }
+
+    /// Shows or takes away the round action beside the bar. The bar narrows
+    /// or widens with a spring while the action grows from 60% or shrinks
+    /// away and its glass materializes or dissolves, so the pill and its
+    /// selection lens never jump to a new width. A reversal mid-way carries
+    /// on from where it is. Off screen, in the background, or with the bar
+    /// hidden it changes at once; with Reduce Motion the width changes in
+    /// one step and the action cross-fades.
+    private func setBesidePresence(_ shown: Bool, animated: Bool) {
+        let parts: [UIView] = [accessoryGlass, accessoryButton, accessoryBadge]
+        let hasBadge = accessoryBadge.text?.isEmpty == false
+        let holding = besidePhase == .entering || besidePhase == .present
+        guard shown != holding else {
+            // The same presence again (a screen re-declaring it, a badge, a
+            // symbol or a menu changing): nothing moves.
+            if shown { accessoryBadge.isHidden = !hasBadge }
+            view.setNeedsLayout()
+            return
+        }
+        besideGeneration &+= 1
+        let generation = besideGeneration
+        let from = besidePhase
+        besidePhase = shown ? .entering : .leaving
+        let reduce = UIAccessibility.isReduceMotionEnabled
+        let small = CGAffineTransform(scaleX: 0.6, y: 0.6)
+        let resting = accessoryRestingEffect ?? accessoryGlass.effect
+        let motion = animated && view.window != nil && UIApplication.shared.applicationState == .active
+        // Touch and VoiceOver follow where it is going, not the fade.
+        accessoryButton.isUserInteractionEnabled = shown
+        parts.forEach { $0.accessibilityElementsHidden = !shown || blockedByModal }
+        if shown {
+            UIView.performWithoutAnimation {
+                accessoryGlass.isHidden = false
+                accessoryButton.isHidden = false
+                accessoryBadge.isHidden = !hasBadge
+                if motion && from == .absent {
+                    accessoryGlass.effect = nil
+                    accessoryButton.alpha = 0
+                    accessoryBadge.alpha = 0
+                    if !reduce { parts.forEach { $0.transform = small } }
+                }
+            }
+        }
+        let geometry = { if shown { self.layoutAccessoryBeside() } else { self.restoreBesideTabBar() } }
+        let look = {
+            self.accessoryGlass.effect = shown ? resting : nil
+            let alpha: CGFloat = shown && !self.blockedByModal ? 1 : 0
+            self.accessoryButton.alpha = alpha
+            self.accessoryBadge.alpha = alpha
+            parts.forEach { $0.transform = shown || reduce ? .identity : small }
+        }
+        let finish: (Bool) -> Void = { _ in
+            guard generation == self.besideGeneration else { return }
+            self.besidePhase = shown ? .present : .absent
+            if !shown {
+                parts.forEach { $0.isHidden = true; $0.transform = .identity }
+                self.accessoryGlass.effect = resting
+            }
+            // The settled frames reach floatingActionsMoved and layoutChanged.
+            self.view.setNeedsLayout()
+        }
+        besideAppearing = shown && from == .absent
+        defer { besideAppearing = false }
+        // Called inside UIKit's own push or pop: keep this spring's timing.
+        let options: UIView.AnimationOptions = [.beginFromCurrentState, .allowUserInteraction,
+                                                .overrideInheritedDuration, .overrideInheritedCurve]
+        guard motion else {
+            UIView.performWithoutAnimation { geometry(); look() }
+            finish(true)
+            return
+        }
+        if reduce {
+            UIView.performWithoutAnimation(geometry)
+            UIView.animate(withDuration: 0.2, delay: 0, options: options, animations: look, completion: finish)
+        } else {
+            UIView.animate(withDuration: 0.45, delay: 0, usingSpringWithDamping: 0.86, initialSpringVelocity: 0,
+                           options: options, animations: { geometry(); look() }, completion: finish)
+        }
+    }
+
+    /// Another layout, or the action's removal, takes over mid-fade: the
+    /// fade is dropped at once.
+    private func resetBesidePresence() {
+        besideGeneration &+= 1
+        besidePhase = .absent
+        accessoryButton.isUserInteractionEnabled = true
+        [accessoryGlass, accessoryButton, accessoryBadge].forEach { $0.transform = .identity }
+        if let effect = accessoryRestingEffect { accessoryGlass.effect = effect }
     }
 
     /// The bar's frame before `layoutAccessoryBeside` narrowed it, and the
@@ -2023,7 +2159,7 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
     private func restoreBesideTabBar() {
         guard let frames = besideTabBarFrames else { return }
         besideTabBarFrames = nil
-        if tabBar.frame == frames.narrowed { tabBar.frame = frames.full }
+        if tabBar.frame == frames.narrowed { tabBar.frame = frames.full; tabBar.layoutIfNeeded() }
     }
 
     /// The tab bar's glass platter on iOS 26, measured rather than assumed:
@@ -3132,6 +3268,39 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
         let bare = viewController is CraftHybridWebSlot || native?.navigationBarHidden == true
             || (navigationController.viewControllers.first === viewController && !asksForBar && !coverRoot)
         navigationController.setNavigationBarHidden(bare, animated: animated)
+        claimIncomingAccessory(viewController, in: navigationController, animated: animated)
+    }
+
+    /// The action beside the bar changes as a push or pop starts, not after
+    /// it ends: the screen coming in already said what it wants (a screen
+    /// waits for its first render before it is pushed, and one popped back
+    /// to keeps what it declared), so the shell claims that for it now.
+    /// Only a screen in the committed tab stack, never a prepared tab or a
+    /// cover, and only for a beside action; a screen that hides the bar
+    /// decides at viewDidAppear (#530). A back-swipe changes nothing until
+    /// the finger lifts on a pop that completes. A screen that has not
+    /// declared yet keeps what is drawn, and its own claim later springs it.
+    private func claimIncomingAccessory(_ viewController: UIViewController, in nav: UINavigationController, animated: Bool) {
+        guard hybrid.controller === self, nav === visibleStack, coverStack == nil,
+              let incoming = viewController as? CraftNativeScreenController,
+              !incoming.wantsTabBarHidden else { return }
+        let apply = { [weak self, weak incoming, weak nav] (animated: Bool) in
+            guard let self, let incoming, let nav, nav === self.visibleStack, self.coverStack == nil,
+                  nav.topViewController === incoming,
+                  let declared = incoming.declaredTabAccessory else { return }
+            let chrome = CraftChrome.shared
+            guard (declared?["layout"] as? String) == "beside" || chrome.tabAccessory?.accessoryLayout == "beside" else { return }
+            // The outgoing screen's release is then a no-op: it no longer owns it.
+            chrome.updateTabAccessory(declared, owner: incoming)
+            // Now, not on the next main-queue turn: the transition's layout
+            // passes must already see the new action.
+            self.updateSystemAccessory(hidden: !chrome.tabBarVisible || chrome.tabs.isEmpty, animated: animated)
+        }
+        if let coordinator = nav.transitionCoordinator, coordinator.isInteractive {
+            coordinator.notifyWhenInteractionChanges { context in if !context.isCancelled { apply(true) } }
+        } else {
+            apply(animated)
+        }
     }
 
     func navigationController(_ navigationController: UINavigationController, didShow viewController: UIViewController, animated: Bool) {
@@ -3233,7 +3402,7 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
             // Craft's content swipe must not steal their drag/hold gestures.
             let point = gestureRecognizer.location(in: view)
             if !tabBar.isHidden, tabBar.frame.contains(point) { return false }
-            if [accessoryButton, shelfAccessoryButton].contains(where: { !$0.isHidden && $0.window != nil && $0.convert($0.bounds, to: view).contains(point) }) { return false }
+            if [accessoryButton, shelfAccessoryButton].contains(where: { !$0.isHidden && $0.isUserInteractionEnabled && $0.window != nil && $0.convert($0.bounds, to: view).contains(point) }) { return false }
             if companionButtons.contains(where: { !$0.isHidden && $0.window != nil && $0.convert($0.bounds, to: view).contains(point) }) { return false }
             // A swipe may begin while the last one settles: it catches it.
             guard activeTabSwipeTarget == nil || tabSwipeSettling,
