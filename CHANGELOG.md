@@ -1,5 +1,19 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.579...v0.0.580)
+
+## 🚀 Features
+
+- **macos**: add in-window Navigation stack, Browser/Share capabilities, and cover image fitting ([acb7486](https://github.com/craft-native/craft/commit/acb7486)) _(by Chris Breuer)_
+
+## 🐛 Bug Fixes
+
+- **macos**: handle top-level STX NAVIGATE_* and NAVIGATION_SET_OPTIONS protocol messages ([3b2b561](https://github.com/craft-native/craft/commit/3b2b561)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.578...v0.0.579)
 
 ## 🐛 Bug Fixes
