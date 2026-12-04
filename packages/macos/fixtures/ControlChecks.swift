@@ -513,7 +513,8 @@ final class CraftMacRuntime {
         renderer.render(screen(id: "reopened")); layout()
         var (reopened, restored) = panes("reopened")
         require(reopened !== split && restored == [240, 400 - 240 - divider], "The saved sizes were not restored: \(restored)")
-        reopened.toggleSidebar(nil); settle()
+        // The screen can be dismissed before its delayed resize event fires.
+        reopened.toggleSidebar(nil)
         renderer.render(node("root", "View", ["flexGrow": 1])); layout()
         renderer.render(screen(id: "again")); layout()
         (reopened, restored) = panes("again")

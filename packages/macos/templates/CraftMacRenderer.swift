@@ -1798,13 +1798,18 @@ final class CraftMacSplit: NSSplitView, NSSplitViewDelegate {
     }
     func splitViewDidResizeSubviews(_ notification: Notification) { if placed { settled() } }
 
-    /// After any change of size: collapses reported at once, sizes once they settle, and the sizes saved.
+    /// Save and report collapse changes before the screen can close. Coalesce geometry-only updates.
     private func settled() {
+        var collapseChanges: [(index: Int, collapsed: Bool)] = []
         for (index, box) in boxes.enumerated() {
             let collapsed = panes[index].isHidden
             if !collapsed, size(of: panes[index]) > 0 { expanded[box.id] = size(of: panes[index]) }
             guard reportedCollapse[box.id] != collapsed else { continue }
             reportedCollapse[box.id] = collapsed
+            collapseChanges.append((index, collapsed))
+        }
+        if !collapseChanges.isEmpty { save() }
+        for (index, collapsed) in collapseChanges {
             self.box?.fire("onCollapseChange", ["index": index, "collapsed": collapsed, "nativeEvent": ["index": index, "collapsed": collapsed]])
         }
         guard !reportPending else { return }
@@ -1812,7 +1817,7 @@ final class CraftMacSplit: NSSplitView, NSSplitViewDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.reportDelay) { [weak self] in
             guard let self else { return }
             self.reportPending = false
-            self.save()
+            if self.window != nil { self.save() }
             let sizes = self.currentSizes().map { ($0 * 2).rounded() / 2 }
             guard sizes != self.reportedSizes else { return }
             self.reportedSizes = sizes
