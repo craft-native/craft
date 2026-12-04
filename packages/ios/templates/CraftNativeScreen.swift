@@ -1675,7 +1675,7 @@ private final class CraftNativeVideoView: UIView, AVPlayerViewControllerDelegate
     private func releaseSession() {
         guard claimedSession else { return }
         claimedSession = false
-        CraftNativeSounds.releaseSession()
+        CraftNativeSounds.releaseSession(respectedSilentSwitch: false)
     }
 
     private func applyPendingSeek() {

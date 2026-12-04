@@ -1177,6 +1177,95 @@ final class NativeAudioUnitTests: XCTestCase {
         live.close()
     }
 
+    /// A screen's Web Audio plays ambient, muted by the silent switch, until
+    /// the screen asks for media with the W3C navigator.audioSession: then
+    /// it is .playback (still mixing), heard through the switch and, with
+    /// the audio background mode, with the phone locked. Wind-down sounds
+    /// in HQ were silent on a phone set to silent (2026-12-05).
+    func testNavigatorAudioSessionPlaybackPlaysWebAudioAsMedia() {
+        let session = AVAudioSession.sharedInstance()
+        let before = session.category
+        func tone(_ page: JSContext) {
+            page.evaluateScript("""
+                var live = new AudioContext();
+                var tone = live.createOscillator();
+                var quiet = live.createGain();
+                quiet.gain.value = 0.001;
+                tone.connect(quiet).connect(live.destination);
+                tone.start();
+            """)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        }
+
+        // Asked for nothing: ambient, as a web view's Web Audio.
+        let plain = CraftWebAudio()
+        let quietPage = JSContext()!
+        quietPage.evaluateScript("globalThis.navigator = {}")
+        plain.install(in: quietPage)
+        XCTAssertEqual(quietPage.evaluateScript("navigator.audioSession.type").toString(), "auto")
+        tone(quietPage)
+        XCTAssertEqual(session.category, .ambient)
+        quietPage.evaluateScript("live.close()")
+        plain.close()
+        XCTAssertEqual(session.category, before)
+
+        // Asked for playback before it plays.
+        let media = CraftWebAudio()
+        let page = JSContext()!
+        page.evaluateScript("globalThis.navigator = {}")
+        media.install(in: page)
+        page.evaluateScript("navigator.audioSession.type = 'not-a-type'")
+        XCTAssertEqual(page.evaluateScript("navigator.audioSession.type").toString(), "auto")
+        page.evaluateScript("navigator.audioSession.type = 'playback'")
+        XCTAssertTrue(media.playsAsMedia)
+        tone(page)
+        XCTAssertEqual(session.category, .playback)
+        XCTAssertTrue(session.categoryOptions.contains(.mixWithOthers), "it still plays alongside the person's own music")
+        XCTAssertTrue(CraftNativeSounds.isPlaying)
+        page.evaluateScript("live.close()")
+        media.close()
+        XCTAssertFalse(CraftNativeSounds.isPlaying)
+        XCTAssertEqual(session.category, before, "the app's own category comes back")
+
+        // Asked for while already playing ambient: it becomes media and keeps playing.
+        let late = CraftWebAudio()
+        let latePage = JSContext()!
+        latePage.evaluateScript("globalThis.navigator = {}")
+        late.install(in: latePage)
+        tone(latePage)
+        XCTAssertEqual(session.category, .ambient)
+        latePage.evaluateScript("navigator.audioSession.type = 'playback'")
+        XCTAssertEqual(session.category, .playback)
+        XCTAssertTrue(CraftNativeSounds.isPlaying)
+        let held = latePage.evaluateScript("live.currentTime").toDouble()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+        XCTAssertGreaterThan(latePage.evaluateScript("live.currentTime").toDouble(), held + 0.2, "the engine plays on after the change")
+
+        // Back to auto while it still plays (a soundscape bed stopped, the
+        // breath tones carry on): the silent switch counts again.
+        latePage.evaluateScript("navigator.audioSession.type = 'auto'")
+        XCTAssertFalse(late.playsAsMedia)
+        XCTAssertEqual(session.category, .ambient)
+        XCTAssertTrue(CraftNativeSounds.isPlaying)
+        let tones = latePage.evaluateScript("live.currentTime").toDouble()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+        XCTAssertGreaterThan(latePage.evaluateScript("live.currentTime").toDouble(), tones + 0.2, "the tones play on, ambient")
+
+        // Something else heard through the switch (a video) keeps it media
+        // when this screen lowers its own claim, and lets it go when it ends.
+        latePage.evaluateScript("navigator.audioSession.type = 'playback'")
+        CraftNativeSounds.claimSession(respectSilentSwitch: false)
+        latePage.evaluateScript("navigator.audioSession.type = 'auto'")
+        XCTAssertEqual(session.category, .playback, "the video is still heard through the switch")
+        CraftNativeSounds.releaseSession(respectedSilentSwitch: false)
+        XCTAssertEqual(session.category, .ambient, "the video ended: the tones respect the switch")
+
+        latePage.evaluateScript("live.close()")
+        late.close()
+        XCTAssertFalse(CraftNativeSounds.isPlaying)
+        XCTAssertEqual(session.category, before)
+    }
+
     /// The breathing studio's music, in the shape stx's useAmbientSound
     /// builds it: a compressed bus with a 3.2 s generated reverb, pads,
     /// filtered noise swelling under an LFO, a step sequencer's drums and

@@ -38,7 +38,11 @@ import UIKit
 //
 // The session is `.ambient` and mixes with other apps: the silent switch
 // mutes it, as it mutes a web view's Web Audio, and it stops when the app
-// leaves the screen.
+// leaves the screen. A screen that sets `navigator.audioSession.type` to
+// 'playback' (the W3C Audio Session API, as Safari has it) plays as media
+// instead: `.playback`, still mixing with other apps, heard through the
+// silent switch and, in an app with the `audio` background mode, with the
+// phone locked.
 
 let craftAudioQuantum = 128
 
@@ -1379,6 +1383,11 @@ final class CraftWebAudio {
     private var buffers: [Int: CraftAudioBufferData] = [:]
     private var engine: AVAudioEngine?
     private var claimedSession = false
+    /// navigator.audioSession.type is 'playback' (or 'play-and-record'):
+    /// the session is claimed as media rather than ambient.
+    private var wantsPlayback = false
+    /// The kind of claim this screen holds now, so a change of type re-claims.
+    private var claimedPlayback = false
     private var pump: Timer?
     /// Notifications about the audio session and the app, registered once and
     /// outliving any one engine.
@@ -1432,7 +1441,11 @@ final class CraftWebAudio {
         context.setObject(time, forKeyedSubscript: "craftNativeAudioTime" as NSString)
         context.setObject(read, forKeyedSubscript: "craftNativeAudioRead" as NSString)
         context.setObject(state, forKeyedSubscript: "craftNativeAudioState" as NSString)
+        let sessionType: @convention(block) (String) -> Void = { [weak self] type in
+            CraftNativeScriptThread.onMain { self?.setSessionType(type) }
+        }
         context.setObject(buffer, forKeyedSubscript: "craftNativeAudioBuffer" as NSString)
+        context.setObject(sessionType, forKeyedSubscript: "craftNativeAudioSessionType" as NSString)
         context.evaluateScript(Self.script)
     }
 
@@ -1582,7 +1595,8 @@ final class CraftWebAudio {
         if playing {
             if !claimedSession {
                 claimedSession = true
-                CraftNativeSounds.claimSession(respectSilentSwitch: true)
+                claimedPlayback = wantsPlayback
+                CraftNativeSounds.claimSession(respectSilentSwitch: !wantsPlayback)
             }
             guard !engine.isRunning else { return }
             engine.prepare()
@@ -1605,9 +1619,28 @@ final class CraftWebAudio {
         engine = nil
         if claimedSession {
             claimedSession = false
-            CraftNativeSounds.releaseSession()
+            CraftNativeSounds.releaseSession(respectedSilentSwitch: !claimedPlayback)
+            claimedPlayback = false
         }
     }
+
+    /// navigator.audioSession.type changed. A screen holding the session
+    /// takes it in the new category before letting its old claim go, so the
+    /// count never reaches zero and the session is not handed back between.
+    /// Back to 'auto' the session respects the silent switch again, unless a
+    /// video or another screen's media still plays through it.
+    private func setSessionType(_ type: String) {
+        wantsPlayback = type == "playback" || type == "play-and-record"
+        guard live, claimedSession, claimedPlayback != wantsPlayback else { return }
+        CraftNativeSounds.claimSession(respectSilentSwitch: !wantsPlayback)
+        CraftNativeSounds.releaseSession(respectedSilentSwitch: !claimedPlayback)
+        claimedPlayback = wantsPlayback
+        // A new category on an active session can stop the engine.
+        refreshEngine()
+    }
+
+    /// For tests: whether this screen's audio asked to play as media.
+    var playsAsMedia: Bool { wantsPlayback }
 
     // MARK: Commands
 
@@ -2340,6 +2373,28 @@ extension CraftWebAudio {
                 if (entry[2] === 'ended') node.dispatchEvent(makeEvent('ended', node));
             }
         };
+
+        // navigator.audioSession (W3C Audio Session API, as in Safari 16.4+):
+        // 'playback' plays as media, heard through the silent switch and with
+        // the phone locked; every other type keeps Web Audio ambient.
+        if (globalThis.navigator && !globalThis.navigator.audioSession && typeof craftNativeAudioSessionType === 'function') {
+            var sessionTypes = ['auto', 'playback', 'transient', 'transient-solo', 'ambient', 'play-and-record'];
+            var sessionType = 'auto';
+            var audioSession = {
+                get type() { return sessionType; },
+                set type(value) {
+                    var next = String(value);
+                    if (sessionTypes.indexOf(next) < 0 || next === sessionType) return;
+                    sessionType = next;
+                    craftNativeAudioSessionType(next);
+                },
+                get state() { return 'inactive'; },
+                onstatechange: null,
+                addEventListener: function() {},
+                removeEventListener: function() {}
+            };
+            globalThis.navigator.audioSession = audioSession;
+        }
 
         globalThis.AudioContext = AudioContext;
         globalThis.webkitAudioContext = AudioContext;

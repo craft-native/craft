@@ -294,6 +294,8 @@ final class CraftNativeSounds {
         var volume: Float
         var paused = false
         var interrupted = false
+        /// What its claim on the session asked for, handed back with it.
+        var respectsSilentSwitch = true
         var pending: ((Result<Any, CraftNativeActionError>) -> Void)?
 
         init(player: AVQueuePlayer, volume: Float) {
@@ -324,6 +326,12 @@ final class CraftNativeSounds {
     /// Every screen's sounds, so the session is handed back when the last one
     /// anywhere stops, and taken again after speech handed it back.
     private static var playing = 0
+    /// How many of them are heard through the silent switch: a video, a
+    /// sound played with `respectSilentSwitch: false`, a screen's Web Audio
+    /// its page asked to play as media. While any is, the category is
+    /// playback; when the last of them stops, the rest respect the switch
+    /// again.
+    private static var throughSilentSwitch = 0
     private static var sessionToRestore: (AVAudioSession.Category, AVAudioSession.Mode, AVAudioSession.CategoryOptions)?
     private static var category: AVAudioSession.Category = .ambient
 
@@ -419,10 +427,12 @@ final class CraftNativeSounds {
         let fadeInValue = craftNativeNumber(options["fadeIn"]).map { $0.doubleValue }.flatMap { $0.isFinite ? $0 : nil } ?? 0
         let volume = Float(min(max(volumeValue, 0), 1))
         let fadeIn = max(0, fadeInValue) / 1000
-        Self.claimSession(respectSilentSwitch: options["respectSilentSwitch"] as? Bool ?? true)
+        let respectsSilentSwitch = options["respectSilentSwitch"] as? Bool ?? true
+        Self.claimSession(respectSilentSwitch: respectsSilentSwitch)
         let item = AVPlayerItem(url: url)
         let player = AVQueuePlayer()
         let sound = Sound(player: player, volume: volume)
+        sound.respectsSilentSwitch = respectsSilentSwitch
         sound.interrupted = Self.sessionInterrupted
         sound.pending = answer
         sounds[id] = sound
@@ -517,7 +527,7 @@ final class CraftNativeSounds {
     private func remove(_ id: String, result: Result<Any, CraftNativeActionError> = .failure(CraftNativeActionError(code: "CANCELLED", message: "Audio playback was stopped or replaced"))) {
         guard let sound = sounds.removeValue(forKey: id) else { return }
         sound.end()
-        Self.releaseSession()
+        Self.releaseSession(respectedSilentSwitch: sound.respectsSilentSwitch)
         // Settle after removing the old handle and releasing its resources so
         // a completion can safely start another sound with the same id.
         sound.settle(result)
@@ -556,9 +566,10 @@ final class CraftNativeSounds {
     /// plays. Main thread.
     static func claimSession(respectSilentSwitch: Bool) {
         playing += 1
+        if !respectSilentSwitch { throughSilentSwitch += 1 }
         // Playback outranks ambient: a video heard through the silent switch
         // is not muted by a breathing exercise's rain starting after it.
-        category = respectSilentSwitch && (playing == 1 || category == .ambient) ? .ambient : .playback
+        category = throughSilentSwitch > 0 ? .playback : .ambient
         if CraftNativeSpeech.shared.holdsSession {
             if sessionToRestore == nil { claimedUnderSpeech = true }
             return
@@ -573,9 +584,23 @@ final class CraftNativeSounds {
         }
     }
 
-    static func releaseSession() {
+    /// Lets one claim go; `respectedSilentSwitch` is what that claim asked
+    /// for. The last claim heard through the silent switch letting go while
+    /// others still play puts the session back to ambient for them.
+    static func releaseSession(respectedSilentSwitch: Bool) {
         playing = max(0, playing - 1)
-        guard playing == 0 else { return }
+        if !respectedSilentSwitch { throughSilentSwitch = max(0, throughSilentSwitch - 1) }
+        if playing == 0 { throughSilentSwitch = 0 }
+        guard playing == 0 else {
+            let next: AVAudioSession.Category = throughSilentSwitch > 0 ? .playback : .ambient
+            guard next != category else { return }
+            category = next
+            // Under speech the category is speech's; it hands back to this one.
+            if sessionToRestore != nil, !CraftNativeSpeech.shared.holdsSession {
+                try? AVAudioSession.sharedInstance().setCategory(category, mode: .default, options: [.mixWithOthers])
+            }
+            return
+        }
         if claimedUnderSpeech {
             // Speech still holds the session and puts its own back.
             claimedUnderSpeech = false

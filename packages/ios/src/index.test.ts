@@ -2786,11 +2786,16 @@ writeFileSync(join(dir, 'ios-permissions.json'), JSON.stringify({ version: 1, ma
       expect(audio).toContain(call)
     // The render thread never blocks on the main thread.
     expect(audio).toContain('guard os_unfair_lock_trylock(lock) else { return }')
-    // Ambient, as a web view's Web Audio is: mixes with music, the silent
-    // switch mutes it, and no background audio mode is added for it.
-    expect(audio).toContain('CraftNativeSounds.claimSession(respectSilentSwitch: true)')
-    expect(audio).toContain('CraftNativeSounds.releaseSession()')
-    expect(services).toContain('category = respectSilentSwitch && (playing == 1 || category == .ambient) ? .ambient : .playback')
+    // Ambient by default, as a web view's Web Audio is: mixes with music, the
+    // silent switch mutes it, and no background audio mode is added for it.
+    // navigator.audioSession.type = 'playback' makes it media (.playback,
+    // still mixing), as Safari's Audio Session API does.
+    expect(audio).toContain('CraftNativeSounds.claimSession(respectSilentSwitch: !wantsPlayback)')
+    expect(audio).toContain('wantsPlayback = type == "playback" || type == "play-and-record"')
+    expect(audio).toContain('globalThis.navigator.audioSession = audioSession;')
+    expect(audio).toContain('CraftNativeSounds.releaseSession(respectedSilentSwitch: !claimedPlayback)')
+    expect(services).toContain('category = throughSilentSwitch > 0 ? .playback : .ambient')
+    expect(services).toContain('Self.releaseSession(respectedSilentSwitch: sound.respectsSilentSwitch)')
     expect(services).toContain('try session.setCategory(category, mode: .default, options: [.mixWithOthers])')
     expect(services).toContain('AVAudioSession.interruptionNotification')
     expect(services).toContain('sound.interrupted = true')
