@@ -246,10 +246,16 @@ final class DriverTests: XCTestCase {
 
     /// A short target fits entirely; an oversized target fills the viewport.
     func visibleScrollFrame(_ target: CGRect, in viewport: CGRect) -> Bool {
-        let visible = target.intersection(viewport)
-        return !target.isEmpty && !viewport.isEmpty && !visible.isNull
-            && visible.width >= min(target.width, viewport.width)
-            && visible.height >= min(target.height, viewport.height)
+        guard !target.isEmpty, !viewport.isEmpty else { return false }
+        // Compare edges directly: subtracting fractional coordinates can make a fully
+        // visible row appear shorter. Allow one representable step at a shared edge.
+        func covers(_ lower: CGFloat, _ upper: CGFloat, _ otherLower: CGFloat, _ otherUpper: CGFloat) -> Bool {
+            lower.nextDown <= otherLower && upper.nextUp >= otherUpper
+        }
+        return (covers(viewport.minX, viewport.maxX, target.minX, target.maxX)
+                || covers(target.minX, target.maxX, viewport.minX, viewport.maxX))
+            && (covers(viewport.minY, viewport.maxY, target.minY, target.maxY)
+                || covers(target.minY, target.maxY, viewport.minY, viewport.maxY))
     }
 
     func scrollTargetVisible(_ target: XCUIElement?) -> Bool {

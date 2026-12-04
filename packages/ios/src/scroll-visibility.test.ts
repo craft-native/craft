@@ -67,6 +67,11 @@ precondition(visibleScrollFrame(CGRect(x: 24, y: 0, width: 327, height: 700), in
 precondition(!visibleScrollFrame(CGRect(x: 24, y: 400, width: 327, height: 700), in: viewport))
 precondition(!visibleScrollFrame(.zero, in: viewport))
 precondition(!visibleScrollFrame(CGRect(x: 24, y: 400, width: 327, height: 52), in: .zero))
+// The final pickup slot was on screen, with its bottom flush against a fractional viewport.
+let slots = CGRect(x: 16, y: 204.3, width: 370, height: 593.7)
+precondition(visibleScrollFrame(CGRect(x: 16, y: 751.7, width: 370, height: 46.3), in: slots))
+precondition(visibleScrollFrame(CGRect(x: 16, y: 751.6666666666667, width: 370, height: 46.333333333333336), in: slots))
+precondition(!visibleScrollFrame(CGRect(x: 16, y: 751.8, width: 370, height: 46.3), in: slots))
 print("native scroll visibility passed")
 `)
     const child = Bun.spawn(['swift', source], { stdout: 'pipe', stderr: 'pipe' })
