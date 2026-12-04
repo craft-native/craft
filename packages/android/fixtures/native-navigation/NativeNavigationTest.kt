@@ -1738,7 +1738,10 @@ class NativeNavigationTest {
                 val group = find(chrome, "craft-tab-accessory-group") as LinearLayout
                 val companions = group.getChildAt(0) as LinearLayout
                 val add = companions.getChildAt(0)
-                val messages = group.getChildAt(1)
+                fun primaryAction(): View = (0 until group.childCount)
+                    .map(group::getChildAt)
+                    .single { it.isClickable && it.visibility == View.VISIBLE }
+                val messages = primaryAction()
                 assertEquals(LinearLayout.VERTICAL, group.orientation)
                 assertEquals("Add", add.contentDescription)
                 assertEquals("Messages, 3", messages.contentDescription)
@@ -1748,7 +1751,7 @@ class NativeNavigationTest {
                 chrome.apply(options, 0, "Home")
                 assertSame(group, find(chrome, "craft-tab-accessory-group"))
                 assertSame(add, companions.getChildAt(0))
-                assertSame(messages, group.getChildAt(1))
+                assertSame(messages, primaryAction())
                 assertEquals(LinearLayout.HORIZONTAL, group.orientation)
                 chrome.apply(org.json.JSONObject().put("tabAccessory", org.json.JSONObject.NULL), 0, "Home")
                 assertEquals(View.GONE, group.visibility)
