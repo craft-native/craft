@@ -558,7 +558,8 @@ final class CraftHybrid: NSObject {
     /// The secure-storage key the native gate checks: `nativeGate.token`,
     /// else `sessionTokenKey`, else `auth.token`.
     static func gateTokenKey(_ config: CraftConfig) -> String {
-        config.nativeGate?.token ?? config.sessionTokenKey ?? "auth.token"
+        guard let gate = config.nativeGate else { return config.sessionTokenKey ?? "auth.token" }
+        return gate.token ?? config.sessionTokenKey ?? "auth.token"
     }
 
     /// Whether the gate finds a sign-in: the same item `getSync` reads.
