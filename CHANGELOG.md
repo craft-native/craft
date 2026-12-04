@@ -1,5 +1,21 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.578...v0.0.579)
+
+## 🐛 Bug Fixes
+
+- **ios**: spring the + beside the tab bar in and out with the screen transition ([c3964fa](https://github.com/craft-native/craft/commit/c3964fa)) _(by glennmichael123)_
+- **android**: preserve route parameters when opening a tab ([2ab45ec](https://github.com/craft-native/craft/commit/2ab45ec)) _(by Chris)_
+
+## 🧪 Tests
+
+- **ios**: the contract pins the + staying hidden while it springs away ([9c2c1e2](https://github.com/craft-native/craft/commit/9c2c1e2)) _(by glennmichael123)_
+
+## Contributors
+
+- _Chris_
+- _glennmichael123_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.577...v0.0.578)
 
 ## 🐛 Bug Fixes
