@@ -24,11 +24,21 @@ final class CraftMacWindow: NSWindow {
     }
 }
 
+struct CraftMacNavigationEntry {
+    let screen: String
+    let params: [String: Any]
+    let path: String
+}
+
 final class CraftMacScene: NSObject, NSWindowDelegate {
     let name: String
     let window: NSWindow
-    let runtime: CraftMacRuntime
-    let renderer: CraftMacRenderer
+    var runtime: CraftMacRuntime
+    var renderer: CraftMacRenderer
+    weak var application: CraftMacApplication?
+    var backStack: [CraftMacNavigationEntry] = []
+    var forwardStack: [CraftMacNavigationEntry] = []
+    var currentEntry: CraftMacNavigationEntry
     /// Where the close button's top-left corner sits, from the window's top-left (`--traffic-lights 18,18`):
     /// a browser lines the buttons up with its own toolbar row. Nil keeps AppKit's place.
     let trafficLights: CGPoint?
@@ -63,6 +73,10 @@ final class CraftMacScene: NSObject, NSWindowDelegate {
     init(name: String, route: String, options: [String: Any], application: CraftMacApplication, runtime prepared: CraftMacRuntime? = nil) {
         CraftTrace.mark("scene \(name)")
         self.name = name
+        self.application = application
+        let initialParams = options["params"] as? [String: Any] ?? [:]
+        let initialPath = options["routeURL"] as? String ?? (route == application.initialRoute ? "/" : route)
+        self.currentEntry = CraftMacNavigationEntry(screen: route, params: initialParams, path: initialPath)
         let width = number(options["width"]) ?? 1120, height = number(options["height"]) ?? 740
         let transparent = (options["titlebarStyle"] as? String ?? application.titlebarStyle) == "transparent"
         let viewport = Self.contentSize(options: options, application: application, name: name)
@@ -181,6 +195,71 @@ final class CraftMacScene: NSObject, NSWindowDelegate {
             window.standardWindowButton(type)?.setFrameOrigin(CGPoint(x: inset.x + CGFloat(index) * (size.width + 6), y: (height - size.height) / 2))
         }
     }
+    /// Swaps the active native screen inside this window while preserving frame, title bar and chrome.
+    func swapScreen(_ entry: CraftMacNavigationEntry) {
+        guard let application else { return }
+        let oldRuntime = runtime
+        let size = window.contentLayoutRect.size
+        let viewport = size.width > 0 && size.height > 0 ? size : startedViewport
+        let nextRuntime = application.startScreen(
+            route: entry.screen,
+            options: ["params": entry.params, "routeURL": entry.path],
+            viewport: viewport,
+            colorScheme: CraftMacColor.isDark ? "dark" : "light"
+        )
+        let nextRenderer = CraftMacRenderer(runtime: nextRuntime)
+        nextRenderer.window = window
+        nextRenderer.root.autoresizingMask = [.width, .height]
+        runtime = nextRuntime
+        renderer = nextRenderer
+        currentEntry = entry
+        reportedViewportWidth = viewport.width
+        if let macWindow = window as? CraftMacWindow { macWindow.runtime = nextRuntime }
+        if isPanel, let material = window.contentView as? NSVisualEffectView {
+            for sub in material.subviews { sub.removeFromSuperview() }
+            nextRenderer.root.frame = material.bounds
+            material.addSubview(nextRenderer.root)
+        } else {
+            nextRenderer.root.frame = window.contentLayoutRect
+            window.contentView = nextRenderer.root
+        }
+        nextRuntime.attach(self)
+        nextRuntime.send("SCREEN_FOCUS", ["focused": true])
+        placeTrafficLights()
+        oldRuntime.dispose()
+    }
+
+    func navigate(to entry: CraftMacNavigationEntry, replace: Bool) {
+        if !replace, entry.path != currentEntry.path || entry.screen != currentEntry.screen {
+            backStack.append(currentEntry)
+            if backStack.count > 40 { backStack.removeFirst(backStack.count - 40) }
+            forwardStack.removeAll()
+        }
+        swapScreen(entry)
+    }
+
+    func goBack() -> Bool {
+        guard let previous = backStack.popLast() else { return false }
+        forwardStack.append(currentEntry)
+        swapScreen(previous)
+        return true
+    }
+
+    func goForward() -> Bool {
+        guard let next = forwardStack.popLast() else { return false }
+        backStack.append(currentEntry)
+        swapScreen(next)
+        return true
+    }
+
+    func popToRoot() -> Bool {
+        guard let root = backStack.first else { return false }
+        backStack.removeAll()
+        forwardStack.removeAll()
+        swapScreen(root)
+        return true
+    }
+
     func windowDidResize(_ notification: Notification) { placeTrafficLights(); reportViewport() }
     func windowDidExitFullScreen(_ notification: Notification) { placeTrafficLights(); reportViewport() }
     func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -216,6 +295,7 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
     var appName = "Craft"
     var bundle = ""
     var initialRoute = "Main"
+    var routes: [String: String] = [:]
     var titlebarStyle = "standard"
     var trafficLights: [Any]?
     /// Apps that ship their own agent (Attic) hand out a session cookie at
@@ -433,9 +513,96 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
     }
     /// A screen's thread and context, its bundle evaluated as soon as the thread can.
     func startScreen(route: String, options: [String: Any], viewport: CGSize, colorScheme: String) -> CraftMacRuntime {
-        let runtime = CraftMacRuntime(route: route, params: options["params"] as? [String: Any] ?? [:], network: network, colorScheme: colorScheme)
+        let runtime = CraftMacRuntime(route: route, params: options["params"] as? [String: Any] ?? [:], routeURL: options["routeURL"] as? String, network: network, colorScheme: colorScheme)
         runtime.load(bundle, viewport: viewport)
         return runtime
+    }
+
+    /// Resolves a URL path (`/places/foo?bar=1`), custom scheme (`tipami://places/foo`), or bare screen name against `routes` in `craft-app.json`.
+    func matchRoute(_ rawPath: String) -> CraftMacNavigationEntry? {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let components = URLComponents(string: trimmed)
+        let pathPart: String
+        if let scheme = components?.scheme?.lowercased(), !scheme.isEmpty {
+            if scheme == "http" || scheme == "https" {
+                pathPart = components?.path.isEmpty == false ? components!.path : "/"
+            } else {
+                let host = components?.host ?? ""
+                let rest = components?.path ?? ""
+                pathPart = host.isEmpty ? (rest.isEmpty ? "/" : rest) : "/\(host)\(rest == "/" ? "" : rest)"
+            }
+        } else {
+            pathPart = components?.path.isEmpty == false ? components!.path : trimmed.split(separator: "?", maxSplits: 1).first.map(String.init) ?? "/"
+        }
+        var params: [String: Any] = [:]
+        for item in components?.queryItems ?? [] {
+            params[item.name] = item.value ?? ""
+        }
+        let normalizedPath = pathPart.count > 1 && pathPart.hasSuffix("/") ? String(pathPart.dropLast()) : pathPart
+        // 1. Direct static route match
+        if let exact = routes[normalizedPath] {
+            return CraftMacNavigationEntry(screen: exact, params: params, path: trimmed)
+        }
+        // 2. Dynamic `:param` route pattern match
+        let segments = normalizedPath.split(separator: "/").map(String.init)
+        for (pattern, screen) in routes.sorted(by: { $0.key.count > $1.key.count }) {
+            let patternSegments = pattern.split(separator: "/").map(String.init)
+            guard patternSegments.count == segments.count else { continue }
+            var matched = true
+            var extracted: [String: Any] = params
+            for (pat, seg) in zip(patternSegments, segments) {
+                if pat.hasPrefix(":") {
+                    let key = String(pat.dropFirst())
+                    extracted[key] = seg.removingPercentEncoding ?? seg
+                } else if pat != seg {
+                    matched = false
+                    break
+                }
+            }
+            if matched {
+                return CraftMacNavigationEntry(screen: screen, params: extracted, path: trimmed)
+            }
+        }
+        // 3. Bare screen name match (e.g. "Discover" or "Settings")
+        if !trimmed.hasPrefix("/"), !trimmed.contains("/") {
+            return CraftMacNavigationEntry(screen: trimmed, params: params, path: trimmed)
+        }
+        return nil
+    }
+
+    func navigate(_ method: String, args: [Any], scene: CraftMacScene?, answer: @escaping (Any) -> Void, fail: @escaping (String, String) -> Void) {
+        let target = scene ?? scenes["main"]
+        switch method {
+        case "open", "push", "replace":
+            let rawPath: String
+            if let s = args.first as? String { rawPath = s }
+            else if let dict = args.first as? [String: Any], let p = dict["path"] as? String ?? dict["route"] as? String { rawPath = p }
+            else { fail("INVALID_ARGUMENT", "Navigation.\(method) requires a route path"); return }
+            guard let entry = matchRoute(rawPath) else {
+                fail("ROUTE_NOT_FOUND", "No macOS route matches \(rawPath)")
+                return
+            }
+            target?.navigate(to: entry, replace: method == "replace")
+            answer(entry.path)
+        case "pop", "goBack":
+            answer(target?.goBack() ?? false)
+        case "goForward":
+            answer(target?.goForward() ?? false)
+        case "popToRoot":
+            answer(target?.popToRoot() ?? false)
+        case "canGoBack":
+            answer(!(target?.backStack.isEmpty ?? true))
+        case "setOptions":
+            if let opts = args.first as? [String: Any], let title = opts["title"] as? String, !title.isEmpty {
+                target?.window.title = title
+            }
+            answer(true)
+        case "setChrome", "setTabBar", "updateTabItem", "proceed":
+            answer(true)
+        default:
+            fail("UNSUPPORTED_METHOD", "Unsupported Navigation method: \(method)")
+        }
     }
     /// Starts the main window's screen before AppKit launches: connecting to the window server and
     /// launching take a few hundred milliseconds, most of them waiting, and the screen evaluates its
@@ -448,6 +615,14 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
     }
     /// A menu command goes to the window it was chosen in (the key window), else the main one: with
     /// two windows of the same screen open, cmd-T opens one tab, not one in each.
+    @objc func navigateBack(_ sender: Any?) {
+        let target = scenes.values.first { $0.window === NSApp.keyWindow } ?? scenes["main"]
+        _ = target?.goBack()
+    }
+    @objc func navigateForward(_ sender: Any?) {
+        let target = scenes.values.first { $0.window === NSApp.keyWindow } ?? scenes["main"]
+        _ = target?.goForward()
+    }
     @objc func command(_ item: NSMenuItem) {
         guard let id = item.representedObject as? String else { return }
         let target = scenes.values.first { $0.window === NSApp.keyWindow } ?? scenes["main"]
@@ -499,6 +674,11 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
         let view = NSMenu(title: "View")
         let sidebar = view.addItem(withTitle: "Hide Sidebar", action: #selector(CraftMacSplit.toggleSidebar(_:)), keyEquivalent: "s")
         sidebar.keyEquivalentModifierMask = [.control, .command]
+        view.addItem(.separator())
+        let back = view.addItem(withTitle: "Back", action: #selector(navigateBack(_:)), keyEquivalent: "[")
+        back.target = self
+        let forward = view.addItem(withTitle: "Forward", action: #selector(navigateForward(_:)), keyEquivalent: "]")
+        forward.target = self
         addMenu(view, to: bar)
         let window = NSMenu(title: "Window")
         window.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
@@ -1231,6 +1411,7 @@ final class CraftMacStatusItem: NSObject {
         application.bundle = try String(contentsOfFile: bundlePath, encoding: .utf8)
         application.appName = argument("--title", key: "title", fallback: "Craft")
         application.initialRoute = argument("--route", key: "route", fallback: "Main")
+        application.routes = packaged["routes"] as? [String: String] ?? [:]
         application.titlebarStyle = argument("--titlebar-style", key: "titlebarStyle", fallback: "standard")
         // `18,18` on the command line; `[18, 18]` in craft-app.json.
         application.dockMenu = packaged["dockMenu"] as? [[String: Any]] ?? []

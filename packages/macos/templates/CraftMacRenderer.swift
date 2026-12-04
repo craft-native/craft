@@ -764,14 +764,39 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         }
     }
 
+    private func applyImageContent(_ image: NSImageView, decoded: NSImage?) {
+        let fit = (props["objectFit"] as? String ?? props["resizeMode"] as? String ?? style["objectFit"] as? String ?? "").lowercased()
+        image.wantsLayer = true
+        image.layer?.masksToBounds = true
+        if fit == "cover", let decoded, let cg = decoded.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            image.image = nil
+            image.layer?.contents = cg
+            image.layer?.contentsScale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+            image.layer?.contentsGravity = .resizeAspectFill
+            return
+        }
+        image.layer?.contents = nil
+        if fit == "fill" || fit == "stretch" {
+            image.imageScaling = .scaleAxesIndependently
+        } else {
+            image.imageScaling = .scaleProportionallyUpOrDown
+        }
+        image.image = decoded
+    }
+
     private func configureImage(_ image: NSImageView) {
         let source = props["source"] as? String ?? props["src"] as? String ?? (props["source"] as? [String: Any])?["uri"] as? String ?? ""
-        guard source != imageSource else { return }
-        imageSource = source; imageTask?.cancel(); imageTask = nil; image.image = nil
+        if source == imageSource {
+            if let cached = CraftMacImageCache.shared.object(forKey: source as NSString) {
+                applyImageContent(image, decoded: cached)
+            }
+            return
+        }
+        imageSource = source; imageTask?.cancel(); imageTask = nil; applyImageContent(image, decoded: nil)
         guard !source.isEmpty else { return }
         let cacheKey = source as NSString
         if let cached = CraftMacImageCache.shared.object(forKey: cacheKey) {
-            image.image = cached
+            applyImageContent(image, decoded: cached)
             fire("onLoad")
             return
         }
@@ -789,8 +814,8 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
                 }
                 CraftMacImageCache.shared.setObject(decoded, forKey: cacheKey, cost: cost)
                 DispatchQueue.main.async {
-                    guard let self, self.imageSource == source else { return }
-                    image?.image = decoded
+                    guard let self, self.imageSource == source, let image else { return }
+                    self.applyImageContent(image, decoded: decoded)
                     self.fire("onLoad")
                 }
             }
@@ -813,8 +838,8 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             }
             CraftMacImageCache.shared.setObject(decoded, forKey: cacheKey, cost: cost)
             DispatchQueue.main.async {
-                guard let self, self.imageSource == source else { return }
-                image?.image = decoded
+                guard let self, self.imageSource == source, let image else { return }
+                self.applyImageContent(image, decoded: decoded)
                 self.fire("onLoad")
             }
         }

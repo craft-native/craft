@@ -137,7 +137,7 @@ final class CraftMacScriptThread: Thread {
 final class CraftMacRuntime {
     /// What this host offers a screen. `web` (tabs in a `<WebView>`) only in a build made with `webkit: true`.
     static var capabilities: [String] {
-        var list = ["desktop", "statusItem", "globalShortcuts", "fetch", "eventStream", "storage", "secureStorage", "clipboard", "dialog", "linking", "haptics"]
+        var list = ["desktop", "statusItem", "globalShortcuts", "navigation", "browser", "share", "fetch", "eventStream", "storage", "secureStorage", "clipboard", "dialog", "linking", "haptics"]
         #if CRAFT_NOTIFICATIONS
         list.append("notifications")
         #endif
@@ -153,6 +153,7 @@ final class CraftMacRuntime {
         return list
     }
     let route: String
+    let routeURL: String?
     let network: CraftMacNetwork
     private let thread = CraftMacScriptThread()
     /// Decodes what the screen posts (`receive`), in the order it was posted, and keeps its network tasks.
@@ -175,8 +176,9 @@ final class CraftMacRuntime {
 
     /// Starts the screen's thread and makes its context there. `colorScheme` is the appearance the screen
     /// starts with, read by the caller: AppKit's appearance can only be asked on the main thread.
-    init(route: String, params: [String: Any], network: CraftMacNetwork, colorScheme: String) {
+    init(route: String, params: [String: Any], routeURL: String? = nil, network: CraftMacNetwork, colorScheme: String) {
         self.route = route
+        self.routeURL = routeURL
         self.network = network
         thread.begin()
         thread.run { self.setUp(params: params, colorScheme: colorScheme) }
@@ -259,13 +261,14 @@ final class CraftMacRuntime {
         context.setObject(route, forKeyedSubscript: "__stxNativeRoute" as NSString)
         context.setObject(params, forKeyedSubscript: "__stxNativeParams" as NSString)
         let info = Bundle.main.infoDictionary ?? [:]
-        let bridge: [String: Any] = [
+        var bridge: [String: Any] = [
             "platform": "macos", "mutationProtocolVersion": 1, "capabilityProtocolVersion": 1,
             "capabilityTimeoutMs": 30_000, "capabilities": Self.capabilities,
             "sessionTokenKey": "auth.token",
             "initialAppState": "active", "colorScheme": colorScheme,
             "appURL": network.base.absoluteString, "appVersion": info["CFBundleShortVersionString"] as? String ?? "", "appBuild": info["CFBundleVersion"] as? String ?? ""
         ]
+        if let routeURL, !routeURL.isEmpty { bridge["routeURL"] = routeURL }
         let bridgeJSON = String(data: try! JSONSerialization.data(withJSONObject: bridge), encoding: .utf8)!
         context.evaluateScript("""
         globalThis.__stxNativeCallback = null;
@@ -608,6 +611,30 @@ final class CraftMacRuntime {
         case "Linking":
             guard let text = args.first as? String, let url = URL(string: text), let scheme = url.scheme?.lowercased(), ["https", "http", "imessage", "sms", "mailto", "x-apple.systempreferences"].contains(scheme) else { fail(id, "INVALID_ARGUMENT", "Unsupported URL scheme"); return }
             answer(id, method == "canOpenURL" ? NSWorkspace.shared.urlForApplication(toOpen: url) != nil : NSWorkspace.shared.open(url))
+        case "Browser":
+            let text = args.first as? String ?? options["url"] as? String ?? ""
+            guard let url = URL(string: text), let scheme = url.scheme?.lowercased(), ["https", "http"].contains(scheme) else { fail(id, "INVALID_ARGUMENT", "Browser.open requires an http(s) URL"); return }
+            let opened = NSWorkspace.shared.open(url)
+            answer(id, ["ok": opened, "url": text])
+        case "Share":
+            let shareText = options["url"] as? String ?? options["text"] as? String ?? options["title"] as? String ?? (args.first as? String ?? "")
+            guard !shareText.isEmpty else { answer(id, false); return }
+            var items: [Any] = []
+            if let title = options["title"] as? String, !title.isEmpty { items.append(title) }
+            if let text = options["text"] as? String, !text.isEmpty { items.append(text) }
+            if let rawUrl = options["url"] as? String, let url = URL(string: rawUrl) { items.append(url) }
+            if items.isEmpty { items.append(shareText) }
+            if let view = scene?.window.contentView, scene?.window.isVisible == true {
+                let picker = NSSharingServicePicker(items: items)
+                let rect = NSRect(x: view.bounds.midX - 1, y: view.bounds.midY - 1, width: 2, height: 2)
+                picker.show(relativeTo: rect, of: view, preferredEdge: .minY)
+            } else {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(shareText, forType: .string)
+            }
+            answer(id, true)
+        case "Navigation":
+            CraftMacApplication.shared.navigate(method, args: args, scene: scene, answer: { [weak self] value in self?.answer(id, value) }, fail: { [weak self] code, message in self?.fail(id, code, message) })
         #if CRAFT_WEBKIT
         case "Web": CraftMacWebTabs.shared.perform(method, args, owner: self, answer: { [weak self] value in self?.answer(id, value) }, fail: { [weak self] code, message in self?.fail(id, code, message) })
         #endif
