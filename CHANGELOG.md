@@ -1,5 +1,15 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.576...v0.0.577)
+
+## 🐛 Bug Fixes
+
+- **e2e,macos,ios**: override reduce-motion in macOS MapChecks, pin iOS unit fixtures to main script thread, enable local DB in NativeRender, and match bundle-scoped Keychain services ([15ba45c](https://github.com/craft-native/craft/commit/15ba45c)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.575...v0.0.576)
 
 ## 🚀 Features
