@@ -83,11 +83,23 @@ enum CraftMacKeychain {
         lock.lock()
         defer { lock.unlock() }
         _ = run(account) { SecItemDelete($0 as CFDictionary) }
-        let status = run(account) { query in
+        return add(account, value) == errSecSuccess
+    }
+    private static func add(_ account: String, _ value: String) -> OSStatus {
+        run(account) { query in
             var query = query; query[kSecValueData as String] = Data(value.utf8); query[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
             return SecItemAdd(query as CFDictionary, nil)
         }
-        return status == errSecSuccess
+    }
+    /// One Keychain insert leaves the original value and access policy intact on a duplicate.
+    static func setIfAbsent(_ account: String, _ value: String) -> Bool? {
+        lock.lock()
+        defer { lock.unlock() }
+        switch add(account, value) {
+        case errSecSuccess: return true
+        case errSecDuplicateItem: return false
+        default: return nil
+        }
     }
     @discardableResult static func remove(_ account: String?) -> Bool {
         lock.lock()
@@ -137,7 +149,7 @@ final class CraftMacScriptThread: Thread {
 final class CraftMacRuntime {
     /// What this host offers a screen. `web` (tabs in a `<WebView>`) only in a build made with `webkit: true`.
     static var capabilities: [String] {
-        var list = ["desktop", "statusItem", "globalShortcuts", "navigation", "browser", "share", "fetch", "eventStream", "storage", "secureStorage", "clipboard", "dialog", "linking", "haptics"]
+        var list = ["desktop", "statusItem", "globalShortcuts", "navigation", "browser", "share", "fetch", "eventStream", "storage", "secureStorage", "secureStorageSetIfAbsent", "crypto", "clipboard", "dialog", "linking", "haptics"]
         #if CRAFT_NOTIFICATIONS
         list.append("notifications")
         #endif
@@ -488,6 +500,9 @@ final class CraftMacRuntime {
             switch module {
             case "Network": fetch(id, method, args)
             case "Storage", "SecureStorage": store(id, module, method, args)
+            case "Crypto":
+                if method == "randomUUID" { answer(id, UUID().uuidString.lowercased()) }
+                else { fail(id, "UNSUPPORTED_METHOD", method) }
             default: DispatchQueue.main.async { self.whenAttached { self.perform(id, module, method, args) } }
             }
         case "API_CANCEL":
@@ -575,6 +590,11 @@ final class CraftMacRuntime {
                 guard CraftMacKeychain.set(key, value) else { fail(id, "SECURE_STORAGE_ERROR", "Secure storage could not be written"); return }
                 if key == "auth.token" { sessionChanged(key, token: value, previous: previous) }
                 answer(id, true)
+            case "setIfAbsent":
+                guard args.count == 2, let value = args[1] as? String else { fail(id, "INVALID_ARGUMENT", "SecureStorage.setIfAbsent needs a key and string value"); return }
+                guard let inserted = CraftMacKeychain.setIfAbsent(key, value) else { fail(id, "SECURE_STORAGE_ERROR", "Secure storage could not be written"); return }
+                if inserted && key == "auth.token" { sessionChanged(key, token: value, previous: nil) }
+                answer(id, inserted)
             case "remove":
                 let previous = key == "auth.token" ? CraftMacKeychain.get(key) : nil
                 guard CraftMacKeychain.remove(key) else { fail(id, "SECURE_STORAGE_ERROR", "Secure storage could not be removed"); return }

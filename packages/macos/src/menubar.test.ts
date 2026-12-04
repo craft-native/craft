@@ -167,8 +167,26 @@ test.skipIf(process.platform !== 'darwin')('a menu-bar app shows a status item w
     await first.act({ action: 'statusItemClick', id: 'geocode' })
     const opened = await first.until(() => first.log(), 'the popover screen')
     expect(opened.route).toBe('Popover')
-    expect(opened.capabilities).toEqual(expect.arrayContaining(['statusItem', 'globalShortcuts']))
-    let state = first.state()!
+    expect(opened.capabilities).toEqual(expect.arrayContaining(['statusItem', 'globalShortcuts', 'crypto', 'secureStorage', 'secureStorageSetIfAbsent']))
+    const firstId = (await first.call('first-uuid', 'Crypto', 'randomUUID', [])).data as string
+    const secondId = (await first.call('second-uuid', 'Crypto', 'randomUUID', [])).data as string
+    const uuidV4 = /^[a-f\d]{8}-[a-f\d]{4}-4[a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12}$/
+    expect(firstId).toMatch(uuidV4)
+    expect(secondId).toMatch(uuidV4)
+    expect(firstId).not.toBe(secondId)
+    const guestKey = `guest-session-fixture-${crypto.randomUUID()}`
+    try {
+      const [left, right] = await Promise.all([
+        first.call('insert-first', 'SecureStorage', 'setIfAbsent', [guestKey, firstId]),
+        first.call('insert-second', 'SecureStorage', 'setIfAbsent', [guestKey, secondId]),
+      ])
+      expect([left.data, right.data].sort()).toEqual([false, true])
+      expect(await first.call('read-guest', 'SecureStorage', 'get', [guestKey])).toEqual({ data: left.data === true ? firstId : secondId })
+    }
+    finally {
+      await first.call('remove-guest', 'SecureStorage', 'remove', [guestKey])
+    }
+    const state = first.state()!
     expect(state.statusItems[0].shown).toBe(true)
     expect(state.windows.find(window => window.name === 'statusItem:geocode')).toMatchObject({ shown: true, panel: true })
 
