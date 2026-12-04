@@ -317,6 +317,8 @@ describe('Android minimalism', () => {
     // Helper functions emit entries only when configured
     expect(renderAndroidQueries({ appName: 'A', packageName: 'a.b' })).toBe('')
     expect(renderAndroidQueries({ appName: 'A', packageName: 'a.b', enableTextToSpeech: true })).toContain('TTS_SERVICE')
+    // A native app always offers `speech`, so it always declares the engine query.
+    expect(renderAndroidQueries({ appName: 'A', packageName: 'a.b', renderer: 'native' })).toContain('TTS_SERVICE')
     expect(renderAndroidUsesFeatures({ appName: 'A', packageName: 'a.b' })).toBe('')
     expect(renderAndroidUsesFeatures({ appName: 'A', packageName: 'a.b', enableCamera: true, enableGeolocation: true })).toContain('android.hardware.camera')
     expect(renderAndroidUsesFeatures({ appName: 'A', packageName: 'a.b', enableCamera: true, enableGeolocation: true })).toContain('android.hardware.location.gps')
@@ -357,6 +359,103 @@ describe('Android minimalism', () => {
     expect(fullBridge).toContain('import com.google.android.play.core.review.ReviewManagerFactory')
     expect(fullBridge).toContain('import com.android.billingclient.api.*')
     expect(fullBridge).toContain('import com.google.mlkit.vision.label.ImageLabeling')
+  })
+
+  it('carries v0.0.565 secure values over only in apps with secure storage', async () => {
+    // fixtures/native-navigation/NativeSecureStorageMigrationTest.kt seeds the
+    // real v0.0.565 format on a device; this checks what each app is given.
+    const on = createTempDir('craft-android-secure-migration-on-')
+    await init({ name: 'SecureOn', packageName: 'dev.craft.secureon', output: on, runtimeDir: null, config: { enableSecureStorage: true } })
+    const onPrefs = readFileSync(join(on, 'app/src/main/java/dev/craft/secureon/CraftSecurePreferences.kt'), 'utf8')
+    expect(readFileSync(join(on, 'app/build.gradle.kts'), 'utf8')).toContain('implementation("androidx.security:security-crypto:1.1.0-alpha06")')
+    expect(onPrefs).toContain('androidx.security.crypto.EncryptedSharedPreferences.create(')
+    expect(onPrefs).toContain('also { migrateLegacy(appContext, prefsName, prefs, it) }')
+    expect(onPrefs).toContain('"__androidx_security_crypto_encrypted_prefs_key_keyset__"')
+    const onBridge = readFileSync(join(on, 'app/src/main/java/dev/craft/secureon/CraftBridge.kt'), 'utf8')
+    expect(onBridge).toContain('"craft_shared_$group" else "craft_shared"')
+    expect(onBridge).toContain('if (editor.commit()) plain.edit().clear().commit()')
+
+    const off = createTempDir('craft-android-secure-migration-off-')
+    await init({ name: 'SecureOff', packageName: 'dev.craft.secureoff', output: off, runtimeDir: null, config: { renderer: 'native' } })
+    const offPrefs = readFileSync(join(off, 'app/src/main/java/dev/craft/secureoff/CraftSecurePreferences.kt'), 'utf8')
+    expect(readFileSync(join(off, 'app/build.gradle.kts'), 'utf8')).not.toContain('androidx.security:security-crypto')
+    expect(offPrefs).not.toContain('androidx.security.crypto')
+    expect(offPrefs).toContain('private fun readLegacy(context: Context, prefsName: String): Map<String, *>? = null')
+    expect(offPrefs).not.toContain('CRAFT_SECURE_MIGRATION')
+  })
+
+  it('stands an inert stub in for every pruned class the always-emitted host still names', async () => {
+    const java = (dir: string, pkg: string) => join(dir, 'app/src/main/java', ...pkg.split('.'))
+    const runtime = (dir: string) => join(dir, 'app/src/main/java/com/craft/runtime')
+    // Every class the host, services, capabilities or bridge name, and the
+    // generated sources must declare it: the minimal apps compiled only on a
+    // runtime flag before, and failed to compile once the files were pruned.
+    const names = ['CraftCrashReporter', 'CraftHeartRate', 'CraftHeartRateException', 'CraftBluetooth', 'CraftNativeSounds', 'CraftNativeMotion',
+      'CraftNativeBarometer', 'CraftNativePedometer', 'CraftAndroidMotionSource', 'CraftLocationRecordingStore', 'LocationRecordingService',
+      'CraftRecordingException', 'CraftNativeMapView']
+    const sources = (dir: string) => [...new Bun.Glob('**/*.kt').scanSync({ cwd: join(dir, 'app/src/main/java'), absolute: true })]
+      .map(path => readFileSync(path, 'utf8')).join('\n')
+    const declares = (source: string, name: string) => new RegExp(`\\b(?:class|object|interface) ${name}\\b`).test(source)
+    const uses = (source: string, name: string) => source.split('\n').some(line => !/^\s*(?:\/\/|\*|\/\*)/.test(line) && new RegExp(`\\b${name}\\b`).test(line.replace(/\/\/.*$/, '')))
+    const real = ['CraftBluetooth.kt', 'CraftNativeMotion.kt', 'CraftNativeSounds.kt', 'CraftCrashReporter.kt', 'CraftHeartRate.kt']
+
+    const off = createTempDir('craft-android-stubs-off-')
+    // Maps are the one feature a native app has unless it says otherwise.
+    await init({ name: 'StubsOff', packageName: 'dev.craft.stubsoff', output: off, runtimeDir: null, config: { renderer: 'native', enableMaps: false } })
+    const offJava = java(off, 'dev.craft.stubsoff')
+    const offGradle = readFileSync(join(off, 'app/build.gradle.kts'), 'utf8')
+    const offSources = sources(off)
+    for (const file of real) expect(existsSync(join(offJava, file))).toBe(false)
+    expect(existsSync(join(runtime(off), 'LocationRecordingService.kt'))).toBe(false)
+    expect(existsSync(join(runtime(off), 'CraftRecordingPressure.kt'))).toBe(false)
+    // Results the stubs return are refusals, not silent successes.
+    const featureStubs = readFileSync(join(offJava, 'CraftFeatureStubs.kt'), 'utf8')
+    for (const message of ['Bluetooth is disabled', 'Motion sensors are disabled', 'Sounds are disabled', 'Heart rate is disabled'])
+      expect(featureStubs).toContain(message)
+    expect(featureStubs).toContain('"CAPABILITY_DISABLED"')
+    expect(readFileSync(join(runtime(off), 'CraftRuntimeStubs.kt'), 'utf8')).toContain('CAPABILITY_DISABLED')
+    expect(readFileSync(join(offJava, 'CraftNativeServices.kt'), 'utf8')).toContain('done(failure("CAPABILITY_DISABLED", "Location is disabled"))')
+    // No SDK behind a disabled feature, and no source that still needs one.
+    for (const dep of ['play-services-location', 'play-services-maps', 'org.maplibre.gl']) expect(offGradle).not.toContain(dep)
+    for (const sdk of ['com.google.android.gms.location', 'com.google.android.gms.maps', 'org.maplibre.android']) expect(offSources).not.toContain(sdk)
+    expect(readFileSync(join(off, 'app/src/main/AndroidManifest.xml'), 'utf8')).not.toContain('CraftCrashReporterInit')
+    for (const name of names) if (uses(offSources, name)) expect({ name, declared: declares(offSources, name) }).toEqual({ name, declared: true })
+
+    // A native app that sets no map flag keeps the map host it had in v0.0.565.
+    const plain = createTempDir('craft-android-maps-default-')
+    await init({ name: 'MapsDefault', packageName: 'dev.craft.mapsdefault', output: plain, runtimeDir: null, config: { renderer: 'native' } })
+    expect(readFileSync(join(plain, 'app/build.gradle.kts'), 'utf8')).toContain('play-services-maps')
+    expect(sources(plain)).toContain('com.google.android.gms.maps')
+
+    // A barometer without location records no route, so it has no pressure journal to keep.
+    const baro = createTempDir('craft-android-stubs-barometer-')
+    await init({ name: 'StubsBaro', packageName: 'dev.craft.stubsbaro', output: baro, runtimeDir: null, config: { renderer: 'native', enableBarometer: true } })
+    expect(existsSync(join(runtime(baro), 'CraftRecordingPressure.kt'))).toBe(false)
+    const baroSources = sources(baro)
+    for (const name of names) if (uses(baroSources, name)) expect({ name, declared: declares(baroSources, name) }).toEqual({ name, declared: true })
+
+    const web = createTempDir('craft-android-stubs-web-')
+    await init({ name: 'StubsWeb', packageName: 'dev.craft.stubsweb', output: web, runtimeDir: null })
+    const webSources = sources(web)
+    expect(readFileSync(join(java(web, 'dev.craft.stubsweb'), 'CraftFeatureStubs.kt'), 'utf8')).toContain('internal object CraftCrashReporter')
+    for (const name of names) if (uses(webSources, name)) expect({ name, declared: declares(webSources, name) }).toEqual({ name, declared: true })
+
+    const on = createTempDir('craft-android-stubs-on-')
+    await init({ name: 'StubsOn', packageName: 'dev.craft.stubson', output: on, runtimeDir: null, config: {
+      renderer: 'native', enableBluetooth: true, enableMotionSensors: true, enableSounds: true, enableHeartRate: true, enableGeolocation: true,
+      mapProvider: 'maplibre', crashReporting: { key: 'bughq_test' },
+    } })
+    const onJava = java(on, 'dev.craft.stubson')
+    for (const file of real) expect(existsSync(join(onJava, file))).toBe(true)
+    expect(existsSync(join(onJava, 'CraftFeatureStubs.kt'))).toBe(false)
+    expect(existsSync(join(runtime(on), 'CraftRuntimeStubs.kt'))).toBe(false)
+    expect(existsSync(join(runtime(on), 'LocationRecordingService.kt'))).toBe(true)
+    expect(existsSync(join(runtime(on), 'CraftRecordingPressure.kt'))).toBe(true)
+    const onGradle = readFileSync(join(on, 'app/build.gradle.kts'), 'utf8')
+    expect(onGradle).toContain('com.google.android.gms:play-services-location')
+    expect(onGradle).toContain('org.maplibre.gl:android-sdk')
+    expect(readFileSync(join(onJava, 'MainActivity.kt'), 'utf8')).toContain('import org.maplibre.android.maps.MapView')
+    expect(readFileSync(join(onJava, 'CraftNativeServices.kt'), 'utf8')).toContain('locationClient.requestLocationUpdates')
   })
 
   it('enforces Pass 3 security, SQLite, networking, thread pool, bitmap, and APK minimalism hardening', async () => {
@@ -455,6 +554,8 @@ describe('Android minimalism', () => {
     expect(nativeCaps).not.toContain('Executors.newCachedThreadPool()')
     expect(nativeCaps).toContain('ThreadPoolExecutor(')
     expect(nativeCaps).toContain('LinkedBlockingQueue(256)')
+    // More than two requests at once: a pool only grows past its core when the queue is full.
+    expect(nativeCaps).toContain('private val networkExecutor = ThreadPoolExecutor(\n        16,\n        16,')
     expect(nativeCaps).toContain('allowCoreThreadTimeOut(true)')
     expect(nativeCaps).toContain('instanceFollowRedirects = false')
     expect(nativeCaps).not.toContain('instanceFollowRedirects = true')

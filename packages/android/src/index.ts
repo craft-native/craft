@@ -997,7 +997,9 @@ export function renderAndroidQueries(config: CraftAndroidConfig): string {
             <data android:scheme="https" />
         </intent>`)
   }
-  if (config.enableSpeechRecognition || config.enableTextToSpeech) {
+  // The native host always offers `speech` (TextToSpeech); from Android 11 it
+  // cannot bind an engine it has not declared it will look for.
+  if (config.renderer === 'native' || config.enableSpeechRecognition || config.enableTextToSpeech) {
     entries.push(`        <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>`)
@@ -1381,7 +1383,11 @@ export async function init(options: InitOptions): Promise<void> {
   }
 
   // Copy templates
-  const hasNativeMaps = config.renderer === 'native' && Boolean(config.enableMaps || config.mapProvider || config.mapsApiKey)
+  // Native apps have always drawn <Map> (v0.0.565 shipped the map host to every
+  // one), and apps such as a run tracker set no map flag at all, so the map
+  // stays on unless the app turns it off with `enableMaps: false`. Off, an
+  // empty CraftNativeMapView keeps the host's Map branch compiling.
+  const hasNativeMaps = config.renderer === 'native' && config.enableMaps !== false
   const mainActivityTemplate = readFileSync(join(
     TEMPLATES_DIR,
     config.renderer === 'native' ? 'MainActivityNative.kt.template' : 'MainActivity.kt.template',
@@ -1512,7 +1518,13 @@ internal class CraftNativeMapView(context: Context) : FrameLayout(context) {
   const permissionPolicy = readFileSync(join(TEMPLATES_DIR, 'CraftPermissionPolicy.kt.template'), 'utf8')
   writeFileSync(join(output, 'app/src/main/java', packagePath, 'CraftPermissionPolicy.kt'), permissionPolicy.replace(/\{\{PACKAGE_NAME\}\}/g, finalPackageName))
   const securePrefsTemplate = readFileSync(join(TEMPLATES_DIR, 'CraftSecurePreferences.kt.template'), 'utf8')
-  writeFileSync(join(output, 'app/src/main/java', packagePath, 'CraftSecurePreferences.kt'), securePrefsTemplate.replace(/\{\{PACKAGE_NAME\}\}/g, finalPackageName))
+  // Secure storage carries v0.0.565's EncryptedSharedPreferences values over
+  // once, which needs security-crypto to read them; apps without it ship neither.
+  writeFileSync(join(output, 'app/src/main/java', packagePath, 'CraftSecurePreferences.kt'), securePrefsTemplate
+    .replace(/\{\{PACKAGE_NAME\}\}/g, finalPackageName)
+    .replace(/ {8}\/\/ CRAFT_SECURE_MIGRATION_START[\s\S]*? {8}\/\/ CRAFT_SECURE_MIGRATION_END/, block => config.enableSecureStorage
+      ? block
+      : '        private fun readLegacy(context: Context, prefsName: String): Map<String, *>? = null'))
   // Biometric credential vault: emitted only when enableBiometric is enabled.
   const biometricVaultFile = join(output, 'app/src/main/java', packagePath, 'CraftBiometricVault.kt')
   if (config.enableBiometric) {
@@ -1773,7 +1785,8 @@ internal class CraftNativeMapView(context: Context) : FrameLayout(context) {
   mkdirSync(nativeDir, { recursive: true })
   writeFileSync(join(nativeDir, 'CraftNative.kt'), craftNative)
   const pressureFile = join(nativeDir, 'CraftRecordingPressure.kt')
-  if (config.enableGeolocation || config.enableBackgroundLocation || config.enableBarometer) {
+  // The barometer journal belongs to a route recording: it needs the location store.
+  if (locationEnabled) {
     writeFileSync(pressureFile, readFileSync(join(TEMPLATES_DIR, 'CraftRecordingPressure.kt.template'), 'utf-8'))
   }
   else {
@@ -2081,6 +2094,9 @@ ${cleartextDomains.map(d => `        <domain includeSubdomains="false">${escapeX
       : '')
     .replace(/\{\{BIOMETRIC_DEPENDENCY\}\}/g, config.enableBiometric
       ? '    implementation("androidx.biometric:biometric:1.1.0")'
+      : '')
+    .replace(/\{\{SECURE_STORAGE_MIGRATION_DEPENDENCY\}\}/g, config.enableSecureStorage
+      ? '    // Reads secure values stored by Craft v0.0.565 and earlier, once (CraftSecurePreferences.migrateLegacy)\n    implementation("androidx.security:security-crypto:1.1.0-alpha06")'
       : '')
     .replace(/\{\{LOCATION_DEPENDENCY\}\}/g, config.enableGeolocation || config.enableBackgroundLocation
       ? '    implementation("com.google.android.gms:play-services-location:21.1.0")'

@@ -22,7 +22,7 @@ describe('Craft Android builder', () => {
     for (const background of [false, true]) {
       const output = join(root, String(background))
       await init({ name: 'Pressure Recorder', output, runtimeDir: null, config: {
-        enableBarometer: true, enableBackgroundLocation: background,
+        enableBarometer: true, enableGeolocation: true, enableBackgroundLocation: background,
       } })
       const manifest = readFileSync(join(output, 'app/src/main/AndroidManifest.xml'), 'utf8')
       expect(manifest.includes('android.permission.WAKE_LOCK')).toBe(background)
@@ -188,7 +188,9 @@ describe('Craft Android builder', () => {
       const web = join(root, 'web')
       const bundle = join(root, 'screen.js')
       writeFileSync(bundle, 'globalThis.__stxNativeRoute = "home";')
-      await init({ name: 'Native', output: native, runtimeDir: null, config: { renderer: 'native' } })
+      // Maps are on for a native app unless it opts out: `native` opts out, so it
+      // gets the inert map view and no map SDK; `nativeMaps` gets the real host.
+      await init({ name: 'Native', output: native, runtimeDir: null, config: { renderer: 'native', enableMaps: false } })
       await init({ name: 'NativeMaps', output: nativeMaps, runtimeDir: null, config: { renderer: 'native', enableMaps: true } })
       await init({ name: 'Web', output: web, runtimeDir: null })
 

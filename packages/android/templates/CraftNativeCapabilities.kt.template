@@ -166,8 +166,11 @@ internal class CraftNativeCapabilities(
     }
     private val notificationStorage = context.getSharedPreferences("craft-native-notifications", Context.MODE_PRIVATE)
     private val databaseExecutor = Executors.newSingleThreadExecutor()
+    // Core == max: a ThreadPoolExecutor only grows past its core when the queue
+    // is full, so a core of 2 ran two fetches/downloads at a time. Idle threads
+    // still time out (allowCoreThreadTimeOut).
     private val networkExecutor = ThreadPoolExecutor(
-        2,
+        16,
         16,
         60L,
         TimeUnit.SECONDS,
