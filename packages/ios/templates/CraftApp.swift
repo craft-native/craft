@@ -963,11 +963,23 @@ final class CraftChrome: ObservableObject {
         /// A compact floating icon, instead of the system full-width accessory shelf.
         var iconOnly = false
         /// "vertical" or "horizontal": a shared material capsule. "beside":
-        /// the primary action alone, a circle in the tab bar's own row. Nil
-        /// keeps separate floating buttons.
+        /// the primary action alone, a circle in the tab bar's own row.
+        /// "searchBar": Apple Mail-style Liquid Glass floating row (leading
+        /// circular action, center search capsule, trailing circular action).
+        /// Nil keeps separate floating buttons.
         var accessoryLayout: String? = nil
         /// Whether the actions share one capsule.
         var accessoryGrouped: Bool { accessoryLayout == "vertical" || accessoryLayout == "horizontal" }
+        /// Whether the accessory draws the floating Mail-style search bar dock.
+        var isSearchBar: Bool { accessoryLayout == "searchBar" }
+        /// Center search capsule configuration when `isSearchBar` is true.
+        var searchPlaceholder: String? = nil
+        var searchPath: String? = nil
+        var searchSymbol: String? = nil
+        var searchAccessibilityLabel: String? = nil
+        var searchPresentation: String? = nil
+        /// When true on a searchBar dock, replaces the bottom tab bar on this screen.
+        var replacesTabBar = false
         /// How a tab accessory or one of its companions opens its path:
         /// "cover" for over everything, in a stack of its own.
         var presentation: String? = nil
@@ -1033,7 +1045,8 @@ final class CraftChrome: ObservableObject {
     /// view for the host to pad, so it is told instead (#523). Zero and nil
     /// while nothing floats, the keyboard is up, or the page ends above them.
     private func floatingActionsInPage() -> (reach: Int, frame: CGRect?) {
-        guard tabBarVisible, !keyboardUp, let actions = floatingActions,
+        let allowsHiddenBar = tabAccessory?.isSearchBar == true
+        guard (tabBarVisible || allowsHiddenBar), !keyboardUp, let actions = floatingActions,
               let page = webView, page.window != nil else { return (0, nil) }
         let inPage = page.convert(actions, from: nil)
         // In the tab bar's own row, the action reaches no higher than the bar
@@ -1176,14 +1189,26 @@ final class CraftChrome: ObservableObject {
         if let item, let path = item["path"] as? String,
            path.hasPrefix("/"), !path.hasPrefix("//"),
            let title = item["title"] as? String {
-            next = Tab(id: path, title: title, symbol: item["symbol"] as? String ?? "bubble.left",
-                badge: (item["badge"] as? String).flatMap { $0.isEmpty ? nil : String($0.prefix(8)) },
-                accessibilityLabel: item["accessibilityLabel"] as? String,
-                accessibilityValue: (item["accessibilityValue"] as? String).map { String($0.prefix(160)) },
-                iconOnly: (item["iconOnly"] as? Bool ?? false) || ["vertical", "horizontal", "beside"].contains(item["layout"] as? String ?? ""),
-                accessoryLayout: (item["layout"] as? String).flatMap { ["vertical", "horizontal", "beside"].contains($0) ? $0 : nil },
-                presentation: item["presentation"] as? String == "cover" ? "cover" : nil,
-                companions: ((item["companions"] as? [[String: Any]]) ?? []).prefix(2).compactMap { action in
+            let layout = (item["layout"] as? String).flatMap { ["vertical", "horizontal", "beside", "searchBar"].contains($0) ? $0 : nil }
+            let searchDict = item["search"] as? [String: Any]
+            let searchPath = (searchDict?["path"] as? String).flatMap { $0.hasPrefix("/") && !$0.hasPrefix("//") ? $0 : nil }
+            let searchPlaceholder = (searchDict?["placeholder"] as? String).flatMap { $0.isEmpty ? nil : String($0.prefix(80)) }
+            let searchSymbol = (searchDict?["symbol"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            let searchA11y = (searchDict?["accessibilityLabel"] as? String).flatMap { $0.isEmpty ? nil : String($0.prefix(160)) }
+            let searchPresentation = searchDict?["presentation"] as? String == "cover" ? "cover" : nil
+            var companions: [Tab] = []
+            if layout == "searchBar", let leading = item["leading"] as? [String: Any],
+               let leadingPath = leading["path"] as? String,
+               leadingPath.hasPrefix("/"), !leadingPath.hasPrefix("//"),
+               let leadingTitle = leading["title"] as? String {
+                companions = [Tab(id: leadingPath, title: leadingTitle, symbol: leading["symbol"] as? String ?? "line.3.horizontal.decrease",
+                    badge: (leading["badge"] as? String).flatMap { $0.isEmpty ? nil : String($0.prefix(8)) },
+                    accessibilityLabel: leading["accessibilityLabel"] as? String, iconOnly: true,
+                    presentation: leading["presentation"] as? String == "cover" ? "cover" : nil,
+                    active: leading["selected"] as? Bool ?? false,
+                    menu: Self.tabMenu(leading["menu"]))]
+            } else {
+                companions = ((item["companions"] as? [[String: Any]]) ?? []).prefix(2).compactMap { action in
                     guard let companionPath = action["path"] as? String,
                           companionPath.hasPrefix("/"), !companionPath.hasPrefix("//"), companionPath != path,
                           let companionTitle = action["title"] as? String else { return nil }
@@ -1192,7 +1217,22 @@ final class CraftChrome: ObservableObject {
                         presentation: action["presentation"] as? String == "cover" ? "cover" : nil,
                         active: action["selected"] as? Bool ?? false,
                         menu: Self.tabMenu(action["menu"]))
-                },
+                }
+            }
+            next = Tab(id: path, title: title, symbol: item["symbol"] as? String ?? "bubble.left",
+                badge: (item["badge"] as? String).flatMap { $0.isEmpty ? nil : String($0.prefix(8)) },
+                accessibilityLabel: item["accessibilityLabel"] as? String,
+                accessibilityValue: (item["accessibilityValue"] as? String).map { String($0.prefix(160)) },
+                iconOnly: (item["iconOnly"] as? Bool ?? false) || layout != nil,
+                accessoryLayout: layout,
+                searchPlaceholder: searchPlaceholder,
+                searchPath: searchPath,
+                searchSymbol: searchSymbol,
+                searchAccessibilityLabel: searchA11y,
+                searchPresentation: searchPresentation,
+                replacesTabBar: layout == "searchBar" ? (item["replacesTabBar"] as? Bool ?? true) : false,
+                presentation: item["presentation"] as? String == "cover" ? "cover" : nil,
+                companions: companions,
                 active: item["selected"] as? Bool ?? false,
                 // With a menu a tap opens it instead of `path`.
                 menu: Self.tabMenu(item["menu"]))

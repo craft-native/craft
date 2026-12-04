@@ -1060,6 +1060,9 @@ internal class CraftNativeChrome(
     private val accessory = FrameLayout(context)
     private val companionRow = LinearLayout(context)
     private val accessoryGroup = LinearLayout(context)
+    private val searchDockPill = LinearLayout(context)
+    private val searchDockIcon = accessorySymbolView()
+    private val searchDockLabel = TextView(context)
     private val companionViews = mutableListOf<Pair<FrameLayout, JSONObject>>()
     private var renderedCompanionSpecs = ""
     private val accessoryIcon = accessorySymbolView()
@@ -1250,6 +1253,25 @@ internal class CraftNativeChrome(
         accessoryGroup.orientation = HORIZONTAL
         accessoryGroup.gravity = Gravity.CENTER
         accessoryGroup.addView(companionRow, LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        searchDockPill.orientation = HORIZONTAL
+        searchDockPill.gravity = Gravity.CENTER_VERTICAL
+        searchDockPill.setPadding(dp(16), 0, dp(16), 0)
+        searchDockPill.addView(searchDockIcon, LayoutParams(dp(20), dp(20)))
+        searchDockLabel.textSize = 16f
+        searchDockLabel.setSingleLine(true)
+        searchDockLabel.ellipsize = TextUtils.TruncateAt.END
+        searchDockPill.addView(searchDockLabel, LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(8) })
+        searchDockPill.setOnClickListener {
+            val search = accessorySpec?.optJSONObject("search") ?: return@setOnClickListener
+            val target = search.optString("path")
+            if (target.startsWith("/") && !target.startsWith("//")) {
+                it.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+                val presentation = search.optString("presentation").takeIf { mode -> mode == "cover" }
+                onOpen?.invoke(target, presentation) ?: onAccessory?.invoke(target)
+            }
+        }
+        searchDockPill.visibility = View.GONE
+        accessoryGroup.addView(searchDockPill, LayoutParams(0, dp(48), 1f).apply { marginStart = dp(10); marginEnd = dp(10) })
         accessory.addView(accessoryIcon, FrameLayout.LayoutParams(dp(26), dp(26), Gravity.CENTER))
         accessoryBadge.textSize = 10f
         accessoryBadge.gravity = Gravity.CENTER
@@ -1428,7 +1450,12 @@ internal class CraftNativeChrome(
             path.startsWith("/") && !path.startsWith("//") && it.has("title")
         }
         accessory.visibility = if (accessorySpec == null) View.GONE else View.VISIBLE
-        val companions = accessorySpec?.optJSONArray("companions")
+        val isSearchBar = accessorySpec?.optString("layout") == "searchBar"
+        val companions = if (isSearchBar) {
+            accessorySpec?.optJSONObject("leading")?.let { org.json.JSONArray().put(it) }
+        } else {
+            accessorySpec?.optJSONArray("companions")
+        }
         val companionSpecs = companions?.toString().orEmpty()
         if (companionSpecs != renderedCompanionSpecs) {
             renderedCompanionSpecs = companionSpecs
@@ -1615,32 +1642,64 @@ internal class CraftNativeChrome(
     /** The same actions and popup anchors survive switching between grouped and separate chrome. */
     private fun layoutAccessoryGroup(hidden: Boolean) {
         val layout = accessorySpec?.optString("layout").orEmpty()
+        val isSearchBar = layout == "searchBar"
         val grouped = layout == "vertical" || layout == "horizontal"
-        val parent = if (grouped) body else tabRow
-        if (accessoryGroup.parent !== parent) {
+        val floating = grouped || isSearchBar
+        val parent = if (floating) body else tabRow
+        if (accessoryGroup.parent !== parent || (isSearchBar && accessoryGroup.tag != "craft-search-dock") || (!isSearchBar && accessoryGroup.tag == "craft-search-dock")) {
             (accessoryGroup.parent as? ViewGroup)?.removeView(accessoryGroup)
-            if (grouped) body.addView(accessoryGroup, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END).apply {
-                marginEnd = dp(20)
-                bottomMargin = dp(8)
-            }) else tabRow.addView(accessoryGroup, LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            if (isSearchBar) {
+                body.addView(accessoryGroup, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48), Gravity.BOTTOM).apply {
+                    marginStart = dp(16)
+                    marginEnd = dp(16)
+                    bottomMargin = dp(10)
+                })
+            } else if (grouped) {
+                body.addView(accessoryGroup, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END).apply {
+                    marginEnd = dp(20)
+                    bottomMargin = dp(8)
+                })
+            } else {
+                tabRow.addView(accessoryGroup, LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            }
         }
         val vertical = layout == "vertical"
         accessoryGroup.orientation = if (vertical) VERTICAL else HORIZONTAL
         companionRow.orientation = accessoryGroup.orientation
         accessoryGroup.setPadding(if (grouped) dp(2) else 0, if (grouped) dp(2) else 0, if (grouped) dp(2) else 0, if (grouped) dp(2) else 0)
+        val replacesTabBar = isSearchBar && accessorySpec?.optBoolean("replacesTabBar", true) != false
+        if (replacesTabBar && !hidden) {
+            tabRow.visibility = View.GONE
+        } else if (!tabBarHiddenByScreen && tabs.isNotEmpty()) {
+            tabRow.visibility = View.VISIBLE
+        }
         accessoryGroup.visibility = when {
-            accessorySpec == null || hidden || tabs.isEmpty() -> View.GONE
+            accessorySpec == null || hidden || (!isSearchBar && tabs.isEmpty()) -> View.GONE
             // Floating over the screen, they would be drawn over a Modal.
-            grouped && blockedByModal -> View.INVISIBLE
+            floating && blockedByModal -> View.INVISIBLE
             else -> View.VISIBLE
         }
-        accessoryGroup.tag = if (grouped) "craft-tab-accessory-group" else null
+        accessoryGroup.tag = if (isSearchBar) "craft-search-dock" else if (grouped) "craft-tab-accessory-group" else null
         accessoryGroup.elevation = if (grouped) dp(6).toFloat() else 0f
         accessoryGroup.clipToOutline = grouped
-        companionViews.forEach { (action, _) ->
-            action.layoutParams = LayoutParams(dp(48), dp(48)).apply { marginStart = if (grouped) 0 else dp(8) }
+        searchDockPill.visibility = if (isSearchBar) View.VISIBLE else View.GONE
+        if (isSearchBar) {
+            val search = accessorySpec?.optJSONObject("search")
+            val placeholder = search?.optString("placeholder").orEmpty().ifBlank { "Search" }
+            searchDockLabel.text = placeholder
+            searchDockPill.contentDescription = search?.optString("accessibilityLabel").orEmpty().ifBlank { placeholder }
+            searchDockPill.elevation = dp(6).toFloat()
+            searchDockPill.layoutParams = LayoutParams(0, dp(48), 1f).apply {
+                marginStart = if (companionViews.isEmpty()) 0 else dp(10)
+                marginEnd = dp(10)
+            }
         }
-        accessory.layoutParams = LayoutParams(dp(if (grouped) 48 else 64), dp(if (grouped) 48 else 64)).apply { marginStart = if (grouped) 0 else dp(8) }
+        companionViews.forEach { (action, _) ->
+            action.layoutParams = LayoutParams(dp(48), dp(48)).apply { marginStart = if (grouped || isSearchBar) 0 else dp(8) }
+            action.elevation = if (isSearchBar) dp(6).toFloat() else 0f
+        }
+        accessory.layoutParams = LayoutParams(dp(if (floating) 48 else 64), dp(if (floating) 48 else 64)).apply { marginStart = if (floating) 0 else dp(8) }
+        accessory.elevation = if (isSearchBar) dp(6).toFloat() else 0f
         // A group is one control: no divider between its actions, as on iOS.
         // Beside the pill (lastsoulultra#38) the primary action stands alone;
         // it already sits in the tab row, which the pill's weight narrows for.
@@ -1818,18 +1877,39 @@ internal class CraftNativeChrome(
         // A screen's own back symbol is drawn in that colour, not tinted by it.
         applyBackButton()
         val surface = if (dark) Color.parseColor("#1C1C1E") else Color.parseColor("#F9F9F9")
-        val grouped = accessoryGroup.parent === body
+        val glassSurface = if (dark) Color.argb(232, 34, 34, 38) else Color.argb(238, 250, 250, 252)
+        val glassStroke = if (dark) Color.argb(46, 255, 255, 255) else Color.argb(26, 0, 0, 0)
+        val isSearchBar = accessorySpec?.optString("layout") == "searchBar"
+        val grouped = accessoryGroup.parent === body && !isSearchBar
         accessoryGroup.background = if (grouped) GradientDrawable().apply { setColor(surface); cornerRadius = dp(26).toFloat() } else null
+        if (isSearchBar) {
+            searchDockPill.background = GradientDrawable().apply {
+                setColor(glassSurface)
+                cornerRadius = dp(24).toFloat()
+                setStroke(1, glassStroke)
+            }
+            searchDockLabel.setTextColor(muted)
+            val searchSymbol = accessorySpec?.optJSONObject("search")?.optString("symbol").orEmpty().ifBlank { "magnifyingglass" }
+            applyAccessorySymbol(searchDockIcon, JSONObject().put("symbol", searchSymbol), text)
+        }
         tabBar.background = GradientDrawable().apply { setColor(surface); cornerRadius = dp(32).toFloat() }
         val primarySelected = accessorySpec?.let { isAccessoryActive(it) } == true
         accessory.isSelected = primarySelected
         companionViews.forEach { (action, item) ->
             val selected = isAccessoryActive(item)
             action.isSelected = selected
-            action.background = if (grouped) rippleBackground() else GradientDrawable().apply { setColor(if (selected) Color.argb(36, Color.red(accent), Color.green(accent), Color.blue(accent)) else surface); cornerRadius = dp(32).toFloat() }
+            action.background = if (grouped) rippleBackground() else GradientDrawable().apply {
+                setColor(if (selected) Color.argb(36, Color.red(accent), Color.green(accent), Color.blue(accent)) else if (isSearchBar) glassSurface else surface)
+                cornerRadius = dp(if (isSearchBar) 24 else 32).toFloat()
+                if (isSearchBar) setStroke(1, glassStroke)
+            }
             applyAccessorySymbol(action.getChildAt(0) as TextView, item, if (selected) accent else text)
         }
-        accessory.background = if (grouped) rippleBackground() else GradientDrawable().apply { setColor(if (primarySelected) Color.argb(36, Color.red(accent), Color.green(accent), Color.blue(accent)) else surface); cornerRadius = dp(32).toFloat() }
+        accessory.background = if (grouped) rippleBackground() else GradientDrawable().apply {
+            setColor(if (primarySelected) Color.argb(36, Color.red(accent), Color.green(accent), Color.blue(accent)) else if (isSearchBar) glassSurface else surface)
+            cornerRadius = dp(if (isSearchBar) 24 else 32).toFloat()
+            if (isSearchBar) setStroke(1, glassStroke)
+        }
         accessorySpec?.let { applyAccessorySymbol(accessoryIcon, it, if (primarySelected) accent else text) }
         tabViews.forEachIndexed { index, (icon, label) ->
             tabBar.getChildAt(index).isSelected = index == selectedTab && !accessorySelected

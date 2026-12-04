@@ -1395,6 +1395,15 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
     private var accessorySurfaceGrouped: Bool?
     private let accessoryBadge = UILabel()
     private let accessoryGlass = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
+    /// Apple Mail-style Liquid Glass floating search bar dock (`layout: "searchBar"`).
+    private let searchDockGlass = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
+    private let searchDockButton = UIButton(type: .system)
+    private let leadingDockGlass = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
+    private let leadingDockButton = UIButton(type: .system)
+    private let leadingDockBadge = UILabel()
+    private var searchDockSurfacesConfigured = false
+    private var searchDockHidingTabBar = false
+    private let searchDockFeedback = UISelectionFeedbackGenerator()
     /// Where the round action beside the bar (`layout: "beside"`) is in its
     /// coming and going. It grows in or shrinks away with a spring while the
     /// bar gives up or takes back its room, so a push or pop never snaps the
@@ -1473,6 +1482,10 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
         accessoryButton.addTarget(self, action: #selector(openTabAccessory), for: .touchUpInside)
         shelfAccessoryButton.accessibilityIdentifier = "craft-tab-accessory"
         shelfAccessoryButton.addTarget(self, action: #selector(openTabAccessory), for: .touchUpInside)
+        searchDockButton.accessibilityIdentifier = "craft-search-dock-search"
+        searchDockButton.addTarget(self, action: #selector(openSearchDock), for: .touchUpInside)
+        leadingDockButton.accessibilityIdentifier = "craft-search-dock-leading"
+        leadingDockButton.addTarget(self, action: #selector(openLeadingDock), for: .touchUpInside)
         chromeSubscription = CraftChrome.shared.objectWillChange.sink { [weak self] in
             guard let self, !self.chromeUpdatePending else { return }
             self.chromeUpdatePending = true
@@ -1628,9 +1641,10 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
     private func updateSystemAccessory(hidden: Bool, animated: Bool = true) {
         let chrome = CraftChrome.shared
         let model = hidden ? nil : chrome.tabAccessory
+        let searchBarNow = model?.isSearchBar == true
         // Keep controls when only the selected destination or unread badge changes.
-        // Beside the tab bar the primary action stands alone.
-        let companions = model?.iconOnly == true && model?.accessoryLayout != "beside" ? model?.companions ?? [] : []
+        // Beside the tab bar and in searchBar mode the primary action manages its own layout.
+        let companions = model?.iconOnly == true && model?.accessoryLayout != "beside" && !searchBarNow ? model?.companions ?? [] : []
         if companionModels != companions {
             companionModels = companions
             for button in companionButtons { button.removeFromSuperview() }
@@ -1732,7 +1746,8 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
             accessoryButton.isHidden = model == nil
             accessoryGlass.isHidden = model == nil
         }
-        configureAccessorySurface(grouped: grouped)
+        updateSearchDockControls(for: searchBarNow ? model : nil)
+        configureAccessorySurface(grouped: grouped || searchBarNow)
         accessoryButton.backgroundColor = .clear
         accessoryButton.layer.cornerRadius = 24
         // A leaving action keeps its count while it fades.
@@ -1755,6 +1770,19 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
                 view.bringSubviewToFront(accessoryButton)
             }
             view.bringSubviewToFront(accessoryBadge)
+        }
+        if searchBarNow {
+            if leadingDockGlass.superview === view {
+                view.bringSubviewToFront(leadingDockGlass)
+                view.bringSubviewToFront(leadingDockBadge)
+            }
+            if searchDockGlass.superview === view {
+                view.bringSubviewToFront(searchDockGlass)
+            }
+            if accessoryGlass.superview === view {
+                view.bringSubviewToFront(accessoryGlass)
+                view.bringSubviewToFront(accessoryBadge)
+            }
         }
         for nav in stacks.values { nav.additionalSafeAreaInsets.bottom = safeAreaForTabBar() }
         // A hidden bar takes its action with it at once (#530): never animated there.
@@ -1837,7 +1865,175 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
 
     @objc private func openTabAccessory() {
         guard let accessoryModel, accessoryModel.menu.isEmpty else { return }
+        searchDockFeedback.selectionChanged()
         hybrid.open(accessoryModel.id, presentation: accessoryModel.presentation)
+    }
+
+    @objc private func openSearchDock() {
+        guard let accessoryModel, accessoryModel.isSearchBar,
+              let target = accessoryModel.searchPath else { return }
+        searchDockFeedback.selectionChanged()
+        hybrid.open(target, presentation: accessoryModel.searchPresentation)
+    }
+
+    @objc private func openLeadingDock() {
+        guard let leading = accessoryModel?.companions.first, leading.menu.isEmpty else { return }
+        searchDockFeedback.selectionChanged()
+        hybrid.open(leading.id, presentation: leading.presentation)
+    }
+
+    private func configureLiquidGlassCapsule(_ glass: UIVisualEffectView) {
+        glass.isUserInteractionEnabled = true
+        var system = false
+#if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            let effect = UIGlassEffect()
+            effect.isInteractive = true
+            glass.effect = effect
+            glass.cornerConfiguration = .capsule()
+            system = true
+        }
+#endif
+        if system {
+            glass.layer.cornerRadius = 0
+            glass.layer.borderWidth = 0
+            glass.clipsToBounds = false
+        } else {
+            glass.effect = UIBlurEffect(style: .systemUltraThinMaterial)
+            glass.layer.cornerCurve = .continuous
+            glass.layer.cornerRadius = 24
+            glass.layer.borderWidth = 0.5
+            glass.layer.borderColor = UIColor.white.withAlphaComponent(0.38).cgColor
+            glass.clipsToBounds = true
+        }
+    }
+
+    private func updateSearchDockControls(for model: CraftChrome.Tab?) {
+        guard let model else {
+            searchDockGlass.isHidden = true
+            searchDockButton.isHidden = true
+            leadingDockGlass.isHidden = true
+            leadingDockButton.isHidden = true
+            leadingDockBadge.isHidden = true
+            if searchDockHidingTabBar {
+                searchDockHidingTabBar = false
+                let shouldShow = CraftChrome.shared.tabBarVisible && !CraftChrome.shared.tabs.isEmpty
+                if #available(iOS 18.0, *) { setTabBarHidden(!shouldShow, animated: false) }
+                tabBar.isHidden = !shouldShow
+            }
+            return
+        }
+        if !searchDockSurfacesConfigured {
+            searchDockSurfacesConfigured = true
+            configureLiquidGlassCapsule(searchDockGlass)
+            configureLiquidGlassCapsule(leadingDockGlass)
+            leadingDockBadge.font = .systemFont(ofSize: 11, weight: .bold)
+            leadingDockBadge.textColor = .white
+            leadingDockBadge.backgroundColor = .systemRed
+            leadingDockBadge.textAlignment = .center
+            leadingDockBadge.layer.cornerRadius = 9
+            leadingDockBadge.clipsToBounds = true
+            leadingDockBadge.isAccessibilityElement = false
+        }
+        if searchDockGlass.superview !== view {
+            view.addSubview(searchDockGlass)
+            searchDockGlass.contentView.addSubview(searchDockButton)
+        }
+        var searchConfig = UIButton.Configuration.plain()
+        let symbolName = model.searchSymbol ?? "magnifyingglass"
+        let placeholder = model.searchPlaceholder ?? "Search"
+        searchConfig.image = UIImage(systemName: symbolName)?.withTintColor(.label, renderingMode: .alwaysOriginal)
+        searchConfig.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)
+        var titleAttr = AttributedString(placeholder)
+        titleAttr.font = .systemFont(ofSize: 17, weight: .regular)
+        titleAttr.foregroundColor = .secondaryLabel
+        searchConfig.attributedTitle = titleAttr
+        searchConfig.imagePadding = 8
+        searchConfig.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16)
+        searchDockButton.configuration = searchConfig
+        searchDockButton.contentHorizontalAlignment = .leading
+        searchDockButton.accessibilityLabel = model.searchAccessibilityLabel ?? placeholder
+        searchDockGlass.isHidden = false
+        searchDockButton.isHidden = false
+
+        if let leading = model.companions.first {
+            if leadingDockGlass.superview !== view {
+                view.addSubview(leadingDockGlass)
+                leadingDockGlass.contentView.addSubview(leadingDockButton)
+                view.addSubview(leadingDockBadge)
+            }
+            var leadingConfig = UIButton.Configuration.plain()
+            leadingConfig.contentInsets = .zero
+            leadingDockButton.configuration = leadingConfig
+            leadingDockButton.accessibilityLabel = leading.accessibilityLabel ?? leading.title
+            leadingDockButton.accessibilityValue = leading.badge
+            styleAccessory(leadingDockButton, for: leading, grouped: true)
+            if leading.menu.isEmpty {
+                leadingDockButton.menu = nil
+                leadingDockButton.showsMenuAsPrimaryAction = false
+            } else {
+                showAccessoryMenu(leading.menu, on: leadingDockButton)
+            }
+            leadingDockGlass.isHidden = false
+            leadingDockButton.isHidden = false
+            leadingDockBadge.text = leading.badge
+            leadingDockBadge.isHidden = leading.badge == nil
+        } else {
+            leadingDockGlass.isHidden = true
+            leadingDockButton.isHidden = true
+            leadingDockBadge.isHidden = true
+        }
+
+        if model.replacesTabBar {
+            searchDockHidingTabBar = true
+            if #available(iOS 18.0, *) { setTabBarHidden(true, animated: false) }
+            tabBar.isHidden = true
+        } else if searchDockHidingTabBar {
+            searchDockHidingTabBar = false
+            let shouldShow = CraftChrome.shared.tabBarVisible && !CraftChrome.shared.tabs.isEmpty
+            if #available(iOS 18.0, *) { setTabBarHidden(!shouldShow, animated: false) }
+            tabBar.isHidden = !shouldShow
+        }
+    }
+
+    private func layoutSearchBarDock() {
+        guard let model = accessoryModel, model.isSearchBar else { return }
+        let rtl = view.effectiveUserInterfaceLayoutDirection == .rightToLeft
+        let height: CGFloat = 48
+        let edge: CGFloat = 16
+        let gap: CGFloat = 10
+        let safeBottom = max(view.safeAreaInsets.bottom, 12)
+        let y: CGFloat = (!model.replacesTabBar && !tabBar.isHidden)
+            ? tabBar.frame.minY - height - 8
+            : view.bounds.maxY - safeBottom - height - 4
+        let leftEdge = view.safeAreaInsets.left + edge
+        let rightEdge = view.bounds.maxX - view.safeAreaInsets.right - edge
+        let hasLeading = !leadingDockGlass.isHidden
+
+        let leadingFrame = CGRect(x: rtl ? rightEdge - height : leftEdge, y: y, width: height, height: height)
+        let trailingFrame = CGRect(x: rtl ? leftEdge : rightEdge - height, y: y, width: height, height: height)
+
+        if hasLeading {
+            leadingDockGlass.frame = leadingFrame
+            leadingDockButton.frame = leadingDockGlass.contentView.bounds
+            let lbWidth = max(18, leadingDockBadge.intrinsicContentSize.width + 8)
+            leadingDockBadge.frame = CGRect(x: leadingFrame.maxX - lbWidth + 2, y: leadingFrame.minY - 2, width: lbWidth, height: 18)
+        }
+
+        if accessoryButton.superview !== accessoryGlass.contentView {
+            accessoryButton.removeFromSuperview()
+            accessoryGlass.contentView.addSubview(accessoryButton)
+        }
+        accessoryGlass.frame = trailingFrame
+        accessoryButton.frame = accessoryGlass.contentView.bounds
+        let badgeWidth = max(18, accessoryBadge.intrinsicContentSize.width + 8)
+        accessoryBadge.frame = CGRect(x: trailingFrame.maxX - badgeWidth + 2, y: trailingFrame.minY - 2, width: badgeWidth, height: 18)
+
+        let searchMinX = rtl ? (trailingFrame.maxX + gap) : (hasLeading ? leadingFrame.maxX + gap : leftEdge)
+        let searchMaxX = rtl ? (hasLeading ? leadingFrame.minX - gap : rightEdge) : (trailingFrame.minX - gap)
+        let searchWidth = max(120, searchMaxX - searchMinX)
+        searchDockGlass.frame = CGRect(x: searchMinX, y: y, width: searchWidth, height: height)
+        searchDockButton.frame = searchDockGlass.contentView.bounds
     }
 
     /// A tab accessory's menu, opened by a tap on `button`. Each choice shows
@@ -1910,7 +2106,7 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
     /// navigation bar, and from the top of the tab bar (and the system's
     /// accessory above it) to the bottom. The Modal's scrim does the rest.
     private func layoutModalScrims() {
-        let actions: [UIView] = [accessoryGlass, accessoryButton, accessoryBadge] + companionButtons + companionGlasses
+        let actions: [UIView] = [accessoryGlass, accessoryButton, accessoryBadge, searchDockGlass, searchDockButton, leadingDockGlass, leadingDockButton, leadingDockBadge] + companionButtons + companionGlasses
         // Hidden, not removed: the screen behind keeps the room it has and
         // does not move under the scrim.
         for action in actions {
@@ -1969,6 +2165,12 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
             return
         }
         let iconOnly = accessoryModel?.iconOnly == true
+        if accessoryModel?.isSearchBar == true {
+            layoutSearchBarDock()
+            let dockReach = max(0, view.bounds.maxY - searchDockGlass.frame.minY)
+            CraftChrome.shared.layoutChanged(dockReach)
+            return
+        }
         if accessoryModel?.accessoryLayout == "beside" {
             layoutAccessoryBeside()
             CraftChrome.shared.layoutChanged(tabBar.isHidden ? 0 : max(0, view.bounds.maxY - tabBar.frame.minY))
@@ -2006,9 +2208,13 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
     /// capsule; separate actions are the row of them.
     private func floatingActionsFrame() -> CGRect? {
         guard let model = accessoryModel, model.iconOnly, view.window != nil,
-              accessoryGlass.superview === view, !accessoryGlass.isHidden, !tabBar.isHidden else { return nil }
+              accessoryGlass.superview === view, !accessoryGlass.isHidden else { return nil }
+        if !model.isSearchBar, tabBar.isHidden { return nil }
         var frame = accessoryGlass.frame
-        if !model.accessoryGrouped {
+        if model.isSearchBar {
+            if !searchDockGlass.isHidden { frame = frame.union(searchDockGlass.frame) }
+            if !leadingDockGlass.isHidden { frame = frame.union(leadingDockGlass.frame) }
+        } else if !model.accessoryGrouped {
             for glass in companionGlasses where !glass.isHidden { frame = frame.union(glass.frame) }
         }
         return view.convert(frame, to: view.window)

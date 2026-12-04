@@ -607,12 +607,12 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         }
         if let name = props["material"] as? String {
             if material == nil { let effect = NSVisualEffectView(); effect.state = .followsWindowActiveState; addSubview(effect, positioned: .below, relativeTo: control); material = effect }
-            // Chrome shows the desktop through it; a floating surface (a command bar, a popover) blurs the window's own content.
+            // Chrome shows the desktop through it; a floating surface (a command bar, a popover, Liquid Glass) blurs the window's own content.
             let materials: [String: NSVisualEffectView.Material] = ["sidebar": .sidebar, "header": .headerView, "window": .windowBackground, "titlebar": .titlebar,
-                "popover": .popover, "menu": .menu, "hud": .hudWindow, "sheet": .sheet, "underPage": .underPageBackground]
+                "popover": .popover, "menu": .menu, "hud": .hudWindow, "sheet": .sheet, "underPage": .underPageBackground, "glass": .hudWindow]
             material?.material = materials[name] ?? .headerView
-            material?.blendingMode = ["popover", "menu", "hud", "sheet"].contains(name) ? .withinWindow : .behindWindow
-            if name == "hud" { material?.state = .active }
+            material?.blendingMode = ["popover", "menu", "hud", "sheet", "glass"].contains(name) ? .withinWindow : .behindWindow
+            if name == "hud" || name == "glass" { material?.state = .active }
         } else { material?.removeFromSuperview(); material = nil }
         let identifier = props["testID"] as? String ?? props["testId"] as? String ?? props["accessibilityIdentifier"] as? String ?? id
         let label = props["accessibilityLabel"] as? String ?? props["aria-label"] as? String ?? props["title"] as? String
