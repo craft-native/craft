@@ -6650,12 +6650,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** A tab chosen: its stack shows, its root screen opened the first time. */
-    private fun selectTab(index: Int, initial: CraftNativeRouteMatch? = null, canonical: Boolean = false) {
+    private fun selectTab(index: Int, initial: CraftNativeRouteMatch? = null, canonical: Boolean = false, initialProps: JSONObject = JSONObject()) {
         if (index !in tabStacks.indices) return
         // A busy screen (`preventRemove`) in the cover, or in a temporary
         // root this would replace, is asked first.
         val displacing = if (canonical && startsOutsideTab(index)) tabStacks[index].toList() else emptyList()
-        if (removalBlocked((cover?.screens?.toList() ?: emptyList()) + displacing, "open") { selectTab(index, initial, canonical) }) return
+        if (removalBlocked((cover?.screens?.toList() ?: emptyList()) + displacing, "open") { selectTab(index, initial, canonical, initialProps) }) return
         // The tabs are under a cover: it closes first.
         closeCover(animated = false)
         interruptTabSwipe()
@@ -6667,7 +6667,7 @@ class MainActivity : AppCompatActivity() {
         val displaced = if (canonical && startsOutsideTab(index)) {
             screens.asReversed().toList().also { screens.clear() }
         } else emptyList()
-        ensureTabRoot(index, initial)?.let(::show)
+        ensureTabRoot(index, initial, initialProps)?.let(::show)
         closeScreens(displaced) {}
     }
 
@@ -6678,13 +6678,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Mount a tab's root without stealing focus, for an interactive swipe. */
-    private fun ensureTabRoot(index: Int, initial: CraftNativeRouteMatch? = null): Screen? {
+    private fun ensureTabRoot(index: Int, initial: CraftNativeRouteMatch? = null, initialProps: JSONObject = JSONObject()): Screen? {
         if (index !in tabStacks.indices) return null
         tabStacks[index].lastOrNull()?.let { return it }
         val previous = screens
         screens = tabStacks[index]
         val match = initial ?: routes.tabs.getOrNull(index)?.let { routes.match(it.id) }
-        val screen = if (match != null) openScreen(match.screen, match.params, showImmediately = false) else openScreen(null, showImmediately = false)
+        val screen = if (match != null) openScreen(match.screen, match.params, initialProps, showImmediately = false) else openScreen(null, showImmediately = false)
         screen?.path = match?.path
         screens = previous
         return screen
@@ -6860,10 +6860,12 @@ class MainActivity : AppCompatActivity() {
             val index = routes.tabs.indexOf(tab)
             val stack = tabStacks.getOrNull(index) ?: emptyList<Screen>()
             if (removalBlocked(if (startsOutsideTab(index)) stack.toList() else stack.drop(1), "open", retry)) return
-            selectTab(routes.tabs.indexOf(tab), canonical = true)
+            val retainedRoot = stack.firstOrNull()?.takeUnless { startsOutsideTab(index) }
+            selectTab(index, initial = match, canonical = true, initialProps = props)
             popToRoot()
             val root = screens.firstOrNull()
-            if (root != null && match != null && (match.params.length() > 0 || props.length() > 0)) {
+            // A new tab receives its route in the screen prelude before its first render.
+            if (root != null && root === retainedRoot && match != null && (match.params.length() > 0 || props.length() > 0)) {
                 send(root, "ROUTE_PARAMS", JSONObject().put("params", match.params).put("props", props))
             }
             return

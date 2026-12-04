@@ -1,11 +1,11 @@
 /** Execute the shipped navigation method with a delayed native teardown barrier. */
 import { test } from 'bun:test'
-import { runKotlinFixture } from './testing'
+import { liftKotlinMember, runKotlinFixture } from './testing'
 
 test('replaces a completed flow without navigating from its disposed isolate', async () => {
   const template = await Bun.file(new URL('../templates/MainActivityNative.kt.template', import.meta.url)).text()
-  const method = template.match(/    private fun navigateOpen\([\s\S]*?\n    \}/)?.[0]
-  if (!method) throw new Error('Native path navigation is missing')
+  const methods = ['navigateOpen', 'selectTab', 'startsOutsideTab', 'ensureTabRoot']
+    .map(name => liftKotlinMember(template, name)).join('\n')
   await runKotlinFixture(`
 class JSONObject(vararg pairs: Pair<String, Any>) {
     val values = mutableMapOf(*pairs)
@@ -13,49 +13,54 @@ class JSONObject(vararg pairs: Pair<String, Any>) {
     fun length() = values.size
 }
 data class Screen(val name: String, var path: String? = null, val params: JSONObject = JSONObject(), val props: JSONObject = JSONObject())
-data class Match(val screen: String, val params: JSONObject, val path: String)
+data class CraftNativeRouteMatch(val screen: String, val params: JSONObject, val path: String)
 data class Tab(val id: String)
 class Routes {
     val tabs = listOf(Tab("/m"), Tab("/m/progress"))
-    val match = Match("Claim", JSONObject("kind" to "club", "slug" to "rappid"), "/m/claim")
+    val match = CraftNativeRouteMatch("Claim", JSONObject("kind" to "club", "slug" to "rappid"), "/m/claim")
     fun appPath(target: String, schemes: Collection<String>): String? = target
-    fun match(path: String): Match? = if (path.startsWith("/m/claim")) match else if (path == "/m/progress") Match("Progress", JSONObject(), path) else null
-    fun tabFor(path: String): Tab? = tabs.find { it.id == path }
+    fun match(path: String): CraftNativeRouteMatch? {
+        if (path.startsWith("/m/claim")) return match
+        val tab = tabFor(path) ?: return null
+        val params = JSONObject()
+        if (path.contains("?period=")) params.put("period", path.substringAfter("?period="))
+        return CraftNativeRouteMatch(if (tab.id == "/m") "Today" else "Progress", params, tab.id)
+    }
+    fun tabFor(path: String): Tab? = tabs.find { it.id == path.substringBefore('?') }
     fun tabOwning(path: String): Tab? = null
     fun siteURL(path: String): String? = null
 }
+class Chrome { fun selectTab(index: Int) {} }
+class Cover(val screens: List<Screen>)
 class Navigation {
     val routes = Routes()
     val urlSchemes = emptyList<String>()
     var currentTab = 0
-    var selectedCanonicalTab = false
     var screens = mutableListOf(Screen("Today", "/m"), Screen("Login", "/m/login"))
+    val chrome: Chrome? = null
     val pending = mutableListOf<() -> Unit>()
     val disposed = mutableListOf<Screen>()
     var shown: Screen? = null
     var received: JSONObject? = null
-    fun selectTab(index: Int, canonical: Boolean = false) {
-        currentTab = index
-        selectedCanonicalTab = canonical
-        screens = mutableListOf(Screen("Progress", "/m/progress"))
-    }
+    fun interruptTabSwipe() {}
     fun popToRoot() { while (screens.size > 1) screens.removeAt(screens.lastIndex) }
     fun openExternal(path: String) { error("This fixture does not target an external path") }
     fun closeScreen(screen: Screen, done: () -> Unit) { disposed.add(screen); pending.add(done) }
     fun closeScreens(screens: List<Screen>, done: () -> Unit) { disposed.addAll(screens); if (screens.isEmpty()) done() else pending.add(done) }
     fun show(screen: Screen) { shown = screen }
     fun send(screen: Screen, type: String, payload: JSONObject) { received = payload }
-    fun openScreen(name: String, params: JSONObject, props: JSONObject = JSONObject()): Screen = Screen(name, params = params, props = props).also { screens.add(it) }
+    fun openScreen(name: String?, params: JSONObject = JSONObject(), props: JSONObject = JSONObject(), showImmediately: Boolean = true): Screen =
+        Screen(name ?: "Default", params = params, props = props).also { screens.add(it); if (showImmediately) show(it) }
     // No cover is up in these flows: navigateOpen only asks whether one is.
-    val cover: Any? = null
+    val cover: Cover? = null
     fun closeCover(animated: Boolean = true, done: () -> Unit = {}) { done() }
-    fun openCover(match: Match, props: JSONObject) { error("This fixture opens no cover") }
+    fun openCover(match: CraftNativeRouteMatch, props: JSONObject) { error("This fixture opens no cover") }
+    fun open(path: String, props: JSONObject = JSONObject()) = navigateOpen(path, props = props)
     fun replace(path: String, props: JSONObject = JSONObject()) = navigateOpen(path, replace = true, props = props)
     fun complete() { pending.toList().also { pending.clear() }.forEach { it() } }
     // #594: a screen that sets preventRemove holds the navigation until it
     // proceeds; \`blocking\` stands in for that screen's option here.
-    val tabStacks = mutableListOf<MutableList<Screen>>()
-    fun startsOutsideTab(index: Int) = false
+    val tabStacks = listOf(screens, mutableListOf())
     var blocking = false
     var blocked: Pair<String, () -> Unit>? = null
     var removalBypass = 0
@@ -65,7 +70,7 @@ class Navigation {
         blocked = action to retry
         return true
     }
-${method}
+${methods}
 }
 fun main() {
     val path = "/m/claim?kind=club&slug=rappid"
@@ -99,12 +104,29 @@ fun main() {
 
     val crossTab = Navigation()
     val originalStack = crossTab.screens
-    crossTab.replace("/m/progress", props)
+    crossTab.replace("/m/progress?period=week", props)
     check(crossTab.currentTab == 0 && originalStack.map { it.name } == listOf("Today"))
     crossTab.complete()
     check(crossTab.currentTab == 1 && originalStack.none { it.name == "Login" })
-    check(crossTab.selectedCanonicalTab) { "An explicit tab URL did not select the canonical tab root" }
-    check(crossTab.received!!.values["props"] === props)
+    val progress = crossTab.screens.single()
+    check(progress.path == "/m/progress")
+    check(progress.params.values["period"] == "week") { "A new tab must open with its matched query" }
+    check(progress.props === props) { "A new tab must open with its navigation props" }
+    check(crossTab.received == null) { "A new tab must not rely on an immediate route update" }
+
+    val retainedProps = JSONObject("membershipId" to "membership-43")
+    crossTab.open("/m/progress?period=month", retainedProps)
+    check(crossTab.screens.single() === progress)
+    check((crossTab.received!!.values["params"] as JSONObject).values["period"] == "month")
+    check(crossTab.received!!.values["props"] === retainedProps)
+
+    val temporary = Navigation()
+    temporary.tabStacks[1].add(Screen("Login", "/m/login"))
+    temporary.open("/m/progress?period=year", props)
+    check(temporary.screens.single().params.values["period"] == "year")
+    check(temporary.screens.single().props === props)
+    check(temporary.received == null)
+    check(temporary.disposed.single().name == "Login")
 
     // A screen being replaced that prevents removal stays, and the
     // replacement runs once it proceeds.
