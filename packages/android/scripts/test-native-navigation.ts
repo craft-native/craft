@@ -79,6 +79,7 @@ try {
   copyFileSync(join(import.meta.dir, '../fixtures/native-navigation/NativeCapabilitiesTest.kt'), join(testDirectory, 'NativeCapabilitiesTest.kt'))
   copyFileSync(join(import.meta.dir, '../fixtures/native-navigation/NativePassiveStepsTest.kt'), join(testDirectory, 'NativePassiveStepsTest.kt'))
   copyFileSync(join(import.meta.dir, '../fixtures/native-navigation/NativeRecordingTest.kt'), join(testDirectory, 'NativeRecordingTest.kt'))
+  copyFileSync(join(import.meta.dir, '../fixtures/native-navigation/NativeSecureStorageMigrationTest.kt'), join(testDirectory, 'NativeSecureStorageMigrationTest.kt'))
   copyFileSync(join(import.meta.dir, '../fixtures/native-navigation/NativeVoiceRecordingTest.kt'), join(testDirectory, 'NativeVoiceRecordingTest.kt'))
   copyFileSync(join(import.meta.dir, '../fixtures/native-navigation/NativeCapabilityUiTest.kt'), join(testDirectory, 'NativeCapabilityUiTest.kt'))
   copyFileSync(join(import.meta.dir, '../fixtures/native-navigation/NativeMapTest.kt'), join(testDirectory, 'NativeMapTest.kt'))

@@ -321,7 +321,18 @@ class CraftBridge(
         if (group.isNotEmpty() && !validSharedGroupPattern.matches(group)) return null
         val prefsName = if (group.isNotEmpty()) "craft_shared_encrypted_$group" else "craft_shared_encrypted"
         return sharedEncryptedPrefsCache.computeIfAbsent(prefsName) { name ->
-            CraftSecurePreferences.create(activity, name)
+            CraftSecurePreferences.create(activity, name).also { secure ->
+                // Up to v0.0.565 shared items were plain preferences named
+                // "craft_shared[_group]": carry them over once, never over a
+                // newer value, and delete the plain copy only once they are stored.
+                val plain = activity.getSharedPreferences(if (group.isNotEmpty()) "craft_shared_$group" else "craft_shared", Context.MODE_PRIVATE)
+                val legacy = plain.all
+                if (legacy.isNotEmpty()) {
+                    val editor = secure.edit()
+                    for ((key, value) in legacy) if (value is String && !secure.contains(key)) editor.putString(key, value)
+                    if (editor.commit()) plain.edit().clear().commit()
+                }
+            }
         }
     }
 

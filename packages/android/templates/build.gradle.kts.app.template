@@ -98,6 +98,7 @@ dependencies {
 
     // Biometric (included only when enabled)
 {{BIOMETRIC_DEPENDENCY}}
+{{SECURE_STORAGE_MIGRATION_DEPENDENCY}}
 
     // Lifecycle (for app state monitoring)
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.7.0")

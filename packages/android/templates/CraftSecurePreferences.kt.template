@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import android.util.Log
 import java.security.KeyStore
 import java.security.MessageDigest
 import javax.crypto.Cipher
@@ -65,6 +66,19 @@ internal class CraftSecurePreferences private constructor(
 
     private fun nameKey(hashedKey: String): String =
         NAME_PREFIX + hashedKey.removePrefix(KEY_PREFIX)
+
+    /**
+     * A key removed while v0.0.565 data has not been carried over yet: the
+     * migration must not bring the old value back (a sign-out would undo itself).
+     */
+    private fun tombstoneKey(hashedKey: String): String =
+        TOMBSTONE_PREFIX + hashedKey.removePrefix(KEY_PREFIX)
+
+    private fun removeStored(inner: SharedPreferences.Editor, sk: String) {
+        inner.remove(sk)
+        inner.remove(nameKey(sk))
+        if (delegate.contains(LEGACY_KEY_KEYSET)) inner.putBoolean(tombstoneKey(sk), true)
+    }
 
     private fun encryptWithAad(aad: String, plaintext: String): String {
         val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
@@ -169,8 +183,7 @@ internal class CraftSecurePreferences private constructor(
             if (key != null) {
                 val sk = storageKey(key)
                 if (value == null) {
-                    inner.remove(sk)
-                    inner.remove(nameKey(sk))
+                    removeStored(inner, sk)
                 } else {
                     inner.putString(sk, encrypt(key, value))
                     inner.putString(nameKey(sk), encryptWithAad("$prefsName:name:$sk", key))
@@ -183,8 +196,7 @@ internal class CraftSecurePreferences private constructor(
             if (key != null) {
                 val sk = storageKey(key)
                 if (values == null) {
-                    inner.remove(sk)
-                    inner.remove(nameKey(sk))
+                    removeStored(inner, sk)
                 } else {
                     val arr = org.json.JSONArray()
                     values.forEach { arr.put(it) }
@@ -208,11 +220,7 @@ internal class CraftSecurePreferences private constructor(
             putString(key, value.toString())
 
         override fun remove(key: String?): SharedPreferences.Editor {
-            if (key != null) {
-                val sk = storageKey(key)
-                inner.remove(sk)
-                inner.remove(nameKey(sk))
-            }
+            if (key != null) removeStored(inner, storageKey(key))
             return this
         }
 
@@ -238,12 +246,113 @@ internal class CraftSecurePreferences private constructor(
         private const val NAME_PREFIX = "n1:"
         private const val VALUE_PREFIX_V1 = "v1:"
         private const val VALUE_PREFIX_V2 = "v2:"
+        private const val TOMBSTONE_PREFIX = "t1:"
+
+        /**
+         * Up to v0.0.565 this same file was androidx `EncryptedSharedPreferences`
+         * (AES256-SIV names, AES256-GCM values, and two Tink keysets in the file,
+         * the names' one under this key). Its entries are carried over once, then removed.
+         */
+        private const val LEGACY_KEY_KEYSET = "__androidx_security_crypto_encrypted_prefs_key_keyset__"
+        private val migrationLock = Any()
+        private val migrationAttempted = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
         fun create(context: Context, prefsName: String): SharedPreferences {
             val appContext = context.applicationContext ?: context
             val prefs = appContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
             val alias = "craft_aes256_gcm_${appContext.packageName}_$prefsName"
-            return CraftSecurePreferences(prefs, prefsName, alias)
+            return CraftSecurePreferences(prefs, prefsName, alias).also { migrateLegacy(appContext, prefsName, prefs, it) }
         }
+
+        private fun isCurrentFormat(key: String) =
+            key.startsWith(KEY_PREFIX) || key.startsWith(NAME_PREFIX) || key.startsWith(TOMBSTONE_PREFIX)
+
+        /** Puts back what a migration parked, without replacing anything written since. */
+        private fun restoreParked(parked: SharedPreferences, prefs: SharedPreferences): Boolean {
+            val entries = parked.all
+            if (entries.isEmpty()) return true
+            val editor = prefs.edit()
+            for ((key, value) in entries) {
+                if (prefs.contains(key)) continue
+                when (value) {
+                    is String -> editor.putString(key, value)
+                    is Boolean -> editor.putBoolean(key, value)
+                }
+            }
+            return editor.commit() && parked.edit().clear().commit()
+        }
+
+        /**
+         * Once per file, idempotent: v0.0.565's values are re-written in this
+         * format, never over a value written since or a key removed since, and
+         * the old entries (and their keysets) are deleted only after the new
+         * ones are on disk. A failure leaves the old data for the next launch.
+         */
+        internal fun migrateLegacy(context: Context, prefsName: String, prefs: SharedPreferences, target: CraftSecurePreferences) {
+            synchronized(migrationLock) {
+                val parked = context.getSharedPreferences("${prefsName}__craft_migration", Context.MODE_PRIVATE)
+                // A migration that stopped part-way parked this format's entries here.
+                if (!restoreParked(parked, prefs)) return
+                if (!prefs.contains(LEGACY_KEY_KEYSET) || !migrationAttempted.add(prefsName)) return
+                try {
+                    // EncryptedSharedPreferences reads every entry in the file as
+                    // its own, so this format's entries are parked while it reads.
+                    val current = prefs.all.filterKeys(::isCurrentFormat)
+                    if (current.isNotEmpty()) {
+                        val park = parked.edit()
+                        for ((key, value) in current) {
+                            when (value) {
+                                is String -> park.putString(key, value)
+                                is Boolean -> park.putBoolean(key, value)
+                            }
+                        }
+                        if (!park.commit()) return
+                        val clear = prefs.edit()
+                        current.keys.forEach { clear.remove(it) }
+                        if (!clear.commit()) return
+                    }
+                    val legacy = try {
+                        readLegacy(context, prefsName)
+                    } finally {
+                        restoreParked(parked, prefs)
+                    } ?: return
+                    val editor = target.edit()
+                    for ((key, value) in legacy) {
+                        if (value == null || target.contains(key)) continue
+                        if (prefs.contains(target.tombstoneKey(target.storageKey(key)))) continue
+                        when (value) {
+                            is String -> editor.putString(key, value)
+                            is Int -> editor.putInt(key, value)
+                            is Long -> editor.putLong(key, value)
+                            is Float -> editor.putFloat(key, value)
+                            is Boolean -> editor.putBoolean(key, value)
+                            is Set<*> -> editor.putStringSet(key, value.filterIsInstance<String>().toMutableSet())
+                        }
+                    }
+                    if (!editor.commit()) return
+                    val cleanup = prefs.edit()
+                    prefs.all.keys.filter { !it.startsWith(KEY_PREFIX) && !it.startsWith(NAME_PREFIX) }.forEach { cleanup.remove(it) }
+                    cleanup.commit()
+                } catch (error: Exception) {
+                    Log.w("CraftSecurePreferences", "v0.0.565 secure values could not be carried over", error)
+                }
+            }
+        }
+
+        // CRAFT_SECURE_MIGRATION_START
+        /** v0.0.565's values, read by the library that wrote them; null when they cannot be read. */
+        private fun readLegacy(context: Context, prefsName: String): Map<String, *>? = runCatching {
+            val masterKey = androidx.security.crypto.MasterKey.Builder(context)
+                .setKeyScheme(androidx.security.crypto.MasterKey.KeyScheme.AES256_GCM)
+                .build()
+            androidx.security.crypto.EncryptedSharedPreferences.create(
+                context,
+                prefsName,
+                masterKey,
+                androidx.security.crypto.EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                androidx.security.crypto.EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
+            ).all
+        }.onFailure { Log.w("CraftSecurePreferences", "v0.0.565 secure values could not be read", it) }.getOrNull()
+        // CRAFT_SECURE_MIGRATION_END
     }
 }
