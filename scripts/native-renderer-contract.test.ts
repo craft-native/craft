@@ -4664,9 +4664,10 @@ describe('native renderer component contract', () => {
     expect(androidChrome).toContain('swipeTracking = tabs.size > 1 && tabSwipeEnabled && !blockedByModal && !overActions')
     // Dimmed as the screen is, above and below it.
     expect(androidChrome).toContain('canvas.drawRect(0f, body.bottom.toFloat(), width.toFloat(), height.toFloat(), modalScrim)')
-    // The actions are hidden, and still hold their place for the screen
-    // behind: it keeps its room and does not move under the scrim.
-    expect(androidChrome).toContain('grouped && blockedByModal -> View.INVISIBLE')
+    // Both the grouped actions and the search dock stay in layout while
+    // hidden behind the modal, so the underlying screen keeps its clearance.
+    expect(androidChrome).toContain('val floating = grouped || isSearchBar')
+    expect(androidChrome).toContain('floating && blockedByModal -> View.INVISIBLE')
     expect(androidChrome).toContain('accessoryGroup.parent === body && accessoryGroup.visibility != View.GONE && accessoryGroup.height > 0')
     // Nothing inside the Modal is under them.
     expect(androidChrome).toContain('if (!inside && isBlockingModal?.invoke(view) == true) return visit(view, true)')
