@@ -653,17 +653,17 @@ final class DriverTests: XCTestCase {
             }
         case "tap":
             if let target = waitFor(arg, 10) { press(target); note("tap \(arg): ok") }
-            else { XCTFail("Element not found"); note("FAIL tap \(arg): NOT FOUND") }
+            else { check(false, "tap \(arg): element not found") }
         case "tapif":
             if let target = element(containing: arg), target.isHittable { press(target); note("tapif \(arg): tapped") }
             else { note("tapif \(arg): not shown") }
         case "tapexact":
             if let target = poll(10, { exact(arg) }) { press(target); note("tapexact \(arg): ok") }
-            else { XCTFail("Element not found"); note("FAIL tapexact \(arg): NOT FOUND") }
+            else { check(false, "tapexact \(arg): element not found") }
         case "tapid":
             lastBooleanTap = nil
             let target = identified(arg)
-            if !target.waitForExistence(timeout: 10) { XCTFail("Element not found"); note("FAIL tapid \(arg): NOT FOUND") }
+            if !target.waitForExistence(timeout: 10) { check(false, "tapid \(arg): element not found") }
             else if target.elementType == .switch || ["0", "1"].contains(target.value as? String ?? "") {
                 // Observe one physical gesture. Retapping could conceal a
                 // renderer or hit-testing failure (HQ agreement job 7570).

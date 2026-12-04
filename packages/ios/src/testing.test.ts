@@ -111,6 +111,17 @@ describe('package-owned iOS shells', () => {
     expect(exact).toContain('scope.textFields, scope.textViews')
   })
 
+  it('captures the accessibility tree before failing a required tap lookup', async () => {
+    const source = await Bun.file(new URL('../templates/testing/DriverTests.swift.template', import.meta.url)).text()
+    for (const command of ['tap', 'tapexact', 'tapid']) {
+      const start = source.indexOf(`case "${command}":`)
+      const branch = source.slice(start, source.indexOf('case "', start + 1))
+      expect(branch).toContain(`check(false, "${command} \\(arg): element not found")`)
+    }
+    const check = source.slice(source.indexOf('func check('), source.indexOf('XCTAssertTrue(ok, what)'))
+    expect(check).toContain('post("/save?name=failed-assertion-tree.txt", Data(app.debugDescription.utf8))')
+  })
+
   it('serializes typed journeys and rejects extra wire commands and invalid coordinates', () => {
     expect(serializeSimulatorSteps([
       { command: 'launch' }, { command: 'field', index: 0, text: 'demo@example.org' },
