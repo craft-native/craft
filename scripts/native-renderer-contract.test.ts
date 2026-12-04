@@ -4685,7 +4685,8 @@ describe('native renderer component contract', () => {
     expect(iosHybrid).toContain('private func layoutModalScrims() {')
     expect(iosHybrid).toContain('if blockedByModal { return false }')
     expect(iosHybrid).toContain('tabBar.accessibilityElementsHidden = blocked')
-    expect(iosHybrid).toContain('action.alpha = blockedByModal ? 0 : 1')
+    // A + leaving with its spring stays hidden through the modal's layout pass too.
+    expect(iosHybrid).toContain('action.alpha = blockedByModal || leaving ? 0 : 1')
     // Dimmed once: the Modal's own scrim stops where the shell's starts.
     expect(ios).toContain('blocker.frame = bounds.inset(by: scrimInsets)')
     expect(ios).toContain('func setModalScrimInsets(_ insets: UIEdgeInsets) {')
