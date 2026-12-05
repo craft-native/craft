@@ -761,6 +761,60 @@ final class NativeNavigationUnitTests: XCTestCase {
         XCTAssertEqual(link.gestureRecognizers?.filter { $0 is UITapGestureRecognizer }.count, 1)
     }
 
+    func testActivityIndicatorStopsAnimatingWhileDisplayIsNone() throws {
+        let controller = CraftNativeScreenController(config: CraftConfig())
+        window.rootViewController = controller
+        controller.loadViewIfNeeded()
+        window.makeKeyAndVisible()
+
+        func findIndicator(in view: UIView) -> UIActivityIndicatorView? {
+            if view.accessibilityIdentifier == "visibility-indicator" {
+                return view as? UIActivityIndicatorView
+            }
+            return view.subviews.lazy.compactMap { findIndicator(in: $0) }.first
+        }
+        func render(hidden: Bool, animating: Bool? = nil, hidesWhenStopped: Bool = true) throws -> UIActivityIndicatorView {
+            var props: [String: Any] = ["testID": "visibility-indicator", "hidesWhenStopped": hidesWhenStopped]
+            if let animating { props["animating"] = animating }
+            controller.render([
+                "id": "indicator-root",
+                "type": "View",
+                "children": [[
+                    "id": "visibility-indicator",
+                    "type": "ActivityIndicator",
+                    "props": props,
+                    "style": hidden ? ["display": "none"] : [:],
+                ]],
+            ])
+            controller.view.layoutIfNeeded()
+            return try XCTUnwrap(findIndicator(in: controller.view))
+        }
+
+        let indicator = try render(hidden: false)
+        XCTAssertTrue(indicator.isAnimating)
+        XCTAssertFalse(indicator.isHidden)
+
+        XCTAssertTrue(try render(hidden: true, hidesWhenStopped: false) === indicator)
+        XCTAssertTrue(indicator.isHidden)
+        XCTAssertFalse(indicator.isAnimating, "display: none must stop an implicitly running indicator")
+
+        XCTAssertTrue(try render(hidden: false, animating: true) === indicator)
+        XCTAssertTrue(indicator.isAnimating)
+        XCTAssertFalse(indicator.isHidden)
+
+        _ = try render(hidden: true, animating: true)
+        XCTAssertTrue(indicator.isHidden)
+        XCTAssertFalse(indicator.isAnimating, "display: none must also stop an explicitly running indicator")
+
+        _ = try render(hidden: false, animating: false, hidesWhenStopped: false)
+        XCTAssertFalse(indicator.isAnimating)
+        XCTAssertFalse(indicator.isHidden, "a stopped indicator can be intentionally visible")
+
+        _ = try render(hidden: false, animating: false, hidesWhenStopped: true)
+        XCTAssertFalse(indicator.isAnimating)
+        XCTAssertTrue(indicator.isHidden)
+    }
+
     func testSelectableTextUsesNativeSelectionControl() throws {
         let controller = CraftNativeScreenController(config: CraftConfig())
         controller.loadViewIfNeeded()

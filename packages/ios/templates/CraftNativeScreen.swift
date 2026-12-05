@@ -12554,16 +12554,15 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
             applyTransform(style["transform"], to: indicator)
             indicator.color = color(props["color"]) ?? color(style["color"]) ?? .tintColor
             indicator.hidesWhenStopped = props["hidesWhenStopped"] as? Bool ?? true
-            if props["animating"] as? Bool == false {
+            let displayNone = style["display"] as? String == "none"
+            if displayNone || props["animating"] as? Bool == false {
                 indicator.stopAnimating()
-                // UIKit does not retroactively reveal an indicator when an
-                // already-stopped view changes hidesWhenStopped to false.
-                // Android applies the requested visibility on every render;
-                // keep the two hosts in lockstep for dynamic prop changes.
-                indicator.isHidden = style["display"] as? String == "none" || indicator.hidesWhenStopped
+                // Hiding the view alone leaves UIKit's spinner animation running.
+                // Apply visibility even when hidesWhenStopped changes on a stopped view.
+                indicator.isHidden = displayNone || indicator.hidesWhenStopped
             } else {
                 indicator.startAnimating()
-                indicator.isHidden = style["display"] as? String == "none"
+                indicator.isHidden = false
             }
         case "Svg":
             let drawing = result as! CraftNativeSvgView
