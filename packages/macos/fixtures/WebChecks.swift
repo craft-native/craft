@@ -218,6 +218,31 @@ final class FixtureFiles {
         _ = call("navigate", ["a", page("Second")], runtime)
         require(wait { runtime.sent.contains { $0["title"] as? String == "Second" && $0["canGoBack"] as? Bool == true } }, "Navigation did not report the new title and back history")
 
+        // Back/forward history list, direct jump, clearFind, mute, mediaState, userAgent, and savePDF.
+        let history = call("history", ["a"], runtime) as? [String: Any]
+        let backList = history?["back"] as? [[String: Any]] ?? []
+        require(backList.count >= 1 && backList[0]["title"] as? String == "First" && backList[0]["offset"] as? Int == -1, "history did not list the previous page: \(String(describing: history))")
+        require(call("goToHistory", ["a", -1], runtime) as? Bool == true, "goToHistory did not jump back")
+        require(wait { first.view.title == "First" && first.view.canGoForward }, "goToHistory did not load First")
+        require(call("goToHistory", ["a", 1], runtime) as? Bool == true, "goToHistory did not jump forward")
+        require(wait { first.view.title == "Second" }, "goToHistory did not return to Second")
+        require(call("clearFind", ["a"], runtime) as? Bool == true, "clearFind did not answer")
+        require(call("setMuted", ["a", true], runtime) as? Bool == true, "setMuted(true) did not mute the tab")
+        let mutedState = call("mediaState", ["a"], runtime) as? [String: Any]
+        require(mutedState?["muted"] as? Bool == true && mutedState?["audible"] as? Bool == false, "mediaState did not reflect muted tab")
+        require(call("setMuted", ["a", false], runtime) as? Bool == false, "setMuted(false) did not unmute the tab")
+        require(call("setUserAgent", ["a", "CraftBrowser/1.0"], runtime) as? String == "CraftBrowser/1.0", "setUserAgent did not apply custom UA")
+        require(call("setUserAgent", ["a", ""], runtime) as? String == "", "setUserAgent did not reset UA")
+        let pdfFolder = FileManager.default.temporaryDirectory.appendingPathComponent("craft-web-pdf-\(UUID().uuidString)")
+        try! FileManager.default.createDirectory(at: pdfFolder, withIntermediateDirectories: true)
+        let prevPdfFolder = CraftMacDownloads.folder
+        CraftMacDownloads.folder = pdfFolder
+        let savedPdf = call("savePDF", ["a", ["name": "Second Page"]], runtime) as? [String: Any]
+        CraftMacDownloads.folder = prevPdfFolder
+        let pdfPath = savedPdf?["path"] as? String ?? ""
+        require(!pdfPath.isEmpty && FileManager.default.fileExists(atPath: pdfPath) && (savedPdf?["bytes"] as? Int ?? 0) > 100, "savePDF did not write a PDF file")
+        try? FileManager.default.removeItem(at: pdfFolder)
+
         // Switching tabs hides the first rather than detaching it.
         _ = call("create", [["id": "b", "url": page("Other")]], runtime)
         renderer.render(node("root", "View", ["flexGrow": 1], [node("bar", "View", ["height": 40]), node("content", "WebView", ["flexGrow": 1], props: ["tab": "b"])]))

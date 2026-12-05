@@ -628,7 +628,9 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             control?.setAccessibilityIdentifier(namedAction ? nil : identifier)
         } else { control?.setAccessibilityIdentifier(identifier) }
         if let label { control?.setAccessibilityLabel(label) }
-        control?.toolTip = props["title"] as? String
+        let tooltip = props["tooltip"] as? String ?? props["title"] as? String
+        self.toolTip = tooltip
+        control?.toolTip = tooltip
         let fontSize = number(style["fontSize"]) ?? 13
         let weightValue = number(style["fontWeight"]) ?? CGFloat(Double(style["fontWeight"] as? String ?? "") ?? 0)
         let weight: NSFont.Weight = (style["fontWeight"] as? String == "bold" || weightValue >= 600) ? .semibold : .regular
@@ -1373,6 +1375,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         // Rows handle the whole click. Transcript text keeps AppKit selection,
         // while a right click is routed to the STX conversation/message menu.
         if kind == "Pressable", events["onPress"] != nil || (events["onLongPress"] != nil && NSApp.currentEvent?.type == .rightMouseDown) { return self }
+        if events["onLongPress"] != nil, NSApp.currentEvent?.type == .rightMouseDown { return self }
         // A draggable row takes the whole press, or its label would start a text selection instead of a drag.
         if props["draggable"] as? Bool == true, NSApp.currentEvent?.type == .leftMouseDown { return self }
         return super.hitTest(point)

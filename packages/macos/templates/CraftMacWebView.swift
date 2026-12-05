@@ -79,6 +79,8 @@ final class CraftMacTab: NSObject, WKNavigationDelegate, WKUIDelegate {
     private var crashTimestamps: [CFAbsoluteTime] = []
     private static let maxCrashReloadsPerWindow = 3
     private static let crashReloadWindowSeconds: CFAbsoluteTime = 60
+    private(set) var isMuted = false
+    private(set) var isAudible = false
 
     init(id: String, profile: String, ephemeral: Bool, configuration: WKWebViewConfiguration, owner: CraftMacRuntime?, ownContent: Bool = true) {
         self.id = id; self.profile = profile; self.ephemeral = ephemeral; self.owner = owner; self.ownContent = ownContent
@@ -120,6 +122,7 @@ final class CraftMacTab: NSObject, WKNavigationDelegate, WKUIDelegate {
             "canGoBack": view.canGoBack, "canGoForward": view.canGoForward,
             "secure": view.hasOnlySecureContent, "zoom": view.pageZoom,
             "camera": view.cameraCaptureState == .active, "microphone": view.microphoneCaptureState == .active,
+            "muted": isMuted, "audible": isAudible,
         ]
         if let color = view.themeColor?.usingColorSpace(.sRGB) {
             state["themeColor"] = String(format: "#%02x%02x%02x", Int(round(color.redComponent * 255)), Int(round(color.greenComponent * 255)), Int(round(color.blueComponent * 255)))
@@ -132,14 +135,71 @@ final class CraftMacTab: NSObject, WKNavigationDelegate, WKUIDelegate {
         owner?.send("CRAFT_EVENT", ["event": "craftWebView", "detail": payload])
     }
 
-    private func scheduleState() {
+    func scheduleState() {
         guard !statePending else { return }
         statePending = true
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.statePending = false
             self.emit("state", self.state)
+            self.refreshMediaState()
         }
+    }
+
+    func refreshMediaState(completion: ((String) -> Void)? = nil) {
+        if #available(macOS 12.0, *) {
+            view.requestMediaPlaybackState { [weak self] state in
+                let label: String
+                switch state {
+                case .playing: label = "playing"
+                case .paused: label = "paused"
+                case .suspended: label = "suspended"
+                default: label = "none"
+                }
+                if let self {
+                    let audible = (state == .playing) && !self.isMuted
+                    if audible != self.isAudible {
+                        self.isAudible = audible
+                        self.emit("state", self.state)
+                    }
+                }
+                completion?(label)
+            }
+        } else {
+            completion?("none")
+        }
+    }
+
+    func applyMute(_ muted: Bool) {
+        isMuted = muted
+        if muted { isAudible = false }
+        let flag = muted ? "true" : "false"
+        let script = """
+        (() => {
+          window.__craftMuted = \(flag);
+          const apply = (root) => {
+            if (!root || !root.querySelectorAll) return;
+            for (const el of root.querySelectorAll('audio, video')) {
+              if (window.__craftMuted) {
+                if (el.dataset.craftWasMuted === undefined) el.dataset.craftWasMuted = el.muted ? '1' : '0';
+                el.muted = true;
+              } else if (el.dataset.craftWasMuted !== undefined) {
+                el.muted = el.dataset.craftWasMuted === '1';
+                delete el.dataset.craftWasMuted;
+              } else {
+                el.muted = false;
+              }
+            }
+          };
+          apply(document);
+          if (!window.__craftMuteBound) {
+            window.__craftMuteBound = true;
+            document.addEventListener('play', (e) => { if (window.__craftMuted && e.target && 'muted' in e.target) e.target.muted = true; }, true);
+          }
+        })()
+        """
+        view.evaluateJavaScript(script, in: nil, in: .defaultClient) { _ in }
+        scheduleState()
     }
 
     func close() {
@@ -240,6 +300,7 @@ final class CraftMacTab: NSObject, WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         emit("navigationFinish", ["url": webView.url?.absoluteString ?? ""])
         readFavicon()
+        if isMuted { applyMute(true) }
     }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { failed(error) }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { failed(error) }
@@ -538,7 +599,7 @@ final class CraftMacDownloads: NSObject, WKDownloadDelegate {
 
     /// The first `name`, `name 2`, `name 3` … that no file, no partial file and no
     /// other download in flight has.
-    private func available(_ name: String) -> URL {
+    func available(_ name: String) -> URL {
         let stem = (name as NSString).deletingPathExtension, ext = (name as NSString).pathExtension
         var destination = Self.folder.appendingPathComponent(name), copy = 1
         func taken(_ url: URL) -> Bool {
@@ -644,7 +705,7 @@ final class CraftMacDownloads: NSObject, WKDownloadDelegate {
     /// way Safari marks its downloads: macOS then asks before it opens the file. macOS
     /// keeps no URL from the quarantine properties (nor for Chrome's downloads), so
     /// where the file came from goes where browsers put it, Finder's "Where from".
-    private func quarantine(_ file: URL, from source: URL?, origin: URL?) {
+    func quarantine(_ file: URL, from source: URL?, origin: URL?) {
         let info = Bundle.main.infoDictionary
         let agent = info?["CFBundleDisplayName"] as? String ?? info?["CFBundleName"] as? String ?? ProcessInfo.processInfo.processName
         var values = URLResourceValues()
@@ -913,6 +974,63 @@ final class CraftMacWebTabs {
             configuration.caseSensitive = options["caseSensitive"] as? Bool == true
             configuration.wraps = options["wraps"] as? Bool ?? true
             view.find(text, configuration: configuration) { result in answer(["found": result.matchFound]) }
+        case "clearFind":
+            view.evaluateJavaScript("window.getSelection && window.getSelection().removeAllRanges()", in: nil, in: .defaultClient) { _ in
+                view.find("", configuration: WKFindConfiguration()) { _ in answer(true) }
+            }
+        case "history":
+            let list = view.backForwardList
+            let back = list.backList.reversed().prefix(20).enumerated().map { index, item -> [String: Any] in
+                ["title": item.title ?? item.url.host ?? item.url.absoluteString, "url": item.url.absoluteString, "offset": -(index + 1)]
+            }
+            let forward = list.forwardList.prefix(20).enumerated().map { index, item -> [String: Any] in
+                ["title": item.title ?? item.url.host ?? item.url.absoluteString, "url": item.url.absoluteString, "offset": index + 1]
+            }
+            answer(["back": back, "forward": forward])
+        case "goToHistory":
+            guard let offset = (args.dropFirst().first as? NSNumber)?.intValue,
+                  offset != 0,
+                  let item = view.backForwardList.item(at: offset) else { answer(false); return }
+            answer(view.go(to: item) != nil)
+        case "setMuted":
+            let muted = args.dropFirst().first as? Bool ?? !tab.isMuted
+            tab.applyMute(muted)
+            answer(tab.isMuted)
+        case "pauseMedia":
+            if #available(macOS 12.0, *) {
+                view.pauseAllMediaPlayback { answer(true) }
+            } else {
+                answer(false)
+            }
+        case "mediaState":
+            tab.refreshMediaState { state in answer(["state": state, "audible": tab.isAudible, "muted": tab.isMuted]) }
+        case "setUserAgent":
+            let ua = (args.dropFirst().first as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            view.customUserAgent = (ua?.isEmpty == false) ? ua : nil
+            answer(view.customUserAgent ?? "")
+        case "savePDF":
+            if #available(macOS 11.0, *) {
+                let rawName = (args.dropFirst().first as? [String: Any])?["name"] as? String
+                    ?? (view.title?.isEmpty == false ? view.title! : (view.url?.host ?? "page"))
+                let baseName = CraftMacDownloads.sanitizeFilename(rawName.hasSuffix(".pdf") ? rawName : "\(rawName).pdf")
+                view.createPDF(configuration: WKPDFConfiguration()) { result in
+                    switch result {
+                    case .success(let data):
+                        let destination = CraftMacDownloads.shared.available(baseName)
+                        do {
+                            try data.write(to: destination, options: .atomic)
+                            CraftMacDownloads.shared.quarantine(destination, from: view.url, origin: view.url)
+                            answer(["path": destination.path, "name": destination.lastPathComponent, "bytes": data.count])
+                        } catch {
+                            fail("PDF_WRITE_FAILED", error.localizedDescription)
+                        }
+                    case .failure(let error):
+                        fail("PDF_FAILED", error.localizedDescription)
+                    }
+                }
+            } else {
+                fail("UNSUPPORTED", "savePDF requires macOS 11 or newer")
+            }
         case "print":
             let operation = view.printOperation(with: .shared)
             operation.view?.frame = view.bounds
