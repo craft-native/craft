@@ -1,5 +1,25 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.582...v0.0.583)
+
+## 🚀 Features
+
+- **macos**: add WebView history, mute/media state, PDF export, custom UA, clearFind, and view tooltips ([a4c6312](https://github.com/craft-native/craft/commit/a4c6312)) _(by Chris Breuer)_
+
+## 🐛 Bug Fixes
+
+- **ios**: stop hidden activity indicator animations ([8d1aa15](https://github.com/craft-native/craft/commit/8d1aa15)) _(by Chris)_
+
+## 🧪 Tests
+
+- **android**: select the visible grouped tab action ([71b55de](https://github.com/craft-native/craft/commit/71b55de)) _(by Chris)_
+- **android**: verify floating chrome stays behind blocking modals ([1d78330](https://github.com/craft-native/craft/commit/1d78330)) _(by Chris)_
+
+## Contributors
+
+- _Chris_
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.581...v0.0.582)
 
 ## 🚀 Features
