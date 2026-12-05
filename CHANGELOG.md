@@ -1,5 +1,15 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.583...v0.0.584)
+
+## 🚀 Features
+
+- **macos**: support Shift-click Peek, Option-click download, and Web.downloadURL ([789e3f5](https://github.com/craft-native/craft/commit/789e3f5)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.582...v0.0.583)
 
 ## 🚀 Features

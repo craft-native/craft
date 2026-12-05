@@ -1,6 +1,6 @@
 {
   "name": "create-craft",
-  "version": "0.0.583",
+  "version": "0.0.584",
   "private": false,
   "type": "module",
   "description": "Scaffold a new Craft desktop app project",
