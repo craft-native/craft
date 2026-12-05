@@ -195,8 +195,11 @@ extern "c" fn UIApplicationMain(
     principal_class_name: objc.id,
     delegate_class_name: objc.id,
 ) c_int;
+extern "c" fn objc_getProtocol(name: [*:0]const u8) objc.id;
+extern "c" fn class_addProtocol(class: objc.id, protocol: objc.id) bool;
 
 const app_delegate_class_name = "CraftAppDelegate";
+const scene_delegate_class_name = "CraftSceneDelegate";
 
 /// The Zig delegate UIKit's instance calls back into.
 ///
@@ -208,9 +211,8 @@ var g_delegate: ?*CraftAppDelegate = null;
 
 /// `application:didFinishLaunchingWithOptions:`
 ///
-/// The first moment UIKit is up and it is legal to touch `UIScreen`,
-/// `UIWindow`, or `makeKeyAndVisible`. Everything `run` used to do inline
-/// happens from here.
+/// Applications with a scene manifest create their window when UIKit
+/// connects the scene. Existing standalone bundles may use the app lifecycle.
 ///
 /// Returns `bool` rather than `i8`: on 64-bit Apple platforms `__OBJC_BOOL_IS_BOOL`
 /// is defined, so `BOOL` is C99 `_Bool` and the type encoding is `B`.
@@ -225,6 +227,7 @@ export fn craftAppDidFinishLaunching(
         return false;
     };
 
+    if (usesSceneLifecycle()) return true;
     delegate.didFinishLaunching() catch |err| {
         // Returning false from here tells UIKit the launch failed, which is
         // the truthful answer. The alternative — returning true over a window
@@ -236,6 +239,40 @@ export fn craftAppDidFinishLaunching(
     };
 
     return true;
+}
+
+fn usesSceneLifecycle() bool {
+    const NSBundle = objc.objc_getClass("NSBundle") orelse return false;
+    const main_bundle = objc.sel_registerName("mainBundle") orelse return false;
+    const info_value = objc.sel_registerName("objectForInfoDictionaryKey:") orelse return false;
+    const bundle = objc.msgSendId(NSBundle, main_bundle) orelse return false;
+    const key = objc.createNSString("UIApplicationSceneManifest", std.heap.c_allocator) catch return false;
+    return objc.msgSendId1(bundle, info_value, key) != null;
+}
+
+fn sceneWillConnect(_: objc.id, _: objc.SEL, scene: objc.id, _: objc.id, _: objc.id) callconv(.c) void {
+    const delegate = g_delegate orelse {
+        std.log.err("ios: an application scene connected before the runtime was initialized", .{});
+        return;
+    };
+    delegate.connectScene(scene) catch |err| {
+        std.log.err("ios: could not connect the application scene: {}", .{err});
+    };
+}
+
+pub fn registerSceneDelegateClass() !void {
+    if (objc.objc_getClass(scene_delegate_class_name) != null) return;
+
+    const NSObject = objc.objc_getClass("NSObject") orelse return error.ClassNotFound;
+    const connect = objc.sel_registerName("scene:willConnectToSession:options:") orelse return error.SelectorNotFound;
+    const cls = objc.objc_allocateClassPair(NSObject, scene_delegate_class_name, 0) orelse
+        return error.ClassAllocationFailed;
+    if (comptime @import("builtin").target.os.tag == .ios) {
+        const protocol = objc_getProtocol("UIWindowSceneDelegate") orelse return error.ProtocolNotFound;
+        if (!class_addProtocol(cls, protocol)) return error.ProtocolNotAdded;
+    }
+    if (!objc.class_addMethod(cls, connect, @ptrCast(&sceneWillConnect), "v@:@@@")) return error.MethodNotAdded;
+    objc.objc_registerClassPair(cls);
 }
 
 /// Register the delegate class UIKit will instantiate.
@@ -376,8 +413,8 @@ pub const CraftAppDelegate = struct {
     ///
     /// So `run` does two things and then stops being in charge: register a
     /// delegate class whose `application:didFinishLaunchingWithOptions:` is
-    /// `craftAppDidFinishLaunching`, and call `UIApplicationMain`. The window,
-    /// the webview, and the bridge are all built from inside that callback.
+    /// `craftAppDidFinishLaunching`, and call `UIApplicationMain`. For a scene
+    /// bundle UIKit supplies the window scene before Craft builds the webview.
     ///
     /// The previous version spun `[[NSRunLoop currentRunLoop] run]` on the
     /// calling thread, which UIKit does not own — no touch delivery, no
@@ -404,6 +441,10 @@ pub const CraftAppDelegate = struct {
             std.log.err("ios: could not register the app delegate class: {}", .{err});
             std.process.exit(1);
         };
+        registerSceneDelegateClass() catch |err| {
+            std.log.err("ios: could not register the scene delegate class: {}", .{err});
+            std.process.exit(1);
+        };
 
         const NSString = objc.objc_getClass("NSString") orelse std.process.exit(1);
         const sel_string = objc.sel_registerName("stringWithUTF8String:") orelse std.process.exit(1);
@@ -425,7 +466,23 @@ pub const CraftAppDelegate = struct {
     /// This is the body `run` used to have, moved to the only point where it is
     /// legal to execute it.
     pub fn didFinishLaunching(self: *Self) !void {
-        try self.createWindow();
+        try self.createWindow(null);
+        try self.finishWindowSetup();
+    }
+
+    fn connectScene(self: *Self, scene: objc.id) !void {
+        if (scene == null) return error.NoWindowScene;
+        if (self.window) |window| {
+            const set_scene = objc.sel_registerName("setWindowScene:") orelse return error.SelectorNotFound;
+            objc.msgSendVoid1(window, set_scene, scene);
+            try self.showWindow();
+            return;
+        }
+        try self.createWindow(scene);
+        try self.finishWindowSetup();
+    }
+
+    fn finishWindowSetup(self: *Self) !void {
         try self.createRootViewController();
         try self.loadInitialContent();
         try self.showWindow();
@@ -446,8 +503,22 @@ pub const CraftAppDelegate = struct {
     // only place it can be: on the configuration, before the webview is built
     // from it.
 
-    /// Create the main UIWindow
-    fn createWindow(self: *Self) !void {
+    /// Create the main UIWindow in its scene when UIKit supplies one.
+    fn createWindow(self: *Self, scene: objc.id) !void {
+        const UIWindowClass = objc.objc_getClass("UIWindow") orelse return error.ClassNotFound;
+        const window = if (scene != null) blk: {
+            const init_scene = objc.sel_registerName("initWithWindowScene:") orelse return error.SelectorNotFound;
+            break :blk objc.msgSendId1(try objc.alloc(UIWindowClass), init_scene, scene);
+        } else try createLegacyWindow(UIWindowClass);
+        self.window = window orelse return error.WindowCreationFailed;
+
+        const set_background_color = objc.sel_registerName("setBackgroundColor:") orelse return error.SelectorNotFound;
+        const UIColorClass = objc.objc_getClass("UIColor") orelse return error.ClassNotFound;
+        const white_color = objc.sel_registerName("whiteColor") orelse return error.SelectorNotFound;
+        objc.msgSendVoid1(window, set_background_color, objc.msgSendId(UIColorClass, white_color));
+    }
+
+    fn createLegacyWindow(UIWindowClass: objc.id) !objc.id {
         // Get UIScreen mainScreen bounds
         const UIScreenClass = objc.objc_getClass("UIScreen") orelse return error.ClassNotFound;
         const sel_mainScreen = objc.sel_registerName("mainScreen") orelse return error.SelectorNotFound;
@@ -461,23 +532,12 @@ pub const CraftAppDelegate = struct {
         const bounds = boundsFn(mainScreen, sel_bounds);
 
         // Create UIWindow: [[UIWindow alloc] initWithFrame:bounds]
-        const UIWindowClass = objc.objc_getClass("UIWindow") orelse return error.ClassNotFound;
         const sel_initWithFrame = objc.sel_registerName("initWithFrame:") orelse return error.SelectorNotFound;
 
         const allocated = try objc.alloc(UIWindowClass);
         const InitFn = *const fn (objc.id, objc.SEL, objc.CGRect) callconv(.c) objc.id;
         const initFn: InitFn = @ptrCast(&objc_runtime.objc.objc_msgSend);
-        self.window = initFn(allocated, sel_initWithFrame, bounds);
-
-        // Set window background color
-        const sel_setBackgroundColor = objc.sel_registerName("setBackgroundColor:") orelse return error.SelectorNotFound;
-        const UIColorClass = objc.objc_getClass("UIColor") orelse return error.ClassNotFound;
-        const sel_whiteColor = objc.sel_registerName("whiteColor") orelse return error.SelectorNotFound;
-        const whiteColor = objc.msgSendId(UIColorClass, sel_whiteColor);
-
-        const SetColorFn = *const fn (objc.id, objc.SEL, objc.id) callconv(.c) void;
-        const setColorFn: SetColorFn = @ptrCast(&objc_runtime.objc.objc_msgSend);
-        setColorFn(self.window.?, sel_setBackgroundColor, whiteColor);
+        return initFn(allocated, sel_initWithFrame, bounds);
     }
 
     /// Create root view controller with WKWebView

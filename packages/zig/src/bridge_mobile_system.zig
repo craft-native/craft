@@ -783,12 +783,8 @@ pub const uikit = if (is_darwin) struct {
 
     /// The `UIWindowScene` the app's window belongs to.
     ///
-    /// craft builds a classic `UIWindow` with `initWithFrame:` and declares no
-    /// `UIApplicationSceneManifest`, so whether iOS attaches an implicit scene
-    /// to it has not been verified on a device. If it did not, `windowScene` is
-    /// nil and that is reported — it is not a reason to fall back to the
-    /// pre-iOS-14 `+requestReview`, which is deprecated and may be gone, and it
-    /// is certainly not a reason to reply success having done nothing.
+    /// A legacy bundle may still have a window without a scene. In that case,
+    /// report the missing scene to the caller.
     fn keyWindowScene() !objc.id {
         // One `orelse`, not an `orelse` plus a null check. `getWebView` used to
         // answer a double optional, so the `orelse` unwrapped the outer level

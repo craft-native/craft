@@ -69,8 +69,8 @@ test "the app delegate and its startup helpers compile" {
 // on the host is the part that used to be inline in `run` and is now the
 // launch callback's body.
 //
-// On macOS this fails at `createWindow`, because `objc_getClass("UIScreen")`
-// is null: UIScreen is UIKit, and this is AppKit's platform. The specific
+// On macOS this fails at `createWindow`, because `UIWindow` is a UIKit class.
+// The specific
 // error is not asserted — that would pin the host rather than the property.
 // What is asserted is that it reports *something*. A startup path that builds
 // no window and says nothing is the failure this file exists to prevent, and
@@ -99,14 +99,17 @@ test "the launch callback never reports success without building anything" {
 // A silent failure here would surface on a device as an app that launches to
 // a black screen with no delegate callbacks and no error, which is among the
 // least diagnosable failures iOS has.
-test "the app delegate class registers, and registering twice is harmless" {
+test "the app and scene delegate classes register, and registering twice is harmless" {
     if (!@import("builtin").target.os.tag.isDarwin()) return error.SkipZigTest;
 
     try ios.registerAppDelegateClass();
     try std.testing.expect(objc.objc_getClass("CraftAppDelegate") != null);
+    try ios.registerSceneDelegateClass();
+    try std.testing.expect(objc.objc_getClass("CraftSceneDelegate") != null);
 
     // Idempotent: `UIApplicationMain` is called once, but nothing in the
     // runtime stops a second registration attempt, and `objc_allocateClassPair`
     // returns null for a name already taken rather than erroring usefully.
     try ios.registerAppDelegateClass();
+    try ios.registerSceneDelegateClass();
 }

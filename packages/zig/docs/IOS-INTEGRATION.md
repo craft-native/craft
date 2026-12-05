@@ -189,6 +189,25 @@ Library Search Paths: $(PROJECT_DIR)/path/to/zig-out/lib
 
 ### 6. Info.plist
 
+If your executable starts UIKit through `craft_ios_main`, declare the scene
+delegate so UIKit can give Craft the window scene. This is required when
+building the standalone host with the iOS 27 SDK.
+
+```xml
+<key>UIApplicationSceneManifest</key>
+<dict>
+    <key>UIApplicationSupportsMultipleScenes</key><false/>
+    <key>UISceneConfigurations</key>
+    <dict>
+        <key>UIWindowSceneSessionRoleApplication</key>
+        <array><dict>
+            <key>UISceneConfigurationName</key><string>Craft</string>
+            <key>UISceneDelegateClassName</key><string>CraftSceneDelegate</string>
+        </dict></array>
+    </dict>
+</dict>
+```
+
 Add required keys for features you use:
 
 ```xml
