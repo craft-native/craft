@@ -279,10 +279,21 @@ final class CraftMacTab: NSObject, WKNavigationDelegate, WKUIDelegate {
             blockingHost = host
             CraftMacContentRules.shared.apply(to: self, host: host)
         }
+        // ⌥-click downloads the linked resource directly, as Safari and Arc do.
+        if action.navigationType == .linkActivated, action.targetFrame?.isMainFrame ?? true,
+           action.modifierFlags.contains(.option), !action.modifierFlags.contains(.command) {
+            decisionHandler(.download); return
+        }
         // ⌘-click (and middle click) opens the link in a new tab, as every browser does; the screen decides where.
         if action.navigationType == .linkActivated, action.targetFrame?.isMainFrame ?? true,
            action.modifierFlags.contains(.command) || action.buttonNumber == 2 {
             emit("open", ["url": url.absoluteString, "background": !action.modifierFlags.contains(.shift), "reason": "modifier"])
+            decisionHandler(.cancel); return
+        }
+        // ⇧-click (without ⌘) opens the link in Peek over the current page, as Arc does.
+        if action.navigationType == .linkActivated, action.targetFrame?.isMainFrame ?? true,
+           action.modifierFlags.contains(.shift) {
+            emit("open", ["url": url.absoluteString, "shift": true, "reason": "peek"])
             decisionHandler(.cancel); return
         }
         decisionHandler(.allow)
@@ -309,7 +320,8 @@ final class CraftMacTab: NSObject, WKNavigationDelegate, WKUIDelegate {
         // A navigation replaced by another one, or turned into a download, is not a failure.
         if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled { return }
         if nsError.domain == "WebKitErrorDomain" && nsError.code == 102 { return }
-        emit("navigationError", ["url": (nsError.userInfo[NSURLErrorFailingURLStringErrorKey] as? String) ?? view.url?.absoluteString ?? "", "code": nsError.code, "domain": nsError.domain, "message": nsError.localizedDescription])
+        let failingURL = (nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL)?.absoluteString ?? view.url?.absoluteString ?? ""
+        emit("navigationError", ["url": failingURL, "code": nsError.code, "domain": nsError.domain, "message": nsError.localizedDescription])
     }
 
     /// The page's renderer died (out of memory, a crash). Reload up to 3 times per 60s window to avoid spin loops.
@@ -1031,6 +1043,11 @@ final class CraftMacWebTabs {
             } else {
                 fail("UNSUPPORTED", "savePDF requires macOS 11 or newer")
             }
+        case "downloadURL":
+            guard let address = args.dropFirst().first as? String, let url = URL(string: address), url.scheme != nil else { fail("INVALID_ARGUMENT", "downloadURL needs an absolute URL"); return }
+            guard CraftMacTab.isAllowedNavigationURL(url) else { fail("INVALID_ARGUMENT", "Unsupported URL scheme: \(url.scheme ?? "")"); return }
+            view.startDownload(using: URLRequest(url: url)) { CraftMacDownloads.shared.adopt($0, tab: tab) }
+            answer(true)
         case "print":
             let operation = view.printOperation(with: .shared)
             operation.view?.frame = view.bounds
