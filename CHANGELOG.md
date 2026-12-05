@@ -1,5 +1,53 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.578...v0.0.585)
+
+## 🚀 Features
+
+- **macos**: support Shift-click Peek, Option-click download, and Web.downloadURL ([789e3f5](https://github.com/craft-native/craft/commit/789e3f5)) _(by Chris Breuer)_
+- **macos**: add WebView history, mute/media state, PDF export, custom UA, clearFind, and view tooltips ([a4c6312](https://github.com/craft-native/craft/commit/a4c6312)) _(by Chris Breuer)_
+- **native**: add Apple Mail-style Liquid Glass floating search bar dock across iOS, macOS, and Android ([3935f13](https://github.com/craft-native/craft/commit/3935f13)) _(by Chris Breuer)_
+- **macos**: support atomic secure guest session creation ([600b95e](https://github.com/craft-native/craft/commit/600b95e)) _(by Chris)_
+- **macos**: add in-window Navigation stack, Browser/Share capabilities, and cover image fitting ([acb7486](https://github.com/craft-native/craft/commit/acb7486)) _(by Chris Breuer)_
+
+## 🐛 Bug Fixes
+
+- **ios**: adopt UIKit scenes in the standalone Zig host ([9211229](https://github.com/craft-native/craft/commit/9211229)) _(by Chris)_
+- **ios**: stop hidden activity indicator animations ([8d1aa15](https://github.com/craft-native/craft/commit/8d1aa15)) _(by Chris)_
+- **macos**: compile native hosts for their deployment target ([6186e05](https://github.com/craft-native/craft/commit/6186e05)) _(by Chris)_
+- **ios**: compare XCTest scroll visibility by edge ([7986d4a](https://github.com/craft-native/craft/commit/7986d4a)) _(by Chris)_ ([#645](https://github.com/craft-native/craft/issues/645))
+- **macos**: persist a split collapse before closing ([b8eafe5](https://github.com/craft-native/craft/commit/b8eafe5)) _(by Chris)_
+- **macos**: expose named pressable controls to accessibility ([3034948](https://github.com/craft-native/craft/commit/3034948)) _(by Chris)_
+- **ios**: retain accessibility evidence when taps cannot find controls ([9f1b899](https://github.com/craft-native/craft/commit/9f1b899)) _(by Chris)_
+- **macos**: apply authored button title colors ([72ba661](https://github.com/craft-native/craft/commit/72ba661)) _(by Chris)_
+- **macos**: handle top-level STX NAVIGATE_* and NAVIGATION_SET_OPTIONS protocol messages ([3b2b561](https://github.com/craft-native/craft/commit/3b2b561)) _(by Chris Breuer)_
+- **ios**: spring the + beside the tab bar in and out with the screen transition ([c3964fa](https://github.com/craft-native/craft/commit/c3964fa)) _(by glennmichael123)_
+- **android**: preserve route parameters when opening a tab ([2ab45ec](https://github.com/craft-native/craft/commit/2ab45ec)) _(by Chris)_
+
+## 🧪 Tests
+
+- **ios**: let the Zig fixture target an isolated simulator ([25c1029](https://github.com/craft-native/craft/commit/25c1029)) _(by Chris)_
+- **ios**: align UIKit spinner fixture with hidden state ([e444736](https://github.com/craft-native/craft/commit/e444736)) _(by Chris)_
+- **android**: select the visible grouped tab action ([71b55de](https://github.com/craft-native/craft/commit/71b55de)) _(by Chris)_
+- **android**: verify floating chrome stays behind blocking modals ([1d78330](https://github.com/craft-native/craft/commit/1d78330)) _(by Chris)_
+- **android**: update the non-tab startup fixture for route props ([2542326](https://github.com/craft-native/craft/commit/2542326)) _(by Chris)_
+- **ios**: the contract pins the + staying hidden while it springs away ([9c2c1e2](https://github.com/craft-native/craft/commit/9c2c1e2)) _(by glennmichael123)_
+
+## 🧹 Chores
+
+- release v0.0.584 ([10012f6](https://github.com/craft-native/craft/commit/10012f6)) _(by Chris Breuer)_
+- release v0.0.583 ([c398d17](https://github.com/craft-native/craft/commit/c398d17)) _(by Chris Breuer)_
+- release v0.0.582 ([e8911ca](https://github.com/craft-native/craft/commit/e8911ca)) _(by Chris Breuer)_
+- release v0.0.581 ([6672a04](https://github.com/craft-native/craft/commit/6672a04)) _(by Chris)_
+- release v0.0.580 ([152df44](https://github.com/craft-native/craft/commit/152df44)) _(by Chris)_
+- release v0.0.579 ([8fcb0f3](https://github.com/craft-native/craft/commit/8fcb0f3)) _(by glennmichael123)_
+
+## Contributors
+
+- _Chris_
+- _Chris Breuer_
+- _glennmichael123_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.583...v0.0.584)
 
 ## 🚀 Features
