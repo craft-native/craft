@@ -114,9 +114,8 @@ codesign --force --sign - "$APP"
 
 
 echo "==> booting a simulator"
-UDID="$(xcrun simctl list devices available -j \
-    | python3 -c 'import json,sys;d=json.load(sys.stdin)["devices"];print(next(x["udid"] for k in d for x in d[k] if "iPhone" in x["name"]))')"
-xcrun simctl boot "$UDID" 2>/dev/null || true
+UDID="${CRAFT_SLICE_UDID:-$(xcrun simctl list devices available -j \
+    | python3 -c 'import json,sys;d=json.load(sys.stdin)["devices"];print(next(x["udid"] for k in d for x in d[k] if "iPhone" in x["name"]))')}"
 xcrun simctl bootstatus "$UDID" -b
 
 echo "==> installing and launching"
