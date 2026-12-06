@@ -204,7 +204,7 @@ class CraftBridge(
 
     private fun requireMainFrameChannel(call: String): Boolean {
         if (webMessageListenerActive && (webMessageInvocationDepth.get() ?: 0) <= 0) {
-            android.util.Log.w("CraftBridge", "$call blocked on @JavascriptInterface while WebMessageListener is active")
+            android.util.Log.w("CraftBridge", "$call blocked on JavascriptInterface while WebMessageListener is active")
             return false
         }
         return true
