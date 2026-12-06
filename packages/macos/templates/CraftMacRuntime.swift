@@ -1,6 +1,7 @@
 import AppKit
 import ZigJS
 import Foundation
+import LocalAuthentication
 import Security
 
 /// `CRAFT_TRACE=1`: launch and render phases on stderr, as `[craft trace] <ms since the process
@@ -61,29 +62,46 @@ enum CraftMacKeychain {
     private static func run(_ account: String?, _ body: ([String: Any]) -> OSStatus) -> OSStatus {
         body(base(account))
     }
+    private static func nonInteractiveContext() -> LAContext {
+        let context = LAContext()
+        context.interactionNotAllowed = true
+        return context
+    }
     static func get(_ account: String) -> String? {
         lock.lock()
         defer { lock.unlock() }
         var result: AnyObject?
         let status = run(account) { query in
-            var query = query; query[kSecReturnData as String] = true; query[kSecMatchLimit as String] = kSecMatchLimitOne
-            // Never stop the main thread on a Keychain permission prompt: an older item's
-            // access list does not trust a rebuilt app, and the prompt (with no window behind
-            // it) would hang the launch. With interaction off the read fails instead, the
-            // user signs in again, and the new item is trusted. Neither LAContext nor
-            // kSecUseAuthenticationUI stops a login-keychain access-list prompt; this does.
-            SecKeychainSetUserInteractionAllowed(false)
-            defer { SecKeychainSetUserInteractionAllowed(true) }
+            var query = query
+            query[kSecReturnData as String] = true
+            query[kSecMatchLimit as String] = kSecMatchLimitOne
+            // Scope non-interactive reads via LAContext instead of the deprecated
+            // process-global SecKeychainSetUserInteractionAllowed API.
+            query[kSecUseAuthenticationContext as String] = nonInteractiveContext()
             return SecItemCopyMatching(query as CFDictionary, &result)
         }
         guard status == errSecSuccess, let data = result as? Data else { return nil }
         return String(decoding: data, as: UTF8.self)
     }
+    /// Atomic update-in-place with fallback to insert when the item does not exist yet.
     @discardableResult static func set(_ account: String, _ value: String) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        _ = run(account) { SecItemDelete($0 as CFDictionary) }
-        return add(account, value) == errSecSuccess
+        let data = Data(value.utf8)
+        let updateStatus = run(account) { query in
+            var query = query
+            query[kSecUseAuthenticationContext as String] = nonInteractiveContext()
+            let attributes: [String: Any] = [
+                kSecValueData as String: data,
+                kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+            ]
+            return SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        }
+        if updateStatus == errSecSuccess { return true }
+        if updateStatus == errSecItemNotFound {
+            return add(account, value) == errSecSuccess
+        }
+        return false
     }
     private static func add(_ account: String, _ value: String) -> OSStatus {
         run(account) { query in
@@ -106,6 +124,75 @@ enum CraftMacKeychain {
         defer { lock.unlock() }
         let status = run(account) { SecItemDelete($0 as CFDictionary) }
         return status == errSecSuccess || status == errSecItemNotFound
+    }
+}
+
+/// Snapshot store for macOS native screens, backed by an optional app-group
+/// UserDefaults suite (falling back to UserDefaults.standard).
+enum CraftMacSnapshots {
+    private static let lock = NSLock()
+    private static let prefix = "craft.snapshot."
+    private static var suiteName: String?
+
+    static func configure(appGroup: String?) {
+        lock.lock()
+        defer { lock.unlock() }
+        let trimmed = appGroup?.trimmingCharacters(in: .whitespacesAndNewlines)
+        suiteName = (trimmed?.isEmpty == false) ? trimmed : nil
+    }
+
+    private static func defaults() -> UserDefaults {
+        if let suiteName, let suite = UserDefaults(suiteName: suiteName) { return suite }
+        return UserDefaults.standard
+    }
+
+    static func isValidName(_ name: String) -> Bool {
+        !name.isEmpty && name.count <= 128 && !name.hasPrefix(".")
+            && name.unicodeScalars.allSatisfy { $0.isASCII && (CharacterSet.alphanumerics.contains($0) || "-_.:".unicodeScalars.contains($0)) }
+    }
+
+    static func get(_ name: String) -> String? {
+        guard isValidName(name) else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        return defaults().string(forKey: prefix + name)
+    }
+
+    @discardableResult static func set(_ name: String, json: String) -> Bool {
+        guard isValidName(name) else { return false }
+        guard (try? JSONSerialization.jsonObject(with: Data(json.utf8), options: [.fragmentsAllowed])) != nil else { return false }
+        lock.lock()
+        defer { lock.unlock() }
+        defaults().set(json, forKey: prefix + name)
+        return true
+    }
+
+    @discardableResult static func remove(_ name: String) -> Bool {
+        guard isValidName(name) else { return false }
+        lock.lock()
+        defer { lock.unlock() }
+        defaults().removeObject(forKey: prefix + name)
+        return true
+    }
+
+    @discardableResult static func clear(keeping: Set<String> = []) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        let store = defaults()
+        for key in store.dictionaryRepresentation().keys where key.hasPrefix(prefix) {
+            let name = String(key.dropFirst(prefix.count))
+            if !keeping.contains(name) { store.removeObject(forKey: key) }
+        }
+        return true
+    }
+
+    static func keys() -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return defaults().dictionaryRepresentation().keys
+            .filter { $0.hasPrefix(prefix) }
+            .map { String($0.dropFirst(prefix.count)) }
+            .sorted()
     }
 }
 
@@ -149,7 +236,7 @@ final class CraftMacScriptThread: Thread {
 final class CraftMacRuntime {
     /// What this host offers a screen. `web` (tabs in a `<WebView>`) only in a build made with `webkit: true`.
     static var capabilities: [String] {
-        var list = ["desktop", "statusItem", "globalShortcuts", "navigation", "browser", "share", "fetch", "eventStream", "storage", "secureStorage", "secureStorageSetIfAbsent", "crypto", "clipboard", "dialog", "linking", "haptics"]
+        var list = ["desktop", "statusItem", "globalShortcuts", "navigation", "browser", "share", "fetch", "eventStream", "storage", "secureStorage", "secureStorageSetIfAbsent", "snapshots", "crypto", "clipboard", "dialog", "linking", "haptics"]
         #if CRAFT_NOTIFICATIONS
         list.append("notifications")
         #endif
@@ -167,6 +254,8 @@ final class CraftMacRuntime {
     let route: String
     let routeURL: String?
     let network: CraftMacNetwork
+    let headless: Bool
+    let sessionTokenKey: String
     private let thread = CraftMacScriptThread()
     /// Decodes what the screen posts (`receive`), in the order it was posted, and keeps its network tasks.
     private let decoder = DispatchQueue(label: "craft.script.decode", qos: .userInteractive)
@@ -188,10 +277,12 @@ final class CraftMacRuntime {
 
     /// Starts the screen's thread and makes its context there. `colorScheme` is the appearance the screen
     /// starts with, read by the caller: AppKit's appearance can only be asked on the main thread.
-    init(route: String, params: [String: Any], routeURL: String? = nil, network: CraftMacNetwork, colorScheme: String) {
+    init(route: String, params: [String: Any], routeURL: String? = nil, network: CraftMacNetwork, colorScheme: String, headless: Bool = false, sessionTokenKey: String = CraftMacApplication.shared.sessionTokenKey) {
         self.route = route
         self.routeURL = routeURL
         self.network = network
+        self.headless = headless
+        self.sessionTokenKey = sessionTokenKey
         thread.begin()
         thread.run { self.setUp(params: params, colorScheme: colorScheme) }
     }
@@ -249,6 +340,11 @@ final class CraftMacRuntime {
         }
         let storageSet: @convention(block) (String, String) -> Void = { key, json in UserDefaults.standard.set(json, forKey: "craft.native." + key) }
         let secureGet: @convention(block) (String) -> String? = { key in CraftMacKeychain.get(key) }
+        let snapshotGet: @convention(block) (String) -> String? = { name in CraftMacSnapshots.get(name) }
+        let snapshotSet: @convention(block) (String, String) -> Bool = { name, json in CraftMacSnapshots.set(name, json: json) }
+        let snapshotRemove: @convention(block) (String) -> Bool = { name in CraftMacSnapshots.remove(name) }
+        let snapshotClear: @convention(block) ([String]) -> Bool = { keep in CraftMacSnapshots.clear(keeping: Set(keep)) }
+        let snapshotKeys: @convention(block) () -> [String] = { CraftMacSnapshots.keys() }
         // craft.updater: the status is read in place; a check, an install or a relaunch is asked of
         // the main thread and answered through `updaterAnswer`.
         let updaterStatus: @convention(block) () -> String = { Self.json(CraftMacApplication.shared.updaterStatus()) }
@@ -262,6 +358,11 @@ final class CraftMacRuntime {
         context.setObject(storageGet, forKeyedSubscript: "craftNativeStorageGet" as NSString)
         context.setObject(storageSet, forKeyedSubscript: "craftNativeStorageSet" as NSString)
         context.setObject(secureGet, forKeyedSubscript: "craftNativeSecureGet" as NSString)
+        context.setObject(snapshotGet, forKeyedSubscript: "craftNativeSnapshotGet" as NSString)
+        context.setObject(snapshotSet, forKeyedSubscript: "craftNativeSnapshotSet" as NSString)
+        context.setObject(snapshotRemove, forKeyedSubscript: "craftNativeSnapshotRemove" as NSString)
+        context.setObject(snapshotClear, forKeyedSubscript: "craftNativeSnapshotClear" as NSString)
+        context.setObject(snapshotKeys, forKeyedSubscript: "craftNativeSnapshotKeys" as NSString)
         context.setObject(post, forKeyedSubscript: "craftNativePostMessage" as NSString)
         if CraftTrace.enabled {
             context.setObject(tracePost, forKeyedSubscript: "craftNativeTracePost" as NSString)
@@ -276,7 +377,7 @@ final class CraftMacRuntime {
         var bridge: [String: Any] = [
             "platform": "macos", "mutationProtocolVersion": 1, "capabilityProtocolVersion": 1,
             "capabilityTimeoutMs": 30_000, "capabilities": Self.capabilities,
-            "sessionTokenKey": "auth.token",
+            "sessionTokenKey": sessionTokenKey,
             "initialAppState": "active", "colorScheme": colorScheme,
             "appURL": network.base.absoluteString, "appVersion": info["CFBundleShortVersionString"] as? String ?? "", "appBuild": info["CFBundleVersion"] as? String ?? ""
         ]
@@ -295,6 +396,22 @@ final class CraftMacRuntime {
             setSync: function(key, value) { craftNativeStorageSet(String(key), JSON.stringify(value === undefined ? null : value)); }
         };
         craft.secureStorage = { getSync: function(key) { var value = craftNativeSecureGet(String(key)); return value === null || value === undefined ? null : value; } };
+        craft.snapshots = {
+            get: function(name) { var raw = craftNativeSnapshotGet(String(name)); if (raw === null || raw === undefined) return null; try { return JSON.parse(raw); } catch (e) { return null; } },
+            set: function(name, value) {
+                var encoded = JSON.stringify(value === undefined ? null : value);
+                if (encoded === undefined) return Promise.reject(new TypeError('craft.snapshots.set value is not JSON'));
+                return craftNativeSnapshotSet(String(name), encoded) ? Promise.resolve() : Promise.reject(new Error('craft.snapshots.set could not write ' + name));
+            },
+            remove: function(name) {
+                return craftNativeSnapshotRemove(String(name)) ? Promise.resolve() : Promise.reject(new Error('craft.snapshots.remove could not remove ' + name));
+            },
+            clear: function(keep) {
+                var names = Array.isArray(keep) ? keep.map(String) : [];
+                return craftNativeSnapshotClear(names) ? Promise.resolve() : Promise.reject(new Error('craft.snapshots.clear failed'));
+            },
+            keys: function() { return craftNativeSnapshotKeys(); }
+        };
         craft.updater = (function() {
             var listeners = [], calls = {}, sequence = 0;
             function read(text) { try { return JSON.parse(text); } catch (e) { return null; } }
@@ -371,10 +488,10 @@ final class CraftMacRuntime {
     }
     /// On the main thread: `work` once the screen's first tree is drawn (now, if it is).
     func whenDrawn(_ work: @escaping () -> Void) { if hasDrawn { work() } else { drawn.append(work) } }
-    /// On the main thread: `work` now if the window exists, else when it attaches.
+    /// On the main thread: `work` now if the window exists (or this runtime is headless), else when it attaches.
     private func whenAttached(_ work: @escaping () -> Void) {
         guard !disposed else { return }
-        if scene != nil { work() } else { held.append(work) }
+        if headless || scene != nil { work() } else { held.append(work) }
     }
 
     /// `CRAFT_JS_PROFILE=<file>`: sample this screen's JavaScript from the moment its bundle loads,
@@ -489,7 +606,8 @@ final class CraftMacRuntime {
         }) else { return }
         let payload = message["payload"] as? [String: Any] ?? [:]
         switch message["type"] as? String {
-        case "RENDER", "MUTATE": DispatchQueue.main.async { self.whenAttached { self.handle(message) } }
+        case "RENDER", "MUTATE":
+            if !headless { DispatchQueue.main.async { self.whenAttached { self.handle(message) } } }
         case "NAVIGATE", "NAVIGATE_REPLACE", "NAVIGATE_OPEN", "NAVIGATE_BACK", "NAVIGATE_POP_TO_ROOT", "NAVIGATION_SET_OPTIONS":
             let messageType = message["type"] as? String ?? ""
             DispatchQueue.main.async { self.whenAttached { CraftMacApplication.shared.handleNavigationMessage(messageType, payload: payload, scene: self.scene) } }
@@ -499,7 +617,7 @@ final class CraftMacRuntime {
             let module = payload["module"] as? String ?? "", method = payload["method"] as? String ?? "", args = payload["args"] as? [Any] ?? []
             switch module {
             case "Network": fetch(id, method, args)
-            case "Storage", "SecureStorage": store(id, module, method, args)
+            case "Storage", "SecureStorage", "Snapshots": store(id, module, method, args)
             case "Crypto":
                 if method == "randomUUID" { answer(id, UUID().uuidString.lowercased()) }
                 else { fail(id, "UNSUPPORTED_METHOD", method) }
@@ -538,10 +656,10 @@ final class CraftMacRuntime {
 
     /// `craft.session.onChange`: the sign-in token moved, in any window.
     private func sessionChanged(_ key: String, token: String?, previous: String?) {
-        guard key == "auth.token", token != previous else { return }
+        guard key == sessionTokenKey, token != previous else { return }
         DispatchQueue.main.async {
-            for scene in CraftMacApplication.shared.scenes.values {
-                scene.runtime.send("SESSION_CHANGED", ["key": key, "token": token ?? NSNull(), "previous": previous ?? NSNull()])
+            for runtime in CraftMacApplication.shared.allRuntimes {
+                runtime.send("SESSION_CHANGED", ["key": key, "token": token ?? NSNull(), "previous": previous ?? NSNull()])
             }
         }
     }
@@ -570,14 +688,14 @@ final class CraftMacRuntime {
         tasks[id] = network.fetch(request, owner: self, requestId: id)
     }
 
-    /// `Storage` and `SecureStorage`, on the decoding queue: UserDefaults and the Keychain answer on any thread.
+    /// `Storage`, `SecureStorage`, and `Snapshots`, on the decoding queue: UserDefaults and the Keychain answer on any thread.
     private func store(_ id: String, _ module: String, _ method: String, _ args: [Any]) {
         switch module {
         case "SecureStorage":
             if method == "clear" {
-                let previous = CraftMacKeychain.get("auth.token")
+                let previous = CraftMacKeychain.get(sessionTokenKey)
                 CraftMacKeychain.remove(nil)
-                sessionChanged("auth.token", token: nil, previous: previous)
+                sessionChanged(sessionTokenKey, token: nil, previous: previous)
                 answer(id, true)
                 return
             }
@@ -586,21 +704,68 @@ final class CraftMacRuntime {
             case "get": answer(id, CraftMacKeychain.get(key) ?? NSNull())
             case "set":
                 guard args.count == 2, let value = args[1] as? String else { fail(id, "INVALID_ARGUMENT", "SecureStorage.set needs a key and string value"); return }
-                let previous = key == "auth.token" ? CraftMacKeychain.get(key) : nil
+                let previous = key == sessionTokenKey ? CraftMacKeychain.get(key) : nil
                 guard CraftMacKeychain.set(key, value) else { fail(id, "SECURE_STORAGE_ERROR", "Secure storage could not be written"); return }
-                if key == "auth.token" { sessionChanged(key, token: value, previous: previous) }
+                if key == sessionTokenKey { sessionChanged(key, token: value, previous: previous) }
                 answer(id, true)
             case "setIfAbsent":
                 guard args.count == 2, let value = args[1] as? String else { fail(id, "INVALID_ARGUMENT", "SecureStorage.setIfAbsent needs a key and string value"); return }
                 guard let inserted = CraftMacKeychain.setIfAbsent(key, value) else { fail(id, "SECURE_STORAGE_ERROR", "Secure storage could not be written"); return }
-                if inserted && key == "auth.token" { sessionChanged(key, token: value, previous: nil) }
+                if inserted && key == sessionTokenKey { sessionChanged(key, token: value, previous: nil) }
                 answer(id, inserted)
             case "remove":
-                let previous = key == "auth.token" ? CraftMacKeychain.get(key) : nil
+                let previous = key == sessionTokenKey ? CraftMacKeychain.get(key) : nil
                 guard CraftMacKeychain.remove(key) else { fail(id, "SECURE_STORAGE_ERROR", "Secure storage could not be removed"); return }
-                if key == "auth.token" { sessionChanged(key, token: nil, previous: previous) }
+                if key == sessionTokenKey { sessionChanged(key, token: nil, previous: previous) }
                 answer(id, true)
             default: fail(id, "UNKNOWN_ACTION", "Unsupported SecureStorage method")
+            }
+        case "Snapshots":
+            switch method {
+            case "get":
+                guard let name = args.first as? String, CraftMacSnapshots.isValidName(name) else {
+                    fail(id, "INVALID_ARGUMENT", "Snapshots.get needs a valid snapshot name")
+                    return
+                }
+                guard let raw = CraftMacSnapshots.get(name),
+                      let parsed = try? JSONSerialization.jsonObject(with: Data(raw.utf8), options: [.fragmentsAllowed]) else {
+                    answer(id, NSNull())
+                    return
+                }
+                answer(id, parsed)
+            case "set":
+                guard args.count >= 2, let name = args.first as? String, CraftMacSnapshots.isValidName(name) else {
+                    fail(id, "INVALID_ARGUMENT", "Snapshots.set needs a valid snapshot name and value")
+                    return
+                }
+                let encoded: String
+                if let rawString = args[1] as? String,
+                   (try? JSONSerialization.jsonObject(with: Data(rawString.utf8), options: [.fragmentsAllowed])) != nil {
+                    encoded = rawString
+                } else if let bytes = try? JSONSerialization.data(withJSONObject: args[1], options: [.fragmentsAllowed]),
+                          let text = String(data: bytes, encoding: .utf8) {
+                    encoded = text
+                } else {
+                    fail(id, "INVALID_ARGUMENT", "Snapshots.set value must be JSON-serializable")
+                    return
+                }
+                guard CraftMacSnapshots.set(name, json: encoded) else {
+                    fail(id, "SNAPSHOT_ERROR", "Unable to store snapshot")
+                    return
+                }
+                answer(id, true)
+            case "remove":
+                guard let name = args.first as? String, CraftMacSnapshots.isValidName(name) else {
+                    fail(id, "INVALID_ARGUMENT", "Snapshots.remove needs a valid snapshot name")
+                    return
+                }
+                answer(id, CraftMacSnapshots.remove(name))
+            case "clear":
+                let keep = Set(args.first as? [String] ?? [])
+                answer(id, CraftMacSnapshots.clear(keeping: keep))
+            case "keys":
+                answer(id, CraftMacSnapshots.keys())
+            default: fail(id, "UNSUPPORTED_METHOD", method)
             }
         case "Storage":
             let prefix = "craft.native."

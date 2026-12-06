@@ -56,8 +56,8 @@ describe('macOS security and minimalism', () => {
     expect(runtime).toContain('static let maxFetchBytes = 32 * 1024 * 1024')
     expect(runtime).toContain('if fetch.data.count + data.count > Self.maxFetchBytes')
     expect(runtime).toContain('private static let lock = NSLock()')
-    expect(runtime).toContain('let previous = key == "auth.token" ? CraftMacKeychain.get(key) : nil')
-    expect(runtime).toContain('sessionChanged("auth.token", token: nil, previous: previous)')
+    expect(runtime).toContain('let previous = key == sessionTokenKey ? CraftMacKeychain.get(key) : nil')
+    expect(runtime).toContain('sessionChanged(sessionTokenKey, token: nil, previous: previous)')
 
     // Preview panel close cleanup, same-origin preview cookies, uploadTask(with:fromFile:), shared CIContext
     expect(application).toContain('NSWindow.willCloseNotification')

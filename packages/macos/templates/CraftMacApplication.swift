@@ -296,6 +296,10 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
     var bundle = ""
     var initialRoute = "Main"
     var routes: [String: String] = [:]
+    var localePrefixes: [String] = []
+    var sessionTokenKey = "auth.token"
+    var appScriptRoute: String?
+    var appRuntime: CraftMacRuntime?
     var titlebarStyle = "standard"
     var trafficLights: [Any]?
     /// Apps that ship their own agent (Attic) hand out a session cookie at
@@ -349,6 +353,9 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
     /// The version this bundle says it is.
     static var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "" }
 
+    var allRuntimes: [CraftMacRuntime] {
+        scenes.values.map(\.runtime) + [preparedMain, appRuntime].compactMap { $0 }
+    }
     /// Makes the updater before any screen starts, so a screen's first `craft.updater.status()` is already true.
     func prepareUpdater() {
         #if CRAFT_UPDATER
@@ -360,8 +367,8 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
         let updater = CraftMacUpdater(config: updates, currentVersion: Self.version, allowAdHoc: allowAdHoc)
         updater.onChange = { [weak self] status in
             guard let self else { return }
-            // Every window, and the main screen while it still waits for its window.
-            for runtime in self.scenes.values.map(\.runtime) + [self.preparedMain].compactMap({ $0 }) { runtime.updaterChanged(status) }
+            // Every window, the main screen while it waits for its window, and the background __app runtime.
+            for runtime in self.allRuntimes { runtime.updaterChanged(status) }
         }
         self.updater = updater
         #endif
@@ -412,6 +419,9 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
         hotKeys.onPress = { [weak self] id in self?.broadcastEvent("craftGlobalShortcut", ["id": id, "accelerator": self?.hotKeys.accelerator(of: id) ?? ""]) }
         hotKeys.registerDeclared(declaredShortcuts)
         for raw in declaredStatusItems { _ = try? makeStatusItem(raw) }
+        if let route = appScriptRoute, appRuntime == nil {
+            appRuntime = startScreen(route: route, options: ["routeURL": "/"], viewport: .zero, colorScheme: CraftMacColor.isDark ? "dark" : "light", headless: true)
+        }
         if !menuBarOnly {
             NSApp.activate(ignoringOtherApps: true)
             open(name: "main", route: initialRoute, options: mainOptions)
@@ -452,7 +462,7 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
     func application(_ application: NSApplication, open urls: [URL]) {
         let list = urls.map(\.absoluteString)
         openedURLs.append(contentsOf: list)
-        for scene in scenes.values { scene.runtime.send("CRAFT_EVENT", ["event": "craftDesktopOpenURL", "detail": ["urls": list]]) }
+        for runtime in allRuntimes { runtime.send("CRAFT_EVENT", ["event": "craftDesktopOpenURL", "detail": ["urls": list]]) }
     }
     func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
         guard !dockMenu.isEmpty else { return nil }
@@ -471,6 +481,8 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
     }
     func applicationWillTerminate(_ notification: Notification) {
         hotKeys.unregisterAll()
+        appRuntime?.dispose()
+        appRuntime = nil
         scenes.values.forEach { $0.runtime.dispose() }
         #if DEBUG || CRAFT_TEST_DRIVER
         testTimer?.invalidate()
@@ -512,8 +524,8 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
         scenes[name] = CraftMacScene(name: name, route: route, options: options, application: self, runtime: prepared)
     }
     /// A screen's thread and context, its bundle evaluated as soon as the thread can.
-    func startScreen(route: String, options: [String: Any], viewport: CGSize, colorScheme: String) -> CraftMacRuntime {
-        let runtime = CraftMacRuntime(route: route, params: options["params"] as? [String: Any] ?? [:], routeURL: options["routeURL"] as? String, network: network, colorScheme: colorScheme)
+    func startScreen(route: String, options: [String: Any], viewport: CGSize, colorScheme: String, headless: Bool = false) -> CraftMacRuntime {
+        let runtime = CraftMacRuntime(route: route, params: options["params"] as? [String: Any] ?? [:], routeURL: options["routeURL"] as? String, network: network, colorScheme: colorScheme, headless: headless, sessionTokenKey: sessionTokenKey)
         runtime.load(bundle, viewport: viewport)
         return runtime
     }
@@ -540,12 +552,21 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
             params[item.name] = item.value ?? ""
         }
         let normalizedPath = pathPart.count > 1 && pathPart.hasSuffix("/") ? String(pathPart.dropLast()) : pathPart
+        var matchPath = normalizedPath
+        if !localePrefixes.isEmpty, matchPath.hasPrefix("/") {
+            let leading = matchPath.split(separator: "/").map(String.init)
+            if let first = leading.first, localePrefixes.contains(first.lowercased()) {
+                if params["locale"] == nil { params["locale"] = first }
+                let rest = leading.dropFirst()
+                matchPath = rest.isEmpty ? "/" : "/" + rest.joined(separator: "/")
+            }
+        }
         // 1. Direct static route match
-        if let exact = routes[normalizedPath] {
+        if let exact = routes[matchPath] {
             return CraftMacNavigationEntry(screen: exact, params: params, path: trimmed)
         }
         // 2. Dynamic `:param` route pattern match
-        let segments = normalizedPath.split(separator: "/").map(String.init)
+        let segments = matchPath.split(separator: "/").map(String.init)
         for (pattern, screen) in routes.sorted(by: { $0.key.count > $1.key.count }) {
             let patternSegments = pattern.split(separator: "/").map(String.init)
             guard patternSegments.count == segments.count else { continue }
@@ -672,13 +693,28 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
                 }
             }
         }
+        if let appRuntime {
+            appRuntime.evaluate("__stxNativeBridge.colorScheme = '\(scheme)';")
+            appRuntime.send("APPEARANCE", ["colorScheme": scheme])
+        }
         broadcast("appearance")
     }
+
+    #if CRAFT_UPDATER
+    @objc func checkForUpdates(_ sender: Any?) {
+        updater?.check { _ in }
+        broadcastEvent("craftDesktopCommand", ["id": "checkForUpdates"])
+    }
+    #endif
 
     private func installMenus() {
         let bar = NSMenu()
         let app = NSMenu(title: appName)
         app.addItem(withTitle: "About \(appName)", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        #if CRAFT_UPDATER
+        let checkUpdates = app.addItem(withTitle: "Check for Updates...", action: #selector(checkForUpdates(_:)), keyEquivalent: "")
+        checkUpdates.target = self
+        #endif
         app.addItem(.separator())
         let settings = app.addItem(withTitle: "Settings…", action: #selector(command(_:)), keyEquivalent: ","); settings.target = self; settings.representedObject = "settings"
         app.addItem(.separator())
@@ -738,9 +774,9 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
         if let symbol = raw["icon"] as? String { item.image = CraftMacSymbols.image(symbol) }
         return item
     }
-    /// A CRAFT_EVENT for every screen, the main one included while it still waits for its window.
+    /// A CRAFT_EVENT for every screen, the main one while it waits for its window, and any background __app runtime.
     func broadcastEvent(_ event: String, _ detail: [String: Any]) {
-        for runtime in scenes.values.map(\.runtime) + [preparedMain].compactMap({ $0 }) { runtime.send("CRAFT_EVENT", ["event": event, "detail": detail]) }
+        for runtime in allRuntimes { runtime.send("CRAFT_EVENT", ["event": event, "detail": detail]) }
     }
     func statusItemEvent(_ id: String, _ type: String) { broadcastEvent("craftStatusItem", ["id": id, "type": type]) }
 
@@ -804,10 +840,14 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
             open(name: name, route: route, options: options); reply(["name": name])
         case "closeWindow": scene?.window.performClose(nil); reply(NSNull())
         case "focus":
-            if let identifier = args.first as? String, let box = scene?.renderer.boxes.values.first(where: { ($0.props["testID"] as? String ?? $0.props["testId"] as? String ?? $0.id) == identifier }) {
-                scene?.window.makeFirstResponder((box.control as? NSScrollView)?.documentView ?? box.control)
+            if let identifier = args.first as? String,
+               let box = scene?.renderer.boxes.values.first(where: { ($0.props["testID"] as? String ?? $0.props["testId"] as? String ?? $0.id) == identifier }),
+               let target = (box.control as? NSScrollView)?.documentView ?? box.control {
+                let focused = scene?.window.makeFirstResponder(target) ?? false
+                reply(focused)
+            } else {
+                reply(false)
             }
-            reply(NSNull())
         case "setMenus":
             for raw in args.first as? [[String: Any]] ?? [] {
                 guard let title = raw["label"] as? String, ![appName, "Edit", "Window"].contains(title), let bar = NSApp.mainMenu else { continue }
@@ -1436,6 +1476,22 @@ final class CraftMacStatusItem: NSObject {
         application.appName = argument("--title", key: "title", fallback: "Craft")
         application.initialRoute = argument("--route", key: "route", fallback: "Main")
         application.routes = packaged["routes"] as? [String: String] ?? [:]
+        application.localePrefixes = (packaged["localePrefixes"] as? [String] ?? [])
+            .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "/ ").union(.whitespacesAndNewlines)).lowercased() }
+            .filter { !$0.isEmpty }
+        if let tokenKey = packaged["sessionTokenKey"] as? String, !tokenKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            application.sessionTokenKey = tokenKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        CraftMacSnapshots.configure(appGroup: packaged["appGroup"] as? String)
+        if let route = packaged["nativeApp"] as? String, !route.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            application.appScriptRoute = route.trimmingCharacters(in: .whitespacesAndNewlines)
+        } else if packaged["nativeApp"] as? Bool == true {
+            application.appScriptRoute = "__app"
+        } else if packaged["nativeApp"] == nil,
+                  application.routes["__app"] != nil || application.routes.values.contains("__app")
+                    || application.bundle.contains("\"__app\"") || application.bundle.contains("'__app'") {
+            application.appScriptRoute = "__app"
+        }
         application.titlebarStyle = argument("--titlebar-style", key: "titlebarStyle", fallback: "standard")
         // `18,18` on the command line; `[18, 18]` in craft-app.json.
         application.dockMenu = packaged["dockMenu"] as? [[String: Any]] ?? []
