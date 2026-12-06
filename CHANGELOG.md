@@ -1,5 +1,15 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.586...v0.0.587)
+
+## 🐛 Bug Fixes
+
+- **android**: avoid @JavascriptInterface literal in log message parsed by conformance test ([5603383](https://github.com/craft-native/craft/commit/5603383)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.585...v0.0.586)
 
 ## 🚀 Features
