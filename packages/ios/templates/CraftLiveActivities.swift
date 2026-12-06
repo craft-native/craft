@@ -7,11 +7,52 @@ import HealthKit
 enum CraftLiveActivities {
     private static var scheduled: [String: Task<Void, Never>] = [:]
     private static var watching: [String: Task<Void, Never>] = [:]
+    private static var tokenWatching: [String: Task<Void, Never>] = [:]
+    private static var lastPushTokens: [String: String] = [:]
     private static var workoutOwner: (key: String, id: String)?
     private static var startingWorkout: String?
+    private static let remoteStorageKey = "craft.liveActivities.remoteIds"
     /// Activities this process asked ActivityKit to keep reachable from a
-    /// server. Only these are worth waiting on for a first push token.
-    private static var remote: Set<String> = []
+    /// server. Persisted across launches so reattached activities keep watching
+    /// push token rotations after an app restart.
+    private static var remote: Set<String> = Set(UserDefaults.standard.stringArray(forKey: remoteStorageKey) ?? [])
+
+    private static func persistRemote() {
+        UserDefaults.standard.set(Array(remote), forKey: remoteStorageKey)
+    }
+
+    private static func markRemote(_ id: String) {
+        if remote.insert(id).inserted { persistRemote() }
+    }
+
+    private static func unmarkRemote(_ id: String) {
+        if remote.remove(id) != nil { persistRemote() }
+    }
+
+    @available(iOS 16.2, *)
+    private static func isRemote(_ activity: Activity<CraftActivityAttributes>) -> Bool {
+        remote.contains(activity.id) || activity.pushToken != nil
+    }
+
+    @available(iOS 16.2, *)
+    private static func stateName(_ state: ActivityState) -> String {
+        switch state {
+        case .active: return "active"
+        case .stale: return "stale"
+        case .ended: return "ended"
+        case .dismissed: return "dismissed"
+        @unknown default: return "unknown"
+        }
+    }
+
+    @available(iOS 16.2, *)
+    private static func pruneRemote(keeping activeIds: Set<String>) {
+        let filtered = remote.intersection(activeIds)
+        if filtered.count != remote.count {
+            remote = filtered
+            persistRemote()
+        }
+    }
 
     static func perform(method: String, args: [Any], enabled: Bool, appName: String, healthEnabled: Bool = false, pushEnabled: Bool = false, completion: @escaping (Result<Any, CraftNativeActionError>) -> Void) {
         guard enabled else {
@@ -27,9 +68,27 @@ enum CraftLiveActivities {
         Task { @MainActor in
             do {
                 let activities = Activity<CraftActivityAttributes>.activities.filter { $0.activityState == .active || $0.activityState == .stale }
+                pruneRemote(keeping: Set(activities.map(\.id)))
+                for activity in activities where isRemote(activity) {
+                    markRemote(activity.id)
+                    watch(activity)
+                }
                 switch method {
                 case "isAvailable": completion(.success(ActivityAuthorizationInfo().areActivitiesEnabled))
-                case "list": completion(.success(activities.map { ["id": $0.id, "activityId": $0.attributes.activityId, "title": $0.attributes.title] }))
+                case "list":
+                    completion(.success(activities.map { activity -> [String: Any] in
+                        var entry: [String: Any] = [
+                            "id": activity.id,
+                            "activityId": activity.attributes.activityId,
+                            "title": activity.attributes.title,
+                            "state": stateName(activity.activityState),
+                            "staleDate": activity.content.staleDate.map { $0.timeIntervalSince1970 * 1000 } ?? NSNull(),
+                        ]
+                        if let token = activity.pushToken {
+                            entry["pushToken"] = hex(token)
+                        }
+                        return entry
+                    }))
                 case "start":
                     guard ActivityAuthorizationInfo().areActivitiesEnabled else {
                         throw CraftNativeActionError(code: "NOT_ALLOWED", message: "Live Activities are turned off in Settings")
@@ -42,6 +101,9 @@ enum CraftLiveActivities {
                     let state = content(body)
                     if let existing = activities.first(where: { $0.attributes.activityId == key }) {
                         await existing.update(ActivityContent(state: state, staleDate: staleDate(body)))
+                        if (pushEnabled && body["remoteUpdates"] as? Bool == true) || existing.pushToken != nil {
+                            markRemote(existing.id)
+                        }
                         watch(existing)
                         schedule(existing, plan: plan(body))
                         startWorkout(existing, body: body, enabled: healthEnabled)
@@ -53,7 +115,7 @@ enum CraftLiveActivities {
                     // pushes at all: without the entitlement none would arrive.
                     let reachable = pushEnabled && body["remoteUpdates"] as? Bool == true
                     let activity = try Activity.request(attributes: attributes, content: ActivityContent(state: state, staleDate: staleDate(body)), pushType: reachable ? .token : nil)
-                    if reachable { remote.insert(activity.id) }
+                    if reachable { markRemote(activity.id) }
                     watch(activity)
                     schedule(activity, plan: plan(body))
                     startWorkout(activity, body: body, enabled: healthEnabled)
@@ -64,8 +126,16 @@ enum CraftLiveActivities {
                         completion(.success(NSNull()))
                         return
                     }
-                    if let token = activity.pushToken { completion(.success(hex(token))); return }
-                    guard remote.contains(activity.id) else { completion(.success(NSNull())); return }
+                    if let token = activity.pushToken {
+                        markRemote(activity.id)
+                        watch(activity)
+                        let encoded = hex(token)
+                        lastPushTokens[activity.id] = encoded
+                        completion(.success(encoded))
+                        return
+                    }
+                    guard isRemote(activity) else { completion(.success(NSNull())); return }
+                    watch(activity)
                     completion(.success(await firstPushToken(activity) ?? NSNull()))
                 case "update", "end":
                     let id = args.first as? String
@@ -78,8 +148,10 @@ enum CraftLiveActivities {
                     let previous = activity.content.state
                     let state = content(body, previous: previous)
                     if method == "end" {
-                        remote.remove(activity.id)
+                        unmarkRemote(activity.id)
                         watching.removeValue(forKey: activity.id)?.cancel()
+                        tokenWatching.removeValue(forKey: activity.id)?.cancel()
+                        lastPushTokens.removeValue(forKey: activity.id)
                         scheduled.removeValue(forKey: activity.id)?.cancel()
                         stopWorkout(activity.attributes.activityId)
                         // An ended activity leaves at once unless its last
@@ -89,6 +161,7 @@ enum CraftLiveActivities {
                         completion(.success(["ended": true]))
                     } else {
                         await activity.update(ActivityContent(state: state, staleDate: staleDate(body)))
+                        watch(activity)
                         schedule(activity, plan: plan(body))
                         #if CRAFT_PERMISSION_HEALTH
                         if let owner = workoutOwner, owner.key == activity.attributes.activityId, previous.paused != state.paused {
@@ -107,20 +180,50 @@ enum CraftLiveActivities {
 
     /// Dismissing a Live Activity must release its own background workout
     /// runtime as well, even though it no longer appears in the active list.
+    /// For remote-updatable activities, continuously observe pushTokenUpdates
+    /// so Apple token rotations are delivered to JS via craftLiveActivityPushToken.
     @available(iOS 16.2, *)
     @MainActor private static func watch(_ activity: Activity<CraftActivityAttributes>) {
+        if isRemote(activity) {
+            watchPushTokens(activity)
+        }
         guard watching[activity.id] == nil else { return }
         watching[activity.id] = Task { @MainActor in
             for await state in activity.activityStateUpdates {
                 if Task.isCancelled { return }
                 if state == .ended || state == .dismissed {
-                    remote.remove(activity.id)
+                    unmarkRemote(activity.id)
+                    tokenWatching.removeValue(forKey: activity.id)?.cancel()
+                    lastPushTokens.removeValue(forKey: activity.id)
                     scheduled.removeValue(forKey: activity.id)?.cancel()
                     stopWorkout(activity.attributes.activityId)
                     watching.removeValue(forKey: activity.id)
                     return
                 }
             }
+        }
+    }
+
+    @available(iOS 16.2, *)
+    @MainActor private static func watchPushTokens(_ activity: Activity<CraftActivityAttributes>) {
+        guard tokenWatching[activity.id] == nil else { return }
+        if let current = activity.pushToken, lastPushTokens[activity.id] == nil {
+            lastPushTokens[activity.id] = hex(current)
+        }
+        tokenWatching[activity.id] = Task { @MainActor in
+            for await tokenData in activity.pushTokenUpdates {
+                if Task.isCancelled { return }
+                let token = hex(tokenData)
+                if lastPushTokens[activity.id] == token { continue }
+                lastPushTokens[activity.id] = token
+                markRemote(activity.id)
+                CraftEventManager.shared.sendToWeb("craftLiveActivityPushToken", data: [
+                    "id": activity.id,
+                    "activityId": activity.attributes.activityId,
+                    "token": token,
+                ])
+            }
+            tokenWatching.removeValue(forKey: activity.id)
         }
     }
 

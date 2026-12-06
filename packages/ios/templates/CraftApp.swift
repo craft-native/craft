@@ -7756,7 +7756,7 @@ struct CraftWebView: UIViewRepresentable {
                     return
                 }
                 manager.delegate = self
-                let requiresAlways = permission == "locationAlways" || config.enableBackgroundLocation
+                let requiresAlways = permission == "locationAlways"
                 let status = manager.authorizationStatus
                 let alreadyGranted = status == .authorizedAlways || (!requiresAlways && status == .authorizedWhenInUse)
                 if alreadyGranted || status == .denied || status == .restricted {
@@ -7768,7 +7768,7 @@ struct CraftWebView: UIViewRepresentable {
                 }
                 locationPermissionCallbackId = callbackId
                 locationPermissionRequiresAlways = requiresAlways
-                if requiresAlways {
+                if requiresAlways && status == .authorizedWhenInUse {
                     manager.requestAlwaysAuthorization()
                 } else {
                     manager.requestWhenInUseAuthorization()
@@ -8053,7 +8053,7 @@ struct CraftWebView: UIViewRepresentable {
             #if CRAFT_PERMISSION_LOCATION
             locationManager?.delegate = self
             isWatchingLocation = true
-            requestLocationAuthorization()
+            requestLocationAuthorization(background: false)
             configureBackgroundLocationIfNeeded()
             locationManager?.startUpdatingLocation()
             resolveCallback(callbackId, result: true)
@@ -8083,12 +8083,20 @@ struct CraftWebView: UIViewRepresentable {
                 .appendingPathComponent("craft-location-recording.jsonl")
         }
 
-        private func requestLocationAuthorization() {
+        private func requestLocationAuthorization(background: Bool = false) {
             #if CRAFT_PERMISSION_LOCATION
-            if config.enableBackgroundLocation {
-                locationManager?.requestAlwaysAuthorization()
-            } else {
-                locationManager?.requestWhenInUseAuthorization()
+            guard let manager = locationManager else { return }
+            if background && config.enableBackgroundLocation {
+                switch manager.authorizationStatus {
+                case .authorizedWhenInUse:
+                    manager.requestAlwaysAuthorization()
+                case .notDetermined:
+                    manager.requestWhenInUseAuthorization()
+                default:
+                    break
+                }
+            } else if manager.authorizationStatus == .notDetermined {
+                manager.requestWhenInUseAuthorization()
             }
 
             #else
@@ -8098,8 +8106,9 @@ struct CraftWebView: UIViewRepresentable {
 
         private func configureBackgroundLocationIfNeeded() {
             #if CRAFT_PERMISSION_LOCATION
-            locationManager?.allowsBackgroundLocationUpdates = config.enableBackgroundLocation
-            locationManager?.showsBackgroundLocationIndicator = config.enableBackgroundLocation
+            let shouldEnableBackground = config.enableBackgroundLocation && isRecordingLocation && !isLocationRecordingPaused
+            locationManager?.allowsBackgroundLocationUpdates = shouldEnableBackground
+            locationManager?.showsBackgroundLocationIndicator = shouldEnableBackground
 
             #else
 
@@ -8268,7 +8277,7 @@ struct CraftWebView: UIViewRepresentable {
                 return
             }
             locationManager?.delegate = self
-            requestLocationAuthorization()
+            requestLocationAuthorization(background: true)
             configureBackgroundLocationIfNeeded()
             updateLocationRecordingPowerObservers()
             applyLocationRecordingPower()
@@ -8319,6 +8328,7 @@ struct CraftWebView: UIViewRepresentable {
                 return
             }
             #if CRAFT_PERMISSION_LOCATION
+            configureBackgroundLocationIfNeeded()
             if !isWatchingLocation { locationManager?.stopUpdatingLocation() }
             #endif
             resolveCallback(callbackId, result: locationRecordingSummary())
@@ -8342,7 +8352,7 @@ struct CraftWebView: UIViewRepresentable {
             // got a delegate, so resuming it started updates nobody received
             // and the route stopped at the pause.
             locationManager?.delegate = self
-            requestLocationAuthorization()
+            requestLocationAuthorization(background: true)
             configureBackgroundLocationIfNeeded()
             // The manager forgets nothing across a pause, but the pace seen
             // before it says nothing about the pace after it, and a recording
@@ -8366,9 +8376,9 @@ struct CraftWebView: UIViewRepresentable {
                 do { try persistLocationRecordingState() }
                 catch { (isRecordingLocation, isLocationRecordingPaused) = previous; throw error }
                 #if CRAFT_PERMISSION_LOCATION
+                configureBackgroundLocationIfNeeded()
                 if !isWatchingLocation {
                     locationManager?.stopUpdatingLocation()
-                    locationManager?.allowsBackgroundLocationUpdates = false
                 }
                 #endif
                 resetLocationRecordingPace()
@@ -8537,8 +8547,11 @@ struct CraftWebView: UIViewRepresentable {
 
         func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
             if singleLocationCallbackId != nil { continueSingleLocationRequest(manager) }
-            guard let callbackId = locationPermissionCallbackId else { return }
             let status = manager.authorizationStatus
+            if status == .authorizedWhenInUse && ((isRecordingLocation && !isLocationRecordingPaused && config.enableBackgroundLocation) || locationPermissionRequiresAlways) {
+                manager.requestAlwaysAuthorization()
+            }
+            guard let callbackId = locationPermissionCallbackId else { return }
             if status == .notDetermined { return }
             if locationPermissionRequiresAlways && status == .authorizedWhenInUse { return }
             let granted = status == .authorizedAlways || (!locationPermissionRequiresAlways && status == .authorizedWhenInUse)

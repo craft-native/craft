@@ -205,6 +205,16 @@ struct CraftHybridRoutes {
         return true
     }
 
+    /// Whether a deep link may match native routes: custom URL schemes pass
+    /// through, while http(s) URLs must belong to the app's configured site.
+    static func isAllowedDeepLink(_ url: URL, site: URL?) -> Bool {
+        let scheme = (url.scheme ?? "").lowercased()
+        if scheme == "http" || scheme == "https" {
+            return isSite(url, site: site)
+        }
+        return !scheme.isEmpty
+    }
+
     /// Where a path no native screen draws opens in an app with no web view:
     /// a web address as it is, an app path on the origin of `site`. Nil for
     /// anything else, and for a path when there is no site.
@@ -572,6 +582,7 @@ final class CraftHybrid: NSObject {
     func prepareInitialDeepLink(_ url: URL) {
         guard isEnabled, !hasWeb, controller?.isViewLoaded != true,
               initialDeepLinkRedirect == nil,
+              CraftHybridRoutes.isAllowedDeepLink(url, site: siteURL),
               let redirect = gatedLinkPath(CraftHybridRoutes.appPath(of: url), fragment: URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedFragment) else { return }
         startPath = redirect
         startsNative = true
@@ -1104,6 +1115,7 @@ final class CraftHybrid: NSObject {
         // The scene already chose this launch destination. Its later URL
         // callback must not take the screen back from a newer open.
         if initial, initialDeepLinkRedirect?.url == url { return true }
+        guard CraftHybridRoutes.isAllowedDeepLink(url, site: siteURL) else { return false }
         let path = CraftHybridRoutes.appPath(of: url)
         let native = routes.match(path) != nil
         let browse = !native && !hasWeb && CraftHybridRoutes.isSite(url, site: siteURL)
