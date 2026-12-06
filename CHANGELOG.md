@@ -1,5 +1,20 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.585...v0.0.586)
+
+## 🚀 Features
+
+- **macos**: harden Keychain, add Snapshots and __app runtime, strip localePrefixes, and add updater menu ([4c46198](https://github.com/craft-native/craft/commit/4c46198)) _(by Chris)_
+
+## 🐛 Bug Fixes
+
+- **ios**: observe Live Activity token rotations, escalate location in two steps, and validate deep link origins ([c509d9a](https://github.com/craft-native/craft/commit/c509d9a)) _(by Chris)_
+- **android**: isolate WebMessageListener bridge, harden foreground location service, and hold splash ([b8394ac](https://github.com/craft-native/craft/commit/b8394ac)) _(by Chris)_
+
+## Contributors
+
+- _Chris_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.578...v0.0.585)
 
 ## 🚀 Features
