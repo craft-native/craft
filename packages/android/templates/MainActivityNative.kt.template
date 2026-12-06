@@ -98,6 +98,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.coordinatorlayout.widget.CoordinatorLayout
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import androidx.core.content.ContextCompat
 import androidx.core.view.AccessibilityDelegateCompat
@@ -6387,7 +6388,21 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    @Volatile
+    private var firstFrameRendered = false
+    private val splashTimeoutHandler = Handler(Looper.getMainLooper())
+    private val splashTimeoutRunnable = Runnable { firstFrameRendered = true }
+
+    private fun markFirstFrameRendered() {
+        if (firstFrameRendered) return
+        firstFrameRendered = true
+        splashTimeoutHandler.removeCallbacks(splashTimeoutRunnable)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        val splashScreen = installSplashScreen()
+        splashScreen.setKeepOnScreenCondition { !firstFrameRendered }
+        splashTimeoutHandler.postDelayed(splashTimeoutRunnable, SPLASH_FAILSAFE_TIMEOUT_MS)
         // The activity starts in the launch theme (the splash); its own theme
         // takes over before the first frame, on the same background colour.
         setTheme(R.style.Theme_CraftApp)
@@ -6451,6 +6466,7 @@ class MainActivity : AppCompatActivity() {
         stores = CraftNativeStores.get(this, config)
         services = CraftNativeServices(this, config) { this }
         if (savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0 && intent.data?.let { CraftAppLinks.opensInBrowser(config, it) } == true) {
+            markFirstFrameRendered()
             CraftAppLinks.openBrowser(this, intent.data!!)
             finish()
             return
@@ -7894,6 +7910,7 @@ class MainActivity : AppCompatActivity() {
         promoteModalOverlays(screen)
         syncChromeModalBlock()
         updateSafeAreaViews()
+        if (screen !== appScreen) markFirstFrameRendered()
         // A full render can change a view's custom layout style without
         // changing the root bounds. Ensure native @layout observers still see
         // the settled child frame after the next traversal.
@@ -11351,6 +11368,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showError(message: String) {
+        markFirstFrameRendered()
         root.removeAllViews()
         root.addView(TextView(this).apply {
             text = message
@@ -11362,6 +11380,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        markFirstFrameRendered()
         interruptTabSwipe()
         if (animationScaleObserverRegistered) contentResolver.unregisterContentObserver(animationScaleObserver)
         CraftNativeBackground.foreground = null
@@ -11383,5 +11402,6 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val TAG = "CraftNativeAndroid"
         private const val WARM_ISOLATE_POOL_SIZE = 2
+        private const val SPLASH_FAILSAFE_TIMEOUT_MS = 2_000L
     }
 }

@@ -190,76 +190,118 @@ class CraftBridge(
     private val validSharedGroupPattern = Regex("^[A-Za-z0-9._-]{1,64}$")
     private val sharedEncryptedPrefsCache = java.util.concurrent.ConcurrentHashMap<String, android.content.SharedPreferences>()
 
+    @Volatile
+    private var webMessageListenerActive = false
+    private val webMessageInvocationDepth = ThreadLocal.withInitial { 0 }
+
+    fun setWebMessageListenerActive(active: Boolean) {
+        webMessageListenerActive = active
+    }
+
     fun updatePageTrust(trusted: Boolean) {
         pageTrusted = trusted
+    }
+
+    private fun requireMainFrameChannel(call: String): Boolean {
+        if (webMessageListenerActive && (webMessageInvocationDepth.get() ?: 0) <= 0) {
+            android.util.Log.w("CraftBridge", "$call blocked on @JavascriptInterface while WebMessageListener is active")
+            return false
+        }
+        return true
+    }
+
+    private fun resolveSecureStoreMessage(id: Int, value: Any?) {
+        if (id <= 0 || closed) return
+        val result = JSONObject().put("value", value ?: JSONObject.NULL)
+        evaluatePromiseJavascript("window.__craftSecureStoreResult && window.__craftSecureStoreResult($id, $result)")
     }
 
     fun handleTrustedWebMessage(payload: String) {
         // Entry point for WebViewCompat.addWebMessageListener main-frame trusted messages.
         if (closed || !pageTrusted) return
         val msg = runCatching { JSONObject(payload) }.getOrNull() ?: return
-        when (msg.optString("action")) {
-            "openURL" -> openURL(msg.optString("url"))
-            "secureSet" -> secureSet(msg.optString("key"), msg.optString("value"))
-            "secureRemove" -> secureRemove(msg.optString("key"))
-            "secureClear" -> secureClear()
-            "setSharedItem" -> setSharedItem(msg.optString("key"), msg.optString("value"), msg.optString("group"))
-            "getSharedItem" -> getSharedItem(msg.optString("key"), msg.optString("group"))
-            "removeSharedItem" -> removeSharedItem(msg.optString("key"), msg.optString("group"))
-            "downloadFile" -> downloadFile(msg.optString("url"), msg.optString("filename"))
-            "saveFile" -> saveFile(msg.optString("data"), msg.optString("filename"))
-            "dbExecute" -> dbExecute(msg.optString("sql"), msg.optString("params", "[]"))
-            "dbQuery" -> dbQuery(msg.optString("sql"), msg.optString("params", "[]"))
-            "authenticate" -> authenticate(msg.optString("reason"))
-            "biometricCredential" -> biometricCredential(
-                msg.optInt("id"),
-                msg.optString("method"),
-                msg.optString("key"),
-                if (msg.isNull("value")) null else msg.optString("value"),
-                if (msg.isNull("reason")) null else msg.optString("reason"),
-            )
-            "clipboardWrite" -> clipboardWrite(msg.optString("text"))
-            "share" -> share(msg.optString("text"), msg.optString("title"))
-            "openCamera" -> openCamera()
-            "pickImage" -> pickImage()
-            "pickFile" -> pickFile(msg.optString("types", "[]"))
-            "getContacts" -> getContacts()
-            "addContact" -> addContact(msg.optString("contact", "{}"))
-            "pickContact" -> pickContact(msg.optBoolean("multiple", false))
-            "getCalendarEvents" -> getCalendarEvents(msg.optLong("startDateMs"), msg.optLong("endDateMs"))
-            "createCalendarEvent" -> createCalendarEvent(msg.optString("event", "{}"))
-            "deleteCalendarEvent" -> deleteCalendarEvent(msg.optString("eventId"))
-            "getCurrentPosition" -> getCurrentPosition(msg.optString("options", "{}"))
-            "startLocationRecording" -> startLocationRecording(msg.optString("options", "{}"))
-            "recordingAction" -> recordingAction(msg.optString("method"), msg.optString("options", "{}"))
-            "startAudioRecording" -> startAudioRecording()
-            "stopAudioRecording" -> stopAudioRecording()
-            "startVideoRecording" -> startVideoRecording()
-            "takeScreenshot" -> takeScreenshot()
-            "startBluetoothScan" -> startBluetoothScan()
-            "stopBluetoothScan" -> stopBluetoothScan()
-            "requestFitnessAuthorization" -> requestFitnessAuthorization(msg.optString("types", "[]"))
-            "getFitnessData" -> getFitnessData(msg.optString("type"), msg.optLong("startDate"), msg.optLong("endDate"))
-            "saveHealthWorkout" -> saveHealthWorkout(msg.optString("workout", "{}"))
-            "purchase" -> purchase(msg.optString("productId"))
-            "getProducts" -> getProducts(msg.optString("productIds", "[]"))
-            "restorePurchases" -> restorePurchases()
-            "setAuthPersistence" -> setAuthPersistence(msg.optBoolean("enabled"), msg.optLong("duration"))
-            "checkAuthPersistence" -> checkAuthPersistence()
-            "clearAuthPersistence" -> clearAuthPersistence()
-            "openPDF" -> openPDF(msg.optString("source"), msg.optInt("page", 0))
-            "getInitialURL" -> getInitialURL()
-            "classifyImage" -> classifyImage(msg.optString("imageBase64"))
-            "detectObjects" -> detectObjects(msg.optString("imageBase64"))
-            "recognizeText" -> recognizeText(msg.optString("imageBase64"))
-            "requestReview" -> requestReview()
-            "setFlashlight" -> setFlashlight(msg.optBoolean("on"))
-            "startMotionUpdates" -> startMotionUpdates(msg.optInt("intervalMs", 100))
-            "stopMotionUpdates" -> stopMotionUpdates()
-            "scheduleNotification" -> scheduleNotification(msg.optString("notification", "{}"))
-            "cancelNotification" -> cancelNotification(msg.optString("id"))
-            "cancelAllNotifications" -> cancelAllNotifications()
-            "registerPush" -> registerPush()
+        val depth = (webMessageInvocationDepth.get() ?: 0) + 1
+        webMessageInvocationDepth.set(depth)
+        try {
+            when (msg.optString("action")) {
+                "openURL" -> openURL(msg.optString("url"))
+                "secureGet" -> {
+                    val value = secureGet(msg.optString("key"))
+                    resolveSecureStoreMessage(msg.optInt("id", 0), value)
+                }
+                "secureSet" -> {
+                    val ok = secureSet(msg.optString("key"), msg.optString("value"))
+                    resolveSecureStoreMessage(msg.optInt("id", 0), ok)
+                }
+                "secureRemove" -> {
+                    val ok = secureRemove(msg.optString("key"))
+                    resolveSecureStoreMessage(msg.optInt("id", 0), ok)
+                }
+                "secureClear" -> {
+                    val ok = secureClear()
+                    resolveSecureStoreMessage(msg.optInt("id", 0), ok)
+                }
+                "setSharedItem" -> setSharedItem(msg.optString("key"), msg.optString("value"), msg.optString("group"))
+                "getSharedItem" -> getSharedItem(msg.optString("key"), msg.optString("group"))
+                "removeSharedItem" -> removeSharedItem(msg.optString("key"), msg.optString("group"))
+                "downloadFile" -> downloadFile(msg.optString("url"), msg.optString("filename"))
+                "saveFile" -> saveFile(msg.optString("data"), msg.optString("filename"))
+                "dbExecute" -> dbExecute(msg.optString("sql"), msg.optString("params", "[]"))
+                "dbQuery" -> dbQuery(msg.optString("sql"), msg.optString("params", "[]"))
+                "authenticate" -> authenticate(msg.optString("reason"))
+                "biometricCredential" -> biometricCredential(
+                    msg.optInt("id"),
+                    msg.optString("method"),
+                    msg.optString("key"),
+                    if (msg.isNull("value")) null else msg.optString("value"),
+                    if (msg.isNull("reason")) null else msg.optString("reason"),
+                )
+                "clipboardWrite" -> clipboardWrite(msg.optString("text"))
+                "share" -> share(msg.optString("text"), msg.optString("title"))
+                "openCamera" -> openCamera()
+                "pickImage" -> pickImage()
+                "pickFile" -> pickFile(msg.optString("types", "[]"))
+                "getContacts" -> getContacts()
+                "addContact" -> addContact(msg.optString("contact", "{}"))
+                "pickContact" -> pickContact(msg.optBoolean("multiple", false))
+                "getCalendarEvents" -> getCalendarEvents(msg.optLong("startDateMs"), msg.optLong("endDateMs"))
+                "createCalendarEvent" -> createCalendarEvent(msg.optString("event", "{}"))
+                "deleteCalendarEvent" -> deleteCalendarEvent(msg.optString("eventId"))
+                "getCurrentPosition" -> getCurrentPosition(msg.optString("options", "{}"))
+                "startLocationRecording" -> startLocationRecording(msg.optString("options", "{}"))
+                "recordingAction" -> recordingAction(msg.optString("method"), msg.optString("options", "{}"))
+                "startAudioRecording" -> startAudioRecording()
+                "stopAudioRecording" -> stopAudioRecording()
+                "startVideoRecording" -> startVideoRecording()
+                "takeScreenshot" -> takeScreenshot()
+                "startBluetoothScan" -> startBluetoothScan()
+                "stopBluetoothScan" -> stopBluetoothScan()
+                "requestFitnessAuthorization" -> requestFitnessAuthorization(msg.optString("types", "[]"))
+                "getFitnessData" -> getFitnessData(msg.optString("type"), msg.optLong("startDate"), msg.optLong("endDate"))
+                "saveHealthWorkout" -> saveHealthWorkout(msg.optString("workout", "{}"))
+                "purchase" -> purchase(msg.optString("productId"))
+                "getProducts" -> getProducts(msg.optString("productIds", "[]"))
+                "restorePurchases" -> restorePurchases()
+                "setAuthPersistence" -> setAuthPersistence(msg.optBoolean("enabled"), msg.optLong("duration"))
+                "checkAuthPersistence" -> checkAuthPersistence()
+                "clearAuthPersistence" -> clearAuthPersistence()
+                "openPDF" -> openPDF(msg.optString("source"), msg.optInt("page", 0))
+                "getInitialURL" -> getInitialURL()
+                "classifyImage" -> classifyImage(msg.optString("imageBase64"))
+                "detectObjects" -> detectObjects(msg.optString("imageBase64"))
+                "recognizeText" -> recognizeText(msg.optString("imageBase64"))
+                "requestReview" -> requestReview()
+                "setFlashlight" -> setFlashlight(msg.optBoolean("on"))
+                "startMotionUpdates" -> startMotionUpdates(msg.optInt("intervalMs", 100))
+                "stopMotionUpdates" -> stopMotionUpdates()
+                "scheduleNotification" -> scheduleNotification(msg.optString("notification", "{}"))
+                "cancelNotification" -> cancelNotification(msg.optString("id"))
+                "cancelAllNotifications" -> cancelAllNotifications()
+                "registerPush" -> registerPush()
+            }
+        } finally {
+            val remaining = (webMessageInvocationDepth.get() ?: 1) - 1
+            if (remaining <= 0) webMessageInvocationDepth.remove() else webMessageInvocationDepth.set(remaining)
         }
     }
 
@@ -569,26 +611,43 @@ class CraftBridge(
                 // Biometric auth
                 authenticate: function(reason) {
                     return window.__craftPromise('biometric', '_craftBiometricResolve', '_craftBiometricReject', function() {
-                        CraftAndroid.authenticate(reason || 'Authenticate to continue');
+                        if (typeof window.CraftAndroidMessage !== 'undefined' && typeof window.CraftAndroidMessage.postMessage === 'function') {
+                            window.CraftAndroidMessage.postMessage(JSON.stringify({action: 'authenticate', reason: reason || 'Authenticate to continue'}));
+                        } else {
+                            CraftAndroid.authenticate(reason || 'Authenticate to continue');
+                        }
                     });
                 },
 
                 // Push notifications
                 registerPush: function() {
                     return window.__craftPromise('push registration', '_craftPushResolve', '_craftPushReject', function() {
-                        CraftAndroid.registerPush();
+                        if (typeof window.CraftAndroidMessage !== 'undefined' && typeof window.CraftAndroidMessage.postMessage === 'function') {
+                            window.CraftAndroidMessage.postMessage(JSON.stringify({action: 'registerPush'}));
+                        } else {
+                            CraftAndroid.registerPush();
+                        }
                     });
                 },
 
                 // Secure storage
                 secureStore: {
                     set: function(key, value) {
+                        if (typeof window.__craftSecureStoreCall === 'function') {
+                            return window.__craftSecureStoreCall('secureSet', {key: key, value: value});
+                        }
                         return CraftAndroid.secureSet(key, value);
                     },
                     get: function(key) {
+                        if (typeof window.__craftSecureStoreCall === 'function') {
+                            return window.__craftSecureStoreCall('secureGet', {key: key});
+                        }
                         return CraftAndroid.secureGet(key);
                     },
                     remove: function(key) {
+                        if (typeof window.__craftSecureStoreCall === 'function') {
+                            return window.__craftSecureStoreCall('secureRemove', {key: key});
+                        }
                         return CraftAndroid.secureRemove(key);
                     }
                 },
@@ -803,19 +862,31 @@ class CraftBridge(
                 // File Picker
                 pickFile: function(types) {
                     return window.__craftPromise('file picker', '_craftFileResolve', '_craftFileReject', function() {
-                        CraftAndroid.pickFile(JSON.stringify(types || []));
+                        if (typeof window.CraftAndroidMessage !== 'undefined' && typeof window.CraftAndroidMessage.postMessage === 'function') {
+                            window.CraftAndroidMessage.postMessage(JSON.stringify({action: 'pickFile', types: JSON.stringify(types || [])}));
+                        } else {
+                            CraftAndroid.pickFile(JSON.stringify(types || []));
+                        }
                     });
                 },
 
                 // File Download
                 downloadFile: function(url, filename) {
                     return window.__craftPromise('file download', '_craftDownloadResolve', '_craftDownloadReject', function() {
-                        CraftAndroid.downloadFile(url, filename);
+                        if (typeof window.CraftAndroidMessage !== 'undefined' && typeof window.CraftAndroidMessage.postMessage === 'function') {
+                            window.CraftAndroidMessage.postMessage(JSON.stringify({action: 'downloadFile', url: url, filename: filename}));
+                        } else {
+                            CraftAndroid.downloadFile(url, filename);
+                        }
                     });
                 },
                 saveFile: function(data, filename) {
                     return window.__craftPromise('file save', '_craftSaveResolve', '_craftSaveReject', function() {
-                        CraftAndroid.saveFile(data, filename);
+                        if (typeof window.CraftAndroidMessage !== 'undefined' && typeof window.CraftAndroidMessage.postMessage === 'function') {
+                            window.CraftAndroidMessage.postMessage(JSON.stringify({action: 'saveFile', data: data, filename: filename}));
+                        } else {
+                            CraftAndroid.saveFile(data, filename);
+                        }
                     });
                 },
 
@@ -860,12 +931,20 @@ class CraftBridge(
                 db: {
                     execute: function(sql, params) {
                         return window.__craftPromise('database execute', '_craftDbExecResolve', '_craftDbExecReject', function() {
-                            CraftAndroid.dbExecute(sql, JSON.stringify(params || []));
+                            if (typeof window.CraftAndroidMessage !== 'undefined' && typeof window.CraftAndroidMessage.postMessage === 'function') {
+                                window.CraftAndroidMessage.postMessage(JSON.stringify({action: 'dbExecute', sql: sql, params: JSON.stringify(params || [])}));
+                            } else {
+                                CraftAndroid.dbExecute(sql, JSON.stringify(params || []));
+                            }
                         });
                     },
                     query: function(sql, params) {
                         return window.__craftPromise('database query', '_craftDbQueryResolve', '_craftDbQueryReject', function() {
-                            CraftAndroid.dbQuery(sql, JSON.stringify(params || []));
+                            if (typeof window.CraftAndroidMessage !== 'undefined' && typeof window.CraftAndroidMessage.postMessage === 'function') {
+                                window.CraftAndroidMessage.postMessage(JSON.stringify({action: 'dbQuery', sql: sql, params: JSON.stringify(params || [])}));
+                            } else {
+                                CraftAndroid.dbQuery(sql, JSON.stringify(params || []));
+                            }
                         });
                     }
                 },
@@ -1055,17 +1134,29 @@ class CraftBridge(
                 sharedKeychain: {
                     set: function(key, value, group) {
                         return window.__craftPromise('shared keychain', '_craftSharedKeychainResolve', '_craftSharedKeychainReject', function() {
-                            CraftAndroid.setSharedItem(key, value, group || '');
+                            if (typeof window.CraftAndroidMessage !== 'undefined' && typeof window.CraftAndroidMessage.postMessage === 'function') {
+                                window.CraftAndroidMessage.postMessage(JSON.stringify({action: 'setSharedItem', key: key, value: value, group: group || ''}));
+                            } else {
+                                CraftAndroid.setSharedItem(key, value, group || '');
+                            }
                         });
                     },
                     get: function(key, group) {
                         return window.__craftPromise('shared keychain', '_craftSharedKeychainResolve', '_craftSharedKeychainReject', function() {
-                            CraftAndroid.getSharedItem(key, group || '');
+                            if (typeof window.CraftAndroidMessage !== 'undefined' && typeof window.CraftAndroidMessage.postMessage === 'function') {
+                                window.CraftAndroidMessage.postMessage(JSON.stringify({action: 'getSharedItem', key: key, group: group || ''}));
+                            } else {
+                                CraftAndroid.getSharedItem(key, group || '');
+                            }
                         });
                     },
                     remove: function(key, group) {
                         return window.__craftPromise('shared keychain', '_craftSharedKeychainResolve', '_craftSharedKeychainReject', function() {
-                            CraftAndroid.removeSharedItem(key, group || '');
+                            if (typeof window.CraftAndroidMessage !== 'undefined' && typeof window.CraftAndroidMessage.postMessage === 'function') {
+                                window.CraftAndroidMessage.postMessage(JSON.stringify({action: 'removeSharedItem', key: key, group: group || ''}));
+                            } else {
+                                CraftAndroid.removeSharedItem(key, group || '');
+                            }
                         });
                     }
                 },
@@ -1074,22 +1165,38 @@ class CraftBridge(
                 authPersistence: {
                     enable: function(duration) {
                         return window.__craftPromise('auth persistence', '_craftAuthPersistResolve', '_craftAuthPersistReject', function() {
-                            CraftAndroid.setAuthPersistence(true, duration || 300);
+                            if (typeof window.CraftAndroidMessage !== 'undefined' && typeof window.CraftAndroidMessage.postMessage === 'function') {
+                                window.CraftAndroidMessage.postMessage(JSON.stringify({action: 'setAuthPersistence', enabled: true, duration: duration || 300}));
+                            } else {
+                                CraftAndroid.setAuthPersistence(true, duration || 300);
+                            }
                         });
                     },
                     disable: function() {
                         return window.__craftPromise('auth persistence', '_craftAuthPersistResolve', '_craftAuthPersistReject', function() {
-                            CraftAndroid.setAuthPersistence(false, 0);
+                            if (typeof window.CraftAndroidMessage !== 'undefined' && typeof window.CraftAndroidMessage.postMessage === 'function') {
+                                window.CraftAndroidMessage.postMessage(JSON.stringify({action: 'setAuthPersistence', enabled: false, duration: 0}));
+                            } else {
+                                CraftAndroid.setAuthPersistence(false, 0);
+                            }
                         });
                     },
                     check: function() {
                         return window.__craftPromise('auth persistence', '_craftAuthPersistResolve', '_craftAuthPersistReject', function() {
-                            CraftAndroid.checkAuthPersistence();
+                            if (typeof window.CraftAndroidMessage !== 'undefined' && typeof window.CraftAndroidMessage.postMessage === 'function') {
+                                window.CraftAndroidMessage.postMessage(JSON.stringify({action: 'checkAuthPersistence'}));
+                            } else {
+                                CraftAndroid.checkAuthPersistence();
+                            }
                         });
                     },
                     clear: function() {
                         return window.__craftPromise('auth persistence', '_craftAuthPersistResolve', '_craftAuthPersistReject', function() {
-                            CraftAndroid.clearAuthPersistence();
+                            if (typeof window.CraftAndroidMessage !== 'undefined' && typeof window.CraftAndroidMessage.postMessage === 'function') {
+                                window.CraftAndroidMessage.postMessage(JSON.stringify({action: 'clearAuthPersistence'}));
+                            } else {
+                                CraftAndroid.clearAuthPersistence();
+                            }
                         });
                     }
                 },
@@ -1717,13 +1824,61 @@ class CraftBridge(
                     if (result && result.code) pending.reject(Object.assign(new Error(result.message || result.code), { code: result.code }));
                     else pending.resolve(result ? result.value : null);
                 };
+                var secureStoreSequence = 0;
+                var secureStoreRequests = Object.create(null);
+                var secureStoreRuntimeClosed = false;
+                window.__craftSecureStoreResult = function(id, result) {
+                    if (secureStoreRuntimeClosed) return;
+                    var pending = secureStoreRequests[id];
+                    if (!pending) return;
+                    delete secureStoreRequests[id];
+                    pending.resolve(result ? result.value : null);
+                };
+                window.__craftRejectSecureStoreRequests = function(message) {
+                    secureStoreRuntimeClosed = true;
+                    Object.keys(secureStoreRequests).forEach(function(id) {
+                        var pending = secureStoreRequests[id];
+                        delete secureStoreRequests[id];
+                        pending.reject(new Error(message || 'Android bridge closed'));
+                    });
+                };
+                if (typeof window.CraftAndroidMessage !== 'undefined' && typeof window.CraftAndroidMessage.postMessage === 'function') {
+                    window.__craftSecureStoreCall = function(action, fields) {
+                        if (secureStoreRuntimeClosed) return Promise.reject(new Error('Android bridge is closed'));
+                        return new Promise(function(resolve, reject) {
+                            secureStoreSequence += 1;
+                            var id = secureStoreSequence;
+                            secureStoreRequests[id] = {resolve: resolve, reject: reject};
+                            try {
+                                window.CraftAndroidMessage.postMessage(JSON.stringify(Object.assign({action: action, id: id}, fields || {})));
+                            } catch (error) {
+                                delete secureStoreRequests[id];
+                                reject(error);
+                            }
+                        });
+                    };
+                }
                 function credential(method, key, value, reason) {
                     return new Promise(function(resolve, reject) {
                         credentialSequence += 1;
                         var id = credentialSequence;
                         credentialRequests[id] = {resolve: resolve, reject: reject};
                         try {
-                            CraftAndroid.biometricCredential(id, method, key == null ? '' : String(key), value == null ? null : String(value), reason == null ? null : String(reason));
+                            var normalizedKey = key == null ? '' : String(key);
+                            var normalizedValue = value == null ? null : String(value);
+                            var normalizedReason = reason == null ? null : String(reason);
+                            if (typeof window.CraftAndroidMessage !== 'undefined' && typeof window.CraftAndroidMessage.postMessage === 'function') {
+                                window.CraftAndroidMessage.postMessage(JSON.stringify({
+                                    action: 'biometricCredential',
+                                    id: id,
+                                    method: method,
+                                    key: normalizedKey,
+                                    value: normalizedValue,
+                                    reason: normalizedReason
+                                }));
+                            } else {
+                                CraftAndroid.biometricCredential(id, method, normalizedKey, normalizedValue, normalizedReason);
+                            }
                         } catch (error) {
                             delete credentialRequests[id];
                             reject(error);
@@ -1740,13 +1895,18 @@ class CraftBridge(
                     deleteCredential: function(key) { return credential('deleteCredential', key, null, null).then(function() {}); }
                 };
                 craft.secureStorage = {
-                    set: function(key, value) { return Promise.resolve().then(function() { legacySecureStore.set(key, value); }); },
+                    set: function(key, value) { return Promise.resolve().then(function() { return legacySecureStore.set(key, value); }); },
                     get: function(key) { return Promise.resolve().then(function() { return legacySecureStore.get(key); }); },
                     // Keep the legacy public name alongside `delete` for
                     // native STX callers compiled against the older contract.
-                    remove: function(key) { return Promise.resolve().then(function() { legacySecureStore.remove(key); }); },
-                    delete: function(key) { return Promise.resolve().then(function() { legacySecureStore.remove(key); }); },
-                    clear: function() { return Promise.resolve().then(function() { CraftAndroid.secureClear(); }); }
+                    remove: function(key) { return Promise.resolve().then(function() { return legacySecureStore.remove(key); }); },
+                    delete: function(key) { return Promise.resolve().then(function() { return legacySecureStore.remove(key); }); },
+                    clear: function() {
+                        if (typeof window.__craftSecureStoreCall === 'function') {
+                            return window.__craftSecureStoreCall('secureClear', {});
+                        }
+                        return Promise.resolve().then(function() { CraftAndroid.secureClear(); });
+                    }
                 };
                 var permissionRequestSequence = 0;
                 var permissionRequests = Object.create(null);
@@ -2561,6 +2721,7 @@ class CraftBridge(
             evaluatePromiseJavascript("window._craftBiometricReject && window._craftBiometricReject(${jsQuote("Untrusted origin")})")
             return
         }
+        if (!requireMainFrameChannel("authenticate")) return
         // The prompt and its Java callback live in CraftNative; every result
         // comes back through Zig, which settles the existing page promise.
         if (CraftNative.authenticate(activity, reason)) return
@@ -2637,6 +2798,7 @@ class CraftBridge(
         }
         fun refuse(code: String, message: String) = answer(JSONObject().put("code", code).put("message", message))
         if (!requireTrustedPage("biometricCredential")) { refuse("UNTRUSTED_ORIGIN", "Untrusted origin"); return }
+        if (!requireMainFrameChannel("biometricCredential")) return
         if (!{{ENABLE_BIOMETRIC}}) { refuse("CAPABILITY_DISABLED", "Biometric authentication is disabled"); return }
         val name = CraftBiometricVault.validKey(key) ?: run { refuse("INVALID_ARGUMENT", "A biometric credential needs a non-empty key"); return }
         fun vault(work: () -> Any?) = sharedVaultExecutor().execute {
@@ -2679,6 +2841,7 @@ class CraftBridge(
             evaluatePromiseJavascript("window._craftPushReject && window._craftPushReject(${jsQuote("Untrusted origin")})")
             return
         }
+        if (!requireMainFrameChannel("registerPush")) return
         {{REGISTER_PUSH_IMPLEMENTATION}}
     }
 
@@ -2687,6 +2850,7 @@ class CraftBridge(
     @JavascriptInterface
     fun secureSet(key: String, value: String): Boolean {
         if (!requireTrustedPage("secureSet")) return false
+        if (!requireMainFrameChannel("secureSet")) return false
         if (!secureStorageEnabled && disabled("secureStorage", "secureSet")) return false
         if (CraftNative.secureSet(securePrefs, key, value)) return true
 
@@ -2701,6 +2865,7 @@ class CraftBridge(
     @JavascriptInterface
     fun secureGet(key: String): String? {
         if (!requireTrustedPage("secureGet")) return null
+        if (!requireMainFrameChannel("secureGet")) return null
         if (!secureStorageEnabled && disabled("secureStorage", "secureGet")) return null
         // Three answers, not two: Declined falls through, NotFound is a real
         // null, Found is a real value that may be the empty string.
@@ -2720,6 +2885,7 @@ class CraftBridge(
     @JavascriptInterface
     fun secureRemove(key: String): Boolean {
         if (!requireTrustedPage("secureRemove")) return false
+        if (!requireMainFrameChannel("secureRemove")) return false
         if (!secureStorageEnabled && disabled("secureStorage", "secureRemove")) return false
         if (CraftNative.secureRemove(securePrefs, key)) return true
 
@@ -2734,6 +2900,7 @@ class CraftBridge(
     @JavascriptInterface
     fun secureClear(): Boolean {
         if (!requireTrustedPage("secureClear")) return false
+        if (!requireMainFrameChannel("secureClear")) return false
         if (!secureStorageEnabled && disabled("secureStorage", "secureClear")) return false
         if (CraftNative.secureClear(securePrefs)) return true
 
@@ -4417,6 +4584,7 @@ class CraftBridge(
             rejectFilePicker("Untrusted origin")
             return
         }
+        if (!requireMainFrameChannel("pickFile")) return
         val requestedTypes = try {
             val values = JSONArray(typesJson)
             (0 until values.length()).map { index -> values.getString(index) }.also { types ->
@@ -4455,6 +4623,7 @@ class CraftBridge(
             )
             return
         }
+        if (!requireMainFrameChannel("downloadFile")) return
         if (!fileDownloadEnabled && disabled("fileDownload", "downloadFile")) {
             evaluatePromiseJavascript(
                 "window._craftDownloadReject && window._craftDownloadReject(${jsQuote("File download is disabled")})"
@@ -4506,6 +4675,7 @@ class CraftBridge(
             rejectSaveFile("Untrusted origin")
             return
         }
+        if (!requireMainFrameChannel("saveFile")) return
         if (!fileDownloadEnabled && disabled("fileDownload", "saveFile")) {
             rejectSaveFile("File download is disabled")
             return
@@ -4814,6 +4984,7 @@ class CraftBridge(
             )
             return
         }
+        if (!requireMainFrameChannel("dbExecute")) return
         if (!localDatabaseEnabled && disabled("localDatabase", "dbExecute")) {
             evaluatePromiseJavascript(
                 "window._craftDbExecReject && window._craftDbExecReject(${jsQuote("Local database is disabled")})"
@@ -4866,6 +5037,7 @@ class CraftBridge(
             )
             return
         }
+        if (!requireMainFrameChannel("dbQuery")) return
         if (!localDatabaseEnabled && disabled("localDatabase", "dbQuery")) {
             evaluatePromiseJavascript(
                 "window._craftDbQueryReject && window._craftDbQueryReject(${jsQuote("Local database is disabled")})"
@@ -5112,6 +5284,7 @@ class CraftBridge(
             runCatching {
                 webView.evaluateJavascript(
                     "window.__craftRejectPendingPromises && window.__craftRejectPendingPromises('Android bridge closed');" +
+                        "window.__craftRejectSecureStoreRequests && window.__craftRejectSecureStoreRequests('Android bridge closed');" +
                         "window.__craftRejectPermissionRequests && window.__craftRejectPermissionRequests('Android bridge closed');" +
                         "window.__craftRejectSpeechRequests && window.__craftRejectSpeechRequests('Android bridge closed');" +
                         "window.__craftRejectHeartRateRequests && window.__craftRejectHeartRateRequests('Android bridge closed')",
@@ -5551,6 +5724,7 @@ class CraftBridge(
             )
             return
         }
+        if (!requireMainFrameChannel("setSharedItem")) return
         if (!secureStorageEnabled && disabled("secureStorage", "setSharedItem")) {
             evaluatePromiseJavascript(
                 "window._craftSharedKeychainReject && window._craftSharedKeychainReject(${jsQuote("Secure storage is disabled")})"
@@ -5586,6 +5760,7 @@ class CraftBridge(
             )
             return
         }
+        if (!requireMainFrameChannel("getSharedItem")) return
         if (!secureStorageEnabled && disabled("secureStorage", "getSharedItem")) {
             evaluatePromiseJavascript(
                 "window._craftSharedKeychainReject && window._craftSharedKeychainReject(${jsQuote("Secure storage is disabled")})"
@@ -5626,6 +5801,7 @@ class CraftBridge(
             )
             return
         }
+        if (!requireMainFrameChannel("removeSharedItem")) return
         if (!secureStorageEnabled && disabled("secureStorage", "removeSharedItem")) {
             evaluatePromiseJavascript(
                 "window._craftSharedKeychainReject && window._craftSharedKeychainReject(${jsQuote("Secure storage is disabled")})"
@@ -5663,6 +5839,7 @@ class CraftBridge(
             evaluatePromiseJavascript("window._craftAuthPersistReject && window._craftAuthPersistReject(${jsQuote("Untrusted origin")})")
             return
         }
+        if (!requireMainFrameChannel("setAuthPersistence")) return
         try {
             if (enabled) {
                 val expiresAt = System.currentTimeMillis() + (duration * 1000)
@@ -5689,6 +5866,7 @@ class CraftBridge(
             evaluatePromiseJavascript("window._craftAuthPersistReject && window._craftAuthPersistReject(${jsQuote("Untrusted origin")})")
             return
         }
+        if (!requireMainFrameChannel("checkAuthPersistence")) return
         try {
             val now = System.currentTimeMillis()
             val authSessionExpiry = securePrefs.getLong(authSessionExpiryKey, 0L)
@@ -5712,6 +5890,7 @@ class CraftBridge(
             evaluatePromiseJavascript("window._craftAuthPersistReject && window._craftAuthPersistReject(${jsQuote("Untrusted origin")})")
             return
         }
+        if (!requireMainFrameChannel("clearAuthPersistence")) return
         try {
             securePrefs.edit().remove(authSessionExpiryKey).apply()
             evaluatePromiseJavascript(

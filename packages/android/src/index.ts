@@ -2123,6 +2123,9 @@ ${cleartextDomains.map(d => `        <domain includeSubdomains="false">${escapeX
     .replace(/\{\{FIREBASE_MESSAGING_DEPENDENCY\}\}/g, config.enablePushNotifications
       ? '    implementation("com.google.firebase:firebase-messaging:24.1.0")'
       : '')
+    .replace(/\{\{SPLASHSCREEN_DEPENDENCY\}\}/g, config.renderer === 'native'
+      ? '    implementation("androidx.core:core-splashscreen:1.0.1")'
+      : '')
     .replace(/\{\{REFRESH_LAYOUT_DEPENDENCY\}\}/g, config.renderer === 'native'
       ? '    implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.1.0")'
       : '')

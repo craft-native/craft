@@ -300,8 +300,12 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // Bind origin-scoped main-frame WebMessageListener where supported by WebView
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+        // Bind origin-scoped main-frame WebMessageListener where supported by WebView.
+        // Privileged bridge actions (secure storage, biometrics, push, files, DB, shared
+        // keychain, auth persistence) are blocked on @JavascriptInterface whenever
+        // WEB_MESSAGE_LISTENER is active so cross-origin subframes cannot invoke them.
+        val webMessageSupported = WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
+        if (webMessageSupported) {
             val allowedOrigins = (trustedOrigins + BUNDLED_APP_ORIGIN).filter { it.isNotBlank() }.toSet()
             WebViewCompat.addWebMessageListener(
                 webView,
@@ -313,8 +317,9 @@ class MainActivity : AppCompatActivity() {
                 craftBridge.handleTrustedWebMessage(payload)
             }
         }
+        craftBridge.setWebMessageListenerActive(webMessageSupported)
 
-        // Add JavaScript interface (methods enforce main-frame trusted origin and capability gates)
+        // Add JavaScript interface (privileged methods require WebMessageListener when supported)
         webView.addJavascriptInterface(craftBridge, "CraftAndroid")
     }
 

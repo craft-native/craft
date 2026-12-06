@@ -1,20 +1,24 @@
 package com.craft.runtime
 
 import android.Manifest
+import android.app.ForegroundServiceStartNotAllowedException
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.os.BatteryManager
 import android.os.Build
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import {{PACKAGE_NAME}}.R
 import com.google.android.gms.location.LocationCallback
@@ -228,6 +232,29 @@ object CraftLocationRecordingStore {
         return true
     }
 
+    @Synchronized
+    fun setNotificationCopy(context: Context, title: String?, text: String?) {
+        edit(context) { editor ->
+            if (!title.isNullOrBlank()) editor.putString("notificationTitle", title.trim()) else editor.remove("notificationTitle")
+            if (!text.isNullOrBlank()) editor.putString("notificationText", text.trim()) else editor.remove("notificationText")
+        }
+    }
+
+    @Synchronized
+    fun notificationTitle(context: Context): String? =
+        prefs(context).getString("notificationTitle", null)?.takeIf { it.isNotBlank() }
+
+    @Synchronized
+    fun notificationText(context: Context): String? =
+        prefs(context).getString("notificationText", null)?.takeIf { it.isNotBlank() }
+
+    private fun optionText(options: JSONObject, key: String, nestedKey: String): String? {
+        val direct = options.opt(key) as? String
+        if (!direct.isNullOrBlank()) return direct.trim()
+        val nested = options.optJSONObject("notification")?.opt(nestedKey) as? String
+        return nested?.takeIf { it.isNotBlank() }?.trim()
+    }
+
     /** One native backend used by the STX host and the page's JNI entry point. */
     @JvmStatic
     fun perform(context: Context, method: String, optionsJson: String): String = synchronized(this) {
@@ -247,8 +274,18 @@ object CraftLocationRecordingStore {
                         throw CraftRecordingException("INVALID_ARGUMENT", "barometer must be boolean")
                     val pressure = options.optBoolean("barometer", false)
                     if (pressure) CraftRecordingPressure.requireAvailable(context)
+                    val notificationTitle = optionText(options, "notificationTitle", "title")
+                    val notificationText = optionText(options, "notificationText", "text")
                     start(context, id, System.currentTimeMillis(), requestedPowerMode(options, "default"), pressure)
-                    try { ContextCompat.startForegroundService(context, Intent(context, LocationRecordingService::class.java).setAction(LocationRecordingService.ACTION_START).putExtra("recordingId", id)) }
+                    setNotificationCopy(context, notificationTitle, notificationText)
+                    val startIntent = Intent(context, LocationRecordingService::class.java)
+                        .setAction(LocationRecordingService.ACTION_START)
+                        .putExtra("recordingId", id)
+                        .apply {
+                            if (notificationTitle != null) putExtra(LocationRecordingService.EXTRA_NOTIFICATION_TITLE, notificationTitle)
+                            if (notificationText != null) putExtra(LocationRecordingService.EXTRA_NOTIFICATION_TEXT, notificationText)
+                        }
+                    try { ContextCompat.startForegroundService(context, startIntent) }
                     catch (error: Exception) { finish(context, JSONObject().put("expectedId", id)); throw error }
                     state(context)
                 }
@@ -448,19 +485,69 @@ class LocationRecordingService : Service() {
     override fun onCreate() {
         super.onCreate()
         CraftLocationRecordingStore.changed = pressureChanged
+    }
+
+    private fun hasForegroundLocationPermission(): Boolean =
+        ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+    private fun promoteForeground(intent: Intent?): Boolean {
+        if (!hasForegroundLocationPermission()) {
+            android.util.Log.w("CraftLocation", "Skipping foreground location promotion without location permission")
+            return false
+        }
         val manager = getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            manager.createNotificationChannel(NotificationChannel(CHANNEL, "Activity recording", NotificationManager.IMPORTANCE_LOW))
+            manager.createNotificationChannel(
+                NotificationChannel(CHANNEL, "Location recording", NotificationManager.IMPORTANCE_LOW)
+            )
+        }
+        val appLabel = applicationInfo.loadLabel(packageManager).toString()
+        val title = intent?.getStringExtra(EXTRA_NOTIFICATION_TITLE)?.takeIf { it.isNotBlank() }
+            ?: CraftLocationRecordingStore.notificationTitle(this)
+            ?: "$appLabel location recording"
+        val text = intent?.getStringExtra(EXTRA_NOTIFICATION_TEXT)?.takeIf { it.isNotBlank() }
+            ?: CraftLocationRecordingStore.notificationText(this)
+            ?: "$appLabel is recording your location"
+        val launchIntent = packageManager.getLaunchIntentForPackage(packageName)?.apply {
+            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        }
+        val contentIntent = launchIntent?.let {
+            PendingIntent.getActivity(
+                this,
+                0,
+                it,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
         }
         val notification = NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.craft_notification_icon)
             .setColor(ContextCompat.getColor(this, R.color.craft_notification_color))
-            .setContentTitle("Recording your activity")
-            .setContentText("${applicationInfo.loadLabel(packageManager)} is securely saving your route")
+            .setContentTitle(title)
+            .setContentText(text)
             .setOngoing(true)
             .setSilent(true)
+            .apply { if (contentIntent != null) setContentIntent(contentIntent) }
             .build()
-        startForeground(NOTIFICATION_ID, notification)
+        return try {
+            val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+            } else {
+                0
+            }
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
+            true
+        } catch (error: SecurityException) {
+            android.util.Log.w("CraftLocation", "Foreground location service permission denied", error)
+            false
+        } catch (error: RuntimeException) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && error is ForegroundServiceStartNotAllowedException) {
+                android.util.Log.w("CraftLocation", "Foreground location service start not allowed from background", error)
+            } else {
+                android.util.Log.w("CraftLocation", "Unable to promote location recording service to foreground", error)
+            }
+            false
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -485,6 +572,14 @@ class LocationRecordingService : Service() {
             return START_STICKY
         }
         serviceStartId = startId
+        if (intent?.action != ACTION_STOP && !promoteForeground(intent)) {
+            if (!hasForegroundLocationPermission() && current != null) {
+                runCatching { CraftLocationRecordingStore.finish(this, JSONObject().put("expectedId", current)) }
+            }
+            stopUpdates()
+            stopSelfResult(startId)
+            return START_NOT_STICKY
+        }
         when (intent?.action) {
             ACTION_STOP -> {
                 stopUpdates()
@@ -609,6 +704,8 @@ class LocationRecordingService : Service() {
     companion object {
         const val ACTION_START = "craft.location.START"
         const val ACTION_STOP = "craft.location.STOP"
+        const val EXTRA_NOTIFICATION_TITLE = "craft.location.NOTIFICATION_TITLE"
+        const val EXTRA_NOTIFICATION_TEXT = "craft.location.NOTIFICATION_TEXT"
         private const val CHANNEL = "craft_location_recording"
         private const val NOTIFICATION_ID = 7001
     }
