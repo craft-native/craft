@@ -704,7 +704,11 @@ writeFileSync(join(dir, 'ios-permissions.json'), JSON.stringify({ version: 1, ma
     // fetch: a URLSession task per request token, cancelled with the request.
     expect(actionsSwift).toContain('var values = ["device", "clipboard", "haptics", "storage", "lifecycle", "fetch", "dialog", "speech", "audio", "eventStream", "linking", "badge", "animation", "viewFocus", "viewMeasure", "viewReparent", "viewNonModalPresentation", "nativePlatformControls"]')
     expect(actionsSwift).toContain('case ("Network", "fetch"):')
+    expect(actionsSwift).toContain('final class CraftNativeFetchDiagnostics')
+    expect(actionsSwift).toContain('queue.qualityOfService = .userInitiated')
     expect(actionsSwift).toContain('let craftNativeFetchTimeoutSeconds: TimeInterval = 30')
+    expect(nativeSwift).toContain('trigger: "js_timeout_cancel"')
+    expect(nativeSwift).toContain('trigger: "bridge_deadline"')
     expect(actionsSwift).toContain('fetchTasks[requestToken] = task')
     expect(actionsSwift).toContain('let task = fetchTasks.removeValue(forKey: requestToken)')
     expect(actionsSwift).toContain('task?.cancel()')

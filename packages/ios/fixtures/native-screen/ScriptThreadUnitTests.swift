@@ -1,7 +1,99 @@
 import UIKit
 import XCTest
 import JavaScriptCore
+import Network
 @testable import NativeRender
+
+/// Local loopback HTTP server for deterministic `Network.fetch` stage tests
+/// (#613): `/api/stall` holds the TCP socket after reading headers, `/api/gated`
+/// waits for `releaseGatedResponse()` before answering HTTP 200, and every
+/// other route answers HTTP 200 immediately with `{"listings":80}`.
+private final class LoopbackDirectoryServer: @unchecked Sendable {
+    private let listener: NWListener
+    private let ready = DispatchSemaphore(value: 0)
+    private let gated = DispatchSemaphore(value: 0)
+    private let lock = NSLock()
+    private var requests = 0
+    private var held: [NWConnection] = []
+
+    var arrivedCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return requests
+    }
+
+    init() throws {
+        listener = try NWListener(using: .tcp, on: .any)
+        listener.stateUpdateHandler = { [ready] state in
+            if case .ready = state { ready.signal() }
+        }
+        listener.newConnectionHandler = { [weak self] connection in
+            connection.start(queue: .global(qos: .userInitiated))
+            self?.readRequest(connection, Data())
+        }
+        listener.start(queue: .global(qos: .userInitiated))
+    }
+
+    private func readRequest(_ connection: NWConnection, _ buffer: Data) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] chunk, _, complete, error in
+            guard let self else { return connection.cancel() }
+            var received = buffer
+            if let chunk { received.append(chunk) }
+            if let headerEnd = received.range(of: Data("\r\n\r\n".utf8)) {
+                let headText = String(decoding: received[..<headerEnd.lowerBound], as: UTF8.self)
+                let lines = headText.components(separatedBy: "\r\n")
+                let firstLine = lines.first ?? ""
+                let contentLength = lines
+                    .first { $0.lowercased().hasPrefix("content-length:") }
+                    .flatMap { Int($0.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces)) } ?? 0
+                if received.count - headerEnd.upperBound < contentLength {
+                    if complete || error != nil { return connection.cancel() }
+                    self.readRequest(connection, received)
+                    return
+                }
+                let target = firstLine.split(separator: " ").dropFirst().first.map(String.init) ?? "/"
+                self.lock.lock()
+                self.requests += 1
+                if target.hasPrefix("/api/stall") {
+                    self.held.append(connection)
+                    self.lock.unlock()
+                    return
+                }
+                self.lock.unlock()
+                if target.hasPrefix("/api/gated") {
+                    _ = self.gated.wait(timeout: .now() + 10)
+                }
+                let body = #"{"listings":80}"#
+                let response = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
+                connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in connection.cancel() })
+                return
+            }
+            if complete || error != nil { return connection.cancel() }
+            self.readRequest(connection, received)
+        }
+    }
+
+    func port() throws -> UInt16 {
+        guard ready.wait(timeout: .now() + 5) == .success, let value = listener.port?.rawValue else {
+            throw URLError(.cannotConnectToHost)
+        }
+        return value
+    }
+
+    func releaseGatedResponse() {
+        gated.signal()
+    }
+
+    func stop() {
+        listener.cancel()
+        gated.signal()
+        lock.lock()
+        let pending = held
+        held.removeAll()
+        lock.unlock()
+        pending.forEach { $0.cancel() }
+    }
+}
 
 /// `nativeScriptThread: "background"`: a screen's JavaScript runs on a serial
 /// thread of its own (CraftNativeScriptThread) and only UIKit runs on main.
@@ -493,5 +585,381 @@ final class ScriptThreadUnitTests: XCTestCase {
         RunLoop.main.run(until: Date().addingTimeInterval(0.2))
         CraftNativeScriptThread.queue.sync {}
         XCTAssertNil(released, "the screen is released, not kept alive by its script's queue")
+    }
+
+    // MARK: - Network.fetch timeout stage diagnostics (#613)
+
+    private func withTempFramePacingLog<T>(_ body: (URL) throws -> T) throws -> T {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("craft-fetch-pacing-\(UUID().uuidString)")
+        defer {
+            CraftFramePacing.shared.configureForTesting(enabled: CraftFramePacing.isEnabledByDefault, directory: nil)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        CraftFramePacing.shared.configureForTesting(enabled: true, directory: directory)
+        return try body(directory.appendingPathComponent("craft-frame-pacing.log"))
+    }
+
+    func testTimedOutFetchBeforeMainDispatchRecordsQueuedForMainAndRedactsSecrets() throws {
+        CraftNativeFetchDiagnostics.shared.resetForTesting()
+        defer { CraftNativeFetchDiagnostics.shared.resetForTesting() }
+
+        try withTempFramePacingLog { traceLog in
+            let controller = CraftNativeScreenController(config: CraftConfig(), routeName: "Home")
+            controller.loadViewIfNeeded()
+            defer { controller.viewDidDisappear(false) }
+            // Drain initial setup on the background script thread first.
+            CraftNativeScriptThread.queue.sync {}
+
+            // Keep DispatchQueue.main occupied without pumping RunLoop.main so
+            // `handle("API_REQUEST")` cannot run before JS's timeout cancels.
+            controller.evaluateScript("""
+                setTimeout(function() {
+                    __stxNativeBridge.postMessage(JSON.stringify({
+                        type: 'API_REQUEST',
+                        id: 'dir-queued',
+                        payload: {
+                            version: 1,
+                            module: 'Network',
+                            method: 'fetch',
+                            args: [{ url: 'https://user:secretPass@example.com:8443/api/directory?guestToken=topSecret#section', method: 'GET' }]
+                        }
+                    }));
+                    setTimeout(function() {
+                        __stxNativeBridge.postMessage(JSON.stringify({
+                            type: 'API_CANCEL',
+                            payload: { version: 1, requestId: 'dir-queued', reason: 'timeout' }
+                        }));
+                    }, 20);
+                }, 0);
+            """)
+            let waitDeadline = Date().addingTimeInterval(5)
+            while CraftNativeFetchDiagnostics.shared.recentTimeouts().isEmpty {
+                if Date() > waitDeadline {
+                    XCTFail("Timed out waiting for script-thread timeout while main is blocked")
+                    break
+                }
+                Thread.sleep(forTimeInterval: 0.005)
+            }
+
+            let record = try XCTUnwrap(CraftNativeFetchDiagnostics.shared.recentTimeouts().last)
+            XCTAssertEqual(record.requestId, "dir-queued")
+            XCTAssertEqual(record.route, "Home")
+            XCTAssertEqual(record.scriptThread, "background")
+            XCTAssertEqual(record.stage, .queuedForMain)
+            XCTAssertEqual(record.trigger, "js_timeout_cancel")
+            XCTAssertEqual(record.url, "https://example.com:8443/api/directory")
+            XCTAssertEqual(record.path, "/api/directory")
+            for forbidden in ["secretPass", "topSecret", "guestToken", "#section"] {
+                XCTAssertFalse(record.summary.contains(forbidden), "leaked \(forbidden) in \(record.summary)")
+            }
+
+            CraftFramePacing.shared.flush()
+            let trace = try String(contentsOf: traceLog, encoding: .utf8)
+            XCTAssertTrue(trace.contains("capability Network.fetch /api/directory Home timeout="), trace)
+            XCTAssertTrue(trace.contains("stage=queued_for_main"), trace)
+            XCTAssertFalse(trace.contains("topSecret"), trace)
+            XCTAssertFalse(trace.contains("secretPass"), trace)
+
+            // Let main process the queued API_REQUEST and API_CANCEL without
+            // duplicating the timeout record or leaking an active entry.
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            XCTAssertEqual(CraftNativeFetchDiagnostics.shared.recentTimeouts().count, 1)
+            XCTAssertEqual(CraftNativeFetchDiagnostics.shared.activeCount, 0)
+        }
+    }
+
+    func testTimedOutFetchDuringURLSessionDistinguishesAllThreeTimeoutTriggers() throws {
+        CraftNativeFetchDiagnostics.shared.resetForTesting()
+        let savedTimeout = CraftNativeActions.fetchRequestTimeoutSeconds
+        defer {
+            CraftNativeActions.fetchRequestTimeoutSeconds = savedTimeout
+            CraftNativeFetchDiagnostics.shared.resetForTesting()
+        }
+
+        let server = try LoopbackDirectoryServer()
+        defer { server.stop() }
+        let port = try server.port()
+
+        try withTempFramePacingLog { traceLog in
+            let controller = CraftNativeScreenController(config: CraftConfig(), routeName: "Home")
+            controller.loadViewIfNeeded()
+            defer { controller.viewDidDisappear(false) }
+            controller.evaluateScript("""
+                globalThis.__fetchErrors = {};
+                __stxNativeBridge.addMessageListener(function(raw) {
+                    const message = JSON.parse(raw);
+                    if (message.type === 'API_ERROR' && message.payload) {
+                        __fetchErrors[message.payload.requestId] = message.payload;
+                    }
+                });
+            """)
+
+            // 1. JavaScript timeout cancellation while URLSession is waiting.
+            controller.evaluateScript("""
+                __stxNativeBridge.postMessage(JSON.stringify({
+                    type: 'API_REQUEST',
+                    id: 'dir-js-cancel',
+                    payload: {
+                        version: 1,
+                        module: 'Network',
+                        method: 'fetch',
+                        args: [{ url: 'http://127.0.0.1:\(port)/api/stall?token=hidden1', method: 'POST', body: '{"market":"la"}' }]
+                    }
+                }));
+            """)
+            until("URLSession request body to reach stalling server") { server.arrivedCount == 1 }
+            controller.evaluateScript("""
+                __stxNativeBridge.postMessage(JSON.stringify({
+                    type: 'API_CANCEL',
+                    payload: { version: 1, requestId: 'dir-js-cancel', reason: 'timeout' }
+                }));
+            """)
+            until("main cancellation and metrics collection to drain") {
+                CraftNativeFetchDiagnostics.shared.activeCount == 0
+                    && CraftNativeFetchDiagnostics.shared.recentTimeouts().last?.transportPhase != nil
+            }
+            let jsCancel = try XCTUnwrap(CraftNativeFetchDiagnostics.shared.recentTimeouts().last)
+            XCTAssertEqual(jsCancel.requestId, "dir-js-cancel")
+            XCTAssertEqual(jsCancel.method, "POST")
+            XCTAssertEqual(jsCancel.stage, .waitingForURLSession)
+            XCTAssertEqual(jsCancel.trigger, "js_timeout_cancel")
+            XCTAssertEqual(jsCancel.taskState, "running")
+            XCTAssertEqual(jsCancel.transportPhase, "waiting_for_response")
+            XCTAssertEqual(jsCancel.bytesSent, 15)
+            XCTAssertNotNil(jsCancel.mainQueueDelayMs)
+            XCTAssertNotNil(jsCancel.workerDelayMs)
+            XCTAssertNotNil(jsCancel.urlSessionDurationMs)
+
+            // 2. Swift bridge deadline firing first.
+            controller.capabilityTimeoutMilliseconds = 80
+            controller.evaluateScript("""
+                __stxNativeBridge.postMessage(JSON.stringify({
+                    type: 'API_REQUEST',
+                    id: 'dir-bridge-deadline',
+                    payload: {
+                        version: 1,
+                        module: 'Network',
+                        method: 'fetch',
+                        args: [{ url: 'http://127.0.0.1:\(port)/api/stall?token=hidden2', method: 'GET' }]
+                    }
+                }));
+            """)
+            until("bridge deadline API_ERROR") {
+                controller.evaluateScript("Boolean(__fetchErrors['dir-bridge-deadline'])")?.toBool() == true
+            }
+            let deadlineError = try XCTUnwrap(controller.evaluateScript("__fetchErrors['dir-bridge-deadline']")?.toDictionary())
+            XCTAssertEqual(deadlineError["code"] as? String, "TIMEOUT")
+            let deadlineMessage = try XCTUnwrap(deadlineError["message"] as? String)
+            XCTAssertTrue(deadlineMessage.contains("stage=waiting_for_url_session"), deadlineMessage)
+            XCTAssertTrue(deadlineMessage.contains("trigger=bridge_deadline"), deadlineMessage)
+
+            // 3. URLSession's own request timeout firing first.
+            controller.capabilityTimeoutMilliseconds = 5_000
+            CraftNativeActions.fetchRequestTimeoutSeconds = 0.08
+            controller.evaluateScript("""
+                __stxNativeBridge.postMessage(JSON.stringify({
+                    type: 'API_REQUEST',
+                    id: 'dir-urlsession-timeout',
+                    payload: {
+                        version: 1,
+                        module: 'Network',
+                        method: 'fetch',
+                        args: [{ url: 'http://127.0.0.1:\(port)/api/stall?token=hidden3', method: 'GET' }]
+                    }
+                }));
+            """)
+            until("URLSession timeout API_ERROR") {
+                controller.evaluateScript("Boolean(__fetchErrors['dir-urlsession-timeout'])")?.toBool() == true
+            }
+            let urlTimeoutError = try XCTUnwrap(controller.evaluateScript("__fetchErrors['dir-urlsession-timeout']")?.toDictionary())
+            XCTAssertEqual(urlTimeoutError["code"] as? String, "TIMEOUT")
+            let urlTimeoutMessage = try XCTUnwrap(urlTimeoutError["message"] as? String)
+            XCTAssertTrue(urlTimeoutMessage.contains("stage=waiting_for_url_session"), urlTimeoutMessage)
+            XCTAssertTrue(urlTimeoutMessage.contains("trigger=url_session_timeout"), urlTimeoutMessage)
+            XCTAssertTrue(urlTimeoutMessage.contains("urlError=\(URLError.timedOut.rawValue)"), urlTimeoutMessage)
+
+            CraftFramePacing.shared.flush()
+            let trace = try String(contentsOf: traceLog, encoding: .utf8)
+            let stallLines = trace.split(separator: "\n").filter { $0.contains("capability Network.fetch /api/stall Home") }
+            XCTAssertEqual(stallLines.count, 3, "expected one timeout trace per stalled fetch, got:\n\(trace)")
+            XCTAssertTrue(stallLines.allSatisfy { $0.contains("timeout=") && !$0.contains("took=") }, trace)
+            XCTAssertFalse(trace.contains("hidden"), trace)
+        }
+    }
+
+    func testTimedOutFetchAfterURLSessionCompletesDistinguishesMainQueueAndScriptDelivery() throws {
+        CraftNativeFetchDiagnostics.shared.resetForTesting()
+        defer { CraftNativeFetchDiagnostics.shared.resetForTesting() }
+
+        let server = try LoopbackDirectoryServer()
+        defer { server.stop() }
+        let port = try server.port()
+
+        try withTempFramePacingLog { traceLog in
+            let controller = CraftNativeScreenController(config: CraftConfig(), routeName: "Home")
+            controller.loadViewIfNeeded()
+            defer { controller.viewDidDisappear(false) }
+
+            // 1. URLSession finishes with HTTP 200 while DispatchQueue.main has
+            // not yet run `complete` -> `reply`.
+            controller.evaluateScript("""
+                __stxNativeBridge.postMessage(JSON.stringify({
+                    type: 'API_REQUEST',
+                    id: 'dir-main-stall',
+                    payload: {
+                        version: 1,
+                        module: 'Network',
+                        method: 'fetch',
+                        args: [{ url: 'http://127.0.0.1:\(port)/api/gated?guest=secretMain', method: 'GET' }]
+                    }
+                }));
+            """)
+            until("request reaches gated loopback server") {
+                server.arrivedCount == 1 && CraftNativeFetchDiagnostics.shared.activeStage(forRequestId: "dir-main-stall") == .waitingForURLSession
+            }
+            // Release the HTTP 200 response without pumping RunLoop.main, so
+            // URLSession's background delegate queue completes while main waits.
+            server.releaseGatedResponse()
+            let completedDeadline = Date().addingTimeInterval(5)
+            while CraftNativeFetchDiagnostics.shared.activeStage(forRequestId: "dir-main-stall") != .urlSessionCompleted {
+                if Date() > completedDeadline {
+                    XCTFail("Timed out waiting for URLSession background completion")
+                    break
+                }
+                Thread.sleep(forTimeInterval: 0.002)
+            }
+            controller.evaluateScript("""
+                __stxNativeBridge.postMessage(JSON.stringify({
+                    type: 'API_CANCEL',
+                    payload: { version: 1, requestId: 'dir-main-stall', reason: 'timeout' }
+                }));
+            """)
+            let mainStall = try XCTUnwrap(CraftNativeFetchDiagnostics.shared.recentTimeouts().last)
+            XCTAssertEqual(mainStall.requestId, "dir-main-stall")
+            XCTAssertEqual(mainStall.stage, .urlSessionCompleted)
+            XCTAssertEqual(mainStall.httpStatus, 200)
+            XCTAssertEqual(mainStall.responseBytes, 15)
+            XCTAssertEqual(mainStall.transportPhase, "response_complete")
+            XCTAssertNotNil(mainStall.mainReplyDelayMs)
+            XCTAssertNil(mainStall.replyType)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+            // 2. URLSession finishes with HTTP 200 AND main queues API_RESPONSE
+            // onto CraftNativeScriptThread, where a timeout fires ahead of it.
+            controller.evaluateScript("""
+                __stxNativeBridge.postMessage(JSON.stringify({
+                    type: 'API_REQUEST',
+                    id: 'dir-script-stall',
+                    payload: {
+                        version: 1,
+                        module: 'Network',
+                        method: 'fetch',
+                        args: [{ url: 'http://127.0.0.1:\(port)/api/directory?guest=secretScript', method: 'GET' }]
+                    }
+                }));
+            """)
+            let scriptHeld = DispatchSemaphore(value: 0)
+            let fireScriptTimeout = DispatchSemaphore(value: 0)
+            let scriptTimeoutFired = DispatchSemaphore(value: 0)
+            let context = try XCTUnwrap(Mirror(reflecting: controller).descendant("jsContext") as? JSContext)
+            CraftNativeScriptThread.queue.async {
+                scriptHeld.signal()
+                _ = fireScriptTimeout.wait(timeout: .now() + 5)
+                context.evaluateScript("""
+                    __stxNativeBridge.postMessage(JSON.stringify({
+                        type: 'API_CANCEL',
+                        payload: { version: 1, requestId: 'dir-script-stall', reason: 'timeout' }
+                    }));
+                """)
+                scriptTimeoutFired.signal()
+            }
+            XCTAssertEqual(scriptHeld.wait(timeout: .now() + 5), .success)
+            until("main queues API_RESPONSE behind held script thread") {
+                CraftNativeFetchDiagnostics.shared.activeStage(forRequestId: "dir-script-stall") == .replyQueuedForJavaScript
+            }
+            fireScriptTimeout.signal()
+            XCTAssertEqual(scriptTimeoutFired.wait(timeout: .now() + 5), .success)
+            CraftNativeScriptThread.queue.sync {}
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+            let scriptStall = try XCTUnwrap(CraftNativeFetchDiagnostics.shared.recentTimeouts().last)
+            XCTAssertEqual(scriptStall.requestId, "dir-script-stall")
+            XCTAssertEqual(scriptStall.stage, .replyQueuedForJavaScript)
+            XCTAssertEqual(scriptStall.httpStatus, 200)
+            XCTAssertEqual(scriptStall.responseBytes, 15)
+            XCTAssertEqual(scriptStall.replyType, "API_RESPONSE")
+            XCTAssertNotNil(scriptStall.scriptDeliveryDelayMs)
+            XCTAssertEqual(CraftNativeFetchDiagnostics.shared.activeCount, 0)
+
+            CraftFramePacing.shared.flush()
+            let trace = try String(contentsOf: traceLog, encoding: .utf8)
+            XCTAssertTrue(trace.contains("stage=url_session_completed"), trace)
+            XCTAssertTrue(trace.contains("stage=reply_queued_for_js"), trace)
+            XCTAssertTrue(trace.contains("status=200"), trace)
+            XCTAssertFalse(trace.contains("secretMain"), trace)
+            XCTAssertFalse(trace.contains("secretScript"), trace)
+        }
+    }
+
+    func testCompletedAndAbortedBackgroundFetchesDeliverCleanlyAndLeaveNoActiveDiagnostics() throws {
+        CraftNativeFetchDiagnostics.shared.resetForTesting()
+        defer { CraftNativeFetchDiagnostics.shared.resetForTesting() }
+
+        let server = try LoopbackDirectoryServer()
+        defer { server.stop() }
+        let port = try server.port()
+
+        let controller = CraftNativeScreenController(config: CraftConfig(), routeName: "Home")
+        controller.loadViewIfNeeded()
+        defer { controller.viewDidDisappear(false) }
+        controller.evaluateScript("""
+            globalThis.__okResponse = null;
+            __stxNativeBridge.addMessageListener(function(raw) {
+                const message = JSON.parse(raw);
+                if (message.type === 'API_RESPONSE' && message.payload && message.payload.requestId === 'dir-ok') {
+                    __okResponse = message.payload.data;
+                }
+            });
+            __stxNativeBridge.postMessage(JSON.stringify({
+                type: 'API_REQUEST',
+                id: 'dir-ok',
+                payload: {
+                    version: 1,
+                    module: 'Network',
+                    method: 'fetch',
+                    args: [{ url: 'http://127.0.0.1:\(port)/api/directory', method: 'GET' }]
+                }
+            }));
+        """)
+        until("HTTP 200 response delivered to background script") {
+            controller.evaluateScript("__okResponse !== null")?.toBool() == true
+        }
+        XCTAssertEqual(controller.evaluateScript("__okResponse.status")?.toInt32(), 200)
+        XCTAssertEqual(controller.evaluateScript("__okResponse.body")?.toString(), #"{"listings":80}"#)
+        XCTAssertTrue(CraftNativeFetchDiagnostics.shared.recentTimeouts().isEmpty)
+        XCTAssertEqual(CraftNativeFetchDiagnostics.shared.activeCount, 0)
+
+        // Caller abort (no `reason: "timeout"`) discards active tracking cleanly.
+        controller.evaluateScript("""
+            __stxNativeBridge.postMessage(JSON.stringify({
+                type: 'API_REQUEST',
+                id: 'dir-abort',
+                payload: {
+                    version: 1,
+                    module: 'Network',
+                    method: 'fetch',
+                    args: [{ url: 'http://127.0.0.1:\(port)/api/stall', method: 'GET' }]
+                }
+            }));
+        """)
+        until("aborted request reaches stalling server") { server.arrivedCount >= 2 }
+        controller.evaluateScript("""
+            __stxNativeBridge.postMessage(JSON.stringify({
+                type: 'API_CANCEL',
+                payload: { version: 1, requestId: 'dir-abort' }
+            }));
+        """)
+        until("aborted request cleaned up") { CraftNativeFetchDiagnostics.shared.activeCount == 0 }
+        XCTAssertTrue(CraftNativeFetchDiagnostics.shared.recentTimeouts().isEmpty)
     }
 }

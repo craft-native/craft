@@ -3820,10 +3820,12 @@ struct CraftHybridRoot: View {
 final class CraftFramePacing: NSObject {
     static let shared = CraftFramePacing()
 
-    let enabled: Bool = {
+    static let isEnabledByDefault: Bool = {
         let info = ProcessInfo.processInfo
         return UserDefaults.standard.bool(forKey: "CraftFramePacing") || info.environment["CRAFT_FRAME_PACING"] == "1"
     }()
+
+    private(set) var enabled: Bool = CraftFramePacing.isEnabledByDefault
 
     private struct Span {
         var started: CFTimeInterval
@@ -3893,11 +3895,26 @@ final class CraftFramePacing: NSObject {
         write(String(format: "capability %@ took=%.1fms", name, took * 1000))
     }
 
+    /// A capability that timed out instead of answering, with the stage it
+    /// reached so `craft-frame-pacing.log` does not stay silent when a request
+    /// never settles (#613).
+    func capabilityTimeout(_ name: String, took: CFTimeInterval, detail: String = "") {
+        guard enabled else { return }
+        let milliseconds = max(0, took) * 1000
+        if detail.isEmpty {
+            write(String(format: "capability %@ timeout=%.1fms", name, milliseconds))
+        } else {
+            write(String(format: "capability %@ timeout=%.1fms %@", name, milliseconds, detail))
+        }
+    }
+
     /// Each line to the log and to `Library/Caches/craft-frame-pacing.log`
     /// in the app's container, which a test run reads back whole (a
     /// simulator's unified log can drop an app's lines under load). Written
     /// off the main thread, so the measuring costs no frames itself.
     private let output = DispatchQueue(label: "craft.frame-pacing", qos: .utility)
+    private var overrideFile: FileHandle?
+    private var usesOverrideFile = false
     private lazy var file: FileHandle? = {
         guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
         do { return try CraftFramePacingLog.open(in: caches) }
@@ -3907,10 +3924,34 @@ final class CraftFramePacing: NSObject {
         }
     }()
 
+    /// Redirects frame-pacing trace writes to `directory` while unit tests
+    /// run, or restores the process default when `directory` is nil.
+    func configureForTesting(enabled: Bool, directory: URL?) {
+        self.enabled = enabled
+        output.sync {
+            try? overrideFile?.close()
+            overrideFile = nil
+            if let directory {
+                usesOverrideFile = true
+                overrideFile = try? CraftFramePacingLog.open(in: directory)
+            } else {
+                usesOverrideFile = false
+            }
+        }
+    }
+
+    func flush() {
+        output.sync {}
+    }
+
     private func write(_ line: String) {
         NSLog("[craft frames] %@", line)
         let stamped = "\(Date().timeIntervalSince1970) \(line)\n"
-        output.async { [weak self] in try? self?.file?.write(contentsOf: Data(stamped.utf8)) }
+        output.async { [weak self] in
+            guard let self else { return }
+            let handle = self.usesOverrideFile ? self.overrideFile : self.file
+            try? handle?.write(contentsOf: Data(stamped.utf8))
+        }
     }
 
     @objc private func frame(_ link: CADisplayLink) {

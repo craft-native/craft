@@ -8774,6 +8774,9 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
     private let capabilityScope = UUID().uuidString
     private var pendingCapabilityRequests = Set<String>()
     private var pendingCapabilityDeadlines: [String: DispatchWorkItem] = [:]
+    private var pendingCapabilityTraces: [String: (label: String, asked: CFTimeInterval)] = [:]
+    /// Per-request bridge deadline in milliseconds; internal for XCTest.
+    var capabilityTimeoutMilliseconds = craftNativeCapabilityTimeoutMilliseconds
     /// The script's timers. Touched only where the script runs.
     private final class Timers {
         var pending: [Int: DispatchWorkItem] = [:]
@@ -8848,6 +8851,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         CraftNativeScriptThread.run { timers.pending.values.forEach { $0.cancel() } }
         pendingCapabilityRequests.forEach { CraftNativeActions.cancel(requestToken: $0) }
         CraftNativeActions.endScope(capabilityScope)
+        CraftNativeFetchDiagnostics.shared.discardScope(capabilityScope)
         lifecycleObservers.forEach(NotificationCenter.default.removeObserver)
         if let deepLinkListener = deepLinkListener { DeepLinkManager.shared.removeNativeListener(deepLinkListener) }
     }
@@ -9136,8 +9140,10 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         storageLifetime.close()
         pendingCapabilityDeadlines.values.forEach { $0.cancel() }
         pendingCapabilityDeadlines.removeAll()
+        pendingCapabilityTraces.removeAll()
         pendingCapabilityRequests.forEach { CraftNativeActions.cancel(requestToken: $0) }
         CraftNativeActions.endScope(capabilityScope)
+        CraftNativeFetchDiagnostics.shared.discardScope(capabilityScope)
         pendingCapabilityRequests.removeAll()
         if let owner = voiceRecordingOwner {
             voiceRecordingOwner = nil
@@ -11553,8 +11559,41 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
     private func receive(_ raw: String) {
         guard let data = raw.data(using: .utf8),
               let message = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              message["type"] is String else { return }
-        CraftNativeScriptThread.toMain { [weak self] in self?.handle(message) }
+              let type = message["type"] as? String else { return }
+        // Record `Network.fetch` entry and JavaScript-side timeout cancellation
+        // before hopping to `DispatchQueue.main`, so a stalled main thread is
+        // distinguished from `URLSession` transport or reply delivery (#613).
+        if type == "API_REQUEST",
+           let id = message["id"] as? String,
+           let payload = message["payload"] as? [String: Any],
+           payload["module"] as? String == "Network",
+           payload["method"] as? String == "fetch" {
+            let options = (payload["args"] as? [Any])?.first as? [String: Any]
+            CraftNativeFetchDiagnostics.shared.recordQueuedForMain(
+                requestToken: "\(capabilityScope)/\(id)",
+                requestId: id,
+                route: screenName(in: jsContext),
+                method: (options?["method"] as? String) ?? "GET",
+                rawURL: (options?["url"] as? String) ?? "",
+                isBackgroundScriptThread: CraftNativeScriptThread.isBackground
+            )
+        } else if type == "API_CANCEL",
+                  let payload = message["payload"] as? [String: Any],
+                  payload["reason"] as? String == "timeout",
+                  let id = payload["requestId"] as? String {
+            CraftNativeFetchDiagnostics.shared.recordTimeout(
+                requestToken: "\(capabilityScope)/\(id)",
+                trigger: "js_timeout_cancel"
+            )
+        }
+        let scope = capabilityScope
+        CraftNativeScriptThread.toMain { [weak self] in
+            guard let self else {
+                CraftNativeFetchDiagnostics.shared.discardScope(scope)
+                return
+            }
+            self.handle(message)
+        }
     }
 
     private func handle(_ message: [String: Any]) {
@@ -11654,21 +11693,55 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
                 navigationController?.popToRootViewController(animated: true)
             }
         case "API_REQUEST":
-            guard !runtimeDisposed else { return }
+            guard !runtimeDisposed else {
+                if let id = message["id"] as? String {
+                    CraftNativeFetchDiagnostics.shared.discard(requestToken: "\(capabilityScope)/\(id)")
+                }
+                return
+            }
             guard let id = message["id"] as? String else { return }
             let args = payload["args"] as? [Any] ?? []
             let requestToken = "\(capabilityScope)/\(id)"
+            let module = payload["module"] as? String ?? ""
+            let method = payload["method"] as? String ?? ""
+            let isNetworkFetch = module == "Network" && method == "fetch"
+            // With frame pacing on: how long the capability took to answer,
+            // which a screen's script waits on (a request, the keychain).
+            let pacing = CraftFramePacing.shared
+            let asked = pacing.enabled ? CACurrentMediaTime() : 0
+            let route = routeName ?? "screen"
+            let what = module == "Network" ? "\(module).\(method) \(((args.first as? [String: Any])?["url"] as? String).flatMap { URL(string: $0)?.path } ?? "")" : "\(module).\(method)"
+            let traceLabel = "\(what) \(route)"
             pendingCapabilityRequests.insert(requestToken)
+            if pacing.enabled { pendingCapabilityTraces[requestToken] = (traceLabel, asked) }
+            if isNetworkFetch {
+                CraftNativeFetchDiagnostics.shared.recordDispatchedToSwift(
+                    requestToken: requestToken,
+                    route: route,
+                    args: args,
+                    isBackgroundScriptThread: CraftNativeScriptThread.isBackground
+                )
+            }
             let deadline = DispatchWorkItem { [weak self] in
                 guard let self = self, self.pendingCapabilityRequests.remove(requestToken) != nil else { return }
                 self.pendingCapabilityDeadlines.removeValue(forKey: requestToken)
+                let trace = self.pendingCapabilityTraces.removeValue(forKey: requestToken)
                 self.screenRequestCancellers.removeValue(forKey: requestToken)?()
+                let fetchTimeout = CraftNativeFetchDiagnostics.shared.recordTimeout(
+                    requestToken: requestToken,
+                    trigger: "bridge_deadline"
+                )
+                if fetchTimeout == nil, pacing.enabled {
+                    let start = trace?.asked ?? asked
+                    pacing.capabilityTimeout(trace?.label ?? traceLabel, took: CACurrentMediaTime() - start, detail: "trigger=bridge_deadline")
+                }
                 CraftNativeActions.cancel(requestToken: requestToken)
+                let errorMessage = fetchTimeout.map { "Native API request timed out (\($0.summary))" } ?? "Native API request timed out"
                 self.send(type: "API_ERROR", payload: [
                     "version": craftNativeCapabilityProtocolVersion,
                     "requestId": id,
                     "code": "TIMEOUT",
-                    "message": "Native API request timed out",
+                    "message": errorMessage,
                 ], correlationId: id)
             }
             // A request a person answers (a share sheet, a dialog, the photo
@@ -11678,37 +11751,40 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
             if payload["untimed"] as? Bool != true {
                 pendingCapabilityDeadlines[requestToken] = deadline
                 DispatchQueue.main.asyncAfter(
-                    deadline: .now() + .milliseconds(craftNativeCapabilityTimeoutMilliseconds),
+                    deadline: .now() + .milliseconds(capabilityTimeoutMilliseconds),
                     execute: deadline
                 )
             }
-            let module = payload["module"] as? String ?? ""
-            let method = payload["method"] as? String ?? ""
-            // With frame pacing on: how long the capability took to answer,
-            // which a screen's script waits on (a request, the keychain).
-            let pacing = CraftFramePacing.shared
-            let asked = pacing.enabled ? CACurrentMediaTime() : 0
-            let route = routeName ?? "screen"
-            let what = module == "Network" ? "\(module).\(method) \(((args.first as? [String: Any])?["url"] as? String).flatMap { URL(string: $0)?.path } ?? "")" : "\(module).\(method)"
             let reply: (Result<Any, CraftNativeActionError>) -> Void = { [weak self] answer in
                 guard let self = self, self.pendingCapabilityRequests.remove(requestToken) != nil else { return }
-                if pacing.enabled { pacing.capability("\(what) \(route)", took: CACurrentMediaTime() - asked) }
+                let trace = self.pendingCapabilityTraces.removeValue(forKey: requestToken)
+                if pacing.enabled {
+                    let elapsed = CACurrentMediaTime() - (trace?.asked ?? asked)
+                    if case .failure(let error) = answer, error.code == "TIMEOUT" {
+                        if !CraftNativeFetchDiagnostics.shared.didTimeOut(requestToken) {
+                            pacing.capabilityTimeout(trace?.label ?? traceLabel, took: elapsed, detail: "trigger=capability_timeout")
+                        }
+                    } else {
+                        pacing.capability(trace?.label ?? traceLabel, took: elapsed)
+                    }
+                }
                 self.pendingCapabilityDeadlines.removeValue(forKey: requestToken)?.cancel()
                 self.screenRequestCancellers.removeValue(forKey: requestToken)
+                let trackedToken = isNetworkFetch ? requestToken : nil
                 switch answer {
                 case .success(let data):
                     self.send(type: "API_RESPONSE", payload: [
                         "version": craftNativeCapabilityProtocolVersion,
                         "requestId": id,
                         "data": data,
-                    ], correlationId: id)
+                    ], correlationId: id, requestToken: trackedToken)
                 case .failure(let error):
                     self.send(type: "API_ERROR", payload: [
                         "version": craftNativeCapabilityProtocolVersion,
                         "requestId": id,
                         "code": error.code,
                         "message": error.message,
-                    ], correlationId: id)
+                    ], correlationId: id, requestToken: trackedToken)
                 }
             }
             if performOnScreen(module: module, method: method, args: args, requestToken: requestToken, reply: reply) { return }
@@ -11734,7 +11810,18 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         case "API_CANCEL":
             guard let id = payload["requestId"] as? String else { return }
             let requestToken = "\(capabilityScope)/\(id)"
-            guard pendingCapabilityRequests.remove(requestToken) != nil else { return }
+            let isTimeout = payload["reason"] as? String == "timeout"
+            let fetchTimeout = isTimeout
+                ? CraftNativeFetchDiagnostics.shared.recordTimeout(requestToken: requestToken, trigger: "js_timeout_cancel")
+                : nil
+            guard pendingCapabilityRequests.remove(requestToken) != nil else {
+                if !isTimeout { CraftNativeFetchDiagnostics.shared.discard(requestToken: requestToken) }
+                return
+            }
+            let trace = pendingCapabilityTraces.removeValue(forKey: requestToken)
+            if isTimeout, fetchTimeout == nil, let trace, CraftFramePacing.shared.enabled {
+                CraftFramePacing.shared.capabilityTimeout(trace.label, took: CACurrentMediaTime() - trace.asked, detail: "trigger=js_timeout_cancel")
+            }
             pendingCapabilityDeadlines.removeValue(forKey: requestToken)?.cancel()
             screenRequestCancellers.removeValue(forKey: requestToken)?()
             CraftNativeActions.cancel(requestToken: requestToken)
@@ -15605,14 +15692,25 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         ]
     }
 
-    private func send(type: String, payload: [String: Any], correlationId: String? = nil) {
+    private func send(type: String, payload: [String: Any], correlationId: String? = nil, requestToken: String? = nil) {
         var message: [String: Any] = ["type": type, "payload": payload]
         if let correlationId = correlationId { message["correlationId"] = correlationId }
         guard let data = try? JSONSerialization.data(withJSONObject: message),
-              let json = String(data: data, encoding: .utf8) else { return }
+              let json = String(data: data, encoding: .utf8) else {
+            if let requestToken { CraftNativeFetchDiagnostics.shared.discard(requestToken: requestToken) }
+            return
+        }
+        if let requestToken {
+            CraftNativeFetchDiagnostics.shared.recordReplyQueuedForJavaScript(requestToken: requestToken, replyType: type)
+        }
         let context = jsContext
         let route = routeName ?? "screen"
-        CraftNativeScriptThread.run(label: "\(type) \(route)") { context.objectForKeyedSubscript("__stxNativeCallback")?.call(withArguments: [json]) }
+        CraftNativeScriptThread.run(label: "\(type) \(route)") {
+            context.objectForKeyedSubscript("__stxNativeCallback")?.call(withArguments: [json])
+            if let requestToken {
+                CraftNativeFetchDiagnostics.shared.recordDeliveredToJavaScript(requestToken: requestToken)
+            }
+        }
     }
 
     private func number(_ value: Any?) -> CGFloat? {

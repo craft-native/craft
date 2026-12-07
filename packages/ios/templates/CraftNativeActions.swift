@@ -245,6 +245,10 @@ private final class CraftNativeFetchDelegate: NSObject, URLSessionDataDelegate {
         state.buffer.append(data)
     }
 
+    func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+        CraftNativeFetchDiagnostics.shared.recordTaskMetrics(task: task, metrics: metrics)
+    }
+
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         lock.lock()
         let state = states.removeValue(forKey: task.taskIdentifier)
@@ -252,6 +256,486 @@ private final class CraftNativeFetchDelegate: NSObject, URLSessionDataDelegate {
         lock.unlock()
         guard let state else { return }
         state.completion(state.buffer, state.response ?? task.response, error, state.tooLarge, state.redirectBlocked, state.tooManyRedirects)
+    }
+}
+
+/// The stage an iOS native `Network.fetch` had reached when a timeout fired
+/// (#613): before `DispatchQueue.main` received `API_REQUEST`, after main
+/// handed off to Swift, while `URLSession` was running, after `URLSession`
+/// finished waiting for main to package the reply, or after main queued the
+/// reply onto `CraftNativeScriptThread` waiting for JavaScript delivery.
+enum CraftNativeFetchStage: String, Equatable {
+    case queuedForMain = "queued_for_main"
+    case dispatchedToSwift = "dispatched_to_swift"
+    case startingURLSession = "starting_url_session"
+    case waitingForURLSession = "waiting_for_url_session"
+    case urlSessionCompleted = "url_session_completed"
+    case replyQueuedForJavaScript = "reply_queued_for_js"
+    case deliveredToJavaScript = "delivered_to_js"
+}
+
+struct CraftNativeFetchTimeoutRecord: Equatable {
+    let requestToken: String
+    let requestId: String
+    let route: String
+    let method: String
+    let url: String
+    let path: String
+    let scriptThread: String
+    let stage: CraftNativeFetchStage
+    let trigger: String
+    let elapsedMs: Double
+    let mainQueueDelayMs: Double?
+    let workerDelayMs: Double?
+    let urlSessionDurationMs: Double?
+    let mainReplyDelayMs: Double?
+    let scriptDeliveryDelayMs: Double?
+    let taskState: String?
+    let bytesSent: Int64
+    let bytesReceived: Int64
+    let httpStatus: Int?
+    let responseBytes: Int?
+    let urlErrorCode: Int?
+    let replyType: String?
+    var transportPhase: String?
+
+    var summary: String {
+        var parts = [
+            "stage=\(stage.rawValue)",
+            "trigger=\(trigger)",
+            "thread=\(scriptThread)",
+            "method=\(method)",
+            "url=\(url)",
+            String(format: "elapsed=%.1fms", elapsedMs),
+        ]
+        if let mainQueueDelayMs { parts.append(String(format: "mainDelay=%.1fms", mainQueueDelayMs)) }
+        if let workerDelayMs { parts.append(String(format: "workerDelay=%.1fms", workerDelayMs)) }
+        if let urlSessionDurationMs { parts.append(String(format: "urlSession=%.1fms", urlSessionDurationMs)) }
+        if let mainReplyDelayMs { parts.append(String(format: "mainReplyDelay=%.1fms", mainReplyDelayMs)) }
+        if let scriptDeliveryDelayMs { parts.append(String(format: "scriptDelay=%.1fms", scriptDeliveryDelayMs)) }
+        if let taskState { parts.append("task=\(taskState)") }
+        if let transportPhase { parts.append("transport=\(transportPhase)") }
+        if bytesSent > 0 || stage == .waitingForURLSession { parts.append("sent=\(bytesSent)B") }
+        if bytesReceived > 0 || stage == .waitingForURLSession { parts.append("received=\(bytesReceived)B") }
+        if let httpStatus { parts.append("status=\(httpStatus)") }
+        if let responseBytes { parts.append("responseBytes=\(responseBytes)B") }
+        if let urlErrorCode { parts.append("urlError=\(urlErrorCode)") }
+        if let replyType { parts.append("reply=\(replyType)") }
+        return parts.joined(separator: " ")
+    }
+}
+
+/// Retains in-flight stage transitions and a bounded ring buffer of timed-out
+/// `Network.fetch` diagnostics (#613). Query strings, userinfo and headers are
+/// never stored so logs and frame-pacing traces stay safe on signed builds.
+final class CraftNativeFetchDiagnostics {
+    static let shared = CraftNativeFetchDiagnostics()
+    static let maxRetainedTimeouts = 32
+
+    private final class Entry {
+        let requestToken: String
+        let requestId: String
+        var route: String
+        var method: String
+        var url: String
+        var path: String
+        var scriptThread: String
+        var stage: CraftNativeFetchStage
+        let startedAt: CFTimeInterval
+        var queuedForMainAt: CFTimeInterval?
+        var dispatchedAt: CFTimeInterval?
+        var workerStartedAt: CFTimeInterval?
+        var urlSessionStartedAt: CFTimeInterval?
+        var urlSessionCompletedAt: CFTimeInterval?
+        var replyQueuedAt: CFTimeInterval?
+        weak var task: URLSessionTask?
+        var taskID: ObjectIdentifier?
+        var transportPhase: String?
+        var httpStatus: Int?
+        var responseBytes: Int?
+        var urlErrorCode: Int?
+        var replyType: String?
+
+        init(
+            requestToken: String,
+            requestId: String,
+            route: String,
+            method: String,
+            url: String,
+            path: String,
+            scriptThread: String,
+            stage: CraftNativeFetchStage,
+            now: CFTimeInterval
+        ) {
+            self.requestToken = requestToken
+            self.requestId = requestId
+            self.route = route
+            self.method = method
+            self.url = url
+            self.path = path
+            self.scriptThread = scriptThread
+            self.stage = stage
+            self.startedAt = now
+        }
+    }
+
+    private let lock = NSLock()
+    private var active: [String: Entry] = [:]
+    private var activeTaskTokens: [ObjectIdentifier: String] = [:]
+    private var timedOutTaskTokens: [ObjectIdentifier: String] = [:]
+    private var retainedTaskIDs: [String: ObjectIdentifier] = [:]
+    private var retained: [CraftNativeFetchTimeoutRecord] = []
+
+    static func redactURL(_ rawURL: String) -> (url: String, path: String) {
+        guard let components = URLComponents(string: rawURL),
+              let scheme = components.scheme?.lowercased(),
+              scheme == "https" || scheme == "http",
+              let host = components.host, !host.isEmpty else {
+            return ("<invalid>", "")
+        }
+        var clean = URLComponents()
+        clean.scheme = scheme
+        clean.host = host
+        clean.port = components.port
+        let path = components.path.isEmpty ? "/" : components.path
+        clean.path = path
+        return (clean.string ?? path, path)
+    }
+
+    private static func extractMethodAndURL(from args: [Any]) -> (method: String, url: String, path: String) {
+        let options = args.first as? [String: Any]
+        let method = ((options?["method"] as? String) ?? "GET").uppercased()
+        let redacted = redactURL(options?["url"] as? String ?? "")
+        return (method.isEmpty ? "GET" : method, redacted.url, redacted.path)
+    }
+
+    private static func requestId(from requestToken: String) -> String {
+        requestToken.range(of: "/", options: .backwards).map { String(requestToken[$0.upperBound...]) } ?? requestToken
+    }
+
+    private static func describeTaskState(_ state: URLSessionTask.State) -> String {
+        switch state {
+        case .running: return "running"
+        case .suspended: return "suspended"
+        case .canceling: return "canceling"
+        case .completed: return "completed"
+        @unknown default: return "unknown"
+        }
+    }
+
+    private static func describeMetricsPhase(_ metrics: URLSessionTaskMetrics) -> String? {
+        guard let tx = metrics.transactionMetrics.last else { return nil }
+        if tx.responseEndDate != nil { return "response_complete" }
+        if tx.responseStartDate != nil { return "receiving_response" }
+        if tx.requestEndDate != nil { return "waiting_for_response" }
+        if tx.requestStartDate != nil { return "sending_request" }
+        if tx.connectEndDate != nil { return "connected" }
+        if tx.secureConnectionStartDate != nil { return "tls_handshake" }
+        if tx.connectStartDate != nil { return "tcp_connect" }
+        if tx.domainLookupEndDate != nil { return "dns_resolved" }
+        if tx.domainLookupStartDate != nil { return "dns_lookup" }
+        if tx.fetchStartDate != nil { return "fetch_started" }
+        return "queued"
+    }
+
+    func recordQueuedForMain(
+        requestToken: String,
+        requestId: String,
+        route: String,
+        method: String,
+        rawURL: String,
+        isBackgroundScriptThread: Bool
+    ) {
+        let now = CACurrentMediaTime()
+        let redacted = Self.redactURL(rawURL)
+        let normalizedMethod = method.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        lock.lock()
+        let entry = Entry(
+            requestToken: requestToken,
+            requestId: requestId,
+            route: route.isEmpty ? "screen" : route,
+            method: normalizedMethod.isEmpty ? "GET" : normalizedMethod,
+            url: redacted.url,
+            path: redacted.path,
+            scriptThread: isBackgroundScriptThread ? "background" : "main",
+            stage: .queuedForMain,
+            now: now
+        )
+        entry.queuedForMainAt = now
+        active[requestToken] = entry
+        lock.unlock()
+    }
+
+    func recordDispatchedToSwift(
+        requestToken: String,
+        route: String? = nil,
+        args: [Any],
+        isBackgroundScriptThread: Bool
+    ) {
+        let now = CACurrentMediaTime()
+        let extracted = Self.extractMethodAndURL(from: args)
+        lock.lock()
+        if let entry = active[requestToken] {
+            if let route, !route.isEmpty { entry.route = route }
+            if entry.dispatchedAt == nil { entry.dispatchedAt = now }
+            if entry.stage == .queuedForMain { entry.stage = .dispatchedToSwift }
+        } else {
+            let entry = Entry(
+                requestToken: requestToken,
+                requestId: Self.requestId(from: requestToken),
+                route: (route?.isEmpty == false ? route! : "screen"),
+                method: extracted.method,
+                url: extracted.url,
+                path: extracted.path,
+                scriptThread: isBackgroundScriptThread ? "background" : "main",
+                stage: .dispatchedToSwift,
+                now: now
+            )
+            entry.dispatchedAt = now
+            active[requestToken] = entry
+        }
+        lock.unlock()
+    }
+
+    func recordStartingURLSession(requestToken: String, args: [Any]) {
+        let now = CACurrentMediaTime()
+        let extracted = Self.extractMethodAndURL(from: args)
+        lock.lock()
+        if let entry = active[requestToken] {
+            entry.workerStartedAt = now
+            entry.method = extracted.method
+            entry.url = extracted.url
+            entry.path = extracted.path
+            entry.stage = .startingURLSession
+        }
+        lock.unlock()
+    }
+
+    func recordWaitingForURLSession(requestToken: String, task: URLSessionTask) {
+        let now = CACurrentMediaTime()
+        let id = ObjectIdentifier(task)
+        lock.lock()
+        if let entry = active[requestToken] {
+            entry.urlSessionStartedAt = now
+            entry.task = task
+            entry.taskID = id
+            entry.stage = .waitingForURLSession
+            activeTaskTokens[id] = requestToken
+        }
+        lock.unlock()
+    }
+
+    func recordTaskMetrics(task: URLSessionTask, metrics: URLSessionTaskMetrics) {
+        guard let phase = Self.describeMetricsPhase(metrics) else { return }
+        let id = ObjectIdentifier(task)
+        lock.lock()
+        if let token = activeTaskTokens[id], let entry = active[token] {
+            entry.transportPhase = phase
+        } else if let token = timedOutTaskTokens.removeValue(forKey: id),
+                  let index = retained.lastIndex(where: { $0.requestToken == token }),
+                  retained[index].transportPhase == nil {
+            retained[index].transportPhase = phase
+        }
+        lock.unlock()
+    }
+
+    func recordURLSessionCompleted(
+        requestToken: String,
+        httpStatus: Int?,
+        responseBytes: Int?,
+        urlErrorCode: Int?,
+        cancelled: Bool
+    ) {
+        let now = CACurrentMediaTime()
+        lock.lock()
+        guard let entry = active[requestToken] else {
+            lock.unlock()
+            return
+        }
+        if let taskID = entry.taskID { activeTaskTokens.removeValue(forKey: taskID) }
+        if cancelled {
+            active.removeValue(forKey: requestToken)
+            lock.unlock()
+            return
+        }
+        entry.urlSessionCompletedAt = now
+        entry.httpStatus = httpStatus
+        entry.responseBytes = responseBytes
+        entry.urlErrorCode = urlErrorCode
+        entry.stage = .urlSessionCompleted
+        lock.unlock()
+    }
+
+    func recordReplyQueuedForJavaScript(requestToken: String, replyType: String) {
+        let now = CACurrentMediaTime()
+        lock.lock()
+        if let entry = active[requestToken] {
+            entry.replyQueuedAt = now
+            entry.replyType = replyType
+            entry.stage = .replyQueuedForJavaScript
+        }
+        lock.unlock()
+    }
+
+    func recordDeliveredToJavaScript(requestToken: String) {
+        lock.lock()
+        if let entry = active.removeValue(forKey: requestToken), let taskID = entry.taskID {
+            activeTaskTokens.removeValue(forKey: taskID)
+        }
+        lock.unlock()
+    }
+
+    func discard(requestToken: String) {
+        lock.lock()
+        if let entry = active.removeValue(forKey: requestToken), let taskID = entry.taskID {
+            activeTaskTokens.removeValue(forKey: taskID)
+        }
+        lock.unlock()
+    }
+
+    func discardScope(_ scope: String) {
+        let prefix = "\(scope)/"
+        lock.lock()
+        let keys = active.keys.filter { $0.hasPrefix(prefix) }
+        for key in keys {
+            if let entry = active.removeValue(forKey: key), let taskID = entry.taskID {
+                activeTaskTokens.removeValue(forKey: taskID)
+            }
+        }
+        lock.unlock()
+    }
+
+    func didTimeOut(_ requestToken: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return retained.contains { $0.requestToken == requestToken }
+    }
+
+    @discardableResult
+    func recordTimeout(
+        requestToken: String,
+        trigger: String,
+        urlErrorCode: Int? = nil
+    ) -> CraftNativeFetchTimeoutRecord? {
+        let now = CACurrentMediaTime()
+        lock.lock()
+        if let existing = retained.last(where: { $0.requestToken == requestToken }) {
+            lock.unlock()
+            return existing
+        }
+        guard let entry = active.removeValue(forKey: requestToken) else {
+            lock.unlock()
+            return nil
+        }
+        let task = entry.task
+        let taskID = entry.taskID
+        if let taskID {
+            activeTaskTokens.removeValue(forKey: taskID)
+            if entry.transportPhase == nil {
+                timedOutTaskTokens[taskID] = requestToken
+                retainedTaskIDs[requestToken] = taskID
+            }
+        }
+        let mainDelay = (entry.queuedForMainAt != nil && entry.dispatchedAt != nil)
+            ? max(0, (entry.dispatchedAt! - entry.queuedForMainAt!) * 1000)
+            : (entry.stage == .queuedForMain ? max(0, (now - entry.startedAt) * 1000) : nil)
+        let workerAnchor = entry.urlSessionStartedAt ?? entry.workerStartedAt
+        let workerDelay = (entry.dispatchedAt != nil && workerAnchor != nil)
+            ? max(0, (workerAnchor! - entry.dispatchedAt!) * 1000)
+            : nil
+        let urlSessionDuration: Double?
+        if let started = entry.urlSessionStartedAt {
+            let ended = entry.urlSessionCompletedAt ?? now
+            urlSessionDuration = max(0, (ended - started) * 1000)
+        } else {
+            urlSessionDuration = nil
+        }
+        let mainReplyDelay: Double?
+        if let completed = entry.urlSessionCompletedAt {
+            let ended = entry.replyQueuedAt ?? now
+            mainReplyDelay = max(0, (ended - completed) * 1000)
+        } else {
+            mainReplyDelay = nil
+        }
+        let scriptDelay = entry.replyQueuedAt.map { max(0, (now - $0) * 1000) }
+        let liveStatus = entry.httpStatus ?? (task?.response as? HTTPURLResponse)?.statusCode
+        let record = CraftNativeFetchTimeoutRecord(
+            requestToken: entry.requestToken,
+            requestId: entry.requestId,
+            route: entry.route,
+            method: entry.method,
+            url: entry.url,
+            path: entry.path,
+            scriptThread: entry.scriptThread,
+            stage: entry.stage,
+            trigger: trigger,
+            elapsedMs: max(0, (now - entry.startedAt) * 1000),
+            mainQueueDelayMs: mainDelay,
+            workerDelayMs: workerDelay,
+            urlSessionDurationMs: urlSessionDuration,
+            mainReplyDelayMs: mainReplyDelay,
+            scriptDeliveryDelayMs: scriptDelay,
+            taskState: task.map { Self.describeTaskState($0.state) },
+            bytesSent: max(0, task?.countOfBytesSent ?? 0),
+            bytesReceived: max(0, task?.countOfBytesReceived ?? 0),
+            httpStatus: liveStatus,
+            responseBytes: entry.responseBytes,
+            urlErrorCode: urlErrorCode ?? entry.urlErrorCode,
+            replyType: entry.replyType,
+            transportPhase: entry.transportPhase
+        )
+        retained.append(record)
+        if retained.count > Self.maxRetainedTimeouts {
+            let removed = retained.removeFirst()
+            if let oldTaskID = retainedTaskIDs.removeValue(forKey: removed.requestToken) {
+                timedOutTaskTokens.removeValue(forKey: oldTaskID)
+            }
+        }
+        lock.unlock()
+
+        CraftNativeConsole.write("warn", category: record.route, message: "Network.fetch timed out: \(record.summary)")
+        let pacingLabel = record.path.isEmpty ? "Network.fetch \(record.route)" : "Network.fetch \(record.path) \(record.route)"
+        CraftFramePacing.shared.capabilityTimeout(pacingLabel, took: record.elapsedMs / 1000, detail: record.summary)
+        #if CRAFT_FEATURE_CRASH_REPORTING
+        if let parsed = URL(string: record.url) {
+            CraftCrashReporter.shared.requestFailed(method: record.method, url: parsed, status: record.httpStatus, error: "TIMEOUT:\(record.stage.rawValue)")
+        }
+        #endif
+        return record
+    }
+
+    func recentTimeouts() -> [CraftNativeFetchTimeoutRecord] {
+        lock.lock()
+        defer { lock.unlock() }
+        return retained
+    }
+
+    func timeout(forRequestToken requestToken: String) -> CraftNativeFetchTimeoutRecord? {
+        lock.lock()
+        defer { lock.unlock() }
+        return retained.last { $0.requestToken == requestToken }
+    }
+
+    func activeStage(forRequestId requestId: String) -> CraftNativeFetchStage? {
+        lock.lock()
+        defer { lock.unlock() }
+        return active.values.first { $0.requestId == requestId }?.stage
+    }
+
+    var activeCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return active.count
+    }
+
+    func resetForTesting() {
+        lock.lock()
+        active.removeAll()
+        activeTaskTokens.removeAll()
+        timedOutTaskTokens.removeAll()
+        retainedTaskIDs.removeAll()
+        retained.removeAll()
+        lock.unlock()
     }
 }
 
@@ -269,12 +753,17 @@ enum CraftNativeActions {
     private static var fetchTasks = [String: URLSessionTask]()
     private static var videoExports = [String: CraftVideoExport]()
     private static var fetchProgress = [String: NSKeyValueObservation]()
+    static var fetchRequestTimeoutSeconds: TimeInterval = craftNativeFetchTimeoutSeconds
     private static let fetchDelegate = CraftNativeFetchDelegate()
     private static let fetchSession: URLSession = {
         let configuration = URLSessionConfiguration.default
         configuration.timeoutIntervalForRequest = craftNativeFetchTimeoutSeconds
         configuration.timeoutIntervalForResource = 600
-        return URLSession(configuration: configuration, delegate: fetchDelegate, delegateQueue: nil)
+        let queue = OperationQueue()
+        queue.name = "dev.craft.native.fetch"
+        queue.maxConcurrentOperationCount = 1
+        queue.qualityOfService = .userInitiated
+        return URLSession(configuration: configuration, delegate: fetchDelegate, delegateQueue: queue)
     }()
     /// FormData uploads: the same foreground session, with an upload's idle
     /// and whole-transfer limits rather than a text request's.
@@ -282,7 +771,11 @@ enum CraftNativeActions {
         let configuration = URLSessionConfiguration.default
         configuration.timeoutIntervalForRequest = craftNativeUploadIdleTimeoutSeconds
         configuration.timeoutIntervalForResource = craftNativeUploadResourceTimeoutSeconds
-        return URLSession(configuration: configuration, delegate: fetchDelegate, delegateQueue: nil)
+        let queue = OperationQueue()
+        queue.name = "dev.craft.native.upload"
+        queue.maxConcurrentOperationCount = 1
+        queue.qualityOfService = .userInitiated
+        return URLSession(configuration: configuration, delegate: fetchDelegate, delegateQueue: queue)
     }()
     private static let walletPassMaxBytes = 10 * 1024 * 1024
     private static var initialDeepLinkClaimed = false
@@ -603,7 +1096,16 @@ enum CraftNativeActions {
             CraftWebServices.perform(action: "getNetworkStatus", body: [:]) { complete(requestToken, $0, completion) }
             return
         case ("Network", "fetch"):
-            DispatchQueue.global(qos: .utility).async {
+            CraftNativeFetchDiagnostics.shared.recordDispatchedToSwift(
+                requestToken: requestToken,
+                args: args,
+                isBackgroundScriptThread: CraftNativeScriptThread.isBackground
+            )
+            // A screen's fetch blocks its visible data, like SecureStorage on
+            // `CraftKeychain.queue`: run at `.userInitiated` rather than
+            // `.utility` so cold-launch background activity does not starve
+            // task creation or the voucher `URLSessionTask.resume()` inherits.
+            DispatchQueue.global(qos: .userInitiated).async {
                 fetch(requestToken: requestToken, args: args, onUploadProgress: onUploadProgress, completion: completion)
             }
             return
@@ -1186,6 +1688,7 @@ enum CraftNativeActions {
         CraftNativeQRScanner.cancel(requestToken: requestToken)
         #endif
         CraftNativePasskeys.shared.cancel(requestToken: requestToken)
+        CraftNativeFetchDiagnostics.shared.discard(requestToken: requestToken)
     }
 
     /// `craft.files.exportVideo` (#595). Keyed by the request token like a
@@ -1251,9 +1754,11 @@ enum CraftNativeActions {
         completion: @escaping (Result<Any, CraftNativeActionError>) -> Void
     ) {
         guard !isCancelled(requestToken) else {
+            CraftNativeFetchDiagnostics.shared.discard(requestToken: requestToken)
             complete(requestToken, failure("CANCELLED", "Upload cancelled"), completion)
             return
         }
+        CraftNativeFetchDiagnostics.shared.recordStartingURLSession(requestToken: requestToken, args: args)
         guard let options = args.first as? [String: Any],
               let address = options["url"] as? String,
               let url = URL(string: address),
@@ -1267,7 +1772,7 @@ enum CraftNativeActions {
             complete(requestToken, failure("INVALID_ARGUMENT", "fetch method must be an HTTP token"), completion)
             return
         }
-        var request = URLRequest(url: url, timeoutInterval: craftNativeFetchTimeoutSeconds)
+        var request = URLRequest(url: url, timeoutInterval: fetchRequestTimeoutSeconds)
         request.httpMethod = method
         if let headers = options["headers"] as? [String: Any] {
             for (name, value) in headers {
@@ -1318,41 +1823,76 @@ enum CraftNativeActions {
             fetchProgress.removeValue(forKey: requestToken)
             cancellationLock.unlock()
             if tooLarge {
+                CraftNativeFetchDiagnostics.shared.discard(requestToken: requestToken)
                 complete(requestToken, failure("RESPONSE_TOO_LARGE", "fetch responses are limited to \(craftNativeFetchMaxResponseBytes) bytes"), completion)
                 return
             }
             if tooManyRedirects {
+                CraftNativeFetchDiagnostics.shared.discard(requestToken: requestToken)
                 complete(requestToken, failure("NETWORK_ERROR", "Too many redirects"), completion)
                 return
             }
             if redirectBlocked {
+                CraftNativeFetchDiagnostics.shared.discard(requestToken: requestToken)
                 complete(requestToken, failure("NETWORK_ERROR", "Blocked or invalid redirect target"), completion)
                 return
             }
             if let error = error {
                 if backgroundTime?.expired == true {
+                    CraftNativeFetchDiagnostics.shared.discard(requestToken: requestToken)
                     complete(requestToken, failure("BACKGROUND_EXPIRED", "iOS suspended the app before the upload finished"), completion)
                     return
                 }
-                let code = (error as? URLError)?.code == .timedOut ? "TIMEOUT" : "NETWORK_ERROR"
+                let urlError = error as? URLError
+                let code = urlError?.code == .timedOut ? "TIMEOUT" : "NETWORK_ERROR"
+                if urlError?.code == .timedOut {
+                    let record = CraftNativeFetchDiagnostics.shared.recordTimeout(
+                        requestToken: requestToken,
+                        trigger: "url_session_timeout",
+                        urlErrorCode: urlError?.code.rawValue
+                    )
+                    #if CRAFT_FEATURE_CRASH_REPORTING
+                    if record == nil {
+                        CraftCrashReporter.shared.requestFailed(method: method, url: url, status: nil, error: code)
+                    }
+                    #endif
+                    let message = record.map { "\(error.localizedDescription) (\($0.summary))" } ?? error.localizedDescription
+                    complete(requestToken, failure(code, message), completion)
+                    return
+                }
                 #if CRAFT_FEATURE_CRASH_REPORTING
-                if (error as? URLError)?.code != .cancelled {
+                if urlError?.code != .cancelled {
                     CraftCrashReporter.shared.requestFailed(method: method, url: url, status: nil, error: code)
                 }
                 #endif
+                CraftNativeFetchDiagnostics.shared.recordURLSessionCompleted(
+                    requestToken: requestToken,
+                    httpStatus: nil,
+                    responseBytes: nil,
+                    urlErrorCode: urlError?.code.rawValue ?? (error as NSError).code,
+                    cancelled: urlError?.code == .cancelled
+                )
                 complete(requestToken, failure(code, error.localizedDescription), completion)
                 return
             }
+            let httpResponse = response as? HTTPURLResponse
+            let body = data ?? Data()
+            CraftNativeFetchDiagnostics.shared.recordURLSessionCompleted(
+                requestToken: requestToken,
+                httpStatus: httpResponse?.statusCode,
+                responseBytes: body.count,
+                urlErrorCode: nil,
+                cancelled: false
+            )
             #if CRAFT_FEATURE_CRASH_REPORTING
-            if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
+            if let http = httpResponse, http.statusCode >= 400 {
                 CraftCrashReporter.shared.requestFailed(method: method, url: url, status: http.statusCode, error: nil)
             }
             #endif
-            guard let http = response as? HTTPURLResponse else {
+            guard let http = httpResponse else {
                 complete(requestToken, failure("NETWORK_ERROR", "fetch received a response that is not HTTP"), completion)
                 return
             }
-            let body = data ?? Data()
             guard body.count <= craftNativeFetchMaxResponseBytes else {
                 complete(requestToken, failure("RESPONSE_TOO_LARGE", "fetch responses are limited to \(craftNativeFetchMaxResponseBytes) bytes"), completion)
                 return
@@ -1385,9 +1925,13 @@ enum CraftNativeActions {
         let alreadyCancelled = cancelledRequests.contains(requestToken)
         if !alreadyCancelled { fetchTasks[requestToken] = task; fetchProgress[requestToken] = observation }
         cancellationLock.unlock()
-        if !alreadyCancelled { task.resume() }
+        if !alreadyCancelled {
+            CraftNativeFetchDiagnostics.shared.recordWaitingForURLSession(requestToken: requestToken, task: task)
+            task.resume()
+        }
         else {
             fetchDelegate.unregister(task: task)
+            CraftNativeFetchDiagnostics.shared.discard(requestToken: requestToken)
             backgroundTime?.finish()
             if let uploadFile { CraftNativeFiles.remove(uploadFile.path) }
             complete(requestToken, failure("CANCELLED", "Upload cancelled"), completion)
