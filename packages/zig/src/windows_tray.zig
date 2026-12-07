@@ -3,7 +3,7 @@ const builtin = @import("builtin");
 
 // Only compile on Windows
 pub const WindowsTray = if (builtin.os.tag == .windows) WindowsTrayImpl else struct {
-    pub fn init(_: std.mem.Allocator, _: *anyopaque, _: []const u8) !WindowsTray {
+    pub fn init(_: std.mem.Allocator, _: ?*anyopaque, _: []const u8) !WindowsTray {
         return error.UnsupportedPlatform;
     }
     pub fn deinit(_: *WindowsTray) void {}
@@ -59,6 +59,32 @@ const WindowsTrayImpl = if (builtin.os.tag == .windows) struct {
         hIcon: windows.HICON,
     ) callconv(.c) windows.BOOL;
 
+    const WNDCLASSEXW = extern struct {
+        cbSize: windows.UINT,
+        style: windows.UINT,
+        lpfnWndProc: *const fn (windows.HWND, windows.UINT, windows.WPARAM, windows.LPARAM) callconv(.c) windows.LRESULT,
+        cbClsExtra: c_int,
+        cbWndExtra: c_int,
+        hInstance: ?windows.HINSTANCE,
+        hIcon: ?windows.HICON,
+        hCursor: ?*anyopaque,
+        hbrBackground: ?*anyopaque,
+        lpszMenuName: ?windows.LPCWSTR,
+        lpszClassName: windows.LPCWSTR,
+        hIconSm: ?windows.HICON,
+    };
+
+    extern "user32" fn DefWindowProcW(
+        hWnd: windows.HWND,
+        Msg: windows.UINT,
+        wParam: windows.WPARAM,
+        lParam: windows.LPARAM,
+    ) callconv(.c) windows.LRESULT;
+
+    extern "user32" fn RegisterClassExW(
+        lpwcx: *const WNDCLASSEXW,
+    ) callconv(.c) u16;
+
     extern "user32" fn CreateWindowExW(
         dwExStyle: windows.DWORD,
         lpClassName: windows.LPCWSTR,
@@ -100,6 +126,16 @@ const WindowsTrayImpl = if (builtin.os.tag == .windows) struct {
             const class_name_buf = [_:0]u16{ 'Z', 'y', 't', 'e', 'T', 'r', 'a', 'y' };
             const class_name: [*:0]const u16 = &class_name_buf;
 
+            // Register the message-only window class if it is not already
+            // registered. Without RegisterClassExW, CreateWindowExW fails with
+            // ERROR_CANNOT_FIND_WND_CLASS and returns null.
+            var wc = std.mem.zeroes(WNDCLASSEXW);
+            wc.cbSize = @sizeOf(WNDCLASSEXW);
+            wc.lpfnWndProc = DefWindowProcW;
+            wc.hInstance = hInstance;
+            wc.lpszClassName = class_name;
+            _ = RegisterClassExW(&wc);
+
             // Create message-only window
             const hwnd_result = CreateWindowExW(
                 0,
@@ -117,6 +153,9 @@ const WindowsTrayImpl = if (builtin.os.tag == .windows) struct {
             );
 
             break :blk hwnd_result orelse return error.FailedToCreateWindow;
+        };
+        errdefer if (hwnd_ptr == null) {
+            _ = DestroyWindow(hwnd);
         };
 
         var tray = WindowsTrayImpl{

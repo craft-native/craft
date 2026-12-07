@@ -195,6 +195,8 @@ pub const NotificationBridge = struct {
             subtitle: []const u8 = "",
             sound: bool = true,
             silent: bool = false,
+            route: ?[]const u8 = null,
+            data: ?std.json.Value = null,
             actions: []const ActionSpec = &.{},
         };
 
@@ -239,6 +241,7 @@ pub const NotificationBridge = struct {
         }
 
         applyActions(content, params.actions);
+        applyUserInfo(self.allocator, content, params.route, params.data);
 
         // Create trigger (nil for immediate)
         const trigger: ?*anyopaque = null;
@@ -278,8 +281,11 @@ pub const NotificationBridge = struct {
             id: []const u8 = "scheduled",
             title: []const u8 = "",
             body: []const u8 = "",
+            subtitle: []const u8 = "",
             delay: f64 = 60.0,
             silent: bool = false,
+            route: ?[]const u8 = null,
+            data: ?std.json.Value = null,
             /// Buttons on the banner. Empty means a plain notification.
             actions: []const ActionSpec = &.{},
         };
@@ -311,6 +317,10 @@ pub const NotificationBridge = struct {
             _ = macos.msgSend1(content, "setBody:", macos.createNSString(body));
         }
 
+        if (params.subtitle.len > 0) {
+            _ = macos.msgSend1(content, "setSubtitle:", macos.createNSString(params.subtitle));
+        }
+
         if (!params.silent) {
             const UNNotificationSound = macos.getClass("UNNotificationSound");
             const default_sound = macos.msgSend0(UNNotificationSound, "defaultSound");
@@ -318,6 +328,7 @@ pub const NotificationBridge = struct {
         }
 
         applyActions(content, params.actions);
+        applyUserInfo(self.allocator, content, params.route, params.data);
 
         // A trigger, unless the caller asked for now.
         //
@@ -1075,11 +1086,26 @@ fn handleNotificationResponse(_: objc.id, _: objc.SEL, _: objc.id, response: obj
 
     var id_buf: [256]u8 = undefined;
     var action_buf: [256]u8 = undefined;
+    var route_buf: [1024]u8 = undefined;
+    var data_buf: [4096]u8 = undefined;
 
     const notification = macos_mod.msgSend0(response, "notification");
     const request = macos_mod.msgSend0(notification, "request");
     const notification_id = copyNSString(macos_mod.msgSend0(request, "identifier"), &id_buf) orelse return;
     const action_id = copyNSString(macos_mod.msgSend0(response, "actionIdentifier"), &action_buf) orelse return;
+
+    var route: ?[]const u8 = null;
+    var data_json: ?[]const u8 = null;
+    const content = macos_mod.msgSend0(request, "content");
+    if (@intFromPtr(content) != 0) {
+        const user_info = macos_mod.msgSend0(content, "userInfo");
+        if (@intFromPtr(user_info) != 0) {
+            const route_obj = macos_mod.msgSend1(user_info, "objectForKey:", macos_mod.createNSString("craft_route"));
+            route = copyNSString(route_obj, &route_buf);
+            const data_obj = macos_mod.msgSend1(user_info, "objectForKey:", macos_mod.createNSString("craft_data"));
+            data_json = copyNSString(data_obj, &data_buf);
+        }
+    }
 
     switch (notification_actions.classify(action_id)) {
         .opened => {
@@ -1087,7 +1113,7 @@ fn handleNotificationResponse(_: objc.id, _: objc.SEL, _: objc.id, response: obj
             // string the page listens for and the string `craft.capabilities()`
             // reports are one string.
             const emitter = click_emitter orelse return;
-            emitNotificationEvent(emitter.eventName(), notification_id, null);
+            emitNotificationEvent(emitter.eventName(), notification_id, null, route, data_json);
         },
         .dismissed => {
             const emitter = action_emitter orelse return;
@@ -1095,13 +1121,90 @@ fn handleNotificationResponse(_: objc.id, _: objc.SEL, _: objc.id, response: obj
                 emitter.eventName(),
                 notification_id,
                 notification_actions.dismiss_public_id,
+                route,
+                data_json,
             );
         },
         .action => |id| {
             const emitter = action_emitter orelse return;
-            emitNotificationEvent(emitter.eventName(), notification_id, id);
+            emitNotificationEvent(emitter.eventName(), notification_id, id, route, data_json);
         },
     }
+}
+
+/// Persist optional deep-link `route` and arbitrary `data` on a notification's
+/// `userInfo` dictionary so they survive until the user clicks the banner (even
+/// across reloads) and are delivered back in `craft:notification:click` /
+/// `craft:notification:action`.
+fn applyUserInfo(
+    allocator: std.mem.Allocator,
+    content: objc.id,
+    route: ?[]const u8,
+    data: ?std.json.Value,
+) void {
+    if (comptime builtin.os.tag != .macos) return;
+    const has_route = if (route) |r| r.len > 0 else false;
+    const has_data = if (data) |d| d != .null else false;
+    if (!has_route and !has_data) return;
+
+    const NSMutableDictionary = macos_mod.getClass("NSMutableDictionary");
+    if (@intFromPtr(NSMutableDictionary) == 0) return;
+    const dict = macos_mod.msgSend0(NSMutableDictionary, "dictionary");
+    if (@intFromPtr(dict) == 0) return;
+
+    if (route) |r| {
+        if (r.len > 0) {
+            _ = macos_mod.msgSend2(dict, "setObject:forKey:", macos_mod.createNSString(r), macos_mod.createNSString("craft_route"));
+        }
+    }
+    if (data) |d| {
+        if (d != .null) {
+            if (std.json.Stringify.valueAlloc(allocator, d, .{})) |encoded| {
+                defer allocator.free(encoded);
+                _ = macos_mod.msgSend2(dict, "setObject:forKey:", macos_mod.createNSString(encoded), macos_mod.createNSString("craft_data"));
+            } else |_| {}
+        }
+    }
+    _ = macos_mod.msgSend1(content, "setUserInfo:", dict);
+}
+
+fn formatNotificationDetail(
+    allocator: std.mem.Allocator,
+    notification_id: []const u8,
+    action_id: ?[]const u8,
+    route: ?[]const u8,
+    data_json: ?[]const u8,
+) ![]u8 {
+    var detail: std.ArrayListUnmanaged(u8) = .empty;
+    errdefer detail.deinit(allocator);
+
+    try detail.appendSlice(allocator, "{\"notificationId\":\"");
+    try bridge_error.appendJsonEscaped(allocator, &detail, notification_id);
+    try detail.append(allocator, '"');
+    if (action_id) |action| {
+        try detail.appendSlice(allocator, ",\"actionId\":\"");
+        try bridge_error.appendJsonEscaped(allocator, &detail, action);
+        try detail.append(allocator, '"');
+    }
+    if (route) |r| {
+        if (r.len > 0) {
+            try detail.appendSlice(allocator, ",\"route\":\"");
+            try bridge_error.appendJsonEscaped(allocator, &detail, r);
+            try detail.append(allocator, '"');
+        }
+    }
+    if (data_json) |d| {
+        if (d.len > 0) {
+            // Re-validate so malformed userInfo can never break JS syntax.
+            if (std.json.parseFromSlice(std.json.Value, allocator, d, .{})) |parsed| {
+                parsed.deinit();
+                try detail.appendSlice(allocator, ",\"data\":");
+                try detail.appendSlice(allocator, d);
+            } else |_| {}
+        }
+    }
+    try detail.append(allocator, '}');
+    return detail.toOwnedSlice(allocator);
 }
 
 /// Read an `NSString` into `buf`. Null if it does not fit — better a dropped
@@ -1117,30 +1220,22 @@ fn copyNSString(str: objc.id, buf: []u8) ?[]const u8 {
     return buf[0..slice.len];
 }
 
-fn emitNotificationEvent(event: []const u8, notification_id: []const u8, action_id: ?[]const u8) void {
+fn emitNotificationEvent(
+    event: []const u8,
+    notification_id: []const u8,
+    action_id: ?[]const u8,
+    route: ?[]const u8,
+    data_json: ?[]const u8,
+) void {
     const allocator = std.heap.c_allocator;
 
-    var id_escaped: [1024]u8 = undefined;
-    const id_json = bridge_error.escapeJsonString(&id_escaped, notification_id) catch return;
-
-    var detail: std.ArrayListUnmanaged(u8) = .empty;
-    defer detail.deinit(allocator);
-    detail.appendSlice(allocator, "{\"notificationId\":\"") catch return;
-    detail.appendSlice(allocator, id_json) catch return;
-    detail.append(allocator, '"') catch return;
-    if (action_id) |action| {
-        var action_escaped: [1024]u8 = undefined;
-        const action_json = bridge_error.escapeJsonString(&action_escaped, action) catch return;
-        detail.appendSlice(allocator, ",\"actionId\":\"") catch return;
-        detail.appendSlice(allocator, action_json) catch return;
-        detail.append(allocator, '"') catch return;
-    }
-    detail.append(allocator, '}') catch return;
+    const detail = formatNotificationDetail(allocator, notification_id, action_id, route, data_json) catch return;
+    defer allocator.free(detail);
 
     const script = std.fmt.allocPrint(
         allocator,
         "if(window.dispatchEvent)window.dispatchEvent(new CustomEvent('{s}',{{detail:{s}}}));",
-        .{ event, detail.items },
+        .{ event, detail },
     ) catch return;
     defer allocator.free(script);
 
@@ -1363,4 +1458,28 @@ fn applyActions(content: objc.id, specs: []const ActionSpec) void {
     const category_id = ensureCategory(actions[0..count], &id_buf) orelse return;
     const ns_category = nsStringFrom(category_id) orelse return;
     _ = macos_mod.msgSend1(content, "setCategoryIdentifier:", ns_category);
+}
+
+test "formatNotificationDetail carries optional route and validated data" {
+    const testing = std.testing;
+    const plain = try formatNotificationDetail(testing.allocator, "n1", null, null, null);
+    defer testing.allocator.free(plain);
+    try testing.expectEqualStrings("{\"notificationId\":\"n1\"}", plain);
+
+    const rich = try formatNotificationDetail(
+        testing.allocator,
+        "n2",
+        "open",
+        "/app/junk",
+        "{\"bytes\":1024}",
+    );
+    defer testing.allocator.free(rich);
+    try testing.expectEqualStrings(
+        "{\"notificationId\":\"n2\",\"actionId\":\"open\",\"route\":\"/app/junk\",\"data\":{\"bytes\":1024}}",
+        rich,
+    );
+
+    const malformed = try formatNotificationDetail(testing.allocator, "n3", null, "/app/home", "{not-json");
+    defer testing.allocator.free(malformed);
+    try testing.expectEqualStrings("{\"notificationId\":\"n3\",\"route\":\"/app/home\"}", malformed);
 }

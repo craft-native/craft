@@ -32,6 +32,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const objc_runtime = @import("objc_runtime.zig");
 const request_context = @import("request_context.zig");
+const window_context = @import("window_context.zig");
 const bridge_error = @import("bridge_error.zig");
 const compat_mutex = @import("compat_mutex.zig");
 
@@ -56,6 +57,11 @@ const Slot = struct {
     in_use: bool = false,
     /// The id the reply names. -1 for a call the page sent without one.
     request_id: i64 = -1,
+    /// The window and webview that originated this call, captured at dispatch
+    /// so the async reply lands back in the calling window in multi-window
+    /// apps instead of falling back to the primary webview.
+    sender_window: window_context.Handle = 0,
+    sender_webview: window_context.Handle = 0,
     /// The action, copied into fixed storage: the dispatch frame's slices are
     /// dead by the time the completion fires.
     action_buf: [64]u8 = undefined,
@@ -82,6 +88,18 @@ const Slot = struct {
     completion_armed: bool = false,
 };
 
+fn retainWebView(handle: window_context.Handle) void {
+    if (comptime !is_darwin or builtin.is_test) return;
+    if (handle == 0) return;
+    _ = objc.retain(@as(objc.id, @ptrFromInt(handle)));
+}
+
+fn releaseWebView(handle: window_context.Handle) void {
+    if (comptime !is_darwin or builtin.is_test) return;
+    if (handle == 0) return;
+    objc.release(@as(objc.id, @ptrFromInt(handle)));
+}
+
 /// Clear everything a lease may have written, so the next one starts clean.
 ///
 /// Both release paths call it — the hop that delivered, and `abandon` — so a
@@ -89,11 +107,14 @@ const Slot = struct {
 /// not free a stashed payload before, which leaked it whenever a module
 /// abandoned a ticket it had already filled (#225).
 ///
-/// Call with the mutex held, and move `json` out first if you are delivering
-/// it: this frees whatever is still there.
+/// Call with the mutex held, and move `json` and `sender_webview` out first
+/// if you are delivering them: this frees/releases whatever is still there.
 fn resetReply(slot: *Slot) void {
     if (slot.json) |owned| std.heap.c_allocator.free(owned);
     slot.json = null;
+    if (slot.sender_webview != 0) releaseWebView(slot.sender_webview);
+    slot.sender_window = 0;
+    slot.sender_webview = 0;
     slot.failed = false;
     slot.fail_code = bridge_error.BridgeError.NativeCallFailed;
     slot.granted = false;
@@ -126,6 +147,9 @@ pub fn acquire(action: []const u8) ?Ticket {
         slot.in_use = true;
         slot.generation +%= 1;
         slot.request_id = if (request_context.current()) |id| @intCast(id) else -1;
+        slot.sender_window = window_context.current() orelse 0;
+        slot.sender_webview = window_context.currentWebView() orelse 0;
+        retainWebView(slot.sender_webview);
         @memcpy(slot.action_buf[0..action.len], action);
         slot.action_len = action.len;
         return .{ .index = @intCast(i), .generation = slot.generation };
@@ -290,6 +314,8 @@ fn deliverOnMain(context: ?*anyopaque) callconv(.c) void {
     var action_buf: [64]u8 = undefined;
     var action_len: usize = 0;
     var request_id: i64 = -1;
+    var sender_window: window_context.Handle = 0;
+    var sender_webview: window_context.Handle = 0;
     var granted = false;
     var json: ?[]u8 = null;
     var failed = false;
@@ -306,22 +332,32 @@ fn deliverOnMain(context: ?*anyopaque) callconv(.c) void {
         action_len = slot.action_len;
         @memcpy(action_buf[0..action_len], slot.action_buf[0..action_len]);
         request_id = slot.request_id;
+        sender_window = slot.sender_window;
+        sender_webview = slot.sender_webview;
         granted = slot.granted;
         json = slot.json;
         failed = slot.failed;
         fail_code = slot.fail_code;
-        // Moved out, so the reset below has nothing left to free.
+        // Moved out, so the reset below has nothing left to free or release.
         slot.json = null;
+        slot.sender_window = 0;
+        slot.sender_webview = 0;
         resetReply(slot);
         slot.in_use = false;
         slot.generation +%= 1;
     }
     defer if (json) |owned| std.heap.c_allocator.free(owned);
+    defer releaseWebView(sender_webview);
 
     const action = action_buf[0..action_len];
 
-    // Restore the identity captured at dispatch, so the reply names the call
-    // that is actually waiting — the whole point of this file.
+    // Restore both the request id and the originating window/webview captured
+    // at dispatch so the reply resolves the caller's promise in the window
+    // that actually made the request.
+    const has_window_context = sender_window != 0 or sender_webview != 0;
+    if (has_window_context) window_context.push(sender_window, sender_webview);
+    defer if (has_window_context) window_context.pop();
+
     request_context.push(if (request_id < 0) null else @intCast(request_id));
     defer request_context.pop();
 
@@ -694,4 +730,20 @@ test "a deadline's context carries the complete ticket" {
     const decoded = ticketFromDeadline(ticketContext(original));
     try testing.expectEqual(original.index, decoded.index);
     try testing.expectEqual(original.generation, decoded.generation);
+}
+
+test "acquire captures the originating window and webview, and abandon clears them" {
+    window_context.resetForTesting();
+    defer window_context.resetForTesting();
+
+    window_context.push(0x4000, 0x4001);
+    const ticket = acquire("requestPermission") orelse return error.PoolUnexpectedlyFull;
+    window_context.pop();
+
+    try testing.expectEqual(@as(window_context.Handle, 0x4000), slots[ticket.index].sender_window);
+    try testing.expectEqual(@as(window_context.Handle, 0x4001), slots[ticket.index].sender_webview);
+
+    abandon(ticket);
+    try testing.expectEqual(@as(window_context.Handle, 0), slots[ticket.index].sender_window);
+    try testing.expectEqual(@as(window_context.Handle, 0), slots[ticket.index].sender_webview);
 }
