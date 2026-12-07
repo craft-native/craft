@@ -1805,9 +1805,14 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
     /// and their size: at 20 points a symbol filled its 48-point action
     /// where the ones in Maps leave half of theirs clear. The control and
     /// its touch targets keep their size; only the symbol is smaller. A
-    /// separate action keeps the lighter bar-button weight.
-    private static func accessorySymbol(grouped: Bool) -> UIImage.SymbolConfiguration {
-        UIImage.SymbolConfiguration(pointSize: grouped ? 15 : 22, weight: grouped ? .medium : .regular)
+    /// separate action keeps the lighter bar-button weight. Beside the bar
+    /// it sits next to the bar's own items: at 22 points regular a bare +
+    /// filled its box edge to edge and read larger and lighter than the
+    /// tab glyphs beside it (HQ, 2026-12-07). Smaller and a step heavier,
+    /// its stroke keeps theirs.
+    private static func accessorySymbol(grouped: Bool, beside: Bool = false) -> UIImage.SymbolConfiguration {
+        if beside { return UIImage.SymbolConfiguration(pointSize: 19, weight: .medium) }
+        return UIImage.SymbolConfiguration(pointSize: grouped ? 15 : 22, weight: grouped ? .medium : .regular)
     }
 
     /// One action's symbol, tint and state. An action that is on (its
@@ -1822,7 +1827,7 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
         let filled = active && !action.symbol.hasSuffix(".fill") ? UIImage(systemName: action.symbol + ".fill") : nil
         let tint: UIColor = CraftChrome.shared.tint ?? config.tintColor.flatMap { UIColor(hex: $0) } ?? view.tintColor
         button.configuration?.image = filled ?? UIImage(systemName: action.symbol)
-        button.configuration?.preferredSymbolConfigurationForImage = Self.accessorySymbol(grouped: grouped)
+        button.configuration?.preferredSymbolConfigurationForImage = Self.accessorySymbol(grouped: grouped, beside: action.accessoryLayout == "beside")
         // Said to the configuration as well as the view: glass draws its
         // content in the label colour unless the content names its own.
         button.configuration?.baseForegroundColor = active ? tint : .label

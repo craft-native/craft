@@ -424,6 +424,9 @@ final class NativeNavigationUnitTests: XCTestCase {
         // are, never the app's tint (HQ: a blue + on glass).
         XCTAssertEqual(button.tintColor, .label)
         XCTAssertEqual(button.configuration?.baseForegroundColor, .label)
+        // Smaller and a step heavier than a separate action's 22 regular, so
+        // the + carries the bar's own items' stroke without outsizing them.
+        XCTAssertEqual(button.configuration?.preferredSymbolConfigurationForImage, UIImage.SymbolConfiguration(pointSize: 19, weight: .medium))
         XCTAssertNil(shell.view.subviews.first { $0.accessibilityIdentifier == "craft-tab-companion:/m/messages" }, "beside, the primary action stands alone")
         shoot("Beside, light")
         shell.overrideUserInterfaceStyle = .dark
