@@ -15265,6 +15265,11 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
 
     @objc private func switchChanged(_ sender: UISwitch) {
         let id = ObjectIdentifier(sender)
+        // The native state changes before the script can reconcile. Keep
+        // VoiceOver and XCTest current even without a handler or value echo.
+        if !authoredAccessibilityValues.contains(id) {
+            sender.accessibilityValue = sender.isOn ? "1" : "0"
+        }
         switchUserValues[id] = sender.isOn
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self, weak sender] in
             guard let self, let sender, self.switchUserValues[id] == sender.isOn else { return }

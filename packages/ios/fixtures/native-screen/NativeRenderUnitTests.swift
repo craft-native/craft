@@ -777,6 +777,8 @@ final class NativeSolidSwitchUnitTests: XCTestCase {
                 if let native = toggle as? UISwitch { native.setOn(value, animated: false) }
                 if let opaque = toggle as? CraftNativeSolidSwitch { opaque.setOn(value) }
                 toggle.sendActions(for: .valueChanged)
+                XCTAssertEqual(toggle.accessibilityValue, value ? "1" : "0",
+                               "Native state must be readable before the queued script callback")
             }
             XCTAssertEqual(host.evaluateScript("__switchEvents.length")?.toInt32(), 0,
                            "Main-thread handlers must not execute inside the control action")
@@ -6592,6 +6594,42 @@ final class NativeRenderUnitTests: XCTestCase {
         controller.render(document(pagerHasButton: true))
         XCTAssertFalse(pager.isAccessibilityElement)
         XCTAssertEqual(pager.accessibilityContainerType, .semanticGroup)
+    }
+
+    func testSwitchAccessibilityTracksNativeValueWithoutAScriptRender() throws {
+        for controlled in [false, true] {
+            let controller = CraftNativeScreenController(config: CraftConfig())
+            controller.loadViewIfNeeded()
+            var props: [String: Any] = ["key": "native-toggle"]
+            if controlled { props["value"] = false }
+            controller.render(document([["type": "Switch", "props": props]]))
+            let toggle = try XCTUnwrap(find(UISwitch.self, key: "native-toggle", below: controller.view))
+            XCTAssertEqual(toggle.accessibilityValue, "0")
+            // UIKit changes before a deferred script callback can reconcile.
+            // An uncontrolled switch may never cause another render at all.
+            for value in [true, false, true] {
+                toggle.setOn(value, animated: false)
+                toggle.sendActions(for: .valueChanged)
+                XCTAssertEqual(toggle.accessibilityValue, value ? "1" : "0",
+                               "the native reading must not depend on a script echo")
+            }
+
+            props["accessibilityValue"] = "Custom consent"
+            controller.render(document([["type": "Switch", "props": props]]))
+            for value in [false, true] {
+                toggle.setOn(value, animated: false)
+                toggle.sendActions(for: .valueChanged)
+                XCTAssertEqual(toggle.accessibilityValue, "Custom consent")
+            }
+            props.removeValue(forKey: "accessibilityValue")
+            controller.render(document([["type": "Switch", "props": props]]))
+            toggle.setOn(false, animated: false)
+            toggle.sendActions(for: .valueChanged)
+            XCTAssertEqual(toggle.accessibilityValue, "0")
+            toggle.setOn(true, animated: false)
+            toggle.sendActions(for: .valueChanged)
+            XCTAssertEqual(toggle.accessibilityValue, "1", "removing an authored value restores live state")
+        }
     }
 
     func testSwitchAccessibilityMatchesUIKitAcrossValueAndEnabledChanges() throws {

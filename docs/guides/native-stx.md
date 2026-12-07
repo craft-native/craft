@@ -270,6 +270,9 @@ control action returns. Each event retains the value captured by that action,
 including rapid successive toggles. Background scripts receive events directly
 on their serial script queue. This scheduling does not replace the `ios_solid`
 option: the default control still uses UIKit's translucent animation.
+The default iOS switch publishes its native accessibility value before the
+script callback, including when no handler renders a response. An authored
+`accessibilityValue` continues to take precedence.
 `Slider` accepts `minimumTrackTintColor`, `maximumTrackTintColor`, and
 `thumbTintColor` on both hosts, with `step` snapping values before events are
 delivered.
