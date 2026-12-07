@@ -34,6 +34,17 @@ await buildMacOSNative({
 })
 ```
 
+## Text wrapping and line limits
+
+Text `numberOfLines: 0` leaves wrapping uncapped; positive values limit the
+visible lines, with vertical padding outside the cap. A single line retains
+the native field's existing control height. `LayoutChecks.swift` exercises
+short and wrapped text, line-limit updates, several font sizes, and padding.
+Set `CRAFT_TEXT_METRICS` to a JSON output path to compare native measurements
+across a renderer change. The line-height arithmetic uses separately typed
+`CGFloat` metrics because the combined expression exceeded an older Swift
+compiler's constraint budget (#641). CI includes an Xcode 16.4 job on macOS 15
+that checks the full renderer and builds and exercises a production host.
 ## Scroll position
 
 A native scroll view emits `onScroll` with `nativeEvent.contentOffset`, `contentSize`, and

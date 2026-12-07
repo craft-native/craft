@@ -1079,7 +1079,16 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             // asks for at the width it will draw at drops the last line. Ask the cell, not just the string,
             // unless the line limit decides the height anyway: one line, or a cap the string already reaches.
             let lines = text.maximumNumberOfLines
-            let cap = lines > 0 ? ceil((text.font?.ascender ?? 13) - (text.font?.descender ?? -3) + (text.font?.leading ?? 0)) * CGFloat(lines) + 2 : .infinity
+            var cap = CGFloat.infinity
+            if lines > 0 {
+                // Separately typed metrics avoid the combined ceil/ternary expression
+                // that exhausted the Swift constraint solver on the older runner (#641).
+                let ascender: CGFloat = text.font?.ascender ?? 13
+                let descender: CGFloat = text.font?.descender ?? -3
+                let leading: CGFloat = text.font?.leading ?? 0
+                let lineHeight: CGFloat = ceil(ascender - descender + leading)
+                cap = lineHeight * CGFloat(lines) + 2
+            }
             if lines != 1, size.height < cap {
                 let fieldWidth = max(1, size.width - textPadding.left - textPadding.right)
                 if let drawn = text.cell?.cellSize(forBounds: CGRect(x: 0, y: 0, width: fieldWidth, height: 1_000_000)).height { size.height = max(size.height, ceil(drawn)) }

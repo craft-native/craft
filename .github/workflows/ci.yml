@@ -577,6 +577,40 @@ jobs:
           path: ${{ runner.temp }}/native-windows-command-tests.log
           if-no-files-found: error
 
+  # #641 failed on this runner family with the image's default Xcode 16.4,
+  # while a newer local compiler accepted the same full renderer.
+  appkit-compiler-compatibility:
+    if: ${{ inputs.software_cold_provisioning_diagnostic != true }}
+    name: AppKit compiler compatibility (Xcode 16.4)
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+      CRAFT_TEXT_METRICS: ${{ github.workspace }}/artifacts/appkit-compiler/text-metrics.json
+    steps:
+      - uses: actions/checkout@v6
+      - name: Setup native toolchain
+        uses: pantry-pm/pantry/packages/action@f6a85d762e728b7f91e3bebe700f08d0dc5ee5e0 # v0.11.214
+        with:
+          version: '0.11.214'
+      - name: Record compiler and runner
+        run: |
+          mkdir -p artifacts/appkit-compiler
+          xcodebuild -version | tee artifacts/appkit-compiler/compiler.log
+          xcrun swiftc --version | tee -a artifacts/appkit-compiler/compiler.log
+          uname -a | tee -a artifacts/appkit-compiler/compiler.log
+      - name: Verify full renderer text measurement
+        run: bun test ./packages/macos/src/renderer.test.ts -t 'renders component layouts' 2>&1 | tee artifacts/appkit-compiler/layout.log
+      - name: Build and exercise the complete production AppKit host
+        run: bun test ./packages/macos/src/button-color-runtime.test.ts 2>&1 | tee artifacts/appkit-compiler/host.log
+      - name: Retain AppKit compiler evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: appkit-compiler-compatibility
+          path: artifacts/appkit-compiler/**
+          if-no-files-found: warn
+
   # Keep Darwin-only packaging tests on ordinary source pushes and PRs. The
   # mobile workflow has narrower filters and cannot provide this coverage.
   typescript-sdk-macos:
@@ -1058,7 +1092,7 @@ jobs:
 
   publish-commit:
     if: ${{ inputs.software_cold_provisioning_diagnostic != true }}
-    needs: [browser-checkpoints, android-sdk-emulator, zig-core, windows-multi-window, windows-native-vulkan, typescript-sdk, typescript-sdk-macos, ios-builder, ios-native-templates, android-builder, create-craft, ts-maps, lint, integration]
+    needs: [browser-checkpoints, android-sdk-emulator, zig-core, windows-multi-window, windows-native-vulkan, appkit-compiler-compatibility, typescript-sdk, typescript-sdk-macos, ios-builder, ios-native-templates, android-builder, create-craft, ts-maps, lint, integration]
     runs-on: ubuntu-latest
     # Hang guard, not a budget: 1 min was the slowest of the last six
     # successful runs. Without it the job takes GitHub's 360-minute default, and a

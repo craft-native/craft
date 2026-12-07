@@ -22,6 +22,40 @@ final class CraftMacRuntime {
     static func node(_ id: String, _ type: String = "View", _ style: [String: Any] = [:], _ children: [[String: Any]] = [], props: [String: Any] = [:]) -> [String: Any] {
         ["id": id, "type": type, "style": style, "props": props, "children": children]
     }
+    static func checkTextLimits(_ renderer: CraftMacRenderer) {
+        let paragraph = String(repeating: "A long preview with words that wrap. ", count: 30)
+        var metrics: [String: [CGFloat]] = [:]
+        for fontSize in [13, 17, 28] as [CGFloat] {
+            for width in [90, 180] as [CGFloat] {
+                func measure(_ lines: Int, padded: Bool = false, short: Bool = false) -> CGSize {
+                    var style: [String: Any] = ["fontSize": fontSize]
+                    if padded { style.merge(["paddingTop": 5, "paddingBottom": 7, "paddingLeft": 9, "paddingRight": 11]) { _, new in new } }
+                    let text = node("limited-text", "Text", style, props: ["text": short ? "Hi" : paragraph, "numberOfLines": lines])
+                    renderer.render(node("root", "View", ["flexGrow": 1], [text]))
+                    let box = renderer.boxes["limited-text"]!
+                    let result = box.measure(width: width)
+                    require(result.width.isFinite && result.height.isFinite && result.height > 0, "Invalid text dimensions")
+                    metrics["\(fontSize)-\(width)-\(lines)-\(padded)-\(short)"] = [result.width, result.height]
+                    return result
+                }
+                let unlimited = measure(0), single = measure(1), two = measure(2), three = measure(3)
+                require(single.height < two.height && two.height < three.height && three.height < unlimited.height, "Line limits did not cap wrapped text in order")
+                let expectedSingle: [CGFloat: CGFloat] = [13: 18, 17: 22, 28: 33]
+                require(single.height == expectedSingle[fontSize], "Single-line control height changed")
+                require(measure(1, padded: true).height == single.height + 12, "Single-line padding changed the cap")
+                require(measure(2, padded: true).height == two.height + 12, "Vertical padding was included in the line cap or applied twice")
+                require(measure(0, padded: true).height >= unlimited.height + 12, "Unlimited text lost wrapping or padding")
+                let short = measure(0, short: true)
+                require(measure(3, short: true).height == short.height && short.height < two.height, "A cap stretched short text to its maximum lines")
+                // Changing the cap on the same keyed node must invalidate its measured height.
+                require(measure(2).height == two.height && measure(0).height == unlimited.height, "Changing the line limit retained stale measurements")
+            }
+        }
+        if let path = ProcessInfo.processInfo.environment["CRAFT_TEXT_METRICS"] {
+            let data = try! JSONSerialization.data(withJSONObject: metrics, options: [.prettyPrinted, .sortedKeys])
+            try! data.write(to: URL(fileURLWithPath: path))
+        }
+    }
     static func main() {
         _ = NSApplication.shared
         let runtime = CraftMacRuntime()
@@ -105,9 +139,7 @@ final class CraftMacRuntime {
             require(field.frame.height >= needed, "A \(size)pt paragraph was \(field.frame.height)pt tall but needs \(needed)pt, so its last line was not drawn")
         }
 
-        let body = node("body", "Text", ["fontSize": 13], props: ["text": String(repeating: "A long preview ", count: 30), "numberOfLines": 2])
-        renderer.render(node("root", "View", ["flexGrow": 1], [body]))
-        require(renderer.boxes["body"]!.measure(width: 120).height <= 36, "A two-line preview measured its hidden lines")
+        checkTextLimits(renderer)
 
         let avatar = node("avatar", "View", ["width": 40, "height": 40, "padding": 4, "borderBottomWidth": 1], [
             node("face", "View", ["width": 32, "height": 32]),
