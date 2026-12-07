@@ -252,6 +252,18 @@ jobs:
           mkdir -p artifacts/mobile-e2e/ios-native
           bun packages/ios/scripts/test-native-navigation.ts 2>&1 | tee artifacts/mobile-e2e/ios-native/navigation.log
 
+      - name: Test background-script navigation readiness
+        if: ${{ !cancelled() && matrix.suite == 'navigation-unit' }}
+        env:
+          STX_CLI: ${{ github.workspace }}/.stx-compiler/packages/stx/bin/cli.ts
+          CRAFT_NATIVE_NAVIGATION_SCRIPT_THREAD: background
+          CRAFT_ONLY_TESTING: NativeNavigationUnitTests/NativeNavigationUnitTests/testAScrollerTheAutomaticInsetMissesStillClearsTheTabBar,NativeNavigationUnitTests/NativeNavigationUnitTests/testCompactActionsGiveTheScrollBehindThemRoomAtItsEnd,NativeNavigationUnitTests/NativeNavigationUnitTests/testContentUnderBarStartsTheHeroAtTheTopAndKeepsTheBottomRoom,NativeNavigationUnitTests/NativeNavigationUnitTests/testGroupedAccessorySharesOneMaterialAndRetainsActionsAcrossLayoutChanges,NativeNavigationUnitTests/NativeNavigationUnitTests/testVerticalNativeScrollDoesNotPreventTheHorizontalTabGesture
+          CRAFT_NATIVE_NAVIGATION_RESULT: ${{ github.workspace }}/artifacts/mobile-e2e/ios-native/navigation-background.xcresult
+          CRAFT_NATIVE_NAVIGATION_LIVE_LOG: ${{ github.workspace }}/artifacts/mobile-e2e/ios-native/navigation-background.log
+        run: |
+          mkdir -p artifacts/mobile-e2e/ios-native
+          bun packages/ios/scripts/test-native-navigation.ts 2>&1 | tee artifacts/mobile-e2e/ios-native/navigation-background.log
+
       - name: Collect iOS simulator diagnostics
         id: diagnostics
         if: always()

@@ -10,6 +10,10 @@ import { createTempDir, keepTempDir, removeTempDir } from '../../typescript/src/
 import { includesHeldViewer, spawnNativeNavigationTestRunner, waitForHeldViewerReady } from './held-viewer-capture'
 import { buildHeldViewerExtractor } from './held-viewer-extractor'
 
+const nativeScriptThread = process.env.CRAFT_NATIVE_NAVIGATION_SCRIPT_THREAD || 'main'
+if (nativeScriptThread !== 'main' && nativeScriptThread !== 'background')
+  throw new Error('CRAFT_NATIVE_NAVIGATION_SCRIPT_THREAD must be main or background')
+
 const fixture = join(import.meta.dir, '..', 'fixtures', 'native-navigation')
 // The @stacksjs/stx CLI (`stx native compile`), from a sibling checkout unless CI pins one.
 const stxCli = process.env.STX_CLI || resolve(import.meta.dir, '../../../../stx/packages/stx/bin/cli.ts')
@@ -65,7 +69,7 @@ try {
     output,
     config: {
       renderer: 'native',
-      nativeScriptThread: 'main',
+      nativeScriptThread,
       nativeScreens: {
         '/': 'home',
         '/solid-title': 'solid-title',

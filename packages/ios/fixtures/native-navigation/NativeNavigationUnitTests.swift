@@ -129,9 +129,11 @@ final class NativeNavigationUnitTests: XCTestCase {
         XCTAssertNotNil(window.windowScene, "hosted UIKit tests need a connected scene")
         shell.view.frame = window.bounds
         shell.view.layoutIfNeeded()
-        // Drain the initial background route script render so it cannot land
-        // after a test replaces the root tree with its own `home.render(...)`.
-        CraftNativeScriptThread.queue.sync {}
+        // A connected shell can still be waiting for its background script's
+        // first render. Tests must not read an empty screen or have that render
+        // replace a manually supplied inset/hero fixture after the test starts.
+        let home = try XCTUnwrap(stack("/")?.topViewController as? CraftNativeScreenController)
+        _ = try await waitForNativeView("native-root-scroll", in: home.view)
         await renderFrames()
     }
 
@@ -730,6 +732,17 @@ final class NativeNavigationUnitTests: XCTestCase {
         XCTAssertEqual(result, .completed, "\(description): \(diagnostic())")
     }
 
+    private func waitForNativeView(_ identifier: String, in root: UIView) async throws -> UIView {
+        func find(_ view: UIView) -> UIView? {
+            if view.accessibilityIdentifier == identifier { return view }
+            return view.subviews.lazy.compactMap(find).first
+        }
+        await displayWait("compiled native view mounted: \(identifier)") {
+            find(root)?.window != nil
+        }
+        return try XCTUnwrap(find(root))
+    }
+
     private func renderFrames() async {
         CATransaction.flush()
         var frames = 0
@@ -774,15 +787,12 @@ final class NativeNavigationUnitTests: XCTestCase {
         CraftChrome.shared.selected = "/"
     }
 
-    func testVerticalNativeScrollDoesNotPreventTheHorizontalTabGesture() throws {
+    func testVerticalNativeScrollDoesNotPreventTheHorizontalTabGesture() async throws {
         _ = shell.tabTapped("/details", reselect: false)
         let details = try XCTUnwrap(stack("/details"))
         details.view.layoutIfNeeded()
-        func scroll(in view: UIView) -> UIScrollView? {
-            if view.accessibilityIdentifier == "people-list" { return view as? UIScrollView }
-            return view.subviews.lazy.compactMap { scroll(in: $0) }.first
-        }
-        let people = try XCTUnwrap(scroll(in: details.view))
+        let mounted = try await waitForNativeView("people-list", in: details.view)
+        let people = try XCTUnwrap(mounted as? UIScrollView)
         let tabPan = try XCTUnwrap(shell.view.gestureRecognizers?.compactMap { $0 as? UIPanGestureRecognizer }.first)
         XCTAssertFalse(people.alwaysBounceHorizontal)
         XCTAssertLessThanOrEqual(people.contentSize.width, people.bounds.width + 1)
@@ -1629,7 +1639,6 @@ final class NativeNavigationUnitTests: XCTestCase {
         func group(_ layout: String) -> String {
             "craft.navigation.setOptions({tabAccessory:{path:'/capabilities',title:'Messages',symbol:'bubble.left',layout:'\(layout)',companions:[{path:'/add',title:'Add',symbol:'plus'}]}})"
         }
-        let viewport = scroll.frame
         let bar = shell.tabBar.convert(shell.tabBar.bounds, to: window).minY
 
         // Nothing floats: the content ends where UIKit's own inset puts it,
@@ -1638,6 +1647,9 @@ final class NativeNavigationUnitTests: XCTestCase {
         XCTAssertNil(CraftChrome.shared.floatingActions)
         XCTAssertEqual(scroll.contentInset.bottom, 0, accuracy: 0.5)
         let plainEnd = await contentEnd()
+        // The first scroll can collapse UIKit's large title. Compare the
+        // accessory against this scrolled baseline, not the pre-scroll frame.
+        let viewport = scroll.frame
         let kept = bar - plainEnd
         XCTAssertGreaterThanOrEqual(kept, -0.5)
         XCTAssertLessThan(kept, 40)

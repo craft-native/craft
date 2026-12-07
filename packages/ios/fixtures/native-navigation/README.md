@@ -88,6 +88,22 @@ and samples the presentation layer while settling. It waits for display frames
 and restored stacks rather than assuming a loaded simulator services a timer on time.
 Async XCTest fulfillment keeps the main actor free for scene startup and native
 animation callbacks; synchronous waits here can block the work being tested.
+A connected shell is not proof that a compiled screen has rendered. Setup waits
+for Home's `native-root-scroll` to enter the window before tests read it or
+replace its content, and the horizontal-tab-gesture test waits for Details'
+`people-list`. Both use the existing display-frame deadline. This prevents a
+background script's first render from replacing a test's manually rendered
+inset fixture after assertions start (#636). The compact-action test captures
+its viewport baseline after the initial scroll, so UIKit collapsing a large
+title is not mistaken for the accessory changing the viewport.
+
+Set `CRAFT_NATIVE_NAVIGATION_SCRIPT_THREAD=background` to exercise background
+scripts; the runner defaults to `main` and rejects other values. The navigation
+unit CI job additionally runs the five #636 cases in background mode, retaining
+separate logs and results. Geometry, symbol-position, and gesture assertions
+remain the same in both modes. Passing on one installed iOS version does not
+qualify another runtime's symbol metrics.
+
 Restored frame checks allow half a point of UIKit rounding and report every
 stack's frame and animation keys if settling times out.
 Mid-drag screenshots are retained in the Xcode result bundle.
