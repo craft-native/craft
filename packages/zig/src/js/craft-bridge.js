@@ -226,8 +226,18 @@
       q.push(entry)
       window.__craftBridgeById[id] = entry
 
-      // Keychain access can wait for a system authentication decision too.
-      const interactive = t === 'keychain' || (t === 'dialog' && ['openFile', 'openFiles', 'openFolder', 'saveFile', 'showAlert', 'showConfirm', 'showPrompt', 'requestFolderAccess'].indexOf(a) >= 0)
+      // Human-in-the-loop native sheets settle on user selection/cancellation,
+      // never on a 30s machine deadline: dialogs, Touch ID / biometric auth,
+      // Keychain prompts, Print/Share pickers, NSMenu context menus, and OS
+      // permission prompts stay alive as long as the user is reading them.
+      const interactive = t === 'keychain'
+        || t === 'biometric'
+        || t === 'printing'
+        || t === 'print'
+        || t === 'share'
+        || (t === 'nativeUI' && a === 'showContextMenu')
+        || ((t === 'notifications' || t === 'permission' || t === 'permissions') && (a === 'requestPermission' || a === 'request'))
+        || (t === 'dialog' && ['openFile', 'openFiles', 'openFolder', 'saveFile', 'showAlert', 'showConfirm', 'showPrompt', 'requestFolderAccess'].indexOf(a) >= 0)
       const timeout = interactive || timeoutMs === 0 ? 0 : (typeof window.__craftBridgeRequestTimeoutMs === 'number')
         ? window.__craftBridgeRequestTimeoutMs
         : (typeof timeoutMs === 'number' ? timeoutMs : DEFAULT_TIMEOUT_MS)
@@ -633,6 +643,7 @@
   window.craft.window.onRestore  = _evt('craft:window:restore')
   window.craft.window.onEnterFullscreen = _evt('craft:window:enter-fullscreen')
   window.craft.window.onLeaveFullscreen = _evt('craft:window:leave-fullscreen')
+  window.craft.window.onReopen          = _evt('craft:window:reopen')
 
   // -------------------------------------------------------------------------
   // dialog — file pickers + alerts
@@ -1471,13 +1482,16 @@
   }
 
   // -------------------------------------------------------------------------
-  // Drag regions (#587): an element marked `data-craft-drag` moves the window
-  // like a titlebar. Native starts the drag from the real mouse-down, which a
-  // drag begun from a page's mousedown handler cannot, so the page reports
-  // where the regions are, and the clickable things inside them, whenever
-  // layout changes. `data-craft-no-drag` keeps anything else clickable.
+  // Drag regions (#587): an element marked `data-craft-drag` (or
+  // `data-craft-drag-region` / `data-app-region="drag"`) moves the window
+  // like a titlebar, and double-clicking it zooms the window (unless marked
+  // `data-craft-no-zoom`). Native starts the drag from the real mouse-down,
+  // which a drag begun from a page's mousedown handler cannot, so the page
+  // reports where the regions are, and the clickable things inside them,
+  // whenever layout changes. `data-craft-no-drag` keeps anything else clickable.
   ;(function () {
-    const holes = 'button, a[href], input, select, textarea, label, summary, [contenteditable=""], [contenteditable="true"], [role="button"], [data-craft-no-drag]'
+    const regionSelector = '[data-craft-drag], [data-craft-drag-region], [data-app-region="drag"]'
+    const holes = 'button, a[href], input, select, textarea, label, summary, [contenteditable=""], [contenteditable="true"], [role="button"], [role="link"], [role="menuitem"], [role="tab"], [role="switch"], [data-craft-no-drag], [data-app-region="no-drag"]'
     const none = JSON.stringify({ drag: [], noDrag: [] })
     let last = none
     let queued = false
@@ -1515,7 +1529,7 @@
       if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return
       const drag = []
       const noDrag = []
-      const regions = document.querySelectorAll('[data-craft-drag]')
+      const regions = document.querySelectorAll(regionSelector)
       if (resizes) resizes.disconnect()
       for (let i = 0; i < regions.length; i++) {
         const region = regions[i]
@@ -1543,14 +1557,28 @@
       if (typeof requestAnimationFrame === 'function') requestAnimationFrame(measure)
       setTimeout(function () { if (queued) measure() }, 100)
     }
+    function onDoubleClick(e) {
+      if (!e || e.defaultPrevented) return
+      const target = e.target
+      if (!target || typeof target.closest !== 'function') return
+      const region = target.closest(regionSelector)
+      if (!region || (typeof region.hasAttribute === 'function' && region.hasAttribute('data-craft-no-zoom')) || target.closest('[data-craft-no-zoom]')) return
+      if (target.closest(holes)) return
+      if (window.craft && window.craft.window && typeof window.craft.window.maximize === 'function') {
+        window.craft.window.maximize()
+      }
+    }
     function start() {
       if (typeof ResizeObserver === 'function') resizes = new ResizeObserver(schedule)
       if (typeof MutationObserver === 'function' && document.documentElement) {
         new MutationObserver(schedule).observe(document.documentElement, {
           subtree: true, childList: true, attributes: true,
-          attributeFilter: ['data-craft-drag', 'data-craft-no-drag'],
+          attributeFilter: ['data-craft-drag', 'data-craft-drag-region', 'data-craft-no-drag', 'data-app-region'],
         })
         layout = new MutationObserver(schedule)
+      }
+      if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+        document.addEventListener('dblclick', onDoubleClick)
       }
       window.addEventListener('resize', schedule)
       schedule()

@@ -239,3 +239,31 @@ fn deliver(webview: objc.id, name: []const u8, detail_json: []const u8, window_n
     const js_str = macos.msgSend1(NSString, "stringWithUTF8String:", @as([*:0]const u8, @ptrCast(script.items.ptr)));
     _ = macos.msgSend2(webview, "evaluateJavaScript:completionHandler:", js_str, @as(?*anyopaque, null));
 }
+
+/// Notify a retained named window that `window.open` raised it again, passing
+/// the requested `name` and optional `url` via `craft:window:reopen`.
+///
+/// Reopening a retained window keeps its live page rather than reloading, so
+/// callers that target a specific query/route (e.g. Settings opening directly
+/// at `?pane=software-update`) can handle the navigation in-page without a
+/// hand-wired BroadcastChannel sidecar.
+pub fn emitReopen(window: objc.id, name: []const u8, url: ?[]const u8) void {
+    if (builtin.target.os.tag != .macos) return;
+    if (@intFromPtr(window) == 0) return;
+    const webview = macos.webViewForWindow(window) orelse return;
+
+    var detail: std.ArrayListUnmanaged(u8) = .empty;
+    defer detail.deinit(std.heap.c_allocator);
+
+    detail.appendSlice(std.heap.c_allocator, "{\"name\":\"") catch return;
+    bridge_error.appendJsonEscaped(std.heap.c_allocator, &detail, name) catch return;
+    detail.append(std.heap.c_allocator, '"') catch return;
+    if (url) |u| {
+        detail.appendSlice(std.heap.c_allocator, ",\"url\":\"") catch return;
+        bridge_error.appendJsonEscaped(std.heap.c_allocator, &detail, u) catch return;
+        detail.append(std.heap.c_allocator, '"') catch return;
+    }
+    detail.append(std.heap.c_allocator, '}') catch return;
+
+    deliver(webview, "reopen", detail.items, null);
+}

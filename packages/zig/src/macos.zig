@@ -7928,6 +7928,7 @@ pub fn openNamedWindow(spec: SecondaryWindow) !objc.id {
         // close/reopen cycle.
         observeWindowChrome(existing);
         if (!spec.headless) showWindow(existing);
+        @import("macos_window_events.zig").emitReopen(existing, spec.name, spec.url);
         return existing;
     }
 

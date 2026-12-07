@@ -122,4 +122,88 @@ describe('craft-bridge.js', () => {
     }
     finally { detach() }
   })
+
+  it('does not reap interactive biometric, printing, share, or context-menu prompts after the default timeout', async () => {
+    const { window, posted } = loadBridgeInSandbox()
+    window.__craftBridgeRequestTimeoutMs = 10
+
+    let biometricTimedOut = false
+    const bioPromise = window.craft.biometric.evaluate('Confirm delete').catch(() => { biometricTimedOut = true })
+
+    let printTimedOut = false
+    const printPromise = window.craft.printing.print().catch(() => { printTimedOut = true })
+
+    await new Promise(resolve => setTimeout(resolve, 35))
+    expect(biometricTimedOut).toBe(false)
+    expect(printTimedOut).toBe(false)
+
+    // Resolve both manually to clean up pending entries
+    const bioMsg = posted.find(m => m.t === 'biometric')
+    const printMsg = posted.find(m => m.t === 'printing')
+    expect(bioMsg).toBeDefined()
+    expect(printMsg).toBeDefined()
+    window.__craftBridgeResult(bioMsg.a, { success: true }, bioMsg.i)
+    window.__craftBridgeResult(printMsg.a, { ok: true }, printMsg.i)
+    await Promise.all([bioPromise, printPromise])
+  })
+
+  it('exposes craft.window.onReopen and delivers craft:window:reopen events', () => {
+    const { window } = loadBridgeInSandbox()
+    const received: any[] = []
+    const off = window.craft.window.onReopen((detail: any) => received.push(detail))
+
+    window.__craftDeliverWindowEvent('reopen', { name: 'settings', url: 'http://127.0.0.1:4000/app/settings?pane=software-update' })
+    expect(received).toEqual([
+      { name: 'settings', url: 'http://127.0.0.1:4000/app/settings?pane=software-update', windowId: 'main' },
+    ])
+    off()
+  })
+
+  it('zooms the window on double-click of a drag region unless marked data-craft-no-zoom or targeting an interactive hole', () => {
+    const docListeners = new Map<string, Set<(...args: any[]) => void>>()
+    const posted: any[] = []
+    const win: Record<string, any> = {
+      webkit: { messageHandlers: { craft: { postMessage: (m: any) => posted.push(m) } } },
+      addEventListener() {},
+      removeEventListener() {},
+      dispatchEvent: () => true,
+      CustomEvent: class { constructor(public type: string, public init?: any) {} },
+    }
+    const doc = {
+      readyState: 'complete',
+      addEventListener(type: string, fn: (...args: any[]) => void) {
+        if (!docListeners.has(type)) docListeners.set(type, new Set())
+        docListeners.get(type)!.add(fn)
+      },
+    }
+    // eslint-disable-next-line no-new-func
+    new Function('window', 'document', 'CustomEvent', bridgeSource)(win, doc, win.CustomEvent)
+
+    const dbl = [...(docListeners.get('dblclick') || [])][0]!
+    expect(typeof dbl).toBe('function')
+
+    // Double-click on a titlebar drag region zooms the window
+    const header = {
+      hasAttribute: (name: string) => name === 'data-craft-drag-region',
+      closest: (sel: string) => (sel.includes('data-craft-drag') ? header : null),
+    }
+    dbl({ defaultPrevented: false, target: header })
+    expect(posted.filter(m => m.t === 'window' && m.a === 'maximize')).toHaveLength(1)
+
+    // Double-click on a drag region with data-craft-no-zoom does NOT zoom
+    const rail = {
+      hasAttribute: (name: string) => name === 'data-craft-no-zoom',
+      closest: (sel: string) => (sel.includes('data-craft-drag') ? rail : null),
+    }
+    dbl({ defaultPrevented: false, target: rail })
+    expect(posted.filter(m => m.t === 'window' && m.a === 'maximize')).toHaveLength(1)
+
+    // Double-click on a button inside a drag region does NOT zoom
+    const btn = {
+      hasAttribute: () => false,
+      closest: (sel: string) => (sel.includes('button') ? btn : sel.includes('data-craft-drag') ? header : null),
+    }
+    dbl({ defaultPrevented: false, target: btn })
+    expect(posted.filter(m => m.t === 'window' && m.a === 'maximize')).toHaveLength(1)
+  })
 })
