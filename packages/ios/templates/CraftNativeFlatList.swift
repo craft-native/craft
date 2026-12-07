@@ -73,7 +73,10 @@ final class CraftNativeFlatList: UICollectionView, UICollectionViewDelegateFlowL
         /// can prepare a second cell for a row (a prefetch, an update), and
         /// the row's one view then moves there: the first cell keeps its
         /// height and draws nothing.
-        var showsHostedView: Bool { hostedView.map { $0.superview === contentView } ?? true }
+        var showsHostedView: Bool {
+            guard let hostedView else { return representedIdentity == nil }
+            return hostedView.superview === contentView
+        }
 
         func host(_ view: UIView, identity: String) {
             if let shown = representedIdentity, shown != identity { recycle() }
@@ -97,6 +100,10 @@ final class CraftNativeFlatList: UICollectionView, UICollectionViewDelegateFlowL
             ]
             applyHostedMargins()
             NSLayoutConstraint.activate(hostedConstraints)
+            if contentView.bounds.width > 0, contentView.bounds.height > 0 {
+                contentView.setNeedsLayout()
+                contentView.layoutIfNeeded()
+            }
         }
 
         /// A row's margins (`mx-4` on a grouped row) inset it in its cell, as
@@ -126,10 +133,17 @@ final class CraftNativeFlatList: UICollectionView, UICollectionViewDelegateFlowL
             host(view, identity: identity)
         }
 
+        func measuredSize(fallback: CGSize) -> CGSize? {
+            guard let hostedView, !hostedView.isHidden else { return nil }
+            let probe = UICollectionViewLayoutAttributes()
+            probe.size = fallback
+            return preferredLayoutAttributesFitting(probe).size
+        }
+
         override func preferredLayoutAttributesFitting(
             _ layoutAttributes: UICollectionViewLayoutAttributes
         ) -> UICollectionViewLayoutAttributes {
-            guard let hostedView = hostedView else { return layoutAttributes }
+            guard let hostedView = hostedView, !hostedView.isHidden else { return layoutAttributes }
             applyHostedMargins()
             let margins = hostedView.craftLayoutMargins
             let attributes = layoutAttributes.copy() as! UICollectionViewLayoutAttributes
@@ -258,8 +272,10 @@ final class CraftNativeFlatList: UICollectionView, UICollectionViewDelegateFlowL
                   ) as? Cell,
                   let renderItem = self.renderItem else { return UICollectionViewCell() }
             let view = renderItem(item.node, identity, cell.hostedView)
+            let tookFromAnotherCell = view.superview != nil && view.superview !== cell.contentView
             cell.onRecycle = self.recycleItem
             cell.host(view, identity: identity)
+            if tookFromAnotherCell { self.setNeedsLayout() }
             return cell
         }
     }
@@ -341,6 +357,12 @@ final class CraftNativeFlatList: UICollectionView, UICollectionViewDelegateFlowL
         }
     }
 
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard window != nil, !isApplyingSnapshot else { return }
+        repairVisibleRowsAndLayout()
+    }
+
     override func layoutSubviews() {
         updateItemEstimate()
         super.layoutSubviews()
@@ -352,12 +374,74 @@ final class CraftNativeFlatList: UICollectionView, UICollectionViewDelegateFlowL
     /// A row on screen whose view went to a cell UIKit prepared for the same
     /// row and then did not show gets it back, rather than staying blank.
     private func reclaimVisibleRows() {
+        for indexPath in indexPathsForVisibleItems {
+            guard let cell = cellForItem(at: indexPath) as? Cell else { continue }
+            let identity = diffableDataSource.itemIdentifier(for: indexPath) ?? cell.representedIdentity
+            if !cell.showsHostedView || (identity != nil && cell.representedIdentity != identity) {
+                if let identity, cell.representedIdentity == identity, cell.hostedView != nil {
+                    cell.reclaimHostedView()
+                } else if let identity, let item = itemsByIdentity[identity], let renderItem {
+                    let view = renderItem(item.node, identity, cell.hostedView)
+                    cell.onRecycle = recycleItem
+                    cell.host(view, identity: identity)
+                }
+            }
+        }
         for case let cell as Cell in visibleCells where !cell.showsHostedView { cell.reclaimHostedView() }
+    }
+
+    /// Reclaims any displaced visible row views and invalidates cached flow-layout
+    /// self-sizing where a visible cell's committed frame or spacing drifted after
+    /// a non-animated structural diff, reconfigure, or off-window revisit.
+    private func repairVisibleRowsAndLayout() {
+        guard bounds.width > 0, bounds.height > 0 else {
+            reclaimVisibleRows()
+            return
+        }
+        reclaimVisibleRows()
+        let horizontal = flowLayout.scrollDirection == .horizontal
+        let ordered = indexPathsForVisibleItems
+            .sorted { $0.item < $1.item }
+            .compactMap { path -> (IndexPath, Cell)? in
+                (cellForItem(at: path) as? Cell).map { (path, $0) }
+            }
+        guard !ordered.isEmpty else { return }
+        var stalePaths: [IndexPath] = []
+        var needsFullInvalidation = false
+        for (offset, entry) in ordered.enumerated() {
+            let (path, cell) = entry
+            if let expected = cell.measuredSize(fallback: cell.bounds.size),
+               abs(cell.frame.width - expected.width) > 1.0 || abs(cell.frame.height - expected.height) > 1.0 {
+                stalePaths.append(path)
+            }
+            if columns == 1, !horizontal, offset > 0 {
+                let (prevPath, prevCell) = ordered[offset - 1]
+                if path.item == prevPath.item + 1,
+                   abs((cell.frame.minY - prevCell.frame.maxY) - flowLayout.minimumLineSpacing) > 1.0 {
+                    needsFullInvalidation = true
+                }
+            }
+        }
+        guard !stalePaths.isEmpty || needsFullInvalidation else { return }
+        let context = UICollectionViewFlowLayoutInvalidationContext()
+        if needsFullInvalidation {
+            context.invalidateFlowLayoutAttributes = true
+            context.invalidateFlowLayoutDelegateMetrics = true
+            context.invalidateItems(at: ordered.map(\.0))
+        } else {
+            context.invalidateItems(at: stalePaths)
+        }
+        flowLayout.invalidateLayout(with: context)
+        layoutIfNeeded()
+        reclaimVisibleRows()
     }
 
     /// Every row on screen draws its own view (simulator-hosted XCTest).
     var visibleRowsShowTheirViews: Bool {
-        visibleCells.allSatisfy { ($0 as? Cell)?.showsHostedView ?? true }
+        visibleCells.allSatisfy { cell in
+            guard let cell = cell as? Cell, let view = cell.hostedView else { return false }
+            return view.superview === cell.contentView
+        }
     }
 
     /// Scroll to a virtualized row identified by its native testID, id, or key.
@@ -557,9 +641,11 @@ final class CraftNativeFlatList: UICollectionView, UICollectionViewDelegateFlowL
         }
         if inverted { next.reverse() }
         // Reapplying an identical keyed tree during a timer or badge update
-        // must not reconfigure cells, invalidate self-sizing, or reset a drag.
+        // must not reconfigure cells, invalidate self-sizing, or reset a drag,
+        // while still repairing any visible row view or stale frame after a revisit.
         if !snapshotNeedsReset, !layoutChanged, next.count == items.count,
            zip(next, items).allSatisfy({ $0.identity == $1.identity && $0.signature == $1.signature }) {
+            repairVisibleRowsAndLayout()
             finishApplyingSnapshot()
             return
         }
@@ -594,8 +680,11 @@ final class CraftNativeFlatList: UICollectionView, UICollectionViewDelegateFlowL
             let restoreViewport = { [weak self] in
                 guard let self = self else { return }
                 self.layoutIfNeeded()
+                self.repairVisibleRowsAndLayout()
                 if let viewportAnchor = viewportAnchor {
                     self.restore(viewportAnchor)
+                    self.layoutIfNeeded()
+                    self.repairVisibleRowsAndLayout()
                 } else {
                     self.setContentOffset(self.clamped(retainedOffset), animated: false)
                 }

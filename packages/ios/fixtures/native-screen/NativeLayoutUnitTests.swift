@@ -2349,4 +2349,581 @@ final class NativeLayoutUnitTests: XCTestCase {
         }
         #endif
     }
+
+    func testKeyedFlatListClosesUpWithoutAGapWhenMiddleRowsAreRemovedOrInserted() async throws {
+        func headerRow(_ id: String, _ title: String) -> [String: Any] {
+            [
+                "id": id,
+                "type": "View",
+                "style": ["paddingHorizontal": 16, "paddingTop": 10, "paddingBottom": 6],
+                "children": [[
+                    "id": "\(id)-label",
+                    "type": "Text",
+                    "props": ["testID": "\(id)-label"],
+                    "style": ["fontSize": 13, "fontWeight": "600"],
+                    "children": [title],
+                ]],
+            ]
+        }
+
+        func sessionRow(_ id: String, _ title: String, _ meta: String) -> [String: Any] {
+            [
+                "id": id,
+                "type": "View",
+                "style": [
+                    "marginHorizontal": 16,
+                    "marginBottom": 10,
+                    "padding": 14,
+                    "gap": 6,
+                    "borderRadius": 12,
+                    "backgroundColor": "#1c1c1e",
+                ],
+                "children": [
+                    [
+                        "id": "\(id)-title",
+                        "type": "Text",
+                        "props": ["testID": "\(id)-title"],
+                        "style": ["fontSize": 17, "fontWeight": "600"],
+                        "children": [title],
+                    ],
+                    [
+                        "id": "\(id)-meta",
+                        "type": "Text",
+                        "props": ["testID": "\(id)-meta"],
+                        "style": ["fontSize": 14],
+                        "children": [meta],
+                    ],
+                ],
+            ]
+        }
+
+        func scheduleDocument(_ listChildren: [[String: Any]]) -> [String: Any] {
+            box("root", style: ["flex": 1], [[
+                "id": "n160",
+                "type": "FlatList",
+                "props": ["testID": "workout-schedule-list"],
+                "style": ["flex": 1],
+                "children": listChildren,
+            ]])
+        }
+
+        func assertContiguousRows(
+            in controller: CraftNativeScreenController,
+            expectedCount: Int,
+            label: String,
+            file: StaticString = #filePath,
+            line: UInt = #line
+        ) throws {
+            let list = try XCTUnwrap(find("workout-schedule-list", below: controller.view) as? CraftNativeFlatList, file: file, line: line)
+            list.layoutIfNeeded()
+            let ordered = list.indexPathsForVisibleItems
+                .sorted { $0.item < $1.item }
+                .compactMap { path -> (IndexPath, UICollectionViewCell)? in
+                    list.cellForItem(at: path).map { (path, $0) }
+                }
+            let summary = ordered.map { path, cell -> String in
+                let row = cell.contentView.subviews.first
+                let rowFrame = row.map { $0.convert($0.bounds, to: list) } ?? .zero
+                return "#\(path.item) cell=\(NSCoder.string(for: cell.frame)) subviews=\(cell.contentView.subviews.count) row=\(NSCoder.string(for: rowFrame))"
+            }.joined(separator: " | ")
+
+            XCTAssertTrue(list.visibleRowsShowTheirViews, "\(label): blank visible cell (\(summary))", file: file, line: line)
+            XCTAssertEqual(ordered.count, expectedCount, "\(label): visible cell count (\(summary))", file: file, line: line)
+
+            for (index, entry) in ordered.enumerated() {
+                let (path, cell) = entry
+                let row = try XCTUnwrap(cell.contentView.subviews.first, "\(label): cell #\(path.item) has no hosted row view (\(summary))", file: file, line: line)
+                XCTAssertFalse(row.isHidden, "\(label): row #\(path.item) is hidden", file: file, line: line)
+                let margins = row.craftLayoutMargins
+                let expectedRowFrame = cell.frame.inset(by: margins)
+                let actualRowFrame = row.convert(row.bounds, to: list)
+                XCTAssertEqual(actualRowFrame.minX, expectedRowFrame.minX, accuracy: 0.5, "\(label): row #\(path.item) minX (\(summary))", file: file, line: line)
+                XCTAssertEqual(actualRowFrame.minY, expectedRowFrame.minY, accuracy: 0.5, "\(label): row #\(path.item) minY (\(summary))", file: file, line: line)
+                XCTAssertEqual(actualRowFrame.width, expectedRowFrame.width, accuracy: 0.5, "\(label): row #\(path.item) width (\(summary))", file: file, line: line)
+                XCTAssertEqual(actualRowFrame.height, expectedRowFrame.height, accuracy: 0.5, "\(label): row #\(path.item) height (\(summary))", file: file, line: line)
+
+                let measured = CraftNativeFlexLayout.measure(
+                    row,
+                    width: expectedRowFrame.width,
+                    height: nil,
+                    maxWidth: expectedRowFrame.width,
+                    maxHeight: CraftNativeFlexLayout.unbounded
+                )
+                let expectedCellHeight = ceil(measured.height + margins.top + margins.bottom)
+                XCTAssertEqual(cell.frame.height, expectedCellHeight, accuracy: 1.0, "\(label): cell #\(path.item) kept stale height (\(summary))", file: file, line: line)
+
+                if index > 0 {
+                    let previous = ordered[index - 1].1
+                    XCTAssertEqual(
+                        cell.frame.minY,
+                        previous.frame.maxY,
+                        accuracy: 0.5,
+                        "\(label): vertical gap between #\(index - 1) and #\(path.item) (\(summary))",
+                        file: file,
+                        line: line
+                    )
+                }
+            }
+        }
+
+        // Batch 1: remove middle header n186 while shifting n190 -> 5 and n201 -> 6.
+        let batch1Initial = scheduleDocument([
+            headerRow("n161", "Week 49"),
+            headerRow("n162", "4 planned sessions"),
+            headerRow("n163", "Today"),
+            sessionRow("n166", "Session 6671", "45 min · Easy aerobic run"),
+            sessionRow("n176", "Session 6672", "30 min · Mobility & core"),
+            headerRow("n186", "Tomorrow"),
+            sessionRow("n190", "Session n190", "60 min · Threshold intervals"),
+            sessionRow("n201", "Session n201", "20 min · Cooldown walk"),
+        ])
+        let (controller, _, window) = try await bottomLayoutScreen(batch1Initial)
+        defer { window.isHidden = true }
+        try assertContiguousRows(in: controller, expectedCount: 8, label: "batch1-initial")
+
+        try controller.applyMutation([
+            "version": 1,
+            "batchId": "remove-tomorrow-header",
+            "baseRevision": 0,
+            "revision": 1,
+            "operations": [
+                ["op": "moveChild", "parentId": "n160", "childId": "n190", "index": 5],
+                ["op": "moveChild", "parentId": "n160", "childId": "n201", "index": 6],
+                ["op": "removeNode", "id": "n186"],
+            ],
+        ])
+        await settle(controller)
+        try assertContiguousRows(in: controller, expectedCount: 7, label: "batch1-after-remove")
+
+        // Navigating away and back (and re-rendering identical rows) must stay contiguous.
+        let navForRevisit = try XCTUnwrap(controller.navigationController)
+        navForRevisit.pushViewController(UIViewController(), animated: false)
+        navForRevisit.view.layoutIfNeeded()
+        navForRevisit.popViewController(animated: false)
+        navForRevisit.view.layoutIfNeeded()
+        if let committed = try? JSONSerialization.data(withJSONObject: scheduleDocument([
+            headerRow("n161", "Week 49"),
+            headerRow("n162", "4 planned sessions"),
+            headerRow("n163", "Today"),
+            sessionRow("n166", "Session 6671", "45 min · Easy aerobic run"),
+            sessionRow("n176", "Session 6672", "30 min · Mobility & core"),
+            sessionRow("n190", "Session n190", "60 min · Threshold intervals"),
+            sessionRow("n201", "Session n201", "20 min · Cooldown walk"),
+        ])), let identical = try? JSONSerialization.jsonObject(with: committed) as? [String: Any] {
+            controller.render(identical)
+        }
+        try await Task.sleep(nanoseconds: 60_000_000)
+        try assertContiguousRows(in: controller, expectedCount: 7, label: "batch1-after-revisit")
+
+        // Batch 2: rows [leading0, leading1, Today, 6671, 6672, 6674], then insertChild n200 at index 5.
+        let batch2Initial = scheduleDocument([
+            headerRow("n161", "Week 49"),
+            headerRow("n162", "4 planned sessions"),
+            headerRow("n163", "Today"),
+            sessionRow("n166", "Session 6671", "45 min · Easy aerobic run"),
+            sessionRow("n176", "Session 6672", "30 min · Mobility & core"),
+            sessionRow("n195", "Session 6674", "20 min · Cooldown walk"),
+        ])
+        controller.render(batch2Initial)
+        await settle(controller)
+        try assertContiguousRows(in: controller, expectedCount: 6, label: "batch2-initial")
+
+        try controller.applyMutation([
+            "version": 1,
+            "batchId": "insert-middle-session",
+            "baseRevision": 0,
+            "revision": 1,
+            "operations": [
+                [
+                    "op": "createNode",
+                    "id": "n200",
+                    "node": [
+                        "type": "View",
+                        "style": [
+                            "marginHorizontal": 16,
+                            "marginBottom": 10,
+                            "padding": 14,
+                            "gap": 6,
+                            "borderRadius": 12,
+                            "backgroundColor": "#1c1c1e",
+                        ],
+                    ],
+                ],
+                [
+                    "op": "createNode",
+                    "id": "n200-title",
+                    "node": [
+                        "type": "Text",
+                        "props": ["testID": "n200-title"],
+                        "style": ["fontSize": 17, "fontWeight": "600"],
+                        "children": ["Session n200"],
+                    ],
+                ],
+                [
+                    "op": "createNode",
+                    "id": "n200-meta",
+                    "node": [
+                        "type": "Text",
+                        "props": ["testID": "n200-meta"],
+                        "style": ["fontSize": 14],
+                        "children": ["60 min · Threshold intervals"],
+                    ],
+                ],
+                ["op": "insertChild", "parentId": "n200", "childId": "n200-title", "index": 0],
+                ["op": "insertChild", "parentId": "n200", "childId": "n200-meta", "index": 1],
+                ["op": "insertChild", "parentId": "n160", "childId": "n200", "index": 5],
+            ],
+        ])
+        await settle(controller)
+        try assertContiguousRows(in: controller, expectedCount: 7, label: "batch2-after-insert")
+
+        // Scenario OffWindow-1: Batch 1 arrives while a detail screen is pushed
+        // over the Workouts tab (list.window == nil), then user pops back.
+        controller.render(batch1Initial)
+        await settle(controller)
+        let navigation = try XCTUnwrap(controller.navigationController)
+        let detail = UIViewController()
+        navigation.pushViewController(detail, animated: false)
+        navigation.view.layoutIfNeeded()
+        let offWindowList = try XCTUnwrap(find("workout-schedule-list", below: controller.view) as? CraftNativeFlatList)
+        XCTAssertNil(offWindowList.window)
+
+        try controller.applyMutation([
+            "version": 1,
+            "batchId": "offwindow-remove-tomorrow-header",
+            "baseRevision": 0,
+            "revision": 1,
+            "operations": [
+                ["op": "moveChild", "parentId": "n160", "childId": "n190", "index": 5],
+                ["op": "moveChild", "parentId": "n160", "childId": "n201", "index": 6],
+                ["op": "removeNode", "id": "n186"],
+            ],
+        ])
+        try await Task.sleep(nanoseconds: 60_000_000)
+        navigation.popViewController(animated: false)
+        navigation.view.layoutIfNeeded()
+        try await Task.sleep(nanoseconds: 60_000_000)
+        try assertContiguousRows(in: controller, expectedCount: 7, label: "offwindow-batch1-after-pop")
+
+        // Scenario OffWindow-2: Batch 2 (insertChild n200 at index 5) arrives while
+        // detail screen is pushed (list.window == nil), then user pops back.
+        controller.render(batch2Initial)
+        await settle(controller)
+        navigation.pushViewController(UIViewController(), animated: false)
+        navigation.view.layoutIfNeeded()
+        XCTAssertNil(offWindowList.window)
+
+        try controller.applyMutation([
+            "version": 1,
+            "batchId": "offwindow-insert-middle-session",
+            "baseRevision": 0,
+            "revision": 1,
+            "operations": [
+                [
+                    "op": "createNode",
+                    "id": "n200",
+                    "node": [
+                        "type": "View",
+                        "style": [
+                            "marginHorizontal": 16,
+                            "marginBottom": 10,
+                            "padding": 14,
+                            "gap": 6,
+                            "borderRadius": 12,
+                            "backgroundColor": "#1c1c1e",
+                        ],
+                    ],
+                ],
+                [
+                    "op": "createNode",
+                    "id": "n200-title",
+                    "node": [
+                        "type": "Text",
+                        "props": ["testID": "n200-title"],
+                        "style": ["fontSize": 17, "fontWeight": "600"],
+                        "children": ["Session n200"],
+                    ],
+                ],
+                [
+                    "op": "createNode",
+                    "id": "n200-meta",
+                    "node": [
+                        "type": "Text",
+                        "props": ["testID": "n200-meta"],
+                        "style": ["fontSize": 14],
+                        "children": ["60 min · Threshold intervals"],
+                    ],
+                ],
+                ["op": "insertChild", "parentId": "n200", "childId": "n200-title", "index": 0],
+                ["op": "insertChild", "parentId": "n200", "childId": "n200-meta", "index": 1],
+                ["op": "insertChild", "parentId": "n160", "childId": "n200", "index": 5],
+            ],
+        ])
+        try await Task.sleep(nanoseconds: 60_000_000)
+        navigation.popViewController(animated: false)
+        navigation.view.layoutIfNeeded()
+        try await Task.sleep(nanoseconds: 60_000_000)
+        try assertContiguousRows(in: controller, expectedCount: 7, label: "offwindow-batch2-after-pop")
+
+        // Scenario ReconfigureOnly: in-place updateNode shrinks a middle row's height
+        // without changing the row count (pure reconfigureItems).
+        controller.render(scheduleDocument([
+            headerRow("n163", "Today"),
+            sessionRow("n166", "Session 6671", "45 min · Easy aerobic run"),
+            sessionRow("n176", "Session 6672", "30 min · Mobility & core\nLine 2\nLine 3\nLine 4"),
+            sessionRow("n190", "Session n190", "60 min · Threshold intervals"),
+            sessionRow("n201", "Session n201", "20 min · Cooldown walk"),
+        ]))
+        await settle(controller)
+        try controller.applyMutation([
+            "version": 1,
+            "batchId": "shrink-middle-row-only",
+            "baseRevision": 0,
+            "revision": 1,
+            "operations": [
+                ["op": "updateNode", "id": "n176-meta", "patch": ["children": ["30 min"]]],
+                ["op": "updateNode", "id": "n176", "patch": ["style": ["padding": 6, "marginBottom": 2]]],
+            ],
+        ])
+        try await Task.sleep(nanoseconds: 80_000_000)
+        try assertContiguousRows(in: controller, expectedCount: 5, label: "reconfigure-only-shrink")
+
+        // Scenario TwoPhaseInsert: n200 inserted empty in batch 1, populated in batch 2 while snapshot is applying.
+        controller.render(batch2Initial)
+        await settle(controller)
+        try controller.applyMutation([
+            "version": 1,
+            "batchId": "insert-empty-n200",
+            "baseRevision": 0,
+            "revision": 1,
+            "operations": [
+                [
+                    "op": "createNode",
+                    "id": "n200",
+                    "node": [
+                        "type": "View",
+                        "style": [
+                            "marginHorizontal": 16,
+                            "marginBottom": 10,
+                            "padding": 14,
+                            "gap": 6,
+                            "borderRadius": 12,
+                            "backgroundColor": "#1c1c1e",
+                        ],
+                    ],
+                ],
+                ["op": "insertChild", "parentId": "n160", "childId": "n200", "index": 5],
+            ],
+        ])
+        try controller.applyMutation([
+            "version": 1,
+            "batchId": "populate-n200",
+            "baseRevision": 1,
+            "revision": 2,
+            "operations": [
+                [
+                    "op": "createNode",
+                    "id": "n200-title",
+                    "node": [
+                        "type": "Text",
+                        "props": ["testID": "n200-title"],
+                        "style": ["fontSize": 17, "fontWeight": "600"],
+                        "children": ["Session n200"],
+                    ],
+                ],
+                ["op": "insertChild", "parentId": "n200", "childId": "n200-title", "index": 0],
+            ],
+        ])
+        try await Task.sleep(nanoseconds: 100_000_000)
+        try assertContiguousRows(in: controller, expectedCount: 7, label: "two-phase-insert")
+
+        // Scenario A: in-place updateNode shrinks or grows a middle row's height
+        // (e.g. unkeyed :for where node n176 shrinks from a 2-line session card to a
+        // compact section header, or n186 grows from a header to a 3-line card) in the
+        // same MUTATE batch as moveChild / removeNode / insertChild.
+        let shrinkGrowInitial = scheduleDocument([
+            headerRow("n161", "Week 49"),
+            headerRow("n162", "4 planned sessions"),
+            headerRow("n163", "Today"),
+            sessionRow("n166", "Session 6671", "45 min · Easy aerobic run"),
+            sessionRow("n176", "Session 6672", "30 min · Mobility & core\nExtra notes line 1\nExtra notes line 2"),
+            headerRow("n186", "Tomorrow"),
+            sessionRow("n190", "Session n190", "60 min · Threshold intervals"),
+            sessionRow("n201", "Session n201", "20 min · Cooldown walk"),
+        ])
+        controller.render(shrinkGrowInitial)
+        await settle(controller)
+        try assertContiguousRows(in: controller, expectedCount: 8, label: "scenarioA-initial")
+
+        try controller.applyMutation([
+            "version": 1,
+            "batchId": "shrink-and-remove-middle",
+            "baseRevision": 0,
+            "revision": 1,
+            "operations": [
+                ["op": "updateNode", "id": "n176-meta", "patch": ["children": ["30 min"]]],
+                ["op": "updateNode", "id": "n176", "patch": ["style": ["marginBottom": 0, "padding": 8]]],
+                ["op": "updateNode", "id": "n190-meta", "patch": ["children": ["60 min · Threshold intervals\nWarmup 15m\nMain 6x1km\nCooldown 10m"]]],
+                ["op": "moveChild", "parentId": "n160", "childId": "n190", "index": 5],
+                ["op": "moveChild", "parentId": "n160", "childId": "n201", "index": 6],
+                ["op": "removeNode", "id": "n186"],
+            ],
+        ])
+        // Wait via real RunLoop without forcing controller.view.setNeedsLayout() 4 times.
+        try await Task.sleep(nanoseconds: 80_000_000)
+        try assertContiguousRows(in: controller, expectedCount: 7, label: "scenarioA-after-shrink-and-remove")
+
+        // Scenario B: non-scrolling FlatList (scrollEnabled: false) inside a ScrollView
+        // removing and inserting a middle row without manual settle() layout forcing.
+        func embeddedScheduleDocument(_ listChildren: [[String: Any]]) -> [String: Any] {
+            box("root", style: ["flex": 1], [[
+                "id": "outer-scroll",
+                "type": "ScrollView",
+                "props": ["testID": "outer-scroll"],
+                "style": ["flex": 1],
+                "children": [[
+                    "id": "n160-embedded",
+                    "type": "FlatList",
+                    "props": ["testID": "workout-schedule-list", "scrollEnabled": false],
+                    "children": listChildren,
+                ]],
+            ]])
+        }
+        controller.render(embeddedScheduleDocument([
+            headerRow("n161", "Week 49"),
+            headerRow("n162", "4 planned sessions"),
+            headerRow("n163", "Today"),
+            sessionRow("n166", "Session 6671", "45 min · Easy aerobic run"),
+            sessionRow("n176", "Session 6672", "30 min · Mobility & core"),
+            headerRow("n186", "Tomorrow"),
+            sessionRow("n190", "Session n190", "60 min · Threshold intervals"),
+            sessionRow("n201", "Session n201", "20 min · Cooldown walk"),
+        ]))
+        await settle(controller)
+        try assertContiguousRows(in: controller, expectedCount: 8, label: "scenarioB-embedded-initial")
+
+        try controller.applyMutation([
+            "version": 1,
+            "batchId": "embedded-remove-middle",
+            "baseRevision": 0,
+            "revision": 1,
+            "operations": [
+                ["op": "moveChild", "parentId": "n160-embedded", "childId": "n190", "index": 5],
+                ["op": "moveChild", "parentId": "n160-embedded", "childId": "n201", "index": 6],
+                ["op": "removeNode", "id": "n186"],
+            ],
+        ])
+        try await Task.sleep(nanoseconds: 80_000_000)
+        try assertContiguousRows(in: controller, expectedCount: 7, label: "scenarioB-embedded-after-remove")
+
+        // Scenario C: conditional display:none row inside FlatList must take zero space
+        // (matching Android View.GONE), and toggling display back to flex restores it cleanly.
+        controller.render(scheduleDocument([
+            headerRow("n163", "Today"),
+            sessionRow("n166", "Session 6671", "45 min · Easy aerobic run"),
+            sessionRow("n176", "Session 6672", "30 min · Mobility & core"),
+            [
+                "id": "n186",
+                "type": "View",
+                "style": ["display": "none", "padding": 14],
+                "children": [[
+                    "id": "n186-label",
+                    "type": "Text",
+                    "children": ["Tomorrow"],
+                ]],
+            ],
+            sessionRow("n190", "Session n190", "60 min · Threshold intervals"),
+            sessionRow("n201", "Session n201", "20 min · Cooldown walk"),
+        ]))
+        await settle(controller)
+        try assertContiguousRows(in: controller, expectedCount: 5, label: "scenarioC-display-none-middle-row")
+
+        try controller.applyMutation([
+            "version": 1,
+            "batchId": "reveal-hidden-middle-row",
+            "baseRevision": 0,
+            "revision": 1,
+            "operations": [
+                ["op": "updateNode", "id": "n186", "patch": ["style": ["display": "flex"]]],
+            ],
+        ])
+        await settle(controller)
+        try assertContiguousRows(in: controller, expectedCount: 6, label: "scenarioC-revealed-middle-row")
+
+        try controller.applyMutation([
+            "version": 1,
+            "batchId": "hide-middle-row-again",
+            "baseRevision": 1,
+            "revision": 2,
+            "operations": [
+                ["op": "updateNode", "id": "n186", "patch": ["style": ["display": "none"]]],
+            ],
+        ])
+        await settle(controller)
+        try assertContiguousRows(in: controller, expectedCount: 5, label: "scenarioC-hidden-middle-row-again")
+
+        // Scenario D: reparenting a keyed FlatList out of a detached wrapper must not
+        // tear down its hosted cell views when the old wrapper's handlers are forgotten.
+        controller.render(box("root", style: ["flex": 1], [
+            box("removable-wrapper", style: ["flex": 1], [[
+                "id": "n160-reparent",
+                "type": "FlatList",
+                "props": ["testID": "workout-schedule-list"],
+                "style": ["flex": 1],
+                "children": [
+                    headerRow("n163", "Today"),
+                    sessionRow("n166", "Session 6671", "45 min · Easy aerobic run"),
+                    sessionRow("n176", "Session 6672", "30 min · Mobility & core"),
+                ],
+            ]]),
+        ]))
+        await settle(controller)
+        try assertContiguousRows(in: controller, expectedCount: 3, label: "scenarioD-before-reparent")
+
+        controller.render(box("root", style: ["flex": 1], [[
+            "id": "n160-reparent",
+            "type": "FlatList",
+            "props": ["testID": "workout-schedule-list"],
+            "style": ["flex": 1],
+            "children": [
+                headerRow("n163", "Today"),
+                sessionRow("n166", "Session 6671", "45 min · Easy aerobic run"),
+                sessionRow("n176", "Session 6672", "30 min · Mobility & core"),
+            ],
+        ]]))
+        await settle(controller)
+        try assertContiguousRows(in: controller, expectedCount: 3, label: "scenarioD-after-reparent")
+
+        // Scenario E: if a row's single hosted UIView moves out of its visible cell
+        // (e.g. to a second cell UIKit prepared), navigating away and back with an
+        // identical render must reclaim the view instead of leaving a 1-row blank gap.
+        let finalDoc = box("root", style: ["flex": 1], [[
+            "id": "n160-reparent",
+            "type": "FlatList",
+            "props": ["testID": "workout-schedule-list"],
+            "style": ["flex": 1],
+            "children": [
+                headerRow("n163", "Today"),
+                sessionRow("n166", "Session 6671", "45 min · Easy aerobic run"),
+                sessionRow("n176", "Session 6672", "30 min · Mobility & core"),
+            ],
+        ]])
+        let reparentedList = try XCTUnwrap(find("workout-schedule-list", below: controller.view) as? CraftNativeFlatList)
+        let middleSession = try XCTUnwrap(find("n166-title", below: reparentedList))
+        var stolenRow: UIView? = middleSession
+        while let parent = stolenRow?.superview, !(parent.superview is UICollectionViewCell) {
+            stolenRow = parent
+        }
+        let dummyHost = UIView()
+        if let stolenRow { dummyHost.addSubview(stolenRow) }
+        XCTAssertFalse(reparentedList.visibleRowsShowTheirViews)
+
+        navForRevisit.pushViewController(UIViewController(), animated: false)
+        navForRevisit.view.layoutIfNeeded()
+        navForRevisit.popViewController(animated: false)
+        navForRevisit.view.layoutIfNeeded()
+        controller.render(finalDoc)
+        try await Task.sleep(nanoseconds: 60_000_000)
+        try assertContiguousRows(in: controller, expectedCount: 3, label: "scenarioE-reclaim-on-identical-revisit")
+    }
 }

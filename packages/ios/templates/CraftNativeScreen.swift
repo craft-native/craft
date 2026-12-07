@@ -13377,9 +13377,17 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         )
         let familyChanged = list.inheritedFontFamily != fontFamily
         let rowsDrawnBefore = familyChanged && flatListRows[listKey]?.isEmpty == false
+        // The pull-to-refresh figure goes in the pull's gap, and non-visual or
+        // display:none children take zero space as Android's View.GONE rows do.
+        let listRows = refreshIndicator == nil ? children : children.filter { CraftRefreshIndicator.node(in: [$0]) == nil }
+        let visibleNodes = listRows.filter { child in
+            let childType = canonicalType(child["type"] as? String ?? "View")
+            if childType == "StatusBar" || childType == "RefreshControl" { return false }
+            let childStyle = child["style"] as? [String: Any]
+            return childStyle?["display"] as? String != "none"
+        }
         list.apply(
-            // The figure goes in the pull's gap, not among the rows.
-            nodes: refreshIndicator == nil ? children : children.filter { CraftRefreshIndicator.node(in: [$0]) == nil },
+            nodes: visibleNodes,
             horizontal: props["horizontal"] as? Bool == true,
             columns: craftNativeInt(number(props["numColumns"]) ?? 1),
             inverted: props["inverted"] as? Bool == true,
@@ -13607,7 +13615,12 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         #if CRAFT_FEATURE_MAPS
         if let map = node.view as? CraftNativeMapView { map.destroy() }
         #endif
-        for child in node.children { forgetHandlers(child, preservingInputDrafts: preservingInputDrafts) }
+        for child in node.children {
+            let retainedByReparent = child.protocolId.map { adoptedPreviousProtocolIDs.contains($0) } == true
+            if !retainedByReparent {
+                forgetHandlers(child, preservingInputDrafts: preservingInputDrafts)
+            }
+        }
     }
 
     private func updateHandler(_ handler: String?, for view: UIView) {
