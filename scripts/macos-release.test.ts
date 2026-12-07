@@ -7,6 +7,22 @@ import { createTempDir, removeAllTempDirs } from '../packages/typescript/src/tem
 // Every scratch directory this file made goes when the file is done (#357).
 afterAll(removeAllTempDirs)
 
+test.skipIf(process.platform !== 'darwin')('profile removal waits for clearing and wrapper release before completing', () => {
+  const temp = createTempDir('craft-profile-removal-')
+  try {
+    for (const publicOnly of [false, true]) {
+      const binary = join(temp, publicOnly ? 'public' : 'ordinary')
+      const compiled = Bun.spawnSync(['xcrun', 'clang', '-fobjc-arc', '-fblocks', '-framework', 'WebKit', '-framework', 'Foundation',
+        ...(publicOnly ? ['-DCRAFT_PUBLIC_APIS_ONLY=1'] : []), resolve(import.meta.dir, '../packages/zig/test/fixtures/webkit_store_removal.m'), '-o', binary], { stdout: 'pipe', stderr: 'pipe' })
+      expect({ code: compiled.exitCode, error: compiled.stderr.toString() }).toEqual({ code: 0, error: '' })
+      const result = Bun.spawnSync([binary], { stdout: 'pipe', stderr: 'pipe', timeout: 15000 })
+      expect({ code: result.exitCode, error: result.stderr.toString() }).toEqual({ code: 0, error: '' })
+      expect(result.stdout.toString()).toContain('profile removal ownership and completion checks passed')
+    }
+  }
+  finally { rmSync(temp, { recursive: true, force: true }) }
+}, 35_000)
+
 test.skipIf(process.platform !== 'darwin')('distribution entitlements allow a standalone signed CLI to start', () => {
   const temp = createTempDir('craft-cli-signing-')
   const run = (args: string[]): string => {

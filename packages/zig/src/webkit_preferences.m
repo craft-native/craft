@@ -1,46 +1,94 @@
 #import <WebKit/WebKit.h>
+#import <objc/runtime.h>
+#include <errno.h>
 
 typedef void (*CraftDataStoreCompletion)(void *, void *);
 
+static char storeReleaseKey;
+
+@interface CraftStoreRelease : NSObject
+@property(nonatomic, copy) dispatch_block_t released;
+@end
+@implementation CraftStoreRelease
+- (void)dealloc { if (_released) _released(); }
+@end
+
 API_AVAILABLE(macos(14.0))
-static void remove_released_store(NSUUID *uuid, void *context, CraftDataStoreCompletion completion, unsigned attempts) {
-    [WKWebsiteDataStore removeDataStoreForIdentifier:uuid completionHandler:^(NSError *error) {
-        if (error && attempts > 1 && error.code == WKErrorUnknown) {
-            // WebKit can still hold the data store in its network process
-            // after all views release it. Keep the profile locked and wait
-            // for the session to close before attempting the same removal.
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-                remove_released_store(uuid, context, completion, attempts - 1);
-            });
-            return;
-        }
-        completion(context, (__bridge void *)error);
+@interface CraftStoreRemoval : NSObject
+@property(nonatomic, strong) NSUUID *identifier;
+@property(nonatomic) void *context;
+@property(nonatomic) CraftDataStoreCompletion completion;
+@property(nonatomic) BOOL completed;
+@property(nonatomic) BOOL removing;
+@property(nonatomic) BOOL cleared;
+@property(nonatomic) BOOL released;
+- (void)remove;
+- (void)didClear;
+- (void)finish:(NSError *)error;
+@end
+@implementation CraftStoreRemoval
+- (void)finish:(NSError *)error {
+    if (self.completed) return;
+    self.completed = YES;
+    self.completion(self.context, (__bridge void *)error);
+    self.context = NULL;
+    self.completion = NULL;
+}
+- (void)remove {
+    if (self.completed || self.removing || !self.cleared || !self.released) return;
+    self.removing = YES;
+    // Clearing removes cached cookies, but also keeps a network session alive.
+    // Only remove the files after its wrapper has actually been released.
+    [WKWebsiteDataStore removeDataStoreForIdentifier:self.identifier completionHandler:^(NSError *error) {
+        [self finish:error];
     }];
 }
+- (void)didClear {
+    self.cleared = YES;
+    [self remove];
+    // The clearing operation has completed, so timing out this ownership wait
+    // cannot leave an in-flight clear running against a reopened profile.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        if (!self.removing) {
+            NSError *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:ETIMEDOUT userInfo:@{
+                NSLocalizedDescriptionKey: @"Timed out waiting for the named WebKit store to be released"
+            }];
+            [self finish:error];
+        }
+    });
+}
+
+@end
 
 void craft_webview_remove_data_store(const unsigned char *identifier, void *context, CraftDataStoreCompletion completion) {
     if (@available(macOS 14.0, *)) {
-        NSUUID *uuid = [[NSUUID alloc] initWithUUIDBytes:identifier];
+        CraftStoreRemoval *operation = [CraftStoreRemoval new];
+        operation.identifier = [[NSUUID alloc] initWithUUIDBytes:identifier];
+        operation.context = context;
+        operation.completion = completion;
         [WKWebsiteDataStore fetchAllDataStoreIdentifiers:^(NSArray<NSUUID *> *identifiers) {
-            if (![identifiers containsObject:uuid]) {
-                // Confirm removal with WebKit without creating a new store
-                // to clear when the profile has already been removed.
-                remove_released_store(uuid, context, completion, 8);
+            if (![identifiers containsObject:operation.identifier]) {
+                // An absent profile must not be recreated merely to clear it.
+                operation.cleared = YES; operation.released = YES;
+                [operation remove];
                 return;
             }
             @autoreleasepool {
-                WKWebsiteDataStore *store = [WKWebsiteDataStore dataStoreForIdentifier:uuid];
-                // Clear network storage as well as the store files. Reopening
-                // the identifier must not resurrect cached cookies.
+                WKWebsiteDataStore *store = [WKWebsiteDataStore dataStoreForIdentifier:operation.identifier];
+                // A main-queue dispatch can run before AppKit's autorelease
+                // pool drains. Observe release without retaining the wrapper;
+                // the observer owns only this operation, never the store.
+                CraftStoreRelease *observer = [CraftStoreRelease new];
+                observer.released = ^{
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        operation.released = YES;
+                        [operation remove];
+                    });
+                };
+                objc_setAssociatedObject(store, &storeReleaseKey, observer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 [store removeDataOfTypes:[WKWebsiteDataStore allWebsiteDataTypes]
                            modifiedSince:[NSDate distantPast]
-                      completionHandler:^{
-                    // Let WebKit return from the callback and release its
-                    // last reference before asking it to remove the store.
-                    dispatch_async(dispatch_get_main_queue(), ^{
-                        remove_released_store(uuid, context, completion, 8);
-                    });
-                }];
+                      completionHandler:^{ [operation didClear]; }];
             }
         }];
     } else {

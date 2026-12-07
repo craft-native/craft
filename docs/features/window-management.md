@@ -678,6 +678,25 @@ window. The creating app keeps its window handle and can evaluate page
 JavaScript through it. Reopen the name with the same store and mode. Older
 runtime versions reject external sessions.
 
+To erase a named session, permanently destroy every window using it, then
+await removal before opening it again:
+
+```typescript
+await signIn.destroy()
+await windowManager.removeDataStore('account-sign-in')
+```
+
+Ordinary `close()` retains the page, so removal still returns `BUSY`. While
+removal is pending, reopening or removing that same profile also returns
+`BUSY`. Other profiles remain usable. Successful removal clears the selected
+profile's cookies and local storage; the default store and other named stores
+remain intact. WebKit failures reject with `NATIVE_CALL_FAILED`, allowing the
+caller to handle the failure before choosing whether to try again.
+Clearing and file deletion are separate steps; a failure may leave a cleared
+profile. After clearing finishes, removal waits up to five seconds for WebKit
+to release its store wrapper. A timeout releases the profile lock; a later
+wrapper release cannot delete a reopened session.
+
 A desktop launcher can use an isolated webview as its primary window.
 
 ```sh

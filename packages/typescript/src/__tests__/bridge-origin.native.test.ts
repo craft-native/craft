@@ -205,6 +205,7 @@ nativeTest('removes only the chosen named profile after all its views are destro
   const keep = 'keep-' + crypto.randomUUID()
   const cookie = 'craft_' + crypto.randomUUID().replaceAll('-', '')
   const observed = new Map<string, string>()
+  const storage = new Map<string, string | null>()
   let result: unknown
   const server = Bun.serve({
     hostname: '127.0.0.1',
@@ -218,15 +219,23 @@ nativeTest('removes only the chosen named profile after all its views are destro
         return new Response('ok')
       }
       if (url.pathname === '/observed') {
-        if (request.method === 'POST') observed.set(phase, current)
-        return Response.json({ ready: observed.has(phase), value: observed.get(phase) })
+        if (request.method === 'POST') {
+          const body = await request.json().catch(() => ({})) as { storage?: string | null }
+          storage.set(phase, body.storage ?? null)
+          observed.set(phase, current)
+        }
+        return Response.json({ ready: observed.has(phase), value: observed.get(phase), storage: storage.get(phase) })
       }
       if (url.pathname === '/child') {
         const headers = new Headers({ 'content-type': 'text/html', 'cache-control': 'no-store' })
         const value = url.searchParams.get('set')
         if (value) headers.set('set-cookie', `${cookie}=${value}; Max-Age=120; HttpOnly; SameSite=Strict; Path=/`)
         const report = '/observed?' + new URLSearchParams({ phase })
-        return new Response(`<script>fetch(${JSON.stringify(report)}, { method: 'POST' })</script>`, { headers })
+        return new Response(`<script>
+          const key = ${JSON.stringify(cookie)}, value = ${JSON.stringify(value)};
+          if (value) localStorage.setItem(key, value);
+          fetch(${JSON.stringify(report)}, { method: 'POST', body: JSON.stringify({ storage: localStorage.getItem(key) }) });
+        </script>`, { headers })
       }
       if (url.pathname === '/settings') {
         return new Response(`<script>(async () => {
@@ -242,7 +251,7 @@ nativeTest('removes only the chosen named profile after all its views are destro
             const deadline = Date.now() + 6000;
             while (Date.now() < deadline) {
               const observed = await fetch('/observed?phase=' + phase, { cache: 'no-store' }).then(reply => reply.json());
-              if (observed.ready) return observed.value;
+              if (observed.ready) return { cookie: observed.value, storage: observed.storage };
               await new Promise(resolve => setTimeout(resolve, 50));
             }
             throw new Error('No request from ' + phase);
@@ -261,7 +270,8 @@ nativeTest('removes only the chosen named profile after all its views are destro
             const reopening = api.openExternal({
               name: 'during-erasure', dataStore: target, headless: true, url: location.origin + '/child?phase=forbidden',
             }).then(() => null, error => error.code);
-            [, outcome.pendingBusy] = await Promise.all([removing, reopening]);
+            const repeating = api.removeDataStore(target).then(() => null, error => error.code);
+            [, outcome.pendingBusy, outcome.repeatBusy] = await Promise.all([removing, reopening, repeating]);
             step = 'remove-again';
             await api.removeDataStore(target);
             outcome.targetAfter = await open(target, 'target-after');
@@ -269,8 +279,7 @@ nativeTest('removes only the chosen named profile after all its views are destro
             outcome.keepAfter = await open(keep, 'keep-after');
             await destroy(target);
             await destroy(keep);
-            await api.removeDataStore(target);
-            await api.removeDataStore(keep);
+            await Promise.all([api.removeDataStore(target), api.removeDataStore(keep)]);
             outcome.defaultStore = (await fetch('/observed?phase=default-after', { method: 'POST' }).then(reply => reply.json())).value;
           } catch (error) {
             outcome.error = { step, code: error.code, message: error.message };
@@ -293,13 +302,14 @@ nativeTest('removes only the chosen named profile after all its views are destro
   try {
     expect(await proc.exited).toBe(0)
     expect(result).toEqual({
-      targetBefore: 'erase',
-      keepBefore: 'keep',
+      targetBefore: { cookie: 'erase', storage: 'erase' },
+      keepBefore: { cookie: 'keep', storage: 'keep' },
       busy: 'BUSY',
       closedBusy: 'BUSY',
       pendingBusy: 'BUSY',
-      targetAfter: '',
-      keepAfter: 'keep',
+      repeatBusy: 'BUSY',
+      targetAfter: { cookie: '', storage: null },
+      keepAfter: { cookie: 'keep', storage: 'keep' },
       defaultStore: 'default',
     })
     expect(observed.has('forbidden')).toBe(false)
