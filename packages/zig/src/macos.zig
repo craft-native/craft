@@ -110,6 +110,7 @@ const WebMaterialSlot = struct {
     content_surface: objc.id = null,
     toggle_button: objc.id = null,
     sidebar_width: f64 = 286.0,
+    material_opacity: f64 = 0.0,
 };
 
 var web_material_slots: [window_registry.capacity]WebMaterialSlot = @splat(.{});
@@ -546,15 +547,19 @@ fn createTintedView(frame: NSRect, color: objc.id) objc.id {
     return view;
 }
 
-fn createLightSidebarMaterialTint(frame: NSRect, opacity: f64) objc.id {
-    const clampedOpacity = if (opacity < 0.0) 0.0 else if (opacity > 1.0) 1.0 else opacity;
-    const color = createColor(246.0 / 255.0, 246.0 / 255.0, 244.0 / 255.0, clampedOpacity);
-    return createTintedView(frame, color);
+fn setTintedViewColor(view: objc.id, color: objc.id) void {
+    if (view == null or color == null) return;
+    const layer = msgSend0(view, "layer");
+    if (layer == null) return;
+    const cgColor = msgSend0(color, "CGColor");
+    if (cgColor != null) {
+        _ = msgSend1(layer, "setBackgroundColor:", cgColor);
+    }
 }
 
-fn createSidebarMaterialTint(frame: NSRect, opacity: f64, scheme: SidebarMaterialScheme) objc.id {
+fn sidebarMaterialTintColor(opacity: f64, scheme: SidebarMaterialScheme) objc.id {
     const clampedOpacity = if (opacity < 0.0) 0.0 else if (opacity > 1.0) 1.0 else opacity;
-    const color = switch (scheme) {
+    return switch (scheme) {
         .light => createColor(246.0 / 255.0, 246.0 / 255.0, 244.0 / 255.0, clampedOpacity),
         .dark => createColor(24.0 / 255.0, 24.0 / 255.0, 23.0 / 255.0, clampedOpacity),
         .system => blk: {
@@ -562,7 +567,37 @@ fn createSidebarMaterialTint(frame: NSRect, opacity: f64, scheme: SidebarMateria
             break :blk msgSend1Double(backgroundColor, "colorWithAlphaComponent:", clampedOpacity);
         },
     };
-    return createTintedView(frame, color);
+}
+
+fn createSidebarMaterialTint(frame: NSRect, opacity: f64, scheme: SidebarMaterialScheme) objc.id {
+    return createTintedView(frame, sidebarMaterialTintColor(opacity, scheme));
+}
+
+fn webContentSurfaceColor(scheme: SidebarMaterialScheme) objc.id {
+    return switch (scheme) {
+        .light => createColor(1.0, 1.0, 1.0, 1.0),
+        .dark => createColor(28.0 / 255.0, 28.0 / 255.0, 30.0 / 255.0, 1.0),
+        .system => msgSend0(getClass("NSColor"), "windowBackgroundColor"),
+    };
+}
+
+fn updateWebMaterialAppearance(window: objc.id, scheme: SidebarMaterialScheme) void {
+    const slot = webMaterialSlot(window, false) orelse return;
+    if (slot.span != .sidebar) return;
+
+    if (slot.material_view != null) {
+        switch (scheme) {
+            .light => setViewAppearance(slot.material_view, "NSAppearanceNameVibrantLight"),
+            .dark => setViewAppearance(slot.material_view, "NSAppearanceNameVibrantDark"),
+            .system => _ = msgSend1(slot.material_view, "setAppearance:", @as(objc.id, null)),
+        }
+    }
+    if (slot.tint != null) {
+        setTintedViewColor(slot.tint, sidebarMaterialTintColor(slot.material_opacity, scheme));
+    }
+    if (slot.content_surface != null) {
+        setTintedViewColor(slot.content_surface, webContentSurfaceColor(scheme));
+    }
 }
 
 fn createWebContentSurface(frame: NSRect, sidebar_width: u32) objc.id {
@@ -573,8 +608,7 @@ fn createWebContentSurface(frame: NSRect, sidebar_width: u32) objc.id {
         .origin = .{ .x = sidebarWidth, .y = 0 },
         .size = .{ .width = frame.size.width - sidebarWidth, .height = frame.size.height },
     };
-    const color = createColor(1.0, 1.0, 1.0, 1.0);
-    const surface = createTintedView(contentFrame, color);
+    const surface = createTintedView(contentFrame, webContentSurfaceColor(.system));
     if (surface != null) {
         msgSendVoid1(surface, "setAutoresizingMask:", @as(c_ulong, 2 | 16));
     }
@@ -587,21 +621,13 @@ fn createWebContentSurface(frame: NSRect, sidebar_width: u32) objc.id {
 /// material's frame, whether the rest of the view is painted opaque, and
 /// whether the material carries a tint:
 ///
-///   - `.sidebar` covers a strip, paints the remainder opaque, and washes the
-///     strip with a fixed light tint. The tint is what holds the desktop back
-///     under a band the page draws nothing opaque over, and it is pinned light
-///     because the strip it covers is pinned light too.
-///   - `.window` covers everything and paints nothing. It carries no tint, and
-///     that is the point rather than an omission: a full-window material is
-///     behind the whole page, the page has a colour scheme, and the page is the
-///     only thing that knows which one it is in. It washes the material with
-///     its own translucent background — one wash, in the right colour, for
-///     free — where a native tint could only ever be one of the two.
-///
-/// The appearance follows from the same reasoning. A `.sidebar` material is
-/// pinned to vibrant light; a `.window` material inherits the window's
-/// appearance, so `--dark` and the system setting reach it and the page's
-/// `prefers-color-scheme` and the material agree.
+///   - `.sidebar` covers a strip, paints the remainder with an appearance-aware
+///     surface, and washes the strip with an appearance-aware tint. Both the
+///     material view and the tint follow the window's appearance (light, dark,
+///     or system) whenever `setAppearance` or `clearAppearance` runs.
+///   - `.window` covers everything and paints nothing. It carries no tint, so
+///     the page paints both surfaces with its own translucent tokens while the
+///     material inherits the window's appearance.
 fn createWebMaterialBackdrop(window: objc.id, frame: NSRect, span: WebMaterialSpan, sidebar_width: u32, material_opacity: f64) objc.id {
     const NSView = getClass("NSView");
     const container_alloc = msgSend0(NSView, "alloc");
@@ -619,6 +645,7 @@ fn createWebMaterialBackdrop(window: objc.id, frame: NSRect, span: WebMaterialSp
             .container = container,
             .span = span,
             .sidebar_width = @as(f64, @floatFromInt(sidebar_width)),
+            .material_opacity = material_opacity,
         };
     }
 
@@ -646,14 +673,13 @@ fn createWebMaterialBackdrop(window: objc.id, frame: NSRect, span: WebMaterialSp
 
     const material = createSidebarVisualEffectView(materialFrame, 0.0);
     if (material != null) {
-        if (!full_window) setViewAppearance(material, "NSAppearanceNameVibrantLight");
         msgSendVoid1(material, "setAutoresizingMask:", materialResize);
         if (slot) |state| state.material_view = material;
         _ = msgSend1(container, "addSubview:", material);
     }
 
     if (!full_window) {
-        const overlay = createLightSidebarMaterialTint(materialFrame, material_opacity);
+        const overlay = createSidebarMaterialTint(materialFrame, material_opacity, .system);
         if (overlay != null) {
             if (slot) |state| state.tint = overlay;
             _ = msgSend1(container, "addSubview:", overlay);
@@ -4530,6 +4556,7 @@ pub fn startDownload(url: []const u8, destination: []const u8) !Download {
 /// return to the third.
 pub fn clearAppearance(window: objc.id) void {
     _ = msgSend1(window, "setAppearance:", @as(objc.id, null));
+    updateWebMaterialAppearance(window, .system);
 }
 
 pub fn setAppearance(window: objc.id, dark_mode: bool) void {
@@ -4543,6 +4570,7 @@ pub fn setAppearance(window: objc.id, dark_mode: bool) void {
     if (appearance != null) {
         _ = msgSend1(window, "setAppearance:", appearance);
     }
+    updateWebMaterialAppearance(window, if (dark_mode) .dark else .light);
 }
 
 pub fn getSystemAppearance() bool {

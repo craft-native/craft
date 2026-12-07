@@ -932,6 +932,15 @@ test "web material state and collapse actions stay with their window" {
     }) |old_global| {
         try testing.expect(std.mem.indexOf(u8, macos_source, old_global) == null);
     }
+
+    // Sidebar material must follow appearance changes instead of pinning light mode.
+    try testing.expect(std.mem.indexOf(u8, create_body, "NSAppearanceNameVibrantLight") == null);
+    const set_app_start = std.mem.indexOf(u8, macos_source, "pub fn setAppearance(") orelse
+        return error.WebMaterialConstructorNotFound;
+    try testing.expect(callsFunction(enclosingFnBody(macos_source, set_app_start), "updateWebMaterialAppearance("));
+    const clear_app_start = std.mem.indexOf(u8, macos_source, "pub fn clearAppearance(") orelse
+        return error.WebMaterialConstructorNotFound;
+    try testing.expect(callsFunction(enclosingFnBody(macos_source, clear_app_start), "updateWebMaterialAppearance("));
 }
 
 test "the reopen handler filters by that answer" {
