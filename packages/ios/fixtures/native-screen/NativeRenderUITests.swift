@@ -385,16 +385,32 @@ final class NativeRenderUITests: XCTestCase {
     /// when investigating animation artifacts. A final value assertion alone
     /// cannot prove the thumb was visible in every intermediate frame.
     func testUnmodifiedUIKitSwitchRespondsToTheSameTap() {
+        assertReferenceSwitchTransitions(underInputLoad: false)
+    }
+
+    func testUnmodifiedUIKitSwitchRespondsUnderInputLoad() {
+        assertReferenceSwitchTransitions(underInputLoad: true)
+    }
+
+    private func assertReferenceSwitchTransitions(underInputLoad: Bool) {
         let app = XCUIApplication()
         app.launchArguments = ["--reference-switch"]
+        if underInputLoad { app.launchArguments.append("--switch-input-load") }
         app.launch()
         let toggle = app.switches["reference-switch"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 15))
         XCTAssertEqual(toggle.value as? String, "0")
-        toggle.tap()
-        waitForValue(toggle, "1")
-        toggle.tap()
+        tapSwitch(toggle)
+        guard waitForValue(toggle, "1") else { return }
+        tapSwitch(toggle)
         waitForValue(toggle, "0")
+    }
+
+    /// One stationary touch with an explicit duration. UIKit can miss XCTest's
+    /// default short tap when the main thread is busy during touch-down (#616).
+    /// Never retry, drag, or synthesize the control's valueChanged action.
+    private func tapSwitch(_ toggle: XCUIElement) {
+        toggle.press(forDuration: 0.1)
     }
 
     private func keyboardIsVisible(_ app: XCUIApplication) -> Bool {
@@ -826,7 +842,16 @@ final class NativeRenderUITests: XCTestCase {
     }
 
     func testSwitchTapChangesUIKitStateAndDeliversValueChange() throws {
+        assertControlledSwitchTransitions(underInputLoad: false)
+    }
+
+    func testSwitchDeliversEachValueChangeUnderInputLoad() {
+        assertControlledSwitchTransitions(underInputLoad: true)
+    }
+
+    private func assertControlledSwitchTransitions(underInputLoad: Bool) {
         let app = XCUIApplication()
+        if underInputLoad { app.launchArguments = ["--switch-input-load"] }
         app.launch()
         let toggle = app.switches["native-switch"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 15))
@@ -837,7 +862,7 @@ final class NativeRenderUITests: XCTestCase {
         // event history catches duplicate delivery as well as a lost change.
         for (index, enabled) in [true, false, true, false, true, false].enumerated() {
             let before = "value=\(String(describing: toggle.value)); frame=\(toggle.frame); hittable=\(toggle.isHittable)"
-            toggle.tap()
+            tapSwitch(toggle)
             expectedEvents.append("native-switch:\(enabled)")
             // UIKit's snapshot and the script echo settle independently.
             let nativeChanged = waitForValue(toggle, enabled ? "1" : "0")
@@ -867,7 +892,7 @@ final class NativeRenderUITests: XCTestCase {
         let toggle = app.switches["scroll-switch"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 15))
         XCTAssertEqual(toggle.value as? String, "0")
-        toggle.tap()
+        tapSwitch(toggle)
         // UIKit's accessibility snapshot and the script-thread echo settle
         // independently. One tap must reach both states, without retrying it.
         let nativeChanged = waitForValue(toggle, "1")

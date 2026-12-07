@@ -99,3 +99,25 @@ cache file does not establish ownership after a clear and must stay unreadable.
 The explicit unowned-byte regression verifies refusal followed by a fresh
 authorized store; visual fixtures retain their existing image deadlines.
 See https://github.com/craft-native/craft/issues/484.
+
+### Switch input timing (#616)
+
+The controlled-switch acceptance and plain UIKit comparison use one stationary
+100 ms press per transition. The controlled test requires the native value,
+script-derived label, and exact event history to agree after every press in
+both directions; it stops at the first failure. There are no gesture retries.
+The scroll-view switch uses the same single press.
+
+On iOS 26.5, a 60 ms main-thread stall after touch-down can cause a short tap to
+leave an unmodified `UISwitch` off without sending `valueChanged`. This also
+reproduces in Craft. The original CI failure occurred on the first tap; its
+second tap turned the switch on, producing misleading second-toggle failures.
+The precise work delaying that original gesture has not been identified.
+
+The two `UnderInputLoad` tests repeat the controlled and plain UIKit acceptance
+with this stall after each touch-down. `SwitchInputLoad` is installed only in
+the generated test app and only with `--switch-input-load`. It uses public
+`UIApplication.sendEvent` dispatch, changes no touch or control state, and never
+calls a script handler. Production app templates do not include this hook.
+The explicit duration provides recognition time under this bounded load; it is
+not a claim that arbitrary main-thread stalls cannot drop native input.

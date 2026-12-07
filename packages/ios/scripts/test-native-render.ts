@@ -63,7 +63,8 @@ try {
   const appSource = readFileSync(appSourcePath, 'utf8')
   const sceneAnchor = 'WindowGroup {\n            Group {\n'
   if (!appSource.includes(sceneAnchor)) throw new Error('Native renderer test app scene anchor changed')
-  writeFileSync(appSourcePath, appSource.replace(sceneAnchor, `${sceneAnchor}                if ProcessInfo.processInfo.arguments.contains("--checkpoint-interruption") {
+  writeFileSync(appSourcePath, appSource.replace(sceneAnchor, `${sceneAnchor}                let _ = SwitchInputLoad.installIfRequested()
+                if ProcessInfo.processInfo.arguments.contains("--checkpoint-interruption") {
                     CheckpointInterruption()
                 } else if ProcessInfo.processInfo.arguments.contains("--reference-switch") {
                     SwitchReference()
