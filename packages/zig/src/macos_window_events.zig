@@ -57,7 +57,7 @@ pub fn install(window: objc.id) void {
 
         delegate_instance = macos.msgSend0(macos.msgSend0(cls, "alloc"), "init");
         installed = true;
-        // Nine channels, one delegate. The names are composed in JS from
+        // Ten channels, one delegate and reopen emitter. The names are composed in JS from
         // `__craftDeliverWindowEvent`, so no source scan could ever find them.
         inline for ([_]capabilities.Channel{
             .window_focus,
@@ -69,6 +69,7 @@ pub fn install(window: objc.id) void {
             .window_restore,
             .window_enterfullscreen,
             .window_leavefullscreen,
+            .window_reopen,
         }) |ch| {
             _ = capabilities.registerEmitter(ch);
         }

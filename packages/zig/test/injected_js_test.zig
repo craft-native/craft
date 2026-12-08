@@ -240,7 +240,7 @@ const DRAG_DOM =
     \\  readyState: 'complete',
     \\  addEventListener: function () {},
     \\  documentElement: {},
-    \\  querySelectorAll: function (selector) { return selector === '[data-craft-drag]' ? regions : [] },
+    \\  querySelectorAll: function (selector) { return String(selector).indexOf('[data-craft-drag]') >= 0 ? regions : [] },
     \\};
     \\globalThis.requestAnimationFrame = function (fn) { fn(); return 1 };
 ;

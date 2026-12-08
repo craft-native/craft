@@ -12,7 +12,24 @@ pub const WindowsTray = if (builtin.os.tag == .windows) WindowsTrayImpl else str
 };
 
 const WindowsTrayImpl = if (builtin.os.tag == .windows) struct {
-    const windows = std.os.windows;
+    const HWND = *anyopaque;
+    const HINSTANCE = *anyopaque;
+    const HICON = *anyopaque;
+    const HMENU = *anyopaque;
+    const LPVOID = ?*anyopaque;
+    const LPCWSTR = [*:0]const u16;
+    const UINT = c_uint;
+    const WPARAM = usize;
+    const LPARAM = isize;
+    const LRESULT = isize;
+    const DWORD = c_ulong;
+    const BOOL = c_int;
+    const GUID = extern struct {
+        Data1: c_ulong,
+        Data2: c_ushort,
+        Data3: c_ushort,
+        Data4: [8]u8,
+    };
 
     // Windows API constants
     const WM_USER = 0x0400;
@@ -24,88 +41,88 @@ const WindowsTrayImpl = if (builtin.os.tag == .windows) struct {
     const NIF_ICON = 0x00000002;
     const NIF_TIP = 0x00000004;
     const NIF_INFO = 0x00000010;
-    const HWND_MESSAGE: windows.HWND = @ptrFromInt(@as(usize, @bitCast(@as(isize, -3))));
-    const WS_OVERLAPPED: windows.DWORD = 0x00000000;
+    const HWND_MESSAGE: HWND = @ptrFromInt(@as(usize, @bitCast(@as(isize, -3))));
+    const WS_OVERLAPPED: DWORD = 0x00000000;
 
     const NOTIFYICONDATA = extern struct {
-        cbSize: windows.DWORD,
-        hWnd: windows.HWND,
-        uID: windows.UINT,
-        uFlags: windows.UINT,
-        uCallbackMessage: windows.UINT,
-        hIcon: ?windows.HICON,
+        cbSize: DWORD,
+        hWnd: HWND,
+        uID: UINT,
+        uFlags: UINT,
+        uCallbackMessage: UINT,
+        hIcon: ?HICON,
         szTip: [128]u16,
-        dwState: windows.DWORD,
-        dwStateMask: windows.DWORD,
+        dwState: DWORD,
+        dwStateMask: DWORD,
         szInfo: [256]u16,
-        uVersion: windows.UINT,
+        uVersion: UINT,
         szInfoTitle: [64]u16,
-        dwInfoFlags: windows.DWORD,
-        guidItem: windows.GUID,
-        hBalloonIcon: ?windows.HICON,
+        dwInfoFlags: DWORD,
+        guidItem: GUID,
+        hBalloonIcon: ?HICON,
     };
 
     extern "shell32" fn Shell_NotifyIconW(
-        dwMessage: windows.DWORD,
+        dwMessage: DWORD,
         lpData: *NOTIFYICONDATA,
-    ) callconv(.c) windows.BOOL;
+    ) callconv(.c) BOOL;
 
     extern "user32" fn LoadIconW(
-        hInstance: ?windows.HINSTANCE,
-        lpIconName: windows.LPCWSTR,
-    ) callconv(.c) ?windows.HICON;
+        hInstance: ?HINSTANCE,
+        lpIconName: LPCWSTR,
+    ) callconv(.c) ?HICON;
 
     extern "user32" fn DestroyIcon(
-        hIcon: windows.HICON,
-    ) callconv(.c) windows.BOOL;
+        hIcon: HICON,
+    ) callconv(.c) BOOL;
 
     const WNDCLASSEXW = extern struct {
-        cbSize: windows.UINT,
-        style: windows.UINT,
-        lpfnWndProc: *const fn (windows.HWND, windows.UINT, windows.WPARAM, windows.LPARAM) callconv(.c) windows.LRESULT,
+        cbSize: UINT,
+        style: UINT,
+        lpfnWndProc: *const fn (HWND, UINT, WPARAM, LPARAM) callconv(.c) LRESULT,
         cbClsExtra: c_int,
         cbWndExtra: c_int,
-        hInstance: ?windows.HINSTANCE,
-        hIcon: ?windows.HICON,
+        hInstance: ?HINSTANCE,
+        hIcon: ?HICON,
         hCursor: ?*anyopaque,
         hbrBackground: ?*anyopaque,
-        lpszMenuName: ?windows.LPCWSTR,
-        lpszClassName: windows.LPCWSTR,
-        hIconSm: ?windows.HICON,
+        lpszMenuName: ?LPCWSTR,
+        lpszClassName: LPCWSTR,
+        hIconSm: ?HICON,
     };
 
     extern "user32" fn DefWindowProcW(
-        hWnd: windows.HWND,
-        Msg: windows.UINT,
-        wParam: windows.WPARAM,
-        lParam: windows.LPARAM,
-    ) callconv(.c) windows.LRESULT;
+        hWnd: HWND,
+        Msg: UINT,
+        wParam: WPARAM,
+        lParam: LPARAM,
+    ) callconv(.c) LRESULT;
 
     extern "user32" fn RegisterClassExW(
         lpwcx: *const WNDCLASSEXW,
     ) callconv(.c) u16;
 
     extern "user32" fn CreateWindowExW(
-        dwExStyle: windows.DWORD,
-        lpClassName: windows.LPCWSTR,
-        lpWindowName: windows.LPCWSTR,
-        dwStyle: windows.DWORD,
+        dwExStyle: DWORD,
+        lpClassName: LPCWSTR,
+        lpWindowName: LPCWSTR,
+        dwStyle: DWORD,
         X: c_int,
         Y: c_int,
         nWidth: c_int,
         nHeight: c_int,
-        hWndParent: ?windows.HWND,
-        hMenu: ?windows.HMENU,
-        hInstance: ?windows.HINSTANCE,
-        lpParam: ?windows.LPVOID,
-    ) callconv(.c) ?windows.HWND;
+        hWndParent: ?HWND,
+        hMenu: ?HMENU,
+        hInstance: ?HINSTANCE,
+        lpParam: LPVOID,
+    ) callconv(.c) ?HWND;
 
     extern "kernel32" fn GetModuleHandleW(
-        lpModuleName: ?windows.LPCWSTR,
-    ) callconv(.c) ?windows.HINSTANCE;
+        lpModuleName: ?LPCWSTR,
+    ) callconv(.c) ?HINSTANCE;
 
-    hwnd: windows.HWND,
-    icon_id: windows.UINT,
+    hwnd: HWND,
+    icon_id: UINT,
     notify_data: NOTIFYICONDATA,
     allocator: std.mem.Allocator,
     owns_window: bool,
@@ -117,7 +134,7 @@ const WindowsTrayImpl = if (builtin.os.tag == .windows) struct {
     ) !WindowsTrayImpl {
         // Create a message-only window if no hwnd provided
         const hwnd = if (hwnd_ptr) |ptr|
-            @as(windows.HWND, @ptrCast(ptr))
+            @as(HWND, @ptrCast(ptr))
         else blk: {
             // Get module handle
             const hInstance = GetModuleHandleW(null);
@@ -173,7 +190,7 @@ const WindowsTrayImpl = if (builtin.os.tag == .windows) struct {
         tray.notify_data.uCallbackMessage = WM_TRAYICON;
 
         // Load default application icon (IDI_APPLICATION = 32512)
-        const IDI_APPLICATION: windows.LPCWSTR = @ptrFromInt(32512);
+        const IDI_APPLICATION: LPCWSTR = @ptrFromInt(32512);
         tray.notify_data.hIcon = LoadIconW(null, IDI_APPLICATION) orelse {
             return error.FailedToLoadIcon;
         };
@@ -182,7 +199,7 @@ const WindowsTrayImpl = if (builtin.os.tag == .windows) struct {
         try tray.setTooltip(title);
 
         // Add to system tray
-        if (Shell_NotifyIconW(NIM_ADD, &tray.notify_data) == .FALSE) {
+        if (Shell_NotifyIconW(NIM_ADD, &tray.notify_data) == 0) {
             return error.FailedToCreateTray;
         }
 
@@ -190,8 +207,8 @@ const WindowsTrayImpl = if (builtin.os.tag == .windows) struct {
     }
 
     extern "user32" fn DestroyWindow(
-        hWnd: windows.HWND,
-    ) callconv(.c) windows.BOOL;
+        hWnd: HWND,
+    ) callconv(.c) BOOL;
 
     pub fn deinit(self: *WindowsTrayImpl) void {
         _ = Shell_NotifyIconW(NIM_DELETE, &self.notify_data);

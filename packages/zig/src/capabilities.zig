@@ -145,6 +145,7 @@ pub const Channel = enum {
     window_leavefullscreen,
     window_minimize,
     window_move,
+    window_reopen,
     window_resize,
     window_restore,
 
@@ -197,6 +198,7 @@ pub const Channel = enum {
             .window_leavefullscreen => "craft:window:leave-fullscreen",
             .window_minimize => "craft:window:minimize",
             .window_move => "craft:window:move",
+            .window_reopen => "craft:window:reopen",
             .window_resize => "craft:window:resize",
             .window_restore => "craft:window:restore",
         };
