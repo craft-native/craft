@@ -45,6 +45,7 @@ across a renderer change. The line-height arithmetic uses separately typed
 `CGFloat` metrics because the combined expression exceeded an older Swift
 compiler's constraint budget (#641). CI includes an Xcode 16.4 job on macOS 15
 that checks the full renderer and builds and exercises a production host.
+
 ## Scroll position
 
 A native scroll view emits `onScroll` with `nativeEvent.contentOffset`, `contentSize`, and
