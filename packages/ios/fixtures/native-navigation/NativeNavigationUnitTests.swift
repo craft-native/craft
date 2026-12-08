@@ -2381,6 +2381,80 @@ final class NativeNavigationUnitTests: XCTestCase {
         }
         XCTAssertEqual(tabBar.tintColor, brandTint)
     }
+
+    func testBoundedMidScreenRefreshDoesNotHijackLargeTitleOrLeakSpinnerAnimation() async throws {
+        func activeRefreshTransformAnimations(in root: CALayer) -> [String] {
+            var stuck: [String] = []
+            func visit(_ layer: CALayer) {
+                if let keys = layer.animationKeys(), keys.contains("transform"),
+                   let view = layer.delegate as? UIView,
+                   String(describing: type(of: view)).contains("RefreshControl") {
+                    stuck.append("\(type(of: view))[\(keys.joined(separator: ","))]")
+                }
+                layer.sublayers?.forEach(visit)
+            }
+            visit(root)
+            return stuck
+        }
+        func find(_ id: String, in view: UIView) -> UIView? {
+            if view.accessibilityIdentifier == id { return view }
+            return view.subviews.lazy.compactMap { find(id, in: $0) }.first
+        }
+
+        let home = try XCTUnwrap(stack("/"))
+        home.navigationBar.prefersLargeTitles = true
+        shell.open("/linked-details")
+        await displayWait("details pushed") {
+            home.transitionCoordinator == nil
+                && (home.topViewController as? CraftNativeScreenController)?.routeParams["path"] as? String == "/linked-details"
+        }
+        let details = try XCTUnwrap(home.topViewController as? CraftNativeScreenController)
+        await renderFrames()
+        let people = try XCTUnwrap(find("people-list", in: details.view) as? UIScrollView)
+        XCTAssertNil(details.contentScrollView(for: .top), "bounded mid-screen ScrollView must not claim navigation bar tracking (#522)")
+        XCTAssertNil(details.contentScrollView(for: .bottom), "bounded mid-screen ScrollView must not claim tab bar tracking")
+
+        let control = try XCTUnwrap(people.refreshControl)
+        XCTAssertTrue(control.isDescendant(of: people), "refresh control must remain inside its bounded ScrollView rather than the navigation bar")
+
+        people.setContentOffset(CGPoint(x: 0, y: -120), animated: false)
+        await renderFrames()
+        control.beginRefreshing()
+        XCTAssertTrue(control.isRefreshing)
+        try await Task.sleep(nanoseconds: 250_000_000)
+
+        control.endRefreshing()
+        people.setContentOffset(.zero, animated: true)
+        await displayWait("refresh spinner transform animation settles") {
+            !control.isRefreshing && activeRefreshTransformAnimations(in: self.window.layer).isEmpty
+        }
+        XCTAssertFalse(control.isRefreshing)
+        XCTAssertEqual(activeRefreshTransformAnimations(in: window.layer), [], "ending refresh must not leave a stuck replicator transform animation (#522)")
+    }
+
+    func testFixedHeaderAboveTabbedScrollViewTracksBottomEdgeWithoutTopBarHijack() async throws {
+        let home = try XCTUnwrap(stack("/")?.topViewController as? CraftNativeScreenController)
+        home.evaluateScript("craft.navigation.setOptions({ largeTitle: false })")
+        await renderFrames()
+        home.render([
+            "id": "screen", "type": "View", "style": ["flex": 1],
+            "children": [
+                ["id": "fixed-header", "type": "View", "style": ["height": 48],
+                 "children": [["id": "fixed-title", "type": "Text", "children": ["Header"]]]],
+                ["id": "body-list", "type": "ScrollView", "props": ["testID": "body-list"],
+                 "style": ["flex": 1],
+                 "children": [["id": "body-item", "type": "Text", "children": ["Row"]]]],
+            ],
+        ])
+        await renderFrames()
+        func find(_ id: String, in view: UIView) -> UIView? {
+            if view.accessibilityIdentifier == id { return view }
+            return view.subviews.lazy.compactMap { find(id, in: $0) }.first
+        }
+        let body = try XCTUnwrap(find("body-list", in: home.view) as? UIScrollView)
+        XCTAssertNil(home.contentScrollView(for: .top), "a ScrollView below a fixed header must not claim the top navigation bar")
+        XCTAssertTrue(home.contentScrollView(for: .bottom) === body, "a full-height ScrollView reaching the tab bar still tracks the bottom chrome")
+    }
 }
 
 /// Secure storage an install of v0.0.565 left behind: the page's items (and

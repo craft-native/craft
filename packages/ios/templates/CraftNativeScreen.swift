@@ -10384,7 +10384,8 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         if let navigationBarHidden { return !navigationBarHidden }
         return titleFromOptions || prefersLargeTitle == true || !(navigationItem.rightBarButtonItems ?? []).isEmpty
     }
-    private weak var trackedScrollView: UIScrollView?
+    private weak var trackedTopScrollView: UIScrollView?
+    private weak var trackedBottomScrollView: UIScrollView?
     /// Fills the status bar's strip on a screen that runs under it with no
     /// bar of its own, while content is scrolled under the clock (#586).
     private let statusBarBackdrop = UIView()
@@ -10415,9 +10416,16 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
     /// longer than a word or two ("TRAINING PROGR…"). The title goes inline
     /// instead, at the headline size UIKit gives it, on one line (#584).
     private func applyLargeTitleMode() {
-        guard let prefersLargeTitle else { return }
-        let large = prefersLargeTitle && !traitCollection.preferredContentSizeCategory.isAccessibilityCategory
-        let mode: UINavigationItem.LargeTitleDisplayMode = large ? .always : .never
+        let mode: UINavigationItem.LargeTitleDisplayMode
+        if let prefersLargeTitle {
+            let large = prefersLargeTitle && !traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+            mode = large ? .always : .never
+        } else {
+            // A screen that did not opt into a large title and has no top-edge
+            // scroll view cannot collapse an inherited large title from its
+            // parent stack, so keep its title inline.
+            mode = trackedTopScrollView == nil ? .never : .automatic
+        }
         if navigationItem.largeTitleDisplayMode != mode { navigationItem.largeTitleDisplayMode = mode }
     }
 
@@ -10974,18 +10982,33 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         rootTrailingToSafeArea?.isActive = !fullEdgeToEdge
         rootTrailingToView?.isActive = fullEdgeToEdge
         scroll?.contentInsetAdjustmentBehavior = (edgeToEdge || tabbedScroll) ? .automatic : .never
-        if scroll !== trackedScrollView {
+        // Only a scroll view that actually meets the top chrome (leading or
+        // large-title edge-to-edge) owns the navigation bar's scroll tracking;
+        // registering a bounded mid-screen scroll view with `.never` insets lets
+        // UIKit hoist its UIRefreshControl into the large-title bar, where
+        // endRefreshing can freeze the title downward and leave the replicator
+        // transform animation running indefinitely (#522).
+        let topScroll = edgeToEdge ? scroll : nil
+        let bottomScroll = (edgeToEdge || tabbedScroll) ? scroll : nil
+        if topScroll !== trackedTopScrollView {
             #if compiler(>=6.2)
             if #available(iOS 26.0, *) {
-                trackedScrollView?.topEdgeEffect.isHidden = false
-                trackedScrollView?.topEdgeEffect.style = .automatic
-                trackedScrollView?.bottomEdgeEffect.isHidden = false
+                trackedTopScrollView?.topEdgeEffect.isHidden = false
+                trackedTopScrollView?.topEdgeEffect.style = .automatic
             }
             #endif
-            trackedScrollView = scroll
-            // Keep UIKit's title collapse, tab selection and minimization
-            // tracking; only the full-width edge backdrop changes below.
-            setContentScrollView(scroll, for: [.top, .bottom])
+            trackedTopScrollView = topScroll
+            setContentScrollView(topScroll, for: .top)
+        }
+        applyLargeTitleMode()
+        if bottomScroll !== trackedBottomScrollView {
+            #if compiler(>=6.2)
+            if #available(iOS 26.0, *) {
+                trackedBottomScrollView?.bottomEdgeEffect.isHidden = false
+            }
+            #endif
+            trackedBottomScrollView = bottomScroll
+            setContentScrollView(bottomScroll, for: .bottom)
         }
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
@@ -10993,11 +11016,11 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
             // iOS 26. Use the native hard edge for solid navigation chrome;
             // an opaque UINavigationBarAppearance would cover that title.
             // The floating tab pill already carries its own material.
-            scroll?.topEdgeEffect.isHidden = false
-            scroll?.topEdgeEffect.style = topEdgeToEdge ? (navigationBarSolid ? .hard : .soft) : .automatic
-            scroll?.bottomEdgeEffect.isHidden = tabbedScroll
+            topScroll?.topEdgeEffect.isHidden = false
+            topScroll?.topEdgeEffect.style = topEdgeToEdge ? (navigationBarSolid ? .hard : .soft) : .automatic
+            bottomScroll?.bottomEdgeEffect.isHidden = tabbedScroll
             // "fade" draws its own band instead; "none" draws nothing.
-            if topEdgeToEdge, !navigationBarSolid, topEdge != "system" { scroll?.topEdgeEffect.isHidden = true }
+            if topEdgeToEdge, !navigationBarSolid, topEdge != "system" { topScroll?.topEdgeEffect.isHidden = true }
         }
         #endif
         applyContentUnderBar(edgeToEdge && !navigationBarSolid ? scroll : nil)
@@ -12256,7 +12279,8 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
     private func clearRenderedTree() {
         if let root = renderedRoot { detach(root, from: rootStack) }
         renderedRoot = nil
-        trackedScrollView = nil
+        trackedTopScrollView = nil
+        trackedBottomScrollView = nil
         setContentScrollView(nil, for: [.top, .bottom])
         rootIsSafeAreaView = false
         rootStack.setViewportChild(nil, fillsHeight: false)
