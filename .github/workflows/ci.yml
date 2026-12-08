@@ -602,7 +602,7 @@ jobs:
       - name: Verify full renderer text measurement
         run: bun test ./packages/macos/src/renderer.test.ts -t 'renders component layouts' 2>&1 | tee artifacts/appkit-compiler/layout.log
       - name: Build and exercise the complete production AppKit host
-        run: bun test ./packages/macos/src/button-color-runtime.test.ts 2>&1 | tee artifacts/appkit-compiler/host.log
+        run: bun test ./packages/macos/src/menubar.test.ts 2>&1 | tee artifacts/appkit-compiler/host.log
       - name: Retain AppKit compiler evidence
         if: always()
         uses: actions/upload-artifact@v4
