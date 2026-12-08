@@ -2452,6 +2452,24 @@ extension CraftConfig {
         URLRequest(url: url, cachePolicy: .useProtocolCachePolicy, timeoutInterval: max(1, requestTimeoutSeconds))
     }
 
+    /// Minimum timeout when recovering from the bundled offline page to the
+    /// remote origin. Navigating from `loadHTMLString` or `craft://app` to a
+    /// remote page with `Cross-Origin-Opener-Policy` triggers a WebKit
+    /// browsing-context-group process swap while `NetworkResourceLoader` keeps
+    /// the `NSURLSessionDataTask` response open; cold-starting that provisional
+    /// WebContent process under load can exceed the short launch timeout and
+    /// abort an already-answered HTTP 200 with `NSURLErrorTimedOut` (-1001)
+    /// (#608).
+    static let minimumFallbackRecoveryTimeoutSeconds: Double = 60
+
+    func recoveryRequest(for url: URL) -> URLRequest {
+        URLRequest(
+            url: url,
+            cachePolicy: .useProtocolCachePolicy,
+            timeoutInterval: max(Self.minimumFallbackRecoveryTimeoutSeconds, requestTimeoutSeconds)
+        )
+    }
+
     /// The webview's background, resolved per trait so a Dark Mode switch
     /// repaints it without a reload.
     var resolvedBackgroundColor: UIColor {
@@ -2760,6 +2778,11 @@ struct CraftWebView: UIViewRepresentable {
         private var pendingCallbackId: String?
         private var pendingPushCallbackId: String?
         private var loadedBundledFallback = false
+        /// Provisional navigation leaving the bundled offline page for the
+        /// remote origin. Kept until commit or failure so `/.craft/retry`
+        /// stays intercepted and interaction-state saving skips the offline
+        /// page while a slow COOP process swap is still in flight (#608).
+        private var pendingFallbackRecovery: WKNavigation?
         /// Tries at the app's own page while it waits on the offline page out
         /// of sight, behind a hybrid app's native screen; reset by a page that
         /// loads.
@@ -3034,6 +3057,7 @@ struct CraftWebView: UIViewRepresentable {
             NotificationCenter.default.removeObserver(self)
             hiddenFallbackRetry?.cancel()
             hiddenFallbackRetry = nil
+            pendingFallbackRecovery = nil
             networkMonitor?.cancel()
             networkMonitor = nil
             stopMotionUpdates()
@@ -4375,6 +4399,7 @@ struct CraftWebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+            if !loadedBundledFallback { pendingFallbackRecovery = nil }
             // A new document: the old one's ready no longer counts, and the
             // pull-to-refresh it asked for goes with it, or a pull would spin
             // waiting on a page that does not know it has one.
@@ -4408,7 +4433,7 @@ struct CraftWebView: UIViewRepresentable {
                 decisionHandler(.cancel)
                 return
             }
-            if loadedBundledFallback, url.path == "/.craft/retry",
+            if (loadedBundledFallback || pendingFallbackRecovery != nil), url.path == "/.craft/retry",
                url.query == nil, url.fragment == nil, isTrustedURL(url) {
                 decisionHandler(.cancel)
                 if navigationAction.navigationType == .linkActivated,
@@ -4554,6 +4579,7 @@ struct CraftWebView: UIViewRepresentable {
         /// generated offline page is; an app that bundles a whole site as its
         /// fallback and declares app-bound domains gets only its index.
         private func loadBundledPage(in webView: WKWebView) {
+            pendingFallbackRecovery = nil
             if Self.declaresAppBoundDomains,
                let remote = config.devServerURL.flatMap(URL.init(string:)),
                let html = BundledAssetSchemeHandler.bundledIndexHTML() {
@@ -4603,7 +4629,7 @@ struct CraftWebView: UIViewRepresentable {
 
         private func saveInteractionState() {
             guard #available(iOS 15.0, *), let webView, let file = Self.interactionStateFile else { return }
-            guard isTrustedURL(webView.url), !loadedBundledFallback,
+            guard isTrustedURL(webView.url), !loadedBundledFallback, pendingFallbackRecovery == nil,
                   let state = webView.interactionState as? Data else {
                 try? FileManager.default.removeItem(at: file)
                 return
@@ -4641,11 +4667,22 @@ struct CraftWebView: UIViewRepresentable {
                 DeepLinkManager.shared.setReady()
                 CraftEventManager.shared.setReady()
             }
+            let failedFallbackRecovery = finishPendingFallbackRecovery(navigation)
             fallBackIfUnreachable(webView, after: error)
+            if failedFallbackRecovery, !loadedBundledFallback {
+                loadedBundledFallback = true
+            }
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            _ = finishPendingFallbackRecovery(navigation)
             fallBackIfUnreachable(webView, after: error)
+        }
+
+        private func finishPendingFallbackRecovery(_ navigation: WKNavigation?) -> Bool {
+            guard let pending = pendingFallbackRecovery, navigation == nil || navigation === pending else { return false }
+            pendingFallbackRecovery = nil
+            return true
         }
 
         /// Both used to fall back on *any* error, -999 included, so a second
@@ -4703,7 +4740,7 @@ struct CraftWebView: UIViewRepresentable {
                   let remote = config.devServerURL.flatMap(URL.init(string:)) else { return }
             loadedBundledFallback = false
             print("Craft: \(reason); loading \(remote) again instead of the bundled copy")
-            webView.load(config.request(for: remote))
+            pendingFallbackRecovery = webView.load(config.recoveryRequest(for: remote))
         }
 
         @objc private func appWillEnterForeground(_ notification: Notification) {
@@ -4741,8 +4778,11 @@ struct CraftWebView: UIViewRepresentable {
                 webView.reload()
                 return
             }
+            let recoveringFallback = loadedBundledFallback || pendingFallbackRecovery != nil
             loadedBundledFallback = false
-            webView.load(config.request(for: remote))
+            let request = recoveringFallback ? config.recoveryRequest(for: remote) : config.request(for: remote)
+            let navigation = webView.load(request)
+            pendingFallbackRecovery = recoveringFallback ? navigation : nil
         }
 
         /// Load `path` on the app's own origin afresh: for a hybrid app whose
@@ -4754,8 +4794,11 @@ struct CraftWebView: UIViewRepresentable {
                 if let bundled = URL(string: "craft://app\(path)") { webView.load(URLRequest(url: bundled)) }
                 return
             }
+            let recoveringFallback = loadedBundledFallback || pendingFallbackRecovery != nil
             loadedBundledFallback = false
-            webView.load(config.request(for: url))
+            let request = recoveringFallback ? config.recoveryRequest(for: url) : config.request(for: url)
+            let navigation = webView.load(request)
+            pendingFallbackRecovery = recoveringFallback ? navigation : nil
         }
 
         fileprivate func isTrustedURL(_ url: URL?) -> Bool {

@@ -2029,7 +2029,7 @@ writeFileSync(join(dir, 'ios-permissions.json'), JSON.stringify({ version: 1, ma
       swift.indexOf('decidePolicyFor navigationAction: WKNavigationAction'),
       swift.indexOf('private func isEmbeddableFrameURL('),
     )
-    expect(navigation).toContain('loadedBundledFallback, url.path == "/.craft/retry"')
+    expect(navigation).toContain('(loadedBundledFallback || pendingFallbackRecovery != nil), url.path == "/.craft/retry"')
     expect(navigation).toContain('navigationAction.navigationType == .linkActivated')
     expect(navigation).toContain('navigationAction.sourceFrame.isMainFrame')
     expect(navigation).toContain('navigationAction.targetFrame?.isMainFrame == true')
@@ -2083,10 +2083,55 @@ writeFileSync(join(dir, 'ios-permissions.json'), JSON.stringify({ version: 1, ma
     expect(swift).toContain("if (entry.name === 'first-contentful-paint') { send(); observer.disconnect(); }")
     expect(swift).toContain('controller.addUserScript(WKUserScript(source: CraftChrome.paintScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))')
     expect(swift).toContain('case "painted":')
-    // Every load of the app's own page carries the timeout.
+    // Launch loads keep the short requestTimeoutSeconds deadline; recovery from
+    // the bundled offline page uses recoveryRequest so a WebKit COOP process
+    // swap after HTTP 200 is not aborted at the 10 s launch timeout (#608).
     expect(swift).toContain('URLRequest(url: url, cachePolicy: .useProtocolCachePolicy, timeoutInterval: max(1, requestTimeoutSeconds))')
+    expect(swift).toContain('static let minimumFallbackRecoveryTimeoutSeconds: Double = 60')
+    expect(swift).toContain('timeoutInterval: max(Self.minimumFallbackRecoveryTimeoutSeconds, requestTimeoutSeconds)')
     expect(swift).toContain('webView.load(config.request(for: url))')
-    expect(swift).toContain('webView.load(config.request(for: remote))')
+    expect(swift).toContain('webView.load(config.recoveryRequest(for: remote))')
+  })
+
+  it('keeps offline-page Retry recovery alive across slow COOP process swaps (#608)', async () => {
+    const output = createTempDir('craft-ios-retry-coop-')
+    await init({
+      runtimeDir: null,
+      name: 'RetryCoop',
+      bundleId: 'org.example.retrycoop',
+      output,
+      config: { devServerURL: 'https://shop.example.com', appBoundDomains: ['shop.example.com'], requestTimeoutSeconds: 10 },
+    })
+    const swift = readFileSync(join(output, 'Sources', 'RetryCoopApp.swift'), 'utf8')
+
+    // Retry and loadAppPath switch to recoveryRequest whenever leaving the
+    // bundled offline page or superseding an in-flight fallback recovery.
+    const retry = swift.slice(swift.indexOf('private func retryRemote() {'), swift.indexOf('func loadAppPath(_ path: String) {'))
+    expect(retry).toContain('let recoveringFallback = loadedBundledFallback || pendingFallbackRecovery != nil')
+    expect(retry).toContain('recoveringFallback ? config.recoveryRequest(for: remote) : config.request(for: remote)')
+    expect(retry).toContain('pendingFallbackRecovery = recoveringFallback ? navigation : nil')
+
+    const loadPath = swift.slice(swift.indexOf('func loadAppPath(_ path: String) {'), swift.indexOf('fileprivate func isTrustedURL('))
+    expect(loadPath).toContain('let recoveringFallback = loadedBundledFallback || pendingFallbackRecovery != nil')
+    expect(loadPath).toContain('recoveringFallback ? config.recoveryRequest(for: url) : config.request(for: url)')
+    expect(loadPath).toContain('pendingFallbackRecovery = recoveringFallback ? navigation : nil')
+
+    // While a fallback recovery navigation is provisional, /.craft/retry stays
+    // intercepted, interaction state skips the offline document, and a
+    // non-unreachable provisional failure restores loadedBundledFallback.
+    const commit = swift.slice(swift.indexOf('func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {'), swift.indexOf('func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {'))
+    expect(commit).toContain('if !loadedBundledFallback { pendingFallbackRecovery = nil }')
+
+    const saveState = swift.slice(swift.indexOf('private func saveInteractionState() {'), swift.indexOf('func restoreInteractionState(into webView: WKWebView)'))
+    expect(saveState).toContain('!loadedBundledFallback, pendingFallbackRecovery == nil')
+
+    const provisionalFail = swift.slice(
+      swift.indexOf('func webView(_ webView: WKWebView, didFailProvisionalNavigation'),
+      swift.indexOf('func webView(_ webView: WKWebView, didFail navigation'),
+    )
+    expect(provisionalFail).toContain('let failedFallbackRecovery = finishPendingFallbackRecovery(navigation)')
+    expect(provisionalFail).toContain('if failedFallbackRecovery, !loadedBundledFallback {')
+    expect(provisionalFail).toContain('loadedBundledFallback = true')
   })
 
   it('shows the page\'s alerts natively and opens new windows where they can open', async () => {
@@ -3214,7 +3259,7 @@ writeFileSync(join(dir, 'ios-permissions.json'), JSON.stringify({ version: 1, ma
     expect(recovery.length).toBeGreaterThan(0)
     expect(recovery.length).toBeLessThan(swift.length / 2)
     expect(recovery).toContain('loadedBundledFallback = false')
-    expect(recovery).toContain('webView.load(config.request(for: remote))')
+    expect(recovery).toContain('pendingFallbackRecovery = webView.load(config.recoveryRequest(for: remote))')
     expect(swift).toContain('name: UIApplication.willEnterForegroundNotification')
 
     // And the network trigger retries on a transition only. Retrying whenever
