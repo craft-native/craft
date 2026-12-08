@@ -1,5 +1,54 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.587...v0.0.588)
+
+## 🚀 Features
+
+- **android**: add native RFC 6455 WebSocket runtime for native screens ([d061c3e](https://github.com/craft-native/craft/commit/d061c3e)) _(by Chris Breuer)_
+- **ios**: add native URLSessionWebSocketTask WebSocket runtime for JSC screens ([f8d67f3](https://github.com/craft-native/craft/commit/f8d67f3)) _(by Chris Breuer)_
+- **android**: add flicker-free data:image streaming, press tap coordinates, and native QR scanner ([76da050](https://github.com/craft-native/craft/commit/76da050)) _(by Chris Breuer)_
+- **ios**: add flicker-free data:image streaming, press tap coordinates, and native QR scanner ([11090f0](https://github.com/craft-native/craft/commit/11090f0)) _(by Chris Breuer)_
+- **bridge,macos**: exempt interactive sheets from 30s timeout, add drag-region double-click zoom, and emit craft:window:reopen ([6310fde](https://github.com/craft-native/craft/commit/6310fde)) _(by Chris Breuer)_
+
+## 🐛 Bug Fixes
+
+- **ci**: use menubar AppKit host test in Xcode 16.4 compatibility check ([b84ee58](https://github.com/craft-native/craft/commit/b84ee58)) _(by glennmichael123)_ ([#641](https://github.com/craft-native/craft/issues/641))
+- **ios**: guard fetch stage diagnostics in pruned web-only builds ([bbc1776](https://github.com/craft-native/craft/commit/bbc1776)) _(by glennmichael123)_ ([#613](https://github.com/craft-native/craft/issues/613))
+- **ios**: close up keyed FlatList gaps across structural diffs, hidden rows, and revisits ([742a0f0](https://github.com/craft-native/craft/commit/742a0f0)) _(by glennmichael123)_
+- **ios**: retain stage diagnostics for timed-out native Network.fetch ([e1286c0](https://github.com/craft-native/craft/commit/e1286c0)) _(by glennmichael123)_ ([#613](https://github.com/craft-native/craft/issues/613))
+- **ios**: refresh switch accessibility before script callbacks ([5ad9add](https://github.com/craft-native/craft/commit/5ad9add)) _(by glennmichael123)_ ([#616](https://github.com/craft-native/craft/issues/616))
+- **macos**: wait for WebKit store release before removal ([e0bed63](https://github.com/craft-native/craft/commit/e0bed63)) _(by glennmichael123)_ ([#642](https://github.com/craft-native/craft/issues/642))
+- **macos**: simplify line-height type inference ([76e748d](https://github.com/craft-native/craft/commit/76e748d)) _(by glennmichael123)_ ([#641](https://github.com/craft-native/craft/issues/641))
+- **ios**: refresh bar insets after targeted visibility updates ([56eee3d](https://github.com/craft-native/craft/commit/56eee3d)) _(by glennmichael123)_ ([#634](https://github.com/craft-native/craft/issues/634))
+- **android**: preserve Gradle wrapper failure diagnostics ([49d0aa2](https://github.com/craft-native/craft/commit/49d0aa2)) _(by glennmichael123)_ ([#633](https://github.com/craft-native/craft/issues/633))
+- **ios**: scroll controls clear of native tab bars ([11f6c26](https://github.com/craft-native/craft/commit/11f6c26)) _(by glennmichael123)_ ([#630](https://github.com/craft-native/craft/issues/630))
+- **android**: keep native tab icons tinted and labels readable ([5b83e5c](https://github.com/craft-native/craft/commit/5b83e5c)) _(by glennmichael123)_ ([#628](https://github.com/craft-native/craft/issues/628), [#629](https://github.com/craft-native/craft/issues/629))
+- **ios**: pause skeleton pulses on hidden native screens ([569a0a4](https://github.com/craft-native/craft/commit/569a0a4)) _(by glennmichael123)_ ([#632](https://github.com/craft-native/craft/issues/632))
+- **ios**: preserve base capabilities list shape and use app scheme in cold-link unit test ([c3d16d4](https://github.com/craft-native/craft/commit/c3d16d4)) _(by glennmichael123)_
+- **zig**: fix Windows tray Win32 ABI types, declare window reopen channel, and align drag-region test ([e58f556](https://github.com/craft-native/craft/commit/e58f556)) _(by glennmichael123)_
+- **ios,android**: use canonical CraftErrorCode values for QR scanner and WebSocket errors ([7c1cf29](https://github.com/craft-native/craft/commit/7c1cf29)) _(by Chris Breuer)_
+- **macos**: follow window light/dark/system appearance on web-sidebar-material backdrops ([d12fa68](https://github.com/craft-native/craft/commit/d12fa68)) _(by Chris Breuer)_
+- **bridge,windows,notifications**: route async replies to sender webview, fix Windows tray class registration, and forward notification route/data ([90b1926](https://github.com/craft-native/craft/commit/90b1926)) _(by Chris Breuer)_
+- **ios**: draw the + beside the tab bar at the bar's own stroke, a step smaller ([2968d1b](https://github.com/craft-native/craft/commit/2968d1b)) _(by glennmichael123)_
+- **ios**: play native-screen Web Audio as media when the page asks for a playback audio session ([f453e08](https://github.com/craft-native/craft/commit/f453e08)) _(by glennmichael123)_
+
+## 📚 Documentation
+
+- **macos**: restore blank line before heading in README ([b808e70](https://github.com/craft-native/craft/commit/b808e70)) _(by glennmichael123)_ ([#641](https://github.com/craft-native/craft/issues/641))
+
+## 🧪 Tests
+
+- **ios**: await compiled navigation screens before assertions ([f9f981e](https://github.com/craft-native/craft/commit/f9f981e)) _(by glennmichael123)_ ([#636](https://github.com/craft-native/craft/issues/636))
+- **ios**: exercise switch transitions under native input load ([f4e32f9](https://github.com/craft-native/craft/commit/f4e32f9)) _(by glennmichael123)_ ([#616](https://github.com/craft-native/craft/issues/616))
+- **ios**: exercise footer visibility in native tab stacks ([953160d](https://github.com/craft-native/craft/commit/953160d)) _(by glennmichael123)_ ([#634](https://github.com/craft-native/craft/issues/634))
+- **ios**: exercise scrolling behind native tab chrome ([7a28cec](https://github.com/craft-native/craft/commit/7a28cec)) _(by glennmichael123)_ ([#630](https://github.com/craft-native/craft/issues/630))
+- **ios**: trace controlled switch transitions without cascading failures ([2089ed4](https://github.com/craft-native/craft/commit/2089ed4)) _(by glennmichael123)_ ([#616](https://github.com/craft-native/craft/issues/616))
+
+## Contributors
+
+- _Chris Breuer_
+- _glennmichael123_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.586...v0.0.587)
 
 ## 🐛 Bug Fixes

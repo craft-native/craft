@@ -1,6 +1,6 @@
 {
   "name": "craft",
-  "version": "0.0.587",
+  "version": "0.0.588",
   "description": "Craft core - Native Zig implementation",
   "scripts": {
     "build": "zig build -Doptimize=ReleaseSafe",
