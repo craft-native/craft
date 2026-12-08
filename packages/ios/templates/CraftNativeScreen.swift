@@ -9881,6 +9881,20 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
                             }
                         });
                     }
+                    if (Array.isArray(bridge.capabilities) && bridge.capabilities.indexOf('qrScanner') >= 0) {
+                        var qrScanner = {
+                            scan: function(options) { return request('QRScanner', 'scan', [options || {}], true); }
+                        };
+                        Object.defineProperty(craft, 'qrScanner', {
+                            configurable: true, enumerable: true,
+                            get: function() { return qrScanner; },
+                            set: function(value) {
+                                if (!value || typeof value !== 'object') return;
+                                value.scan = qrScanner.scan;
+                                qrScanner = value;
+                            }
+                        });
+                    }
                     if (Array.isArray(bridge.capabilities) && bridge.capabilities.indexOf('shortcuts') >= 0) {
                         var shortcuts = {
                             set: function(items) { return request('Shortcuts', 'set', [items]); },
@@ -14552,15 +14566,30 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         view.layer.masksToBounds = clips
     }
 
+    private static func imageRequestKey(uri: String, headers: [String: String]) -> String {
+        let base: String
+        if uri.hasPrefix("data:image/") && uri.utf8.count > 256 {
+            // Fingerprint large inline frames (e.g. live remote desktop streams)
+            // so imageSources never retains megabytes of base64 payloads.
+            var hash: UInt64 = 14695981039346656037
+            for byte in uri.utf8 {
+                hash ^= UInt64(byte)
+                hash &*= 1099511628211
+            }
+            base = "data:\(uri.utf8.count):\(String(hash, radix: 16))"
+        } else {
+            base = uri
+        }
+        return base + "\u{0}" + headers.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: "\u{0}")
+    }
+
     private func updateImage(_ view: CraftNativePositionedImageView, source: Any?, defaultSource: Any? = nil) {
         let sourceObject = source as? [String: Any]
         let uri = (source as? String) ?? sourceObject?["uri"] as? String
         let headers = (sourceObject?["headers"] as? [String: Any])?.reduce(into: [String: String]()) { result, entry in
             if let value = entry.value as? String { result[entry.key] = value }
         } ?? [:]
-        let requestKey = uri.map { value in
-            value + "\u{0}" + headers.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: "\u{0}")
-        }
+        let requestKey = uri.map { Self.imageRequestKey(uri: $0, headers: headers) }
         let id = ObjectIdentifier(view)
         guard let uri, !uri.isEmpty else {
             if imageSources[id] == "" { return }
@@ -14574,6 +14603,51 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         imageSources[id] = requestKey
         imageErrors.removeValue(forKey: id)
         view.accessibilityValue = nil
+
+        if uri.hasPrefix("data:image/") {
+            // Preserve the previous frame while decoding the next inline frame so
+            // live data-URI video streams swap seamlessly without flashing blank.
+            if view.image == nil, let placeholder = immediateImage(defaultSource) {
+                view.image = imageForDisplay(placeholder, view: view)
+                imageDidChange(view)
+            }
+            emitImageEvent(view, handler: imageLoadStartHandlers[id])
+            guard let comma = uri.firstIndex(of: ",") else {
+                imageFailure(view, uri: uri, message: "Image data is invalid")
+                return
+            }
+            let base64 = String(uri[uri.index(after: comma)...])
+            if uri.utf8.count <= 4096 {
+                guard let data = Data(base64Encoded: base64), let image = UIImage(data: data) else {
+                    imageFailure(view, uri: uri, message: "Image data is invalid")
+                    return
+                }
+                view.image = imageForDisplay(image, view: view)
+                imageDidChange(view)
+                emitImageEvent(view, handler: imageLoadHandlers[id])
+                emitImageEvent(view, handler: imageLoadEndHandlers[id])
+                return
+            }
+            let pixels = Self.displayPixels(of: view)
+            let fill = view.objectCovers || view.contentMode == .scaleAspectFill
+            DispatchQueue.global(qos: .userInitiated).async { [weak self, weak view] in
+                let decoded: UIImage? = Data(base64Encoded: base64).flatMap { data in
+                    Self.decodeImage(data, fitting: pixels, fill: fill) ?? UIImage(data: data)
+                }
+                DispatchQueue.main.async { [weak self, weak view] in
+                    guard let self, let view, self.imageSources[ObjectIdentifier(view)] == requestKey else { return }
+                    guard let image = decoded else {
+                        self.imageFailure(view, uri: uri, message: "Image data is invalid")
+                        return
+                    }
+                    view.image = self.imageForDisplay(image, view: view)
+                    self.imageDidChange(view)
+                    self.emitImageEvent(view, handler: self.imageLoadHandlers[ObjectIdentifier(view)])
+                    self.emitImageEvent(view, handler: self.imageLoadEndHandlers[ObjectIdentifier(view)])
+                }
+            }
+            return
+        }
 
         if let url = imageURL(for: uri), CraftNativeMedia.local(uri) == nil {
             let pixels = Self.displayPixels(of: view)
@@ -14594,20 +14668,6 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         view.image = immediateImage(defaultSource).map { imageForDisplay($0, view: view) }
         imageDidChange(view)
         emitImageEvent(view, handler: imageLoadStartHandlers[id])
-
-        if uri.hasPrefix("data:image/") {
-            guard let comma = uri.firstIndex(of: ","),
-                  let data = Data(base64Encoded: String(uri[uri.index(after: comma)...])),
-                  let image = UIImage(data: data) else {
-                imageFailure(view, uri: uri, message: "Image data is invalid")
-                return
-            }
-            view.image = imageForDisplay(image, view: view)
-            imageDidChange(view)
-            emitImageEvent(view, handler: imageLoadHandlers[id])
-            emitImageEvent(view, handler: imageLoadEndHandlers[id])
-            return
-        }
         if let url = imageURL(for: uri) {
             // Decoded at the size it is drawn, when the style fixes that size.
             let pixels = Self.displayPixels(of: view)
@@ -15286,6 +15346,24 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         send(type: "EVENT", payload: ["handlerName": handler, "nativeEvent": ["text": sender.text ?? ""]])
     }
 
+    private static func pressEventPayload(for recognizer: UIGestureRecognizer, in view: UIView) -> [String: Any] {
+        let location = recognizer.location(in: view)
+        let bounds = view.bounds
+        var payload: [String: Any] = [
+            "x": Double(location.x),
+            "y": Double(location.y),
+            "locationX": Double(location.x),
+            "locationY": Double(location.y),
+            "width": Double(bounds.width),
+            "height": Double(bounds.height),
+        ]
+        if bounds.width > 0, bounds.height > 0 {
+            payload["normalizedX"] = min(max(Double(location.x / bounds.width), 0), 1)
+            payload["normalizedY"] = min(max(Double(location.y / bounds.height), 0), 1)
+        }
+        return payload
+    }
+
     @objc private func viewPressed(_ sender: UITapGestureRecognizer) {
         guard let view = sender.view else { return }
         let id = ObjectIdentifier(view)
@@ -15295,7 +15373,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         }
         // What it looks like under the finger was shown when the finger came
         // down (pressFeedbackBegan), not here, after it has lifted.
-        send(type: "EVENT", payload: ["handlerName": handler, "nativeEvent": [:]])
+        send(type: "EVENT", payload: ["handlerName": handler, "nativeEvent": Self.pressEventPayload(for: sender, in: view)])
     }
 
     @objc private func viewPressFeedback(_ sender: UILongPressGestureRecognizer) {
@@ -15312,7 +15390,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         guard sender.state == .began,
               let view = sender.view,
               let handler = longPressHandlers[ObjectIdentifier(view)] else { return }
-        send(type: "EVENT", payload: ["handlerName": handler, "nativeEvent": [:]])
+        send(type: "EVENT", payload: ["handlerName": handler, "nativeEvent": Self.pressEventPayload(for: sender, in: view)])
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {

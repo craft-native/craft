@@ -1,4 +1,7 @@
 import Foundation
+#if CRAFT_PERMISSION_CAMERA
+import AVFoundation
+#endif
 #if CRAFT_PERMISSION_MOTION
 import CoreMotion
 #endif
@@ -366,6 +369,7 @@ enum CraftNativeActions {
         values.append("media-cache-key")
         values.append("media-remove")
         if config.enableCamera { values.append("camera") }
+        if config.enableQRScanner { values.append("qrScanner") }
         if config.enableAudioRecording { values.append("audioRecording") }
         // craft.crashReporter: the app's crash and error reporter (bughq).
         if config.crashReporting?.key.isEmpty == false { values.append("crashReporter") }
@@ -639,6 +643,21 @@ enum CraftNativeActions {
             return
         case ("Files", "remove"):
             sync = .success(CraftNativeFiles.remove(args.first as? String ?? ""))
+        case ("QRScanner", "scan"):
+            guard config.enableQRScanner else {
+                complete(requestToken, failure("CAPABILITY_DISABLED", "QR scanner is disabled"), completion)
+                return
+            }
+            #if CRAFT_PERMISSION_CAMERA
+            DispatchQueue.main.async {
+                CraftNativeQRScanner.scan(requestToken: requestToken, isCancelled: { isCancelled(requestToken) }) { result in
+                    complete(requestToken, result, completion)
+                }
+            }
+            #else
+            complete(requestToken, failure("CAPABILITY_DISABLED", "QR scanner requires camera permission"), completion)
+            #endif
+            return
         case ("Media", "keep"):
             keepMedia(requestToken: requestToken, args: args, completion: completion)
             return
@@ -1162,6 +1181,9 @@ enum CraftNativeActions {
         #endif
         task?.cancel()
         CraftNativeFiles.cancelPicker(requestToken: requestToken)
+        #if CRAFT_PERMISSION_CAMERA
+        CraftNativeQRScanner.cancel(requestToken: requestToken)
+        #endif
         CraftNativePasskeys.shared.cancel(requestToken: requestToken)
     }
 
@@ -3471,3 +3493,188 @@ enum CraftBiometricVault {
         return ok ? .success(true) : .failure(.storage(status != errSecSuccess && status != errSecItemNotFound ? status : legacyStatus))
     }
 }
+
+#if CRAFT_PERMISSION_CAMERA
+/// Native QR and barcode scanner sheet for `craft.qrScanner.scan()`.
+/// Uses AVFoundation capture metadata so it works on iOS 13+ without extra frameworks.
+private final class CraftNativeQRScanner: NSObject {
+    private static weak var activeController: CraftNativeQRScannerViewController?
+    private static var activeToken: String?
+
+    static func scan(
+        requestToken: String,
+        isCancelled: @escaping () -> Bool,
+        completion: @escaping (Result<Any, CraftNativeActionError>) -> Void
+    ) {
+        if isCancelled() {
+            completion(.failure(CraftNativeActionError(code: "CANCELLED", message: "QR scan cancelled")))
+            return
+        }
+        let status = AVCaptureDevice.authorizationStatus(for: .video)
+        let proceed: (Bool) -> Void = { granted in
+            DispatchQueue.main.async {
+                if isCancelled() {
+                    completion(.failure(CraftNativeActionError(code: "CANCELLED", message: "QR scan cancelled")))
+                    return
+                }
+                guard granted else {
+                    completion(.failure(CraftNativeActionError(code: "PERMISSION_DENIED", message: "Camera permission is required to scan QR codes")))
+                    return
+                }
+                guard let presenter = CraftPresenter.topViewController() else {
+                    completion(.failure(CraftNativeActionError(code: "PRESENTATION_FAILED", message: "No active view controller to present QR scanner")))
+                    return
+                }
+                let scanner = CraftNativeQRScannerViewController { result in
+                    if activeToken == requestToken {
+                        activeToken = nil
+                        activeController = nil
+                    }
+                    completion(result)
+                }
+                activeToken = requestToken
+                activeController = scanner
+                let nav = UINavigationController(rootViewController: scanner)
+                nav.modalPresentationStyle = .fullScreen
+                presenter.present(nav, animated: true)
+            }
+        }
+        switch status {
+        case .authorized:
+            proceed(true)
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: .video, completionHandler: proceed)
+        default:
+            proceed(false)
+        }
+    }
+
+    static func cancel(requestToken: String) {
+        DispatchQueue.main.async {
+            guard activeToken == requestToken else { return }
+            let controller = activeController
+            activeToken = nil
+            activeController = nil
+            controller?.cancelExternally()
+        }
+    }
+}
+
+private final class CraftNativeQRScannerViewController: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
+    private let completion: (Result<Any, CraftNativeActionError>) -> Void
+    private var captureSession: AVCaptureSession?
+    private var previewLayer: AVCaptureVideoPreviewLayer?
+    private var settled = false
+
+    init(completion: @escaping (Result<Any, CraftNativeActionError>) -> Void) {
+        self.completion = completion
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .black
+        title = "Scan QR Code"
+        navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .cancel, target: self, action: #selector(cancelTapped))
+
+        let session = AVCaptureSession()
+        guard let device = AVCaptureDevice.default(for: .video),
+              let input = try? AVCaptureDeviceInput(device: device),
+              session.canAddInput(input) else {
+            finish(.failure(CraftNativeActionError(code: "CAMERA_UNAVAILABLE", message: "Camera is unavailable on this device")))
+            return
+        }
+        session.addInput(input)
+
+        let metadataOutput = AVCaptureMetadataOutput()
+        guard session.canAddOutput(metadataOutput) else {
+            finish(.failure(CraftNativeActionError(code: "CAMERA_UNAVAILABLE", message: "Could not configure QR metadata output")))
+            return
+        }
+        session.addOutput(metadataOutput)
+        metadataOutput.setMetadataObjectsDelegate(self, queue: DispatchQueue.main)
+        let desired: [AVMetadataObject.ObjectType] = [.qr, .ean13, .ean8, .code128, .pdf417, .aztec, .dataMatrix]
+        metadataOutput.metadataObjectTypes = desired.filter { metadataOutput.availableMetadataObjectTypes.contains($0) }
+
+        let preview = AVCaptureVideoPreviewLayer(session: session)
+        preview.frame = view.layer.bounds
+        preview.videoGravity = .resizeAspectFill
+        view.layer.addSublayer(preview)
+        previewLayer = preview
+        captureSession = session
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            session.startRunning()
+        }
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        previewLayer?.frame = view.bounds
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        stopSession()
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        if !settled && isBeingDismissed {
+            settle(.success(["cancelled": true]))
+        }
+    }
+
+    @objc private func cancelTapped() {
+        finish(.success(["cancelled": true]))
+    }
+
+    func cancelExternally() {
+        finish(.failure(CraftNativeActionError(code: "CANCELLED", message: "QR scan cancelled")))
+    }
+
+    func metadataOutput(
+        _ output: AVCaptureMetadataOutput,
+        didOutput metadataObjects: [AVMetadataObject],
+        from connection: AVCaptureConnection
+    ) {
+        guard !settled,
+              let readable = metadataObjects.first as? AVMetadataMachineReadableCodeObject,
+              let value = readable.stringValue, !value.isEmpty else { return }
+        finish(.success([
+            "value": value,
+            "format": readable.type.rawValue,
+            "cancelled": false,
+        ]))
+    }
+
+    private func stopSession() {
+        if let session = captureSession, session.isRunning {
+            DispatchQueue.global(qos: .userInitiated).async {
+                session.stopRunning()
+            }
+        }
+    }
+
+    private func finish(_ result: Result<Any, CraftNativeActionError>) {
+        guard !settled else { return }
+        stopSession()
+        if presentingViewController != nil {
+            dismiss(animated: true) { [weak self] in
+                self?.settle(result)
+            }
+        } else {
+            settle(result)
+        }
+    }
+
+    private func settle(_ result: Result<Any, CraftNativeActionError>) {
+        guard !settled else { return }
+        settled = true
+        completion(result)
+    }
+}
+#endif
