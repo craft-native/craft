@@ -647,7 +647,9 @@ final class NativeNavigationUnitTests: XCTestCase {
             CraftHybrid.shared.controller = shell
         }
 
-        let url = try XCTUnwrap(URL(string: "https://example.com/linked-details?name=Cold"))
+        let foreign = try XCTUnwrap(URL(string: "https://example.com/linked-details?name=Cold"))
+        XCTAssertFalse(CraftHybrid.shared.handleDeepLink(foreign))
+        let url = try XCTUnwrap(URL(string: "craft-native-test://linked-details?name=Cold"))
         XCTAssertTrue(CraftHybrid.shared.handleDeepLink(url))
         window.rootViewController = earlyShell
         earlyShell.view.frame = window.bounds
