@@ -604,6 +604,13 @@ export class Window {
   }
 
   /**
+   * Set whether pointer events pass through this window (click-through overlay)
+   */
+  async setIgnoresMouseEvents(ignoresMouseEvents: boolean): Promise<void> {
+    await this._call('setIgnoresMouseEvents', { value: ignoresMouseEvents, ignoresMouseEvents })
+  }
+
+  /**
    * Check if window is always on top
    */
   async isAlwaysOnTop(): Promise<boolean> {
@@ -1003,6 +1010,9 @@ class WindowManager {
 
   /** Set current window always on top */
   setAlwaysOnTop = (alwaysOnTop: boolean): Promise<void> => this.current.setAlwaysOnTop(alwaysOnTop)
+
+  /** Set whether pointer events pass through the current window (click-through overlay) */
+  setIgnoresMouseEvents = (ignoresMouseEvents: boolean): Promise<void> => this.current.setIgnoresMouseEvents(ignoresMouseEvents)
 
   /** Set current window opacity */
   setOpacity = (opacity: number): Promise<void> => this.current.setOpacity(opacity)

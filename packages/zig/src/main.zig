@@ -129,6 +129,7 @@ pub const PortableWindowStyle = struct {
     transparent: bool = false,
     corner_radius: f64 = 0,
     always_on_top: bool = false,
+    ignores_mouse_events: bool = false,
     resizable: bool = true,
     closable: bool = true,
     miniaturizable: bool = true,

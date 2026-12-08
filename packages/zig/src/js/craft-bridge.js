@@ -544,6 +544,7 @@
     setAspectRatio: function (w, h)   { return _send('window', 'setAspectRatio', _stringify({ width: _finite(w, 1), height: _finite(h, 1) })) },
     setOpacity:   function (op)       { return _send('window', 'setOpacity', _stringify({ value: op })) },
     setAlwaysOnTop: function (on)     { return _send('window', 'setAlwaysOnTop', _stringify({ value: !!on })) },
+    setIgnoresMouseEvents: function (on) { return _send('window', 'setIgnoresMouseEvents', _stringify({ value: !!on })) },
     setResizable: function (on)       { return _send('window', 'setResizable', _stringify({ value: !!on })) },
     setMovable:   function (on)       { return _send('window', 'setMovable', _stringify({ value: !!on })) },
     startDrag:    function ()         { return _send('window', 'startDrag') },

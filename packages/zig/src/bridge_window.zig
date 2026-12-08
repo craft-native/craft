@@ -218,6 +218,8 @@ pub const WindowBridge = struct {
             try self.setWebSidebarCollapsed(data);
         } else if (std.mem.eql(u8, action, "setAlwaysOnTop")) {
             try self.setAlwaysOnTop(data);
+        } else if (std.mem.eql(u8, action, "setIgnoresMouseEvents")) {
+            try self.setIgnoresMouseEvents(data);
         } else if (std.mem.eql(u8, action, "setOpacity")) {
             try self.setOpacity(data);
         } else if (std.mem.eql(u8, action, "setResizable")) {
@@ -449,6 +451,7 @@ pub const WindowBridge = struct {
             .closable = json_utils.getBool(json_data, "closable") orelse true,
             .miniaturizable = json_utils.getBool(json_data, "minimizable") orelse true,
             .always_on_top = json_utils.getBool(json_data, "alwaysOnTop") orelse false,
+            .ignores_mouse_events = json_utils.getBool(json_data, "ignoresMouseEvents") orelse false,
             .fullscreen = json_utils.getBool(json_data, "fullscreen") orelse false,
             .titlebar_hidden = json_utils.getBool(json_data, "titlebarHidden") orelse false,
             .web_sidebar_material = json_utils.getBool(json_data, "webSidebarMaterial") orelse false,
@@ -1142,6 +1145,23 @@ pub const WindowBridge = struct {
             // NSFloatingWindowLevel = 3, NSNormalWindowLevel = 0
             const level: c_long = if (always_on_top) 3 else 0;
             _ = macos.msgSend1(handle, "setLevel:", level);
+        }
+    }
+
+    fn setIgnoresMouseEvents(self: *Self, data: ?[]const u8) !void {
+        const handle = try self.requireWindowHandle(data);
+
+        const ignores = if (data) |json_data|
+            json_utils.getBool(json_data, "value") orelse
+                json_utils.getBool(json_data, "ignoresMouseEvents") orelse true
+        else
+            true;
+
+        log.debug("setIgnoresMouseEvents: {}", .{ignores});
+
+        if (builtin.os.tag == .macos) {
+            const macos = @import("macos.zig");
+            _ = macos.msgSend1(handle, "setIgnoresMouseEvents:", @as(c_int, if (ignores) 1 else 0));
         }
     }
 

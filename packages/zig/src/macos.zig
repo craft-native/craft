@@ -200,6 +200,7 @@ pub const WindowStyle = struct {
     /// Public layer clipping, independent of WebKit background transparency.
     corner_radius: f64 = 0,
     always_on_top: bool = false,
+    ignores_mouse_events: bool = false,
     resizable: bool = true,
     closable: bool = true,
     miniaturizable: bool = true,
@@ -1113,6 +1114,14 @@ pub fn createWindowWithStyle(title: []const u8, width: u32, height: u32, html: ?
     if (style.always_on_top) {
         const NSFloatingWindowLevel: c_int = 3;
         _ = msgSend1(window, "setLevel:", NSFloatingWindowLevel);
+    }
+
+    // Configure click-through overlay windows (pass all pointer events to windows beneath)
+    if (style.ignores_mouse_events) {
+        _ = msgSend1(window, "setIgnoresMouseEvents:", @as(c_int, 1));
+        const NSWindowCollectionBehaviorCanJoinAllSpaces: c_ulong = 1 << 0;
+        const NSWindowCollectionBehaviorFullScreenAuxiliary: c_ulong = 1 << 8;
+        _ = msgSend1(window, "setCollectionBehavior:", NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary);
     }
 
     // A web-sidebar-material window draws its own chrome row into the theme

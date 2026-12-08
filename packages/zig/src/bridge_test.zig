@@ -397,7 +397,7 @@ test "action list completeness" {
     const window_actions = [_][]const u8{
         "show",        "hide",             "toggle",         "focus",        "minimize",           "maximize",   "close",
         "center",      "toggleFullscreen", "setFullscreen",  "setSize",      "setPosition",        "setTitle",   "reload",
-        "setVibrancy", "setAlwaysOnTop",   "setOpacity",     "setResizable", "setBackgroundColor", "setMinSize", "setMaxSize",
+        "setVibrancy", "setAlwaysOnTop",   "setIgnoresMouseEvents", "setOpacity",     "setResizable", "setBackgroundColor", "setMinSize", "setMaxSize",
         "setMovable",  "setHasShadow",     "setAspectRatio", "flashFrame",   "setProgressBar",
     };
 
@@ -414,7 +414,7 @@ test "action list completeness" {
     };
 
     // Verify we have comprehensive action coverage
-    try testing.expect(window_actions.len == 26);
+    try testing.expect(window_actions.len == 27);
     try testing.expect(tray_actions.len == 8);
     try testing.expect(clipboard_actions.len == 8);
     try testing.expect(dialog_actions.len == 6);
