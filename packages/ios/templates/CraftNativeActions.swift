@@ -693,9 +693,13 @@ final class CraftNativeFetchDiagnostics {
         }
         lock.unlock()
 
+        #if CRAFT_FEATURE_NATIVE_SCREENS
         CraftNativeConsole.write("warn", category: record.route, message: "Network.fetch timed out: \(record.summary)")
         let pacingLabel = record.path.isEmpty ? "Network.fetch \(record.route)" : "Network.fetch \(record.path) \(record.route)"
         CraftFramePacing.shared.capabilityTimeout(pacingLabel, took: record.elapsedMs / 1000, detail: record.summary)
+        #else
+        NSLog("[craft:warn] [%@] Network.fetch timed out: %@", record.route, record.summary)
+        #endif
         #if CRAFT_FEATURE_CRASH_REPORTING
         if let parsed = URL(string: record.url) {
             CraftCrashReporter.shared.requestFailed(method: record.method, url: parsed, status: record.httpStatus, error: "TIMEOUT:\(record.stage.rawValue)")
@@ -1096,10 +1100,15 @@ enum CraftNativeActions {
             CraftWebServices.perform(action: "getNetworkStatus", body: [:]) { complete(requestToken, $0, completion) }
             return
         case ("Network", "fetch"):
+            #if CRAFT_FEATURE_NATIVE_SCREENS
+            let isBackgroundScriptThread = CraftNativeScriptThread.isBackground
+            #else
+            let isBackgroundScriptThread = false
+            #endif
             CraftNativeFetchDiagnostics.shared.recordDispatchedToSwift(
                 requestToken: requestToken,
                 args: args,
-                isBackgroundScriptThread: CraftNativeScriptThread.isBackground
+                isBackgroundScriptThread: isBackgroundScriptThread
             )
             // A screen's fetch blocks its visible data, like SecureStorage on
             // `CraftKeychain.queue`: run at `.userInitiated` rather than
