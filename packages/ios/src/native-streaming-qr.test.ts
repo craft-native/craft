@@ -29,6 +29,7 @@ describe('Craft iOS native streaming, tap coordinates, and QR scanner', () => {
 
     const screenSwift = readFileSync(join(dir, 'Sources/CraftNativeScreen.swift'), 'utf8')
     const actionsSwift = readFileSync(join(dir, 'Sources/CraftNativeActions.swift'), 'utf8')
+    const servicesSwift = readFileSync(join(dir, 'Sources/CraftNativeServices.swift'), 'utf8')
 
     // Flicker-free data:image/ streaming & compact base64 fingerprinting
     expect(screenSwift).toContain('private static func imageRequestKey(uri: String, headers: [String: String]) -> String')
@@ -45,5 +46,12 @@ describe('Craft iOS native streaming, tap coordinates, and QR scanner', () => {
     expect(actionsSwift).toContain('case ("QRScanner", "scan"):')
     expect(actionsSwift).toContain('CraftNativeQRScannerViewController')
     expect(screenSwift).toContain("Object.defineProperty(craft, 'qrScanner'")
+
+    // Native WebSocket capability & JSContext WebSocket polyfill wired
+    expect(actionsSwift).toContain('"webSocket"')
+    expect(servicesSwift).toContain('final class CraftNativeWebSockets')
+    expect(screenSwift).toContain('private let webSockets = CraftNativeWebSockets()')
+    expect(screenSwift).toContain('globalThis.WebSocket = CraftWebSocket;')
+    expect(screenSwift).toContain('WEBSOCKET_EVENT')
   })
 })

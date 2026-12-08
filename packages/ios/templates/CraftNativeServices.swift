@@ -1035,3 +1035,151 @@ enum CraftNativeShare {
         }
     }
 }
+
+// MARK: - Native WebSockets
+
+/// Native `WebSocket` implementation for JavaScriptCore screens backed by
+/// `URLSessionWebSocketTask`. Sockets belong to their screen and close with it.
+final class CraftNativeWebSockets: NSObject, URLSessionWebSocketDelegate {
+    private static let maxMessageBytes = 32 * 1024 * 1024
+
+    private lazy var session: URLSession = {
+        let configuration = URLSessionConfiguration.default
+        configuration.timeoutIntervalForRequest = 30
+        configuration.timeoutIntervalForResource = 7 * 24 * 60 * 60
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration: configuration, delegate: self, delegateQueue: .main)
+    }()
+    private var started = false
+    private var tasks: [String: URLSessionWebSocketTask] = [:]
+    private var socketIds: [Int: String] = [:]
+    private var closedIds: Set<String> = []
+    /// `{ id, event: "open" | "message" | "close" | "error", ... }`
+    var emit: (([String: Any]) -> Void)?
+
+    func open(id: String, options: [String: Any], answer: @escaping (Result<Any, CraftNativeActionError>) -> Void) {
+        guard !id.isEmpty, tasks[id] == nil,
+              let address = options["url"] as? String,
+              let url = URL(string: address),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "ws" || scheme == "wss",
+              url.host?.isEmpty == false else {
+            answer(.failure(CraftNativeActionError(code: "INVALID_ARGUMENT", message: "WebSocket needs an id and a valid ws:// or wss:// URL")))
+            return
+        }
+        var request = URLRequest(url: url)
+        if let protocols = options["protocols"] as? [String], !protocols.isEmpty {
+            request.setValue(protocols.joined(separator: ", "), forHTTPHeaderField: "Sec-WebSocket-Protocol")
+        }
+        started = true
+        closedIds.remove(id)
+        let task = session.webSocketTask(with: request)
+        task.maximumMessageSize = Self.maxMessageBytes
+        tasks[id] = task
+        socketIds[task.taskIdentifier] = id
+        task.resume()
+        answer(.success(true))
+    }
+
+    func send(id: String, data: String, answer: @escaping (Result<Any, CraftNativeActionError>) -> Void) {
+        guard let task = tasks[id] else {
+            answer(.failure(CraftNativeActionError(code: "NOT_OPEN", message: "WebSocket is not open")))
+            return
+        }
+        task.send(.string(data)) { error in
+            DispatchQueue.main.async {
+                if let error {
+                    answer(.failure(CraftNativeActionError(code: "SEND_FAILED", message: error.localizedDescription)))
+                } else {
+                    answer(.success(true))
+                }
+            }
+        }
+    }
+
+    func close(id: String, code: Int = 1000, reason: String = "") {
+        guard let task = tasks.removeValue(forKey: id) else { return }
+        socketIds.removeValue(forKey: task.taskIdentifier)
+        let closeCode = URLSessionWebSocketTask.CloseCode(rawValue: code) ?? .normalClosure
+        task.cancel(with: closeCode, reason: reason.isEmpty ? nil : Data(reason.utf8))
+        emitCloseOnce(id: id, code: code, reason: reason, wasClean: true)
+    }
+
+    func closeAll() {
+        let active = tasks
+        tasks.removeAll()
+        socketIds.removeAll()
+        closedIds.removeAll()
+        for (_, task) in active {
+            task.cancel(with: .goingAway, reason: nil)
+        }
+        if started {
+            session.invalidateAndCancel()
+        }
+    }
+
+    private func emitCloseOnce(id: String, code: Int, reason: String, wasClean: Bool) {
+        guard !closedIds.contains(id) else { return }
+        closedIds.insert(id)
+        emit?([
+            "id": id,
+            "event": "close",
+            "code": code,
+            "reason": reason,
+            "wasClean": wasClean,
+        ])
+    }
+
+    private func receiveLoop(id: String, task: URLSessionWebSocketTask) {
+        task.receive { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self, self.tasks[id] === task else { return }
+                switch result {
+                case .success(let message):
+                    switch message {
+                    case .string(let text):
+                        self.emit?(["id": id, "event": "message", "data": text])
+                    case .data(let data):
+                        self.emit?(["id": id, "event": "message", "data": String(decoding: data, as: UTF8.self)])
+                    @unknown default:
+                        break
+                    }
+                    self.receiveLoop(id: id, task: task)
+                case .failure(let error):
+                    self.tasks.removeValue(forKey: id)
+                    self.socketIds.removeValue(forKey: task.taskIdentifier)
+                    if !self.closedIds.contains(id) {
+                        self.emit?(["id": id, "event": "error", "message": error.localizedDescription])
+                        self.emitCloseOnce(id: id, code: 1006, reason: error.localizedDescription, wasClean: false)
+                    }
+                }
+            }
+        }
+    }
+
+    func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocolName: String?) {
+        guard let id = socketIds[webSocketTask.taskIdentifier], tasks[id] === webSocketTask else { return }
+        var payload: [String: Any] = ["id": id, "event": "open"]
+        if let protocolName, !protocolName.isEmpty { payload["protocol"] = protocolName }
+        emit?(payload)
+        receiveLoop(id: id, task: webSocketTask)
+    }
+
+    func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {
+        guard let id = socketIds.removeValue(forKey: webSocketTask.taskIdentifier) else { return }
+        tasks.removeValue(forKey: id)
+        let reasonText = reason.map { String(decoding: $0, as: UTF8.self) } ?? ""
+        emitCloseOnce(id: id, code: closeCode.rawValue, reason: reasonText, wasClean: closeCode == .normalClosure)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard let id = socketIds.removeValue(forKey: task.taskIdentifier) else { return }
+        tasks.removeValue(forKey: id)
+        if let error, !closedIds.contains(id) {
+            emit?(["id": id, "event": "error", "message": error.localizedDescription])
+            emitCloseOnce(id: id, code: 1006, reason: error.localizedDescription, wasClean: false)
+        } else {
+            emitCloseOnce(id: id, code: 1000, reason: "", wasClean: true)
+        }
+    }
+}

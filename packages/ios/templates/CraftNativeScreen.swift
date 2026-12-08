@@ -8758,6 +8758,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
     private let barometer = CraftNativeBarometer()
     private let pedometer = CraftNativePedometer()
     private let streams = CraftNativeEventStreams()
+    private let webSockets = CraftNativeWebSockets()
     /// A request a screen-owned module answers, by request token, and how to
     /// call it off when it times out or is cancelled.
     private var screenRequestCancellers: [String: () -> Void] = [:]
@@ -9153,6 +9154,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         barometer.close()
         pedometer.close()
         streams.close()
+        webSockets.closeAll()
         screenRequestCancellers.values.forEach { $0() }
         screenRequestCancellers.removeAll()
     }
@@ -9916,6 +9918,96 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
                 }
                 globalThis.__craftInstallNativeDialog = installNativeDialog;
                 installNativeDialog();
+                if (typeof globalThis.WebSocket !== 'function' && Array.isArray(bridge.capabilities) && bridge.capabilities.indexOf('webSocket') >= 0) {
+                    var wsInstances = {};
+                    var wsSeq = 0;
+                    bridge.addMessageListener(function(raw) {
+                        var msg;
+                        try { msg = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch (error) { return; }
+                        if (!msg || msg.type !== 'WEBSOCKET_EVENT' || !msg.payload) return;
+                        var p = msg.payload;
+                        var sock = wsInstances[p.id];
+                        if (!sock) return;
+                        if (p.event === 'open') {
+                            sock.readyState = 1;
+                            if (typeof p.protocol === 'string') sock.protocol = p.protocol;
+                            sock._emit('open', { type: 'open', target: sock });
+                        } else if (p.event === 'message') {
+                            sock._emit('message', { type: 'message', data: p.data, target: sock });
+                        } else if (p.event === 'error') {
+                            sock._emit('error', { type: 'error', message: p.message || 'WebSocket error', target: sock });
+                        } else if (p.event === 'close') {
+                            sock.readyState = 3;
+                            delete wsInstances[p.id];
+                            sock._emit('close', { type: 'close', code: p.code || 1000, reason: p.reason || '', wasClean: p.wasClean === true, target: sock });
+                        }
+                    });
+                    function CraftWebSocket(url, protocols) {
+                        var lowerUrl = typeof url === 'string' ? url.toLowerCase() : '';
+                        if (lowerUrl.indexOf('ws://') !== 0 && lowerUrl.indexOf('wss://') !== 0) {
+                            throw new Error('Invalid WebSocket URL: ' + String(url));
+                        }
+                        this.url = url;
+                        this.protocol = '';
+                        this.readyState = 0;
+                        this.bufferedAmount = 0;
+                        this.binaryType = 'blob';
+                        this.onopen = null;
+                        this.onmessage = null;
+                        this.onerror = null;
+                        this.onclose = null;
+                        this._listeners = { open: [], message: [], error: [], close: [] };
+                        this._id = 'ws-' + (++wsSeq);
+                        wsInstances[this._id] = this;
+                        var protoList = Array.isArray(protocols) ? protocols : (typeof protocols === 'string' && protocols ? [protocols] : []);
+                        var self = this;
+                        request('WebSocket', 'open', [{ id: this._id, url: url, protocols: protoList }], true).catch(function(err) {
+                            if (self.readyState === 3) return;
+                            self.readyState = 3;
+                            delete wsInstances[self._id];
+                            var message = (err && err.message) ? err.message : 'WebSocket failed to open';
+                            self._emit('error', { type: 'error', message: message, target: self });
+                            self._emit('close', { type: 'close', code: 1006, reason: message, wasClean: false, target: self });
+                        });
+                    }
+                    CraftWebSocket.CONNECTING = 0;
+                    CraftWebSocket.OPEN = 1;
+                    CraftWebSocket.CLOSING = 2;
+                    CraftWebSocket.CLOSED = 3;
+                    CraftWebSocket.prototype.CONNECTING = 0;
+                    CraftWebSocket.prototype.OPEN = 1;
+                    CraftWebSocket.prototype.CLOSING = 2;
+                    CraftWebSocket.prototype.CLOSED = 3;
+                    CraftWebSocket.prototype._emit = function(type, event) {
+                        var prop = this['on' + type];
+                        if (typeof prop === 'function') { try { prop.call(this, event); } catch (e) {} }
+                        var list = (this._listeners[type] || []).slice();
+                        for (var i = 0; i < list.length; i++) {
+                            try { list[i].call(this, event); } catch (e) {}
+                        }
+                    };
+                    CraftWebSocket.prototype.addEventListener = function(type, listener) {
+                        if (typeof listener !== 'function') return;
+                        if (!this._listeners[type]) this._listeners[type] = [];
+                        if (this._listeners[type].indexOf(listener) < 0) this._listeners[type].push(listener);
+                    };
+                    CraftWebSocket.prototype.removeEventListener = function(type, listener) {
+                        var list = this._listeners[type];
+                        if (!list) return;
+                        var idx = list.indexOf(listener);
+                        if (idx >= 0) list.splice(idx, 1);
+                    };
+                    CraftWebSocket.prototype.send = function(data) {
+                        if (this.readyState !== 1) throw new Error('WebSocket is not open');
+                        request('WebSocket', 'send', [this._id, typeof data === 'string' ? data : String(data)], false).catch(function() {});
+                    };
+                    CraftWebSocket.prototype.close = function(code, reason) {
+                        if (this.readyState === 2 || this.readyState === 3) return;
+                        this.readyState = 2;
+                        request('WebSocket', 'close', [this._id, typeof code === 'number' ? code : 1000, typeof reason === 'string' ? reason : ''], false).catch(function() {});
+                    };
+                    globalThis.WebSocket = CraftWebSocket;
+                }
             })();
         """)
         // `AudioContext` and the rest of Web Audio, rendered natively.
@@ -11143,6 +11235,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         barometer.emit = { [weak self] detail in self?.send(type: "CRAFT_EVENT", payload: ["event": "craftBarometerUpdate", "detail": detail]) }
         sounds.emit = { [weak self] payload in self?.send(type: "SOUND_EVENT", payload: payload) }
         streams.emit = { [weak self] payload in self?.send(type: "NETWORK_STREAM", payload: payload) }
+        webSockets.emit = { [weak self] payload in self?.send(type: "WEBSOCKET_EVENT", payload: payload) }
         sendAppState(CraftNativeActions.currentAppState())
         // Links are the screens' to show; the app script hears none.
         guard !isAppScript else { return }
@@ -11857,6 +11950,18 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
             streams.open(id: streamId, options: options, answer: reply)
         case ("Network", "cancelStream"):
             streams.cancel(id: id)
+            reply(.success(true))
+        case ("WebSocket", "open"):
+            let options = args.first as? [String: Any] ?? [:]
+            let socketId = options["id"] as? String ?? ""
+            webSockets.open(id: socketId, options: options, answer: reply)
+        case ("WebSocket", "send"):
+            let data = args.count > 1 ? (args[1] as? String ?? "") : ""
+            webSockets.send(id: id, data: data, answer: reply)
+        case ("WebSocket", "close"):
+            let code = args.count > 1 ? (args[1] as? Int ?? 1000) : 1000
+            let reason = args.count > 2 ? (args[2] as? String ?? "") : ""
+            webSockets.close(id: id, code: code, reason: reason)
             reply(.success(true))
         case ("Audio", "play"):
             guard args.count > 1, let address = args[1] as? String, let url = URL(string: address), url.scheme != nil, !id.isEmpty else {
