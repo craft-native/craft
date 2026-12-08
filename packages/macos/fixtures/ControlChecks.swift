@@ -56,31 +56,141 @@ final class CraftMacRuntime {
     }
 
     static func pressableChecks(_ renderer: CraftMacRenderer, _ runtime: CraftMacRuntime, _ window: NSWindow) {
-        func renderOptions(disabled: Bool = false) {
+        func accessibleTree(from root: Any) -> [(role: NSAccessibility.Role?, label: String, id: String, element: AnyObject)] {
+            var found: [(NSAccessibility.Role?, String, String, AnyObject)] = []
+            func visit(_ item: Any) {
+                if let view = item as? NSView {
+                    if view.isAccessibilityElement() {
+                        found.append((view.accessibilityRole(), view.accessibilityLabel() ?? "", view.accessibilityIdentifier(), view))
+                    }
+                    for child in view.accessibilityChildren() ?? [] { visit(child) }
+                } else if let cell = item as? NSCell {
+                    found.append((cell.accessibilityRole(), cell.accessibilityLabel() ?? cell.accessibilityTitle() ?? "", cell.accessibilityIdentifier(), cell))
+                } else if let el = item as? NSAccessibilityElement {
+                    for child in el.accessibilityChildren() ?? [] { visit(child) }
+                }
+            }
+            visit(root)
+            return found
+        }
+
+        func renderOptions(disabled: Bool = false, hidden: Bool = false, displayNone: Bool = false, accessibilityHidden: Bool = false, ancestorHidden: Bool = false) {
             let caption = node("options-caption", "Text", props: ["text": "Options"])
-            let options = node("options", "Pressable", ["width": 100, "height": 40], [caption], props: [
-                "testID": "menu-item-options", "accessibilityLabel": "Options for Diner Coffee", "disabled": disabled,
+            var style: [String: Any] = ["width": 100, "height": 40]
+            if displayNone { style["display"] = "none" }
+            let options = node("options", "Pressable", style, [caption], props: [
+                "testID": "menu-item-options",
+                "accessibilityLabel": "Options for Diner Coffee",
+                "disabled": disabled,
+                "hidden": hidden,
+                "accessibilityHidden": accessibilityHidden,
             ], events: ["onPress": "open-options"])
-            renderer.render(node("root", "View", ["flexGrow": 1], [options]))
+            let wrapper = node("options-wrap", "View", ancestorHidden ? ["display": "none"] : [:], [options])
+            renderer.render(node("root", "View", ["flexGrow": 1], [wrapper]))
         }
 
         renderOptions()
         let options = renderer.boxes["options"]!
         require(options.isAccessibilityElement() && options.accessibilityRole() == .button, "A labelled Pressable is missing its accessible button")
         require(options.accessibilityIdentifier() == "menu-item-options" && options.accessibilityLabel() == "Options for Diner Coffee", "The Pressable lost its name or identifier")
+        require((options.accessibilityChildren() ?? []).isEmpty, "A leaf named Pressable should not expose duplicate static-text children")
+        require(options.control?.accessibilityLabel() == nil, "A named Pressable should not duplicate its label on its inner flow")
+        let initialTree = accessibleTree(from: window.contentView!)
+        require(initialTree.contains { $0.role == .button && $0.id == "menu-item-options" && $0.label == "Options for Diner Coffee" },
+                "The named Pressable was absent from the window accessibility tree")
         require(window.makeFirstResponder(options), "The Pressable could not take keyboard focus")
         let before = runtime.events.count
         require(options.accessibilityPerformPress(), "The accessible Press action failed")
         let space = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
             windowNumber: window.windowNumber, context: nil, characters: " ", charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49)!
         options.keyDown(with: space)
+        let repeatSpace = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: " ", charactersIgnoringModifiers: " ", isARepeat: true, keyCode: 49)!
+        options.keyDown(with: repeatSpace)
         require(runtime.events.dropFirst(before).map(\.0) == ["open-options", "open-options"], "Accessibility and keyboard activation must each dispatch one press")
 
+        // Disabled resigns focus and refuses accessibility, keyboard, and mouse activation.
         renderOptions(disabled: true)
         require(renderer.boxes["options"] === options, "Updating a Pressable recreated it")
         require(options.isAccessibilityElement() && !options.isAccessibilityEnabled(), "A disabled Pressable did not report its disabled state")
+        require(window.firstResponder !== options, "Disabling a focused Pressable left it as first responder")
         require(!options.acceptsFirstResponder && !options.accessibilityPerformPress(), "A disabled Pressable could still be activated")
+        options.keyDown(with: space)
+        let click = NSEvent.mouseEvent(with: .leftMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+        options.mouseDown(with: click)
         require(runtime.events.count == before + 2, "The disabled Pressable dispatched an action")
+
+        // Hidden (hidden prop, display: none, accessibilityHidden, and hidden ancestor) refuses activation.
+        renderOptions()
+        require(window.makeFirstResponder(options), "Re-enabled Pressable could not regain focus")
+        renderOptions(hidden: true)
+        require(!options.isAccessibilityElement() && !options.acceptsFirstResponder && !options.accessibilityPerformPress(), "A hidden Pressable stayed accessible or activatable")
+        require(window.firstResponder !== options, "Hiding a focused Pressable left it as first responder")
+        options.keyDown(with: space)
+        options.mouseDown(with: click)
+        require(runtime.events.count == before + 2, "A hidden Pressable dispatched an action")
+
+        renderOptions(displayNone: true)
+        require(!options.isAccessibilityElement() && !options.acceptsFirstResponder && !options.accessibilityPerformPress(), "A display:none Pressable stayed accessible or activatable")
+        options.mouseDown(with: click)
+        require(runtime.events.count == before + 2, "A display:none Pressable dispatched an action")
+
+        renderOptions(accessibilityHidden: true)
+        require(!options.isAccessibilityElement() && !options.acceptsFirstResponder && !options.accessibilityPerformPress(), "An accessibilityHidden Pressable stayed accessible or activatable")
+        require(options.control?.accessibilityLabel() == nil, "An accessibilityHidden Pressable leaked its label to its inner flow")
+
+        renderOptions(ancestorHidden: true)
+        require(!options.acceptsFirstResponder && !options.accessibilityPerformPress(), "A Pressable inside a hidden ancestor stayed activatable")
+        options.keyDown(with: space)
+        options.mouseDown(with: click)
+        require(runtime.events.count == before + 2, "A Pressable inside a hidden ancestor dispatched an action")
+
+        // Explicit accessibilityRole="button" falls back to child text when accessibilityLabel is omitted.
+        let roleButton = node("role-options", "Pressable", ["width": 100, "height": 40], [
+            node("role-caption", "Text", props: ["text": "Options"]),
+        ], props: ["testID": "role-options", "accessibilityRole": "button"], events: ["onPress": "open-role-options"])
+        renderer.render(node("root", "View", ["flexGrow": 1], [roleButton]))
+        let roleBox = renderer.boxes["role-options"]!
+        require(roleBox.isAccessibilityElement() && roleBox.accessibilityRole() == .button && roleBox.accessibilityLabel() == "Options",
+                "A Pressable with accessibilityRole=button did not fall back to its text label")
+
+        // A named Pressable wrapping a nested interactive control keeps that control in the accessibility tree.
+        let nestedOpt = node("nested-opt", "Pressable", ["width": 80, "height": 30], [
+            node("nested-opt-text", "Text", props: ["text": "Options"]),
+        ], props: ["testID": "nested-options", "accessibilityLabel": "Options for Diner Coffee"], events: ["onPress": "nested-open"])
+        let outerCard = node("outer-card", "Pressable", ["width": 240, "height": 60], [nestedOpt],
+                             props: ["testID": "card-press", "accessibilityLabel": "Diner Coffee"], events: ["onPress": "card-open"])
+        renderer.render(node("root", "View", ["flexGrow": 1], [outerCard]))
+        let nestedTree = accessibleTree(from: window.contentView!)
+        require(nestedTree.contains { $0.role == .button && $0.id == "nested-options" && $0.label == "Options for Diner Coffee" },
+                "A nested named Pressable inside a named Pressable was hidden from the accessibility tree")
+
+        // Dynamic filtering inside a ScrollView keeps the filtered item's Pressable and nested Button discoverable.
+        func menuItem(_ id: String, _ name: String) -> [String: Any] {
+            let opt = node("\(id)-opt", "Pressable", ["width": 90, "height": 32], [
+                node("\(id)-opt-text", "Text", props: ["text": "Options"]),
+            ], props: ["testID": "\(id)-options", "accessibilityLabel": "Options for \(name)"], events: ["onPress": "opt-\(id)"])
+            let add = node("\(id)-add", "Button", ["width": 80, "height": 32], props: ["title": "Add \(name)", "testID": "\(id)-add"], events: ["onPress": "add-\(id)"])
+            return node(id, "View", ["flexDirection": "row", "height": 48], [
+                node("\(id)-name", "Text", props: ["text": name]), opt, add,
+            ])
+        }
+        var menuListNode = node("menu-list", "View", [:], [menuItem("tea", "Mint Tea"), menuItem("coffee", "Diner Coffee")])
+        let scrollNode = node("menu-scroll", "ScrollView", ["flexGrow": 1], [menuListNode])
+        let menuRoot = node("root", "View", ["flexGrow": 1], [scrollNode])
+        renderer.render(menuRoot)
+
+        menuListNode = node("menu-list", "View", [:], [menuItem("coffee", "Diner Coffee")])
+        let parents: [String: String] = ["menu-scroll": "root", "menu-list": "menu-scroll"]
+        let updated = renderer.update(["menu-list"], parentOf: { parents[$0] }, node: { $0 == "menu-list" ? menuListNode : nil })
+        require(updated, "Dynamic menu filter update should succeed in place")
+        let filteredTree = accessibleTree(from: window.contentView!)
+        require(filteredTree.contains { $0.role == .button && $0.id == "coffee-options" && $0.label == "Options for Diner Coffee" },
+                "Filtered menu item Pressable was absent from the window accessibility tree")
+        require(filteredTree.contains { $0.role == .button && $0.id == "coffee-add" && $0.label == "Add Diner Coffee" },
+                "Filtered menu item Button was absent from the window accessibility tree")
+        require(!filteredTree.contains { $0.id == "tea-options" }, "Removed menu item stayed in the accessibility tree after filtering")
     }
 
     static func buttonTitleChecks(_ renderer: CraftMacRenderer, _ window: NSWindow) {

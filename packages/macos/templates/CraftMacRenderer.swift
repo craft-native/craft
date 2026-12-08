@@ -278,7 +278,8 @@ func dimension(_ value: Any?, base: CGFloat) -> CGFloat? {
     return nil
 }
 func nativeText(_ node: [String: Any]) -> String {
-    (node["children"] as? [Any] ?? []).map { child -> String in
+    if let text = (node["props"] as? [String: Any])?["text"] as? String { return text }
+    return (node["children"] as? [Any] ?? []).map { child -> String in
         if let text = child as? String { return text }
         if let node = child as? [String: Any] { return nativeText(node) }
         return ""
@@ -466,10 +467,36 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
     private var isPressDisabled: Bool {
         props["disabled"] as? Bool == true || (props["accessibilityState"] as? [String: Any])?["disabled"] as? Bool == true
     }
-    override var acceptsFirstResponder: Bool { isPressable && isAccessibilityElement() && !isPressDisabled }
+    override var acceptsFirstResponder: Bool { isPressable && isAccessibilityElement() && !isPressDisabled && !isHiddenOrHasHiddenAncestor }
     override var focusRingMaskBounds: NSRect { isPressable ? bounds : super.focusRingMaskBounds }
     override func drawFocusRingMask() {
         if isPressable { bounds.fill() } else { super.drawFocusRingMask() }
+    }
+    override func accessibilityChildren() -> [Any]? {
+        // A leaf named Pressable (icon/text caption only) behaves like a native
+        // NSButton without exposing duplicate static-text children; if it wraps
+        // interactive controls, keep them reachable in the accessibility tree (#644).
+        if isPressable && isAccessibilityElement() && !hasInteractiveAccessibilityDescendant() {
+            return []
+        }
+        return super.accessibilityChildren()
+    }
+    private func hasInteractiveAccessibilityDescendant() -> Bool {
+        func search(_ view: NSView) -> Bool {
+            for child in view.subviews where !child.isHidden {
+                if let box = child as? CraftMacBox {
+                    if box.isPressable && box.isAccessibilityElement() { return true }
+                    if let inner = box.control, inner is NSButton || inner is NSSwitch || inner is NSPopUpButton
+                        || inner is NSSegmentedControl || inner is NSSlider || inner is NSDatePicker
+                        || inner is CraftMacTable || (inner as? NSTextField)?.isEditable == true {
+                        return true
+                    }
+                }
+                if search(child) { return true }
+            }
+            return false
+        }
+        return search(self)
     }
     override func accessibilityPerformPress() -> Bool {
         guard acceptsFirstResponder else { return false }
@@ -616,18 +643,35 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         } else { material?.removeFromSuperview(); material = nil }
         let identifier = props["testID"] as? String ?? props["testId"] as? String ?? props["accessibilityIdentifier"] as? String ?? id
         let label = props["accessibilityLabel"] as? String ?? props["aria-label"] as? String ?? props["title"] as? String
+        let accessibilityHidden = props["accessibilityHidden"] as? Bool == true
+        let controlLabel = accessibilityHidden || isHidden ? nil : label
         if isPressable {
             // The box handles presses. Expose a named action without replacing its styled children.
-            let namedAction = events["onPress"] != nil && label?.isEmpty == false && props["accessibilityHidden"] as? Bool != true
+            let explicitRole = props["accessibilityRole"] as? String
+            let roleFallback = (explicitRole == "button" || explicitRole == "link")
+                ? nativeText(node).trimmingCharacters(in: .whitespacesAndNewlines)
+                : ""
+            let resolvedLabel = (label?.isEmpty == false ? label : nil) ?? (roleFallback.isEmpty ? nil : roleFallback)
+            let namedAction = events["onPress"] != nil && resolvedLabel != nil && !accessibilityHidden && !isHidden
             setAccessibilityElement(namedAction)
             setAccessibilityIdentifier(namedAction ? identifier : nil)
-            setAccessibilityRole(namedAction ? (props["accessibilityRole"] as? String == "link" ? .link : .button) : nil)
-            setAccessibilityLabel(namedAction ? label : nil)
+            setAccessibilityRole(namedAction ? (explicitRole == "link" ? .link : .button) : nil)
+            setAccessibilityLabel(namedAction ? resolvedLabel : nil)
             setAccessibilityEnabled(!isPressDisabled)
             focusRingType = namedAction ? .exterior : .none
+            if window?.firstResponder === self, !acceptsFirstResponder { window?.makeFirstResponder(nil) }
             control?.setAccessibilityIdentifier(namedAction ? nil : identifier)
-        } else { control?.setAccessibilityIdentifier(identifier) }
-        if let label { control?.setAccessibilityLabel(label) }
+            control?.setAccessibilityLabel(namedAction ? nil : controlLabel)
+        } else {
+            control?.setAccessibilityIdentifier(identifier)
+            control?.setAccessibilityLabel(controlLabel)
+            // AppKit exposes NSControl's NSCell (NSButtonCell, NSTextFieldCell, etc.)
+            // in the window accessibility tree rather than the NSControl view itself (#644).
+            if let cell = (control as? NSControl)?.cell {
+                cell.setAccessibilityIdentifier(identifier)
+                cell.setAccessibilityLabel(controlLabel)
+            }
+        }
         let tooltip = props["tooltip"] as? String ?? props["title"] as? String
         self.toolTip = tooltip
         control?.toolTip = tooltip
@@ -654,7 +698,10 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         if let button = control as? NSButton {
             let title = props["title"] as? String ?? nativeText(node)
             button.title = props["iconOnly"] as? Bool == true ? "" : title
-            button.setAccessibilityLabel(label ?? title)
+            let buttonLabel = accessibilityHidden || isHidden ? nil : (label ?? title)
+            button.setAccessibilityLabel(buttonLabel)
+            button.cell?.setAccessibilityLabel(buttonLabel)
+            button.cell?.setAccessibilityIdentifier(identifier)
             button.font = font
             button.alignment = style["textAlign"] as? String == "left" ? .left : style["textAlign"] as? String == "right" ? .right : .center
             button.isEnabled = props["disabled"] as? Bool != true
@@ -803,7 +850,16 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
                 field.placeholderString = props["placeholder"] as? String
             }
             if let bordered = props["bordered"] as? Bool { field.isBordered = bordered; field.drawsBackground = bordered }
-            field.setAccessibilityIdentifier(props["testID"] as? String ?? props["testId"] as? String ?? id)
+            let fieldIdentifier = props["testID"] as? String ?? props["testId"] as? String ?? props["accessibilityIdentifier"] as? String ?? id
+            let fieldLabel = (props["accessibilityHidden"] as? Bool == true || isHidden)
+                ? nil
+                : (props["accessibilityLabel"] as? String ?? props["aria-label"] as? String ?? props["title"] as? String)
+            field.setAccessibilityIdentifier(fieldIdentifier)
+            field.cell?.setAccessibilityIdentifier(fieldIdentifier)
+            if let fieldLabel {
+                field.setAccessibilityLabel(fieldLabel)
+                field.cell?.setAccessibilityLabel(fieldLabel)
+            }
         }
     }
 
@@ -1373,7 +1429,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         fire("onEndEditing", ["text": text.string, "value": text.string]); fire("onBlur", ["text": text.string, "value": text.string])
     }
     override func mouseDown(with event: NSEvent) {
-        if isPressable && isPressDisabled { return }
+        if isPressable && (isPressDisabled || isHiddenOrHasHiddenAncestor) { return }
         downPoint = event.locationInWindow
         if style["pressStyle"] is [String: Any] { pressing = true; applyAppearance(animated: false) }
         if events["onPress"] != nil { fire("onPress") } else { super.mouseDown(with: event) }
@@ -2482,6 +2538,7 @@ final class CraftMacRenderer {
         root.needsLayout = true
         root.layoutSubtreeIfNeeded()
         synchronizeSheets(modals)
+        if let window { NSAccessibility.post(element: window, notification: .layoutChanged) }
         return true
     }
 
@@ -2573,6 +2630,7 @@ final class CraftMacRenderer {
             scroll.contentView.scroll(to: CGPoint(x: origin.x, y: y)); scroll.reflectScrolledClipView(scroll.contentView)
         }
         root.needsLayout = true
+        if let window { NSAccessibility.post(element: window, notification: .layoutChanged) }
     }
 }
 
