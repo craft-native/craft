@@ -127,6 +127,7 @@ dependencies {
 {{VIDEO_EXPORT_DEPENDENCIES}}
 
 {{MACHINE_LEARNING_DEPENDENCIES}}
+{{QR_SCANNER_DEPENDENCY}}
 
     // Google Play Billing (included only when in-app purchase is enabled)
 {{BILLING_DEPENDENCIES}}

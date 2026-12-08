@@ -1468,6 +1468,17 @@ internal class CraftNativeMapView(context: Context) : FrameLayout(context) {
         complete(requestToken, failure("CAPABILITY_DISABLED", "Biometric authentication is disabled"), completion)
     }`)
     }
+    if (!config.enableQRScanner) {
+      capabilityTemplate = capabilityTemplate
+        .replace(/^import com\.google\.mlkit\.vision\.codescanner\..*\n/gm, '')
+        .replace(/    \/\/ CRAFT_QR_SCANNER_METHODS_START[\s\S]*?    \/\/ CRAFT_QR_SCANNER_METHODS_END/, () => `    private fun scanQRCode(
+        requestToken: String,
+        @Suppress("UNUSED_PARAMETER") args: JSONArray,
+        completion: (CraftNativeCapabilityResult) -> Unit,
+    ) {
+        complete(requestToken, failure("CAPABILITY_DISABLED", "QR scanner is disabled"), completion)
+    }`)
+    }
     writeFileSync(
       join(output, 'app/src/main/java', packagePath, 'CraftNativeMutation.kt'),
       mutationTemplate.replace(/\{\{PACKAGE_NAME\}\}/g, finalPackageName),
@@ -2112,6 +2123,9 @@ ${cleartextDomains.map(d => `        <domain includeSubdomains="false">${escapeX
     .replace(/\{\{MACHINE_LEARNING_DEPENDENCIES\}\}/g, mlKitEnabled
       ? ['barcode-scanning:17.3.0', 'image-labeling:17.0.9', 'object-detection:17.0.2', 'text-recognition:16.0.1']
           .map(module => `    implementation("com.google.mlkit:${module}")`).join('\n')
+      : '')
+    .replace(/\{\{QR_SCANNER_DEPENDENCY\}\}/g, config.enableQRScanner
+      ? '    implementation("com.google.android.gms:play-services-code-scanner:16.1.0")'
       : '')
     .replace(/\{\{PACKAGE_NAME\}\}/g, finalPackageName)
     .replace(/\{\{VERSION_NAME\}\}/g, escapeKotlinString(config.version || '1.0.0'))

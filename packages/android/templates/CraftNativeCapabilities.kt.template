@@ -25,6 +25,8 @@ import androidx.core.content.ContextCompat
 import androidx.core.app.ActivityCompat
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import androidx.fragment.app.FragmentActivity
 import org.json.JSONArray
 import org.json.JSONObject
@@ -256,6 +258,7 @@ internal class CraftNativeCapabilities(
         if (config.optBoolean("enableLocalDatabase")) put("database")
         if (config.optBoolean("enableDeepLinks")) put("deepLinks")
         if (config.optBoolean("enableLocalNotifications")) put("notifications")
+        if (config.optBoolean("enableQRScanner")) put("qrScanner")
     }
 
     // Keep completion as the last argument for callers using Kotlin's trailing lambda.
@@ -363,6 +366,11 @@ internal class CraftNativeCapabilities(
                     completeFile(requestToken, files(requestToken, method, args), completion)
                 }
                 else -> complete(requestToken, failure("UNKNOWN_ACTION", "Unsupported Files method"), completion)
+            }
+            "QRScanner" -> if (method == "scan") {
+                scanQRCode(requestToken, args, completion)
+            } else {
+                complete(requestToken, failure("UNKNOWN_ACTION", "Unsupported QRScanner method"), completion)
             }
             else -> complete(requestToken, activity?.performImmediateCapability(module, method, args)
                 ?: failure("NEEDS_ACTIVITY", "$module.$method needs a screen"), completion)
@@ -1618,6 +1626,61 @@ internal class CraftNativeCapabilities(
         }
     }
     // CRAFT_BIOMETRIC_METHODS_END
+
+    // CRAFT_QR_SCANNER_METHODS_START
+    private fun scanQRCode(
+        requestToken: String,
+        @Suppress("UNUSED_PARAMETER") args: JSONArray,
+        completion: (CraftNativeCapabilityResult) -> Unit,
+    ) {
+        if (!config.optBoolean("enableQRScanner")) {
+            complete(requestToken, failure("CAPABILITY_DISABLED", "QR scanner is disabled"), completion)
+            return
+        }
+        onMain {
+            if (cancelled.remove(requestToken) || closed.get()) return@onMain
+            val host = activity
+            if (host == null) {
+                complete(requestToken, failure("NEEDS_ACTIVITY", "QR scanner needs a screen"), completion)
+                return@onMain
+            }
+            try {
+                val options = GmsBarcodeScannerOptions.Builder()
+                    .enableAutoZoom()
+                    .build()
+                val scanner = GmsBarcodeScanning.getClient(host, options)
+                scanner.startScan()
+                    .addOnSuccessListener { barcode ->
+                        val value = barcode.rawValue ?: barcode.displayValue ?: ""
+                        if (value.isNotEmpty()) {
+                            complete(
+                                requestToken,
+                                success(JSONObject()
+                                    .put("value", value)
+                                    .put("format", barcode.format)
+                                    .put("cancelled", false)),
+                                completion,
+                            )
+                        } else {
+                            complete(requestToken, success(JSONObject().put("cancelled", true)), completion)
+                        }
+                    }
+                    .addOnCanceledListener {
+                        complete(requestToken, success(JSONObject().put("cancelled", true)), completion)
+                    }
+                    .addOnFailureListener { error ->
+                        complete(
+                            requestToken,
+                            failure("QR_SCAN_FAILED", error.message ?: "QR code scan failed"),
+                            completion,
+                        )
+                    }
+            } catch (error: Exception) {
+                complete(requestToken, failure("QR_SCAN_FAILED", error.message ?: "QR scanner unavailable"), completion)
+            }
+        }
+    }
+    // CRAFT_QR_SCANNER_METHODS_END
 
     /**
      * A screen has closed. A transaction it began and never finished is

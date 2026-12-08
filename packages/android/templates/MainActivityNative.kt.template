@@ -1494,8 +1494,15 @@ internal class CraftNativeCelebration(private val view: View) {
 /** Authored nodes are boundaries; native control implementation views are not. */
 internal object CraftNativePointers {
     private data class State(var mode: String? = null, var container: Boolean = false,
-        var active: Boolean = false, var cancelled: Boolean = false, var route: List<String> = emptyList())
+        var active: Boolean = false, var cancelled: Boolean = false, var route: List<String> = emptyList(),
+        var lastTouchX: Float = Float.NaN, var lastTouchY: Float = Float.NaN)
     private val states = java.util.WeakHashMap<View, State>()
+
+    fun lastTouch(view: View): Pair<Float, Float>? {
+        val state = states[view] ?: return null
+        if (state.lastTouchX.isNaN() || state.lastTouchY.isNaN()) return null
+        return state.lastTouchX to state.lastTouchY
+    }
 
     fun configure(view: View, props: JSONObject, style: JSONObject, container: Boolean) {
         val raw = if (props.has("pointerEvents") && !props.isNull("pointerEvents")) props.opt("pointerEvents") else style.opt("pointerEvents")
@@ -1519,6 +1526,10 @@ internal object CraftNativePointers {
     fun dispatch(view: View, event: MotionEvent, native: (MotionEvent) -> Boolean): Boolean {
         CraftNativeChartInspection.touchBegan(event)
         val state = states.getOrPut(view) { State() }
+        if (event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_MOVE || event.actionMasked == MotionEvent.ACTION_UP) {
+            state.lastTouchX = event.x
+            state.lastTouchY = event.y
+        }
         val route = route(view)
         if (event.actionMasked == MotionEvent.ACTION_CANCEL) {
             state.active = false
@@ -9909,8 +9920,20 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun imageRequestKey(uri: String, headers: Map<String, String>): String =
-        uri + "\u0000" + headers.toSortedMap().entries.joinToString("\u0000") { "${it.key}=${it.value}" }
+    private fun imageRequestKey(uri: String, headers: Map<String, String>): String {
+        val base = if (uri.startsWith("data:image/") && uri.length > 256) {
+            // Fingerprint large inline frames (e.g. live remote desktop streams)
+            // so imageSources never retains megabytes of base64 strings.
+            var hash = -3750763034362895579L // FNV-1a 64-bit offset basis
+            for (i in 0 until uri.length) {
+                hash = (hash xor uri[i].code.toLong()) * 1099511628211L
+            }
+            "data:${uri.length}:${java.lang.Long.toHexString(hash)}"
+        } else {
+            uri
+        }
+        return base + "\u0000" + headers.toSortedMap().entries.joinToString("\u0000") { "${it.key}=${it.value}" }
+    }
 
     private fun immediateImage(uri: String): Bitmap? {
         if (uri.startsWith("data:image/") && uri.contains(',')) {
@@ -9944,17 +9967,39 @@ class MainActivity : AppCompatActivity() {
         val targetHeight = view.height.takeIf { it > 0 } ?: view.layoutParams?.height?.takeIf { it > 0 } ?: 0
 
         if (uri.startsWith("data:image/") && uri.contains(',')) {
-            view.setImageDrawable(null)
-            imageDidChange(view)
+            // Preserve the previous frame while decoding the next inline frame so
+            // live data-URI video streams swap seamlessly without flashing blank.
+            if (view.drawable == null) {
+                immediateImage(imageUri(defaultSource))?.let(view::setImageBitmap)
+                if (view.drawable != null) imageDidChange(view)
+            }
             emitImageEvent(screen, view, screen.imageLoadStartHandlers[view])
-            val bytes = runCatching { Base64.decode(uri.substringAfter(','), Base64.DEFAULT) }.getOrNull()
-            val bitmap = bytes?.let { decodeSampledBitmap(it, targetWidth, targetHeight) }
-            if (bitmap != null) {
-                view.setImageBitmap(bitmap)
-                imageDidChange(view)
-                emitImageEvent(screen, view, screen.imageLoadHandlers[view])
-                emitImageEvent(screen, view, screen.imageLoadEndHandlers[view])
-            } else imageFailure(screen, view, uri, "Image data is invalid")
+            val payload = uri.substringAfter(',')
+            if (uri.length <= 4096) {
+                val bytes = runCatching { Base64.decode(payload, Base64.DEFAULT) }.getOrNull()
+                val bitmap = bytes?.let { decodeSampledBitmap(it, targetWidth, targetHeight) }
+                if (bitmap != null) {
+                    view.setImageBitmap(bitmap)
+                    imageDidChange(view)
+                    emitImageEvent(screen, view, screen.imageLoadHandlers[view])
+                    emitImageEvent(screen, view, screen.imageLoadEndHandlers[view])
+                } else imageFailure(screen, view, uri, "Image data is invalid")
+                return
+            }
+            imageJobs[view] = imageExecutor.submit {
+                val bytes = runCatching { Base64.decode(payload, Base64.DEFAULT) }.getOrNull()
+                val bitmap = bytes?.let { decodeSampledBitmap(it, targetWidth, targetHeight) }
+                runOnUiThread {
+                    if (imageSources[view] != requestKey) return@runOnUiThread
+                    imageJobs.remove(view)
+                    if (bitmap != null) {
+                        view.setImageBitmap(bitmap)
+                        imageDidChange(view)
+                        emitImageEvent(screen, view, screen.imageLoadHandlers[view])
+                        emitImageEvent(screen, view, screen.imageLoadEndHandlers[view])
+                    } else imageFailure(screen, view, uri, "Image data is invalid")
+                }
+            }
             return
         }
         if (!uri.startsWith("/") && !uri.contains(':')) {
@@ -10899,7 +10944,25 @@ class MainActivity : AppCompatActivity() {
         if (!view.isEnabled) return
         val handler = screen.handlers[view]
         if (handler != null) {
-            send(screen, "EVENT", JSONObject().put("handlerName", handler).put("nativeEvent", JSONObject()))
+            val nativeEvent = JSONObject()
+            val density = resources.displayMetrics.density.coerceAtLeast(0.1f)
+            val widthPx = view.width.toFloat()
+            val heightPx = view.height.toFloat()
+            nativeEvent.put("width", (widthPx / density).toDouble())
+            nativeEvent.put("height", (heightPx / density).toDouble())
+            CraftNativePointers.lastTouch(view)?.let { (tx, ty) ->
+                val xDp = (tx / density).toDouble()
+                val yDp = (ty / density).toDouble()
+                nativeEvent.put("x", xDp)
+                nativeEvent.put("y", yDp)
+                nativeEvent.put("locationX", xDp)
+                nativeEvent.put("locationY", yDp)
+                if (widthPx > 0f && heightPx > 0f) {
+                    nativeEvent.put("normalizedX", (tx / widthPx).coerceIn(0f, 1f).toDouble())
+                    nativeEvent.put("normalizedY", (ty / heightPx).coerceIn(0f, 1f).toDouble())
+                }
+            }
+            send(screen, "EVENT", JSONObject().put("handlerName", handler).put("nativeEvent", nativeEvent))
         } else {
             screen.linkTargets[view]?.let { target -> navigateOpen(target) }
         }

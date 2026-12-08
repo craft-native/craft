@@ -1002,6 +1002,11 @@ internal object CraftNativePrelude {
                 actionSheet: function(options) { return nativeRequest('Dialog', 'actionSheet', [options || {}], true).then(function(id) { return typeof id === 'string' ? id : null; }); },
               };
             }
+            if (Array.isArray(__stxNativeBridge.capabilities) && __stxNativeBridge.capabilities.indexOf('qrScanner') >= 0) {
+              craft.qrScanner = {
+                scan: function(options) { return nativeRequest('QRScanner', 'scan', [options || {}], true); },
+              };
+            }
           }
           globalThis.__craftInstallNativeDialog = installNativeDialog;
           installNativeDialog();
