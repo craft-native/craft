@@ -40,6 +40,7 @@ describe('Craft Android native streaming, tap coordinates, and QR scanner', () =
     })
 
     const mainKt = readFileSync(join(withQr, 'app/src/main/java/dev/craft/streamon/MainActivity.kt'), 'utf8')
+    const shellKt = readFileSync(join(withQr, 'app/src/main/java/dev/craft/streamon/CraftNativeShell.kt'), 'utf8')
     const capsOn = readFileSync(join(withQr, 'app/src/main/java/dev/craft/streamon/CraftNativeCapabilities.kt'), 'utf8')
     const gradleOn = readFileSync(join(withQr, 'app/build.gradle.kts'), 'utf8')
     const capsOff = readFileSync(join(withoutQr, 'app/src/main/java/dev/craft/streamoff/CraftNativeCapabilities.kt'), 'utf8')
@@ -61,5 +62,12 @@ describe('Craft Android native streaming, tap coordinates, and QR scanner', () =
     expect(gradleOff).not.toContain('play-services-code-scanner')
     expect(capsOff).not.toContain('GmsBarcodeScanning')
     expect(capsOff).toContain('QR scanner is disabled')
+
+    // Native WebSocket capability & V8 WebSocket polyfill wired
+    expect(capsOn).toContain('put("webSocket")')
+    expect(capsOn).toContain('class CraftNativeWebSockets')
+    expect(mainKt).toContain('val webSockets = CraftNativeWebSockets()')
+    expect(mainKt).toContain('WEBSOCKET_EVENT')
+    expect(shellKt).toContain('globalThis.WebSocket = CraftWebSocket;')
   })
 })

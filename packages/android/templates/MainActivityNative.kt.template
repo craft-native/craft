@@ -6200,6 +6200,8 @@ class MainActivity : AppCompatActivity() {
         val soundRequestCancellers = mutableMapOf<String, () -> Unit>()
         /** Streaming fetches (#614): they belong to the screen and close with it. */
         val streams = CraftNativeEventStreams()
+        /** Native WebSocket connections: they belong to the screen and close with it. */
+        val webSockets = CraftNativeWebSockets()
         /** Snapshot writes awaiting the writer thread; close rejects them once. */
         val pendingSyncResults = mutableSetOf<String>()
         var active = true
@@ -6221,6 +6223,7 @@ class MainActivity : AppCompatActivity() {
             soundRequestCancellers.clear()
             sounds.close()
             streams.close()
+            webSockets.closeAll()
             motion?.close()
             barometer?.close()
             pedometer?.close()
@@ -10512,6 +10515,20 @@ class MainActivity : AppCompatActivity() {
         } else if (module == "Network" && method == "cancelStream") {
             { completion ->
                 screen.streams.cancel(args.optString(0))
+                completion(CraftNativeCapabilityResult(data = true))
+            }
+        } else if (module == "WebSocket" && method == "open") {
+            { completion ->
+                screen.webSockets.emit = { payload -> if (screen.active) send(screen, "WEBSOCKET_EVENT", payload) }
+                screen.webSockets.open(args, completion)
+            }
+        } else if (module == "WebSocket" && method == "send") {
+            { completion ->
+                screen.webSockets.send(args, completion)
+            }
+        } else if (module == "WebSocket" && method == "close") {
+            { completion ->
+                screen.webSockets.close(args)
                 completion(CraftNativeCapabilityResult(data = true))
             }
         } else if (services.handles(module)) {

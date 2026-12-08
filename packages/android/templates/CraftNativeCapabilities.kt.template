@@ -247,6 +247,7 @@ internal class CraftNativeCapabilities(
         put("network")
         // #614: Network.stream, read as it arrives (CraftNativeEventStreams).
         put("eventStream")
+        put("webSocket")
         put("storageCompareAndSet")
         put("storageSetIfAbsent")
         put("crypto")
@@ -2287,5 +2288,346 @@ internal class CraftNativeEventStreams {
             break
         }
         return String(bytes, 0, cut, Charsets.UTF_8) to bytes.copyOfRange(cut, bytes.size)
+    }
+}
+
+/**
+ * Pure zero-dependency RFC 6455 WebSocket client for Android native STX screens
+ * (`globalThis.WebSocket`). Supports `ws://` and `wss://`, payloads up to 32 MiB
+ * (e.g. live remote desktop frames), fragmented messages, ping/pong keepalive,
+ * and automatic teardown when the owning screen closes.
+ */
+internal class CraftNativeWebSockets {
+    private companion object {
+        const val MAX_FRAME_BYTES = 32 * 1024 * 1024
+        const val CONNECT_TIMEOUT_MS = 15_000
+    }
+
+    private class Connection(
+        val id: String,
+        val uri: java.net.URI,
+        val protocols: List<String>,
+        @Volatile var socket: java.net.Socket? = null,
+        @Volatile var output: java.io.OutputStream? = null,
+        val writeLock: Any = Any(),
+        val closed: AtomicBoolean = AtomicBoolean(false),
+    )
+
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val readerExecutor = ThreadPoolExecutor(
+        16,
+        16,
+        60L,
+        TimeUnit.SECONDS,
+        LinkedBlockingQueue(64),
+    ).apply { allowCoreThreadTimeOut(true) }
+    private val writerExecutor = ThreadPoolExecutor(
+        4,
+        4,
+        60L,
+        TimeUnit.SECONDS,
+        LinkedBlockingQueue(256),
+    ).apply { allowCoreThreadTimeOut(true) }
+    private val random = java.security.SecureRandom()
+    private val sockets = ConcurrentHashMap<String, Connection>()
+    @Volatile var emit: ((JSONObject) -> Unit)? = null
+
+    fun open(args: JSONArray, completion: (CraftNativeCapabilityResult) -> Unit) {
+        val options = args.optJSONObject(0)
+        val id = options?.optString("id")?.trim().orEmpty()
+        val rawUrl = options?.optString("url")?.trim().orEmpty()
+        if (id.isEmpty() || sockets.containsKey(id) || rawUrl.isEmpty()) {
+            completion(CraftNativeCapabilityResult(code = "INVALID_ARGUMENT", message = "WebSocket needs an id and a valid ws:// or wss:// URL"))
+            return
+        }
+        val uri = runCatching { java.net.URI(rawUrl) }.getOrNull()
+        val scheme = uri?.scheme?.lowercase()
+        val host = uri?.host
+        if (uri == null || (scheme != "ws" && scheme != "wss") || host.isNullOrBlank()) {
+            completion(CraftNativeCapabilityResult(code = "INVALID_ARGUMENT", message = "WebSocket URL must start with ws:// or wss://"))
+            return
+        }
+        val protocols = mutableListOf<String>()
+        options?.optJSONArray("protocols")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val p = arr.optString(i).trim()
+                if (p.isNotEmpty()) protocols.add(p)
+            }
+        }
+        val conn = Connection(id, uri, protocols)
+        sockets[id] = conn
+        completion(CraftNativeCapabilityResult(data = true))
+        readerExecutor.execute { runSocket(conn) }
+    }
+
+    fun send(args: JSONArray, completion: (CraftNativeCapabilityResult) -> Unit) {
+        val id = args.optString(0)
+        val text = args.optString(1)
+        val conn = sockets[id]
+        if (conn == null || conn.closed.get() || conn.output == null) {
+            completion(CraftNativeCapabilityResult(code = "NOT_OPEN", message = "WebSocket is not open"))
+            return
+        }
+        writerExecutor.execute {
+            try {
+                writeFrame(conn, 0x1, text.toByteArray(Charsets.UTF_8))
+                mainHandler.post { completion(CraftNativeCapabilityResult(data = true)) }
+            } catch (error: Exception) {
+                mainHandler.post { completion(CraftNativeCapabilityResult(code = "SEND_FAILED", message = error.message ?: "Send failed")) }
+            }
+        }
+    }
+
+    fun close(args: JSONArray) {
+        val id = args.optString(0)
+        val code = args.optInt(1, 1000)
+        val reason = args.optString(2, "")
+        val conn = sockets.remove(id) ?: return
+        if (!conn.closed.compareAndSet(false, true)) return
+        writerExecutor.execute {
+            runCatching {
+                val reasonBytes = reason.toByteArray(Charsets.UTF_8)
+                val payload = ByteArray(2 + reasonBytes.size)
+                payload[0] = ((code ushr 8) and 0xFF).toByte()
+                payload[1] = (code and 0xFF).toByte()
+                System.arraycopy(reasonBytes, 0, payload, 2, reasonBytes.size)
+                writeFrame(conn, 0x8, payload)
+            }
+            runCatching { conn.socket?.close() }
+        }
+        deliver(JSONObject().put("id", id).put("event", "close").put("code", code).put("reason", reason).put("wasClean", true))
+    }
+
+    fun closeAll() {
+        val active = sockets.values.toList()
+        sockets.clear()
+        for (conn in active) {
+            conn.closed.set(true)
+            runCatching { conn.socket?.close() }
+        }
+        readerExecutor.shutdownNow()
+        writerExecutor.shutdownNow()
+    }
+
+    private fun deliver(payload: JSONObject) {
+        mainHandler.post { emit?.invoke(payload) }
+    }
+
+    private fun failSocket(conn: Connection, message: String) {
+        sockets.remove(conn.id, conn)
+        runCatching { conn.socket?.close() }
+        if (conn.closed.compareAndSet(false, true)) {
+            deliver(JSONObject().put("id", conn.id).put("event", "error").put("message", message))
+            deliver(JSONObject().put("id", conn.id).put("event", "close").put("code", 1006).put("reason", message).put("wasClean", false))
+        }
+    }
+
+    private fun runSocket(conn: Connection) {
+        try {
+            val isTls = conn.uri.scheme.equals("wss", ignoreCase = true)
+            val host = conn.uri.host
+            val port = if (conn.uri.port > 0) conn.uri.port else if (isTls) 443 else 80
+            val rawPath = conn.uri.rawPath?.takeIf { it.isNotEmpty() } ?: "/"
+            val pathWithQuery = if (!conn.uri.rawQuery.isNullOrEmpty()) "$rawPath?${conn.uri.rawQuery}" else rawPath
+            val hostHeader = if ((isTls && port == 443) || (!isTls && port == 80)) host else "$host:$port"
+
+            val sock: java.net.Socket = if (isTls) {
+                val sslFactory = javax.net.ssl.SSLSocketFactory.getDefault() as javax.net.ssl.SSLSocketFactory
+                val plain = java.net.Socket()
+                plain.connect(java.net.InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
+                val ssl = sslFactory.createSocket(plain, host, port, true) as javax.net.ssl.SSLSocket
+                ssl.soTimeout = CONNECT_TIMEOUT_MS
+                ssl.startHandshake()
+                ssl
+            } else {
+                java.net.Socket().apply {
+                    connect(java.net.InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
+                    soTimeout = CONNECT_TIMEOUT_MS
+                }
+            }
+            if (conn.closed.get()) {
+                runCatching { sock.close() }
+                return
+            }
+            sock.tcpNoDelay = true
+            conn.socket = sock
+            val input = java.io.BufferedInputStream(sock.getInputStream(), 32 * 1024)
+            val output = sock.getOutputStream()
+            conn.output = output
+
+            val keyBytes = ByteArray(16)
+            random.nextBytes(keyBytes)
+            val wsKey = Base64.encodeToString(keyBytes, Base64.NO_WRAP)
+            val req = StringBuilder()
+                .append("GET ").append(pathWithQuery).append(" HTTP/1.1\r\n")
+                .append("Host: ").append(hostHeader).append("\r\n")
+                .append("Upgrade: websocket\r\n")
+                .append("Connection: Upgrade\r\n")
+                .append("Sec-WebSocket-Key: ").append(wsKey).append("\r\n")
+                .append("Sec-WebSocket-Version: 13\r\n")
+            if (conn.protocols.isNotEmpty()) {
+                req.append("Sec-WebSocket-Protocol: ").append(conn.protocols.joinToString(", ")).append("\r\n")
+            }
+            req.append("\r\n")
+            synchronized(conn.writeLock) {
+                output.write(req.toString().toByteArray(Charsets.US_ASCII))
+                output.flush()
+            }
+
+            val statusLine = readHttpLine(input) ?: throw IOException("WebSocket handshake closed prematurely")
+            if (!statusLine.startsWith("HTTP/1.1 101")) {
+                throw IOException("WebSocket upgrade rejected: $statusLine")
+            }
+            var selectedProtocol = ""
+            while (true) {
+                val line = readHttpLine(input) ?: throw IOException("WebSocket headers truncated")
+                if (line.isEmpty()) break
+                if (line.startsWith("sec-websocket-protocol:", ignoreCase = true)) {
+                    selectedProtocol = line.substringAfter(':').trim()
+                }
+            }
+            sock.soTimeout = 0
+            val openEvent = JSONObject().put("id", conn.id).put("event", "open")
+            if (selectedProtocol.isNotEmpty()) openEvent.put("protocol", selectedProtocol)
+            deliver(openEvent)
+
+            var fragBuffer: ByteArrayOutputStream? = null
+            var fragOpcode = 0
+            while (!conn.closed.get()) {
+                val b0 = input.read()
+                if (b0 < 0) break
+                val b1 = input.read()
+                if (b1 < 0) break
+                val fin = (b0 and 0x80) != 0
+                val opcode = b0 and 0x0F
+                val masked = (b1 and 0x80) != 0
+                var len = (b1 and 0x7F).toLong()
+                if (len == 126L) {
+                    val hi = input.read(); val lo = input.read()
+                    if (hi < 0 || lo < 0) break
+                    len = ((hi shl 8) or lo).toLong()
+                } else if (len == 127L) {
+                    len = 0L
+                    for (i in 0 until 8) {
+                        val b = input.read()
+                        if (b < 0) { len = -1; break }
+                        len = (len shl 8) or b.toLong()
+                    }
+                    if (len < 0) break
+                }
+                if (len > MAX_FRAME_BYTES) throw IOException("WebSocket frame exceeds 32 MiB limit")
+                val mask = if (masked) readFully(input, 4) else null
+                val payload = readFully(input, len.toInt())
+                if (mask != null) {
+                    for (i in payload.indices) payload[i] = (payload[i].toInt() xor mask[i and 3].toInt()).toByte()
+                }
+
+                when (opcode) {
+                    0x8 -> {
+                        val closeCode = if (payload.size >= 2) ((payload[0].toInt() and 0xFF) shl 8) or (payload[1].toInt() and 0xFF) else 1000
+                        val closeReason = if (payload.size > 2) String(payload, 2, payload.size - 2, Charsets.UTF_8) else ""
+                        sockets.remove(conn.id, conn)
+                        runCatching { writeFrame(conn, 0x8, payload) }
+                        runCatching { sock.close() }
+                        if (conn.closed.compareAndSet(false, true)) {
+                            deliver(JSONObject().put("id", conn.id).put("event", "close").put("code", closeCode).put("reason", closeReason).put("wasClean", closeCode == 1000))
+                        }
+                        return
+                    }
+                    0x9 -> runCatching { writeFrame(conn, 0xA, payload) }
+                    0xA -> Unit
+                    0x1, 0x2 -> {
+                        if (fin) {
+                            deliver(JSONObject().put("id", conn.id).put("event", "message").put("data", String(payload, Charsets.UTF_8)))
+                        } else {
+                            fragOpcode = opcode
+                            fragBuffer = ByteArrayOutputStream(payload.size).apply { write(payload) }
+                        }
+                    }
+                    0x0 -> {
+                        val buf = fragBuffer
+                        if (buf != null && fragOpcode != 0) {
+                            if (buf.size() + payload.size > MAX_FRAME_BYTES) throw IOException("WebSocket fragmented message exceeds 32 MiB limit")
+                            buf.write(payload)
+                            if (fin) {
+                                val assembled = buf.toByteArray()
+                                fragBuffer = null
+                                fragOpcode = 0
+                                deliver(JSONObject().put("id", conn.id).put("event", "message").put("data", String(assembled, Charsets.UTF_8)))
+                            }
+                        }
+                    }
+                }
+            }
+            sockets.remove(conn.id, conn)
+            runCatching { sock.close() }
+            if (conn.closed.compareAndSet(false, true)) {
+                deliver(JSONObject().put("id", conn.id).put("event", "close").put("code", 1000).put("reason", "").put("wasClean", true))
+            }
+        } catch (error: Exception) {
+            if (!conn.closed.get()) {
+                failSocket(conn, error.message ?: "WebSocket connection failed")
+            }
+        }
+    }
+
+    private fun readHttpLine(input: java.io.InputStream): String? {
+        val buf = ByteArrayOutputStream(128)
+        while (true) {
+            val b = input.read()
+            if (b < 0) return if (buf.size() == 0) null else String(buf.toByteArray(), Charsets.ISO_8859_1)
+            if (b == '\n'.code) {
+                val bytes = buf.toByteArray()
+                val end = if (bytes.isNotEmpty() && bytes[bytes.size - 1] == '\r'.code.toByte()) bytes.size - 1 else bytes.size
+                return String(bytes, 0, end, Charsets.ISO_8859_1)
+            }
+            if (buf.size() > 16 * 1024) throw IOException("WebSocket header line too long")
+            buf.write(b)
+        }
+    }
+
+    private fun readFully(input: java.io.InputStream, length: Int): ByteArray {
+        val out = ByteArray(length)
+        var offset = 0
+        while (offset < length) {
+            val n = input.read(out, offset, length - offset)
+            if (n < 0) throw IOException("Unexpected EOF while reading WebSocket frame")
+            offset += n
+        }
+        return out
+    }
+
+    private fun writeFrame(conn: Connection, opcode: Int, payload: ByteArray) {
+        val out = conn.output ?: throw IOException("WebSocket output stream closed")
+        val mask = ByteArray(4)
+        random.nextBytes(mask)
+        val len = payload.size
+        val header = ByteArrayOutputStream(14)
+        header.write(0x80 or (opcode and 0x0F))
+        when {
+            len < 126 -> header.write(0x80 or len)
+            len <= 65535 -> {
+                header.write(0x80 or 126)
+                header.write((len ushr 8) and 0xFF)
+                header.write(len and 0xFF)
+            }
+            else -> {
+                header.write(0x80 or 127)
+                val longLen = len.toLong()
+                for (shift in 56 downTo 0 step 8) {
+                    header.write(((longLen ushr shift) and 0xFFL).toInt())
+                }
+            }
+        }
+        header.write(mask)
+        val masked = ByteArray(len)
+        for (i in 0 until len) {
+            masked[i] = (payload[i].toInt() xor mask[i and 3].toInt()).toByte()
+        }
+        synchronized(conn.writeLock) {
+            out.write(header.toByteArray())
+            out.write(masked)
+            out.flush()
+        }
     }
 }
