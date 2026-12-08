@@ -53,5 +53,13 @@ describe('Craft iOS native streaming, tap coordinates, and QR scanner', () => {
     expect(screenSwift).toContain('private let webSockets = CraftNativeWebSockets()')
     expect(screenSwift).toContain('globalThis.WebSocket = CraftWebSocket;')
     expect(screenSwift).toContain('WEBSOCKET_EVENT')
+
+    // Native pan & pinch gesture recognizers for trackpad / zoom surfaces
+    expect(screenSwift).toContain('updatePanHandler(')
+    expect(screenSwift).toContain('updatePinchHandler(')
+    expect(screenSwift).toContain('UIPanGestureRecognizer')
+    expect(screenSwift).toContain('UIPinchGestureRecognizer')
+    expect(screenSwift).toContain('@objc private func viewPanned(')
+    expect(screenSwift).toContain('@objc private func viewPinched(')
   })
 })

@@ -8650,6 +8650,8 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
     private var inputIdentities: [ObjectIdentifier: String] = [:]
     private var inputDrafts: [String: String] = [:]
     private var longPressHandlers: [ObjectIdentifier: String] = [:]
+    private var panHandlers: [ObjectIdentifier: String] = [:]
+    private var pinchHandlers: [ObjectIdentifier: String] = [:]
     private var contextMenus: [ObjectIdentifier: CraftNativeContextMenu] = [:]
     private var accessibilityActionHandlers: [ObjectIdentifier: String] = [:]
     private var accessibilityActionRevisions: [ObjectIdentifier: UUID] = [:]
@@ -8679,6 +8681,9 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
     /// Interactive row swipes (`swipeReveal`), by the view that slides.
     private var rowSwipeReveals: [ObjectIdentifier: CraftRowSwipeReveal] = [:]
     private var longPressRecognizers: [ObjectIdentifier: UILongPressGestureRecognizer] = [:]
+    private var panRecognizers: [ObjectIdentifier: UIPanGestureRecognizer] = [:]
+    private var panLastTranslations: [ObjectIdentifier: CGPoint] = [:]
+    private var pinchRecognizers: [ObjectIdentifier: UIPinchGestureRecognizer] = [:]
     private var pressFeedbackRecognizers: [ObjectIdentifier: UILongPressGestureRecognizer] = [:]
     /// Views that show something under the finger: every pressable one that
     /// has not opted out (`pressFeedback={false}`).
@@ -12981,6 +12986,8 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         // A menu owns the hold when both are authored; never open an action
         // sheet from onLongPress underneath UIKit's menu.
         updateLongPressHandler(menuDisabled || hasMenu ? nil : events["onLongPress"], for: result)
+        updatePanHandler(menuDisabled ? nil : nonEmptyHandler(events["onPan"]), for: result)
+        updatePinchHandler(menuDisabled ? nil : nonEmptyHandler(events["onPinch"]), for: result)
         let swipeReveal = styleNumber(props["swipeReveal"]).flatMap { $0.isFinite && $0 > 0 ? CGFloat(min($0, 1000)) : nil }
         // An interactive swipe replaces the one-shot one on the same view.
         updateRowSwipeHandler(menuDisabled || swipeReveal != nil || (props["swipeEnabled"] as? Bool) == false ? nil : events["onSwipe"], direction: props["swipeDirection"] as? String, for: result)
@@ -13567,6 +13574,9 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         if let recognizer = rowSwipeRecognizers.removeValue(forKey: id) { node.view.removeGestureRecognizer(recognizer) }
         rowSwipeReveals.removeValue(forKey: id)?.detach()
         longPressHandlers.removeValue(forKey: id)
+        panHandlers.removeValue(forKey: id)
+        panLastTranslations.removeValue(forKey: id)
+        pinchHandlers.removeValue(forKey: id)
         contextMenus.removeValue(forKey: id)?.detach()
         accessibilityActionHandlers.removeValue(forKey: id)
         accessibilityActionRevisions.removeValue(forKey: id)
@@ -13588,6 +13598,12 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
             node.view.removeGestureRecognizer(recognizer)
         }
         if let recognizer = longPressRecognizers.removeValue(forKey: id) {
+            node.view.removeGestureRecognizer(recognizer)
+        }
+        if let recognizer = panRecognizers.removeValue(forKey: id) {
+            node.view.removeGestureRecognizer(recognizer)
+        }
+        if let recognizer = pinchRecognizers.removeValue(forKey: id) {
             node.view.removeGestureRecognizer(recognizer)
         }
         if let recognizer = pressFeedbackRecognizers.removeValue(forKey: id) {
@@ -13759,7 +13775,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         }
         // A container keeps receiving touches without a handler of its own,
         // or every control inside it (and the screen root) would be dead.
-        if !ownsTouches(view) { view.isUserInteractionEnabled = actionable || longPressHandlers[id] != nil || view is CraftNativeFlowView }
+        if !ownsTouches(view) { view.isUserInteractionEnabled = actionable || longPressHandlers[id] != nil || panHandlers[id] != nil || pinchHandlers[id] != nil || view is CraftNativeFlowView }
     }
 
     /// What a view does under the finger, before the press is known to be
@@ -13782,7 +13798,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         guard watched || (shown && pressable) else {
             if let recognizer = pressFeedbackRecognizers.removeValue(forKey: id) { view.removeGestureRecognizer(recognizer) }
             if let pressable = view as? CraftNativeFlowView { pressable.backgroundColor = pressable.pressBaseBackgroundColor }
-            if !ownsTouches(view) { view.isUserInteractionEnabled = handlers[id] != nil || linkTargets[id] != nil || longPressHandlers[id] != nil || view is CraftNativeFlowView }
+            if !ownsTouches(view) { view.isUserInteractionEnabled = handlers[id] != nil || linkTargets[id] != nil || longPressHandlers[id] != nil || panHandlers[id] != nil || pinchHandlers[id] != nil || view is CraftNativeFlowView }
             return
         }
         if pressFeedbackRecognizers[id] == nil {
@@ -14012,7 +14028,52 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
             if let recognizer = longPressRecognizers.removeValue(forKey: id) {
                 view.removeGestureRecognizer(recognizer)
             }
-            if !ownsTouches(view) { view.isUserInteractionEnabled = handlers[id] != nil || linkTargets[id] != nil || view is CraftNativeFlowView }
+            if !ownsTouches(view) { view.isUserInteractionEnabled = handlers[id] != nil || linkTargets[id] != nil || panHandlers[id] != nil || pinchHandlers[id] != nil || view is CraftNativeFlowView }
+        }
+    }
+
+    private func updatePanHandler(_ handler: String?, for view: UIView) {
+        let id = ObjectIdentifier(view)
+        if let handler, !handler.isEmpty {
+            panHandlers[id] = handler
+            view.isMultipleTouchEnabled = true
+            if !ownsTouches(view) { view.isUserInteractionEnabled = true }
+            if panRecognizers[id] == nil {
+                let recognizer = UIPanGestureRecognizer(target: self, action: #selector(viewPanned(_:)))
+                recognizer.minimumNumberOfTouches = 1
+                recognizer.maximumNumberOfTouches = 2
+                recognizer.cancelsTouchesInView = false
+                panRecognizers[id] = recognizer
+                view.addGestureRecognizer(recognizer)
+            }
+        } else {
+            panHandlers.removeValue(forKey: id)
+            panLastTranslations.removeValue(forKey: id)
+            if let recognizer = panRecognizers.removeValue(forKey: id) {
+                view.removeGestureRecognizer(recognizer)
+            }
+            if !ownsTouches(view) { view.isUserInteractionEnabled = handlers[id] != nil || linkTargets[id] != nil || longPressHandlers[id] != nil || pinchHandlers[id] != nil || view is CraftNativeFlowView }
+        }
+    }
+
+    private func updatePinchHandler(_ handler: String?, for view: UIView) {
+        let id = ObjectIdentifier(view)
+        if let handler, !handler.isEmpty {
+            pinchHandlers[id] = handler
+            view.isMultipleTouchEnabled = true
+            if !ownsTouches(view) { view.isUserInteractionEnabled = true }
+            if pinchRecognizers[id] == nil {
+                let recognizer = UIPinchGestureRecognizer(target: self, action: #selector(viewPinched(_:)))
+                recognizer.cancelsTouchesInView = false
+                pinchRecognizers[id] = recognizer
+                view.addGestureRecognizer(recognizer)
+            }
+        } else {
+            pinchHandlers.removeValue(forKey: id)
+            if let recognizer = pinchRecognizers.removeValue(forKey: id) {
+                view.removeGestureRecognizer(recognizer)
+            }
+            if !ownsTouches(view) { view.isUserInteractionEnabled = handlers[id] != nil || linkTargets[id] != nil || longPressHandlers[id] != nil || panHandlers[id] != nil || view is CraftNativeFlowView }
         }
     }
 
@@ -15621,6 +15682,60 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
               let view = sender.view,
               let handler = longPressHandlers[ObjectIdentifier(view)] else { return }
         send(type: "EVENT", payload: ["handlerName": handler, "nativeEvent": Self.pressEventPayload(for: sender, in: view)])
+    }
+
+    @objc private func viewPanned(_ sender: UIPanGestureRecognizer) {
+        guard let view = sender.view else { return }
+        let id = ObjectIdentifier(view)
+        guard let handler = panHandlers[id] else { return }
+        let phase: String
+        switch sender.state {
+        case .began: phase = "start"
+        case .changed: phase = "move"
+        case .ended: phase = "end"
+        case .cancelled, .failed: phase = "cancel"
+        default: return
+        }
+        let translation = sender.translation(in: view)
+        let prev = sender.state == .began ? CGPoint.zero : (panLastTranslations[id] ?? CGPoint.zero)
+        let dx = Double(translation.x - prev.x)
+        let dy = Double(translation.y - prev.y)
+        if sender.state == .ended || sender.state == .cancelled || sender.state == .failed {
+            panLastTranslations.removeValue(forKey: id)
+        } else {
+            panLastTranslations[id] = translation
+        }
+        let velocity = sender.velocity(in: view)
+        var payload = Self.pressEventPayload(for: sender, in: view)
+        payload["phase"] = phase
+        payload["dx"] = dx
+        payload["dy"] = dy
+        payload["translationX"] = Double(translation.x)
+        payload["translationY"] = Double(translation.y)
+        payload["vx"] = Double(velocity.x)
+        payload["vy"] = Double(velocity.y)
+        payload["touches"] = sender.numberOfTouches
+        send(type: "EVENT", payload: ["handlerName": handler, "nativeEvent": payload])
+    }
+
+    @objc private func viewPinched(_ sender: UIPinchGestureRecognizer) {
+        guard let view = sender.view else { return }
+        let id = ObjectIdentifier(view)
+        guard let handler = pinchHandlers[id] else { return }
+        let phase: String
+        switch sender.state {
+        case .began: phase = "start"
+        case .changed: phase = "move"
+        case .ended: phase = "end"
+        case .cancelled, .failed: phase = "cancel"
+        default: return
+        }
+        var payload = Self.pressEventPayload(for: sender, in: view)
+        payload["phase"] = phase
+        payload["scale"] = Double(sender.scale)
+        payload["velocity"] = Double(sender.velocity)
+        payload["touches"] = sender.numberOfTouches
+        send(type: "EVENT", payload: ["handlerName": handler, "nativeEvent": payload])
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
