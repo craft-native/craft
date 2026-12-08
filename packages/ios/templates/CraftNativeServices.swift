@@ -1083,13 +1083,13 @@ final class CraftNativeWebSockets: NSObject, URLSessionWebSocketDelegate {
 
     func send(id: String, data: String, answer: @escaping (Result<Any, CraftNativeActionError>) -> Void) {
         guard let task = tasks[id] else {
-            answer(.failure(CraftNativeActionError(code: "NOT_OPEN", message: "WebSocket is not open")))
+            answer(.failure(CraftNativeActionError(code: "UNAVAILABLE", message: "WebSocket is not open")))
             return
         }
         task.send(.string(data)) { error in
             DispatchQueue.main.async {
                 if let error {
-                    answer(.failure(CraftNativeActionError(code: "SEND_FAILED", message: error.localizedDescription)))
+                    answer(.failure(CraftNativeActionError(code: "NETWORK_ERROR", message: error.localizedDescription)))
                 } else {
                     answer(.success(true))
                 }

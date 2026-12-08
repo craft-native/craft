@@ -1672,12 +1672,12 @@ internal class CraftNativeCapabilities(
                     .addOnFailureListener { error ->
                         complete(
                             requestToken,
-                            failure("QR_SCAN_FAILED", error.message ?: "QR code scan failed"),
+                            failure("UNAVAILABLE", error.message ?: "QR code scan failed"),
                             completion,
                         )
                     }
             } catch (error: Exception) {
-                complete(requestToken, failure("QR_SCAN_FAILED", error.message ?: "QR scanner unavailable"), completion)
+                complete(requestToken, failure("UNAVAILABLE", error.message ?: "QR scanner unavailable"), completion)
             }
         }
     }
@@ -2365,7 +2365,7 @@ internal class CraftNativeWebSockets {
         val text = args.optString(1)
         val conn = sockets[id]
         if (conn == null || conn.closed.get() || conn.output == null) {
-            completion(CraftNativeCapabilityResult(code = "NOT_OPEN", message = "WebSocket is not open"))
+            completion(CraftNativeCapabilityResult(code = "UNAVAILABLE", message = "WebSocket is not open"))
             return
         }
         writerExecutor.execute {
@@ -2373,7 +2373,7 @@ internal class CraftNativeWebSockets {
                 writeFrame(conn, 0x1, text.toByteArray(Charsets.UTF_8))
                 mainHandler.post { completion(CraftNativeCapabilityResult(data = true)) }
             } catch (error: Exception) {
-                mainHandler.post { completion(CraftNativeCapabilityResult(code = "SEND_FAILED", message = error.message ?: "Send failed")) }
+                mainHandler.post { completion(CraftNativeCapabilityResult(code = "NETWORK_ERROR", message = error.message ?: "Send failed")) }
             }
         }
     }

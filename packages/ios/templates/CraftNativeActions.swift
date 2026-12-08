@@ -3584,14 +3584,14 @@ private final class CraftNativeQRScannerViewController: UIViewController, AVCapt
         guard let device = AVCaptureDevice.default(for: .video),
               let input = try? AVCaptureDeviceInput(device: device),
               session.canAddInput(input) else {
-            finish(.failure(CraftNativeActionError(code: "CAMERA_UNAVAILABLE", message: "Camera is unavailable on this device")))
+            finish(.failure(CraftNativeActionError(code: "UNAVAILABLE", message: "Camera is unavailable on this device")))
             return
         }
         session.addInput(input)
 
         let metadataOutput = AVCaptureMetadataOutput()
         guard session.canAddOutput(metadataOutput) else {
-            finish(.failure(CraftNativeActionError(code: "CAMERA_UNAVAILABLE", message: "Could not configure QR metadata output")))
+            finish(.failure(CraftNativeActionError(code: "UNAVAILABLE", message: "Could not configure QR metadata output")))
             return
         }
         session.addOutput(metadataOutput)
