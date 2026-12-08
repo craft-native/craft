@@ -6153,6 +6153,8 @@ class MainActivity : AppCompatActivity() {
         val pressUnderlayShowHandlers = mutableMapOf<View, String>()
         val pressUnderlayHideHandlers = mutableMapOf<View, String>()
         val longPressHandlers = mutableMapOf<View, String>()
+        val panHandlers = mutableMapOf<View, String>()
+        val pinchHandlers = mutableMapOf<View, String>()
         val contextMenus = mutableMapOf<View, CraftNativeContextMenu>()
         val accessibilityActionHandlers = mutableMapOf<View, String>()
         val accessibilityActionRevisions = mutableMapOf<View, Any>()
@@ -9088,6 +9090,88 @@ class MainActivity : AppCompatActivity() {
             control.setOnLongClickListener(null)
             control.isLongClickable = false
         }
+        val panHandler = craftNativeEventName(events, "onPan").takeUnless { longPressDisabled } ?: ""
+        val pinchHandler = craftNativeEventName(events, "onPinch").takeUnless { longPressDisabled } ?: ""
+        if (panHandler.isNotBlank()) screen.panHandlers[control] = panHandler else screen.panHandlers.remove(control)
+        if (pinchHandler.isNotBlank()) screen.pinchHandlers[control] = pinchHandler else screen.pinchHandlers.remove(control)
+        if (panHandler.isNotBlank() || pinchHandler.isNotBlank()) {
+            val density = resources.displayMetrics.density.coerceAtLeast(0.1f)
+            val touchSlop = android.view.ViewConfiguration.get(this).scaledTouchSlop.toFloat()
+            var panActive = false
+            var startX = 0f
+            var startY = 0f
+            var lastX = 0f
+            var lastY = 0f
+            val scaleDetector = if (pinchHandler.isNotBlank()) {
+                android.view.ScaleGestureDetector(this, object : android.view.ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                    private fun emitPinch(detector: android.view.ScaleGestureDetector, phase: String) {
+                        val h = screen.pinchHandlers[control] ?: return
+                        val w = control.width.toFloat().coerceAtLeast(1f)
+                        val ht = control.height.toFloat().coerceAtLeast(1f)
+                        val payload = JSONObject()
+                            .put("phase", phase)
+                            .put("scale", detector.scaleFactor.toDouble())
+                            .put("x", (detector.focusX / density).toDouble())
+                            .put("y", (detector.focusY / density).toDouble())
+                            .put("normalizedX", (detector.focusX / w).coerceIn(0f, 1f).toDouble())
+                            .put("normalizedY", (detector.focusY / ht).coerceIn(0f, 1f).toDouble())
+                            .put("touches", 2)
+                        send(screen, "EVENT", JSONObject().put("handlerName", h).put("nativeEvent", payload))
+                    }
+                    override fun onScaleBegin(detector: android.view.ScaleGestureDetector): Boolean { emitPinch(detector, "start"); return true }
+                    override fun onScale(detector: android.view.ScaleGestureDetector): Boolean { emitPinch(detector, "move"); return true }
+                    override fun onScaleEnd(detector: android.view.ScaleGestureDetector) { emitPinch(detector, "end") }
+                })
+            } else null
+            control.setOnTouchListener { view, event ->
+                scaleDetector?.onTouchEvent(event)
+                val h = screen.panHandlers[view] ?: return@setOnTouchListener false
+                val w = view.width.toFloat().coerceAtLeast(1f)
+                val ht = view.height.toFloat().coerceAtLeast(1f)
+                fun emitPan(phase: String, dx: Float, dy: Float) {
+                    val payload = JSONObject()
+                        .put("phase", phase)
+                        .put("x", (event.x / density).toDouble())
+                        .put("y", (event.y / density).toDouble())
+                        .put("dx", (dx / density).toDouble())
+                        .put("dy", (dy / density).toDouble())
+                        .put("translationX", ((event.x - startX) / density).toDouble())
+                        .put("translationY", ((event.y - startY) / density).toDouble())
+                        .put("normalizedX", (event.x / w).coerceIn(0f, 1f).toDouble())
+                        .put("normalizedY", (event.y / ht).coerceIn(0f, 1f).toDouble())
+                        .put("touches", event.pointerCount.coerceAtLeast(1))
+                    send(screen, "EVENT", JSONObject().put("handlerName", h).put("nativeEvent", payload))
+                }
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        panActive = false
+                        startX = event.x; startY = event.y
+                        lastX = event.x; lastY = event.y
+                        false
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val dx = event.x - lastX
+                        val dy = event.y - lastY
+                        if (!panActive && (kotlin.math.abs(event.x - startX) > touchSlop || kotlin.math.abs(event.y - startY) > touchSlop || event.pointerCount >= 2)) {
+                            panActive = true
+                            emitPan("start", dx, dy)
+                        } else if (panActive) {
+                            emitPan("move", dx, dy)
+                        }
+                        lastX = event.x; lastY = event.y
+                        panActive
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        if (panActive) {
+                            emitPan(if (event.actionMasked == MotionEvent.ACTION_UP) "end" else "cancel", 0f, 0f)
+                            panActive = false
+                            true
+                        } else false
+                    }
+                    else -> false
+                }
+            }
+        }
         // STX emits @contextmenu as onLongPress and lowercases unknown bound props.
         val menuHandler = craftNativeEventName(events, "onContextMenuAction").ifBlank { longPressHandler }.takeUnless { longPressDisabled }.orEmpty()
         val authoredMenu = props.optJSONArray("contextMenu") ?: props.optJSONArray("contextmenu")
@@ -11323,6 +11407,8 @@ class MainActivity : AppCompatActivity() {
         screen.pressBaseBackgrounds.keys.removeAll(released)
         released.forEach { screen.contextMenus.remove(it)?.clear() }
         screen.longPressHandlers.keys.removeAll(released)
+        screen.panHandlers.keys.removeAll(released)
+        screen.pinchHandlers.keys.removeAll(released)
         screen.layoutHandlers.keys.removeAll(released)
         screen.layoutListeners.forEach { (view, listener) ->
             if (view in released) view.removeOnLayoutChangeListener(listener)
