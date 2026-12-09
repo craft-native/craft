@@ -694,12 +694,15 @@ final class CraftMacRuntime {
         case "SecureStorage":
             if method == "clear" {
                 let previous = CraftMacKeychain.get(sessionTokenKey)
-                CraftMacKeychain.remove(nil)
+                guard CraftMacKeychain.remove(nil) else { fail(id, "SECURE_STORAGE_ERROR", "Secure storage could not be cleared"); return }
                 sessionChanged(sessionTokenKey, token: nil, previous: previous)
                 answer(id, true)
                 return
             }
-            guard let key = args.first as? String, !key.isEmpty else { fail(id, "INVALID_ARGUMENT", "Secure storage needs a non-empty key"); return }
+            guard let key = args.first as? String, !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                fail(id, "INVALID_ARGUMENT", "Secure storage needs a non-empty key")
+                return
+            }
             switch method {
             case "get": answer(id, CraftMacKeychain.get(key) ?? NSNull())
             case "set":
@@ -769,16 +772,64 @@ final class CraftMacRuntime {
             }
         case "Storage":
             let prefix = "craft.native."
-            let key = prefix + (args.first as? String ?? "")
+            if method == "clear" {
+                for existing in UserDefaults.standard.dictionaryRepresentation().keys where existing.hasPrefix(prefix) {
+                    UserDefaults.standard.removeObject(forKey: existing)
+                }
+                answer(id, true)
+                return
+            }
+            if method == "keys" {
+                let names = UserDefaults.standard.dictionaryRepresentation().keys
+                    .filter { $0.hasPrefix(prefix) }
+                    .map { String($0.dropFirst(prefix.count)) }
+                    .sorted()
+                answer(id, names)
+                return
+            }
+            guard let rawKey = args.first as? String, !rawKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                fail(id, "INVALID_ARGUMENT", "Storage needs a non-empty key")
+                return
+            }
+            let key = prefix + rawKey
             switch method {
-            case "get": answer(id, UserDefaults.standard.object(forKey: key) ?? NSNull())
-            case "set": if args.count > 1 { UserDefaults.standard.set(args[1], forKey: key) }; answer(id)
-            case "remove": UserDefaults.standard.removeObject(forKey: key); answer(id)
-            case "keys": answer(id, UserDefaults.standard.dictionaryRepresentation().keys.filter { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) })
+            case "get":
+                if let data = UserDefaults.standard.data(forKey: key) {
+                    do {
+                        answer(id, try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]))
+                    } catch {
+                        fail(id, "STORAGE_CORRUPT", "Stored value is not valid JSON")
+                    }
+                } else {
+                    answer(id, UserDefaults.standard.object(forKey: key) ?? NSNull())
+                }
+            case "set":
+                guard args.count == 2 else { fail(id, "INVALID_ARGUMENT", "Storage.set needs a key and value"); return }
+                // Persist JSON bytes rather than raw plist objects: UserDefaults
+                // aborts the process with NSInvalidArgumentException on NSNull
+                // or objects containing null fields.
+                guard Self.isValidJSONValue(args[1]),
+                      let data = try? JSONSerialization.data(withJSONObject: args[1], options: [.fragmentsAllowed]) else {
+                    fail(id, "INVALID_ARGUMENT", "Storage values must be JSON serializable")
+                    return
+                }
+                UserDefaults.standard.set(data, forKey: key)
+                answer(id, true)
+            case "remove":
+                UserDefaults.standard.removeObject(forKey: key)
+                answer(id, true)
             default: fail(id, "UNSUPPORTED_METHOD", method)
             }
         default: break
         }
+    }
+
+    private static func isValidJSONValue(_ value: Any) -> Bool {
+        if value is NSNull || value is String || value is Bool { return true }
+        if let number = value as? NSNumber { return number.doubleValue.isFinite }
+        if let array = value as? [Any] { return array.allSatisfy(isValidJSONValue) }
+        if let dict = value as? [String: Any] { return dict.values.allSatisfy(isValidJSONValue) }
+        return false
     }
 
     /// Every other capability, on the main thread.
@@ -787,13 +838,32 @@ final class CraftMacRuntime {
         let options = args.first as? [String: Any] ?? [:]
         switch module {
         case "Clipboard":
-            if method == "read" { answer(id, NSPasteboard.general.string(forType: .string) ?? "") }
-            else { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(args.first as? String ?? "", forType: .string); answer(id) }
+            switch method {
+            case "read": answer(id, NSPasteboard.general.string(forType: .string) ?? "")
+            case "write":
+                guard args.count == 1, let text = args[0] as? String else {
+                    fail(id, "INVALID_ARGUMENT", "Clipboard.write needs text")
+                    return
+                }
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
+                answer(id, true)
+            default: fail(id, "UNKNOWN_ACTION", "Unsupported Clipboard method")
+            }
         case "Haptics": NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default); answer(id)
         case "Dialog":
+            guard method == "alert" || method == "confirm" else {
+                fail(id, "UNKNOWN_ACTION", "Unsupported Dialog method")
+                return
+            }
             let alert = NSAlert(); alert.messageText = options["title"] as? String ?? ""; alert.informativeText = options["message"] as? String ?? options["body"] as? String ?? ""
-            alert.addButton(withTitle: options["confirmText"] as? String ?? "OK")
-            if method == "confirm" { alert.addButton(withTitle: options["cancelText"] as? String ?? "Cancel") }
+            let primary = method == "alert"
+                ? (options["okLabel"] as? String ?? options["confirmLabel"] as? String ?? options["confirmText"] as? String ?? "OK")
+                : (options["confirmLabel"] as? String ?? options["confirmText"] as? String ?? "OK")
+            alert.addButton(withTitle: primary)
+            if method == "confirm" {
+                alert.addButton(withTitle: options["cancelLabel"] as? String ?? options["cancelText"] as? String ?? "Cancel")
+            }
             let accepted = alert.runModal() == .alertFirstButtonReturn
             answer(id, method == "confirm" ? accepted : NSNull())
         case "Linking":

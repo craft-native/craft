@@ -3366,6 +3366,11 @@ describe('native renderer component contract', () => {
     expect(browser).toContain('if (url.protocol !== \'https:\' && url.protocol !== \'http:\') throw invalid(\'Browser.open needs an http or https URL\')')
     expect(androidServices).toContain('val text = args.opt(0) as? String ?: return done(failure("INVALID_ARGUMENT", "speech.speak needs some text to say"))')
     expect(browser).toContain('if (!text.trim()) throw invalid(\'speech.speak needs some text to say\')')
+    const macRuntime = readFileSync(join(root, 'packages/macos/templates/CraftMacRuntime.swift'), 'utf8')
+    expect(macRuntime).toContain('guard args.count == 1, let text = args[0] as? String else {')
+    expect(macRuntime).toContain('guard Self.isValidJSONValue(args[1]),')
+    expect(macRuntime).toContain('if method == "clear" {')
+    expect(macRuntime).toContain('guard method == "alert" || method == "confirm" else {')
   })
 
   it('rolls back a transaction whose screen closed, on both hosts', () => {

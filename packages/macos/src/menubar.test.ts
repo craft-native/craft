@@ -185,9 +185,34 @@ test.skipIf(process.platform !== 'darwin')('a menu-bar app shows a status item w
       ])
       expect([left.data, right.data].sort()).toEqual([false, true])
       expect(await first.call('read-guest', 'SecureStorage', 'get', [guestKey])).toEqual({ data: left.data === true ? firstId : secondId })
+      expect((await first.call('blank-secure-key', 'SecureStorage', 'get', ['   '])).error).toBe('INVALID_ARGUMENT')
     }
     finally {
       await first.call('remove-guest', 'SecureStorage', 'remove', [guestKey])
+    }
+    const storagePrefix = `fixture-${crypto.randomUUID()}`
+    const zetaKey = `${storagePrefix}-zeta`
+    const alphaKey = `${storagePrefix}-alpha`
+    try {
+      // JSON objects containing null fields and top-level null must persist without crashing UserDefaults.
+      expect(await first.call('storage-set-nested-null', 'Storage', 'set', [zetaKey, { note: null, step: 2 }])).toEqual({ data: true })
+      expect(await first.call('storage-get-nested-null', 'Storage', 'get', [zetaKey])).toEqual({ data: { note: null, step: 2 } })
+      expect(await first.call('storage-set-null', 'Storage', 'set', [alphaKey, null])).toEqual({ data: true })
+      expect(await first.call('storage-get-null', 'Storage', 'get', [alphaKey])).toEqual({ data: null })
+      const storedKeys = (await first.call('storage-keys', 'Storage', 'keys', [])).data as string[]
+      expect(storedKeys.filter(name => name.startsWith(storagePrefix))).toEqual([alphaKey, zetaKey])
+      expect((await first.call('storage-blank-key', 'Storage', 'set', ['   ', 1])).error).toBe('INVALID_ARGUMENT')
+      expect((await first.call('storage-bad-arity', 'Storage', 'set', [alphaKey])).error).toBe('INVALID_ARGUMENT')
+      expect(await first.call('storage-remove', 'Storage', 'remove', [alphaKey])).toEqual({ data: true })
+      expect(await first.call('storage-clear', 'Storage', 'clear', [])).toEqual({ data: true })
+      expect(await first.call('storage-keys-after-clear', 'Storage', 'keys', [])).toEqual({ data: [] })
+      expect((await first.call('clipboard-non-string', 'Clipboard', 'write', [42])).error).toBe('INVALID_ARGUMENT')
+      expect((await first.call('clipboard-unknown', 'Clipboard', 'bogus', [])).error).toBe('UNKNOWN_ACTION')
+      expect((await first.call('dialog-unknown', 'Dialog', 'bogus', [{}])).error).toBe('UNKNOWN_ACTION')
+    }
+    finally {
+      await first.call('storage-cleanup-a', 'Storage', 'remove', [alphaKey])
+      await first.call('storage-cleanup-z', 'Storage', 'remove', [zetaKey])
     }
     const state = first.state()!
     expect(state.statusItems[0].shown).toBe(true)
