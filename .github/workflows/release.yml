@@ -293,26 +293,36 @@ jobs:
           # Linux/FreeBSD GUI builds link GTK/WebKit system libraries, so
           # non-host triples need dedicated sysroots before they are reliable.
           for target_spec in \
-            "x86_64-windows:windows-x64:craft.exe"; do
-            IFS=: read -r zig_target dir_name bin_name <<< "$target_spec"
+            "x86_64-windows:windows-x64:craft.exe:craft-webview.exe"; do
+            IFS=: read -r zig_target dir_name bin_name webview_name <<< "$target_spec"
             echo "::group::Cross-compile $dir_name"
             zig build -Doptimize=ReleaseSafe -Dversion="$VERSION" -Dtarget="$zig_target" -Dcpu=baseline
             mkdir -p "zig-out/cross/$dir_name" && cp "zig-out/bin/$bin_name" "zig-out/cross/$dir_name/$bin_name"
-            echo "Built $dir_name"
+            # Webview-only apps keep the OS WebView2 host and native bridge,
+            # without embedding Craft's standalone JS engine alongside a backend.
+            zig build -Doptimize=ReleaseSafe -Dversion="$VERSION" -Djs-runtime=false -Dtarget="$zig_target" -Dcpu=baseline
+            cp "zig-out/bin/$bin_name" "zig-out/cross/$dir_name/$webview_name"
+            echo "Built $dir_name ($bin_name + $webview_name)"
             echo "::endgroup::"
           done
 
-          # Restore native linux-x64 binary. Clearing `zig-out/bin` first is
-          # load-bearing: the windows cross build above leaves craft.exe there,
-          # nothing removes it, and the publish step zips the whole directory —
-          # so craft-linux-x64.zip shipped a Windows PE binary alongside the
-          # Linux one.
+          # Build slim Linux webview-only runtime first, then restore native
+          # full linux-x64 binary. Clearing `zig-out/bin` before each native
+          # build is load-bearing so the windows cross build cannot leak
+          # craft.exe into craft-linux-x64.zip.
+          rm -rf zig-out/bin
+          zig build -Doptimize=ReleaseSafe -Dversion="$VERSION" -Djs-runtime=false -Dcpu=baseline
+          cp zig-out/bin/craft "$RUNNER_TEMP/craft-webview"
+
           rm -rf zig-out/bin
           # -Dcpu=baseline: a host build otherwise targets the build runner's
           # own CPU, and the binary then dies with SIGILL on any machine
           # without the same extensions - which is how v0.0.108's Linux CLI
           # failed its own download check on a different runner.
           zig build -Doptimize=ReleaseSafe -Dversion="$VERSION" -Dcpu=baseline
+          cp "$RUNNER_TEMP/craft-webview" zig-out/bin/craft-webview
+          test "$(zig-out/bin/craft-webview --runtime-profile)" = webview
+          test "$(zig-out/bin/craft --runtime-profile)" = full
 
       # The Windows binary dynamically loads WebView2Loader.dll. The runtime
       # alone does not provide the app-local loader, so stage the x64 DLL beside

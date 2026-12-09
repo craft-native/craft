@@ -1108,6 +1108,15 @@ test('macOS publishes, signs and verifies both webview distribution variants fro
   expect(steps(release.jobs['verify-macos-downloads'])).toContain('for RUNTIME in craft craft-app-store craft-webview craft-webview-app-store')
 })
 
+test('Linux and Windows release legs also build slim webview-only runtimes', () => {
+  const step = release.jobs.pantry.steps?.find(s => s.name === 'Cross-compile additional targets (Linux)')?.run ?? ''
+  expect(step).toContain('-Djs-runtime=false -Dtarget="$zig_target" -Dcpu=baseline')
+  expect(step).toContain('craft-webview.exe')
+  expect(step).toContain('zig build -Doptimize=ReleaseSafe -Dversion="$VERSION" -Djs-runtime=false -Dcpu=baseline')
+  expect(step).toContain('cp "$RUNNER_TEMP/craft-webview" zig-out/bin/craft-webview')
+  expect(step).toContain('test "$(zig-out/bin/craft-webview --runtime-profile)" = webview')
+})
+
 test('macOS release enforces Ventura for both Apple Silicon webviews', () => {
   const job = release.jobs.pantry
   const build = job.steps?.find(step => step.name === 'Cross-compile additional targets (macOS)')?.run
