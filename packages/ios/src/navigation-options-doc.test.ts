@@ -19,9 +19,11 @@ test('every option setOptions reads is named in its public doc comment', () => {
   expect(doc.length).toBeGreaterThan(100)
 
   // The applier's own body: every key it consults, however it consults it.
-  const start = swift.indexOf('`craft.navigation.setOptions`: this screen\'s bar.')
+  const start = swift.indexOf('private func applyNavigationOptions(_ options: [String: Any]) {')
   expect(start).toBeGreaterThan(0)
-  const body = swift.slice(start, start + 6000)
+  const end = swift.indexOf('\n    }', start)
+  expect(end).toBeGreaterThan(start)
+  const body = swift.slice(start, end)
   const handled = new Set([...body.matchAll(/options(?:\.keys\.contains\(|\[)"([a-zA-Z]+)"/g)].map(match => match[1]!))
   expect(handled.size).toBeGreaterThan(10)
 

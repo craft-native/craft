@@ -65,15 +65,22 @@ function declaredOptions(): Set<string> {
   return new Set([...body.matchAll(/^ {2}([a-zA-Z]+)\??:/gm)].map(match => match[1]!))
 }
 
+/** Every `setOptions` key iOS `applyNavigationOptions` consults. */
+function iosAppliedOptions(): Set<string> {
+  const swift = readFileSync(join(import.meta.dir, '../../ios/templates/CraftNativeScreen.swift'), 'utf8')
+  const start = swift.indexOf('private func applyNavigationOptions(_ options: [String: Any]) {')
+  expect(start).toBeGreaterThan(0)
+  const end = swift.indexOf('\n    }', start)
+  expect(end).toBeGreaterThan(start)
+  return new Set([...swift.slice(start, end).matchAll(/options(?:\.keys\.contains\(|\[)"([a-zA-Z]+)"/g)].map(match => match[1]!))
+}
+
 test('every option either host reads is declared on CraftNavigationOptions', () => {
   // The type exists because the two host comments used to be the only public
   // description of this surface, which is how `tabBarHiddenWhenPushed` came to
   // be honoured on one host and ignored on the other (#493). Derived from the
   // hosts so the next key is typed when it is read, not when someone notices.
-  const swift = readFileSync(join(import.meta.dir, '../../ios/templates/CraftNativeScreen.swift'), 'utf8')
-  const start = swift.indexOf('`craft.navigation.setOptions`: this screen\'s bar.')
-  expect(start).toBeGreaterThan(0)
-  const ios = new Set([...swift.slice(start, start + 6000).matchAll(/options(?:\.keys\.contains\(|\[)"([a-zA-Z]+)"/g)].map(match => match[1]!))
+  const ios = iosAppliedOptions()
   const read = new Set([...ios, ...appliedOptions(), ...screenOptions()])
   expect(read.size).toBeGreaterThan(14)
 
@@ -91,10 +98,7 @@ test('the hosts agree on which navigation options exist, or the difference is re
   // header bar is opaque, so it has nothing to fade). There are
   // no Android-only entries: `tabBarHiddenWhenPushed` was the one, and #493
   // gave UIKit the same depth-gated behaviour rather than dropping it.
-  const swift = readFileSync(join(import.meta.dir, '../../ios/templates/CraftNativeScreen.swift'), 'utf8')
-  const start = swift.indexOf('`craft.navigation.setOptions`: this screen\'s bar.')
-  expect(start).toBeGreaterThan(0)
-  const ios = new Set([...swift.slice(start, start + 6000).matchAll(/options(?:\.keys\.contains\(|\[)"([a-zA-Z]+)"/g)].map(match => match[1]!))
+  const ios = iosAppliedOptions()
   expect(ios.size).toBeGreaterThan(10)
   const android = new Set([...appliedOptions(), ...screenOptions()])
 
