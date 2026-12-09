@@ -55,12 +55,27 @@ const mainPage = `<!doctype html><script>
     throw new Error(['Linux transient ownership or stacking was wrong:', JSON.stringify(state)].join(' '))
   }
   const waitSize = async (predicate, label) => {
+    let lastSize = null
     for (let attempt = 0; attempt < 40; attempt++) {
       const size = await call('getSize')
+      lastSize = size
       if (predicate(size)) return size
       await new Promise(resolve => setTimeout(resolve, 100))
     }
-    throw new Error(label + ': child size never reached expected bounds')
+    const details = { lastSize }
+    try { details.bounds = await call('getBounds') }
+    catch (error) { details.boundsError = String(error) }
+    try { details.state = await call('getState') }
+    catch (error) { details.stateError = String(error) }
+    if (!isWindows) {
+      try {
+        const title = await call('getTitle')
+        const res = await fetch('/native-linux-window-geometry?title=' + encodeURIComponent(title))
+        details.linuxGeometry = await res.json()
+      }
+      catch (error) { details.linuxGeometryError = String(error) }
+    }
+    throw new Error(label + ': child size never reached expected bounds (' + JSON.stringify(details) + ')')
   }
   const waitWindowEvent = (name, id = 'settings') => new Promise((resolve, reject) => {
     const listener = (event) => {
@@ -234,15 +249,15 @@ const mainPage = `<!doctype html><script>
     await call('setMinimumSize', { width: 600, height: 420 })
     await call('setMaximumSize', { width: 820, height: 620 })
     await call('setSize', { width: 300, height: 200 })
-    await waitSize(size => size.width >= 580 && size.height >= 400, 'minimum size')
+    await waitSize(size => size.width >= 580 && size.width <= 640 && size.height >= 400 && size.height <= 460, 'minimum size')
     await call('setSize', { width: 1000, height: 800 })
-    await waitSize(size => size.width <= 860 && size.height <= 660, 'maximum size')
+    await waitSize(size => size.width >= 780 && size.width <= 860 && size.height >= 580 && size.height <= 660, 'maximum size')
     await call('setMinSize', { width: 650, height: 460 })
     await call('setMaxSize', { width: 780, height: 570 })
     await call('setSize', { width: 100, height: 100 })
-    await waitSize(size => size.width >= 630 && size.height >= 440, 'setMinSize alias')
+    await waitSize(size => size.width >= 630 && size.width <= 690 && size.height >= 440 && size.height <= 500, 'setMinSize alias')
     await call('setSize', { width: 1000, height: 800 })
-    await waitSize(size => size.width <= 820 && size.height <= 610, 'setMaxSize alias')
+    await waitSize(size => size.width >= 740 && size.width <= 820 && size.height >= 530 && size.height <= 610, 'setMaxSize alias')
     await call('setMinSize', { width: 1, height: 1 })
     await call('setMaxSize', { width: 4096, height: 4096 })
     await call('setSize', { width: 700, height: 500 })
@@ -670,6 +685,27 @@ const server = createServer((request, response) => {
         managed,
         stack: stack.map(id => `0x${id.toString(16)}`),
       }))
+    }
+    catch (error) {
+      response.writeHead(500, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ error: String(error) }))
+    }
+  }
+  else if (url.pathname === '/native-linux-window-geometry' && !isWindows) {
+    try {
+      if (!/^:\d+(?:\.\d+)?$/.test(x11Display) || !x11Authority)
+        throw new Error('Openbox display context was not reported by the launcher')
+      const env = { ...process.env, DISPLAY: x11Display, XAUTHORITY: x11Authority }
+      const x11 = (args: string[]) => execFileSync(args[0]!, args.slice(1), {
+        encoding: 'utf8', env, timeout: 10_000,
+      })
+      const title = url.searchParams.get('title') || 'Child 1'
+      const managed = x11(['wmctrl', '-lG'])
+      const row = managed.split(/\r?\n/).find(line => line.trimEnd().endsWith(` ${title}`))
+      const id = row?.match(/^\s*(0x[0-9a-f]+)/i)?.[1] ?? null
+      const hints = id ? x11(['xprop', '-id', id, 'WM_NORMAL_HINTS', '_NET_WM_STATE']).trim() : null
+      response.setHeader('content-type', 'application/json')
+      response.end(JSON.stringify({ title, windowId: id, wmctrlRow: row ?? null, hints, managed: managed.trim() }))
     }
     catch (error) {
       response.writeHead(500, { 'content-type': 'application/json' })

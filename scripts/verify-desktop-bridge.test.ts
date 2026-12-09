@@ -45,3 +45,24 @@ test('this test file and the support-table test are named in CI', () => {
   expect(lint).toContain('./scripts/verify-desktop-bridge.test.ts')
   expect(lint).toContain('./scripts/platform-support.test.ts')
 })
+
+test('multi-window smoke waits for clamped max sizes to settle and retains geometry diagnostics on failure (#604)', () => {
+  const multi = readFileSync(join(import.meta.dir, 'verify-desktop-multi-window.ts'), 'utf8')
+  // Two-sided waits prevent maximum-size checks from returning vacuously at the
+  // prior minimum size while an X11/Openbox ConfigureRequest is still in flight
+  // ahead of the 700x500 restore.
+  expect(multi).toContain("waitSize(size => size.width >= 580 && size.width <= 640 && size.height >= 400 && size.height <= 460, 'minimum size')")
+  expect(multi).toContain("waitSize(size => size.width >= 780 && size.width <= 860 && size.height >= 580 && size.height <= 660, 'maximum size')")
+  expect(multi).toContain("waitSize(size => size.width >= 630 && size.width <= 690 && size.height >= 440 && size.height <= 500, 'setMinSize alias')")
+  expect(multi).toContain("waitSize(size => size.width >= 740 && size.width <= 820 && size.height >= 530 && size.height <= 610, 'setMaxSize alias')")
+  expect(multi).toContain("waitSize(size => Math.abs(size.width - 700) <= 40 && Math.abs(size.height - 500) <= 40, 'restored size')")
+
+  // Failure path retains observed bridge bounds/state and Linux X11 geometry hints.
+  const waitSize = multi.slice(multi.indexOf('const waitSize = async'), multi.indexOf('const waitWindowEvent ='))
+  expect(waitSize).toContain("call('getBounds')")
+  expect(waitSize).toContain("call('getState')")
+  expect(waitSize).toContain('/native-linux-window-geometry?title=')
+  expect(multi).toContain("url.pathname === '/native-linux-window-geometry'")
+  expect(multi).toContain("'WM_NORMAL_HINTS'")
+  expect(multi).toContain("'_NET_WM_STATE'")
+})
