@@ -447,12 +447,13 @@ final class CraftBrowser: NSObject {
     private var authSession: ASWebAuthenticationSession?
 
     func open(_ url: URL, mode: String, callbackScheme: String?, from view: UIView?, completion: @escaping ([String: Any]) -> Void) {
-        if mode == "auth" {
-            authenticate(url, callbackScheme: callbackScheme, completion: completion)
+        let scheme = url.scheme?.lowercased()
+        guard scheme == "https" || scheme == "http" else {
+            completion(["cancelled": true, "error": "Only http and https pages open in the in-app browser"])
             return
         }
-        guard url.scheme == "https" || url.scheme == "http" else {
-            completion(["cancelled": true, "error": "Only http and https pages open in the in-app browser"])
+        if mode == "auth" {
+            authenticate(url, callbackScheme: callbackScheme, completion: completion)
             return
         }
         // One at a time: a second open answers the first.

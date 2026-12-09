@@ -751,7 +751,7 @@ internal class CraftNativeServices(
     private fun speech(method: String, args: JSONArray, done: (CraftNativeCapabilityResult) -> Unit) {
         when (method) {
             "speak" -> {
-                val text = args.optString(0)
+                val text = args.opt(0) as? String ?: return done(failure("INVALID_ARGUMENT", "speech.speak needs some text to say"))
                 if (text.isBlank()) return done(failure("INVALID_ARGUMENT", "speech.speak needs some text to say"))
                 val options = args.optJSONObject(1) ?: JSONObject()
                 withSpeech { engine ->

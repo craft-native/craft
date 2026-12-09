@@ -3349,6 +3349,20 @@ describe('native renderer component contract', () => {
     expect(browser).toContain('if (!response.ok) return { ok: false, url, status: response.status }')
   })
 
+  it('rejects malformed Clipboard, Linking, Browser.open, and Speech.speak arguments across hosts', () => {
+    const browser = readFileSync(join(root, 'packages/typescript/src/browser.ts'), 'utf8')
+    const iosUI = readFileSync(join(root, 'packages/ios/templates/CraftNativeUI.swift'), 'utf8')
+    const androidServices = readFileSync(join(root, 'packages/android/templates/CraftNativeServices.kt.template'), 'utf8')
+    expect(iosActions).toContain('guard let text = body["text"] as? String else {')
+    expect(android).toContain('else if (args.opt(0) !is String) {')
+    expect(browser).toContain('if (typeof args[0] !== \'string\') throw invalid(\'Clipboard.write needs text\')')
+    expect(iosUI).toContain('let scheme = url.scheme?.lowercased()\n        guard scheme == "https" || scheme == "http" else {')
+    expect(androidServices).toContain('if (uri == null || uri.scheme?.lowercase() !in setOf("http", "https"))')
+    expect(browser).toContain('if (url.protocol !== \'https:\' && url.protocol !== \'http:\') throw invalid(\'Browser.open needs an http or https URL\')')
+    expect(androidServices).toContain('val text = args.opt(0) as? String ?: return done(failure("INVALID_ARGUMENT", "speech.speak needs some text to say"))')
+    expect(browser).toContain('if (!text.trim()) throw invalid(\'speech.speak needs some text to say\')')
+  })
+
   it('rolls back a transaction whose screen closed, on both hosts', () => {
     // One connection is shared by every screen, so a transaction left open
     // by a screen that is gone swallows every later write until the process

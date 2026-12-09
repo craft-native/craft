@@ -279,9 +279,40 @@ export async function createBrowserPlatform(options: BrowserPlatformOptions = {}
         try { return navigator.vibrate(pattern) === true }
         catch { return false }
       }
-      if (module === 'Clipboard') { if (!navigator.clipboard) return unsupported(module, method); if (method === 'write') { await navigator.clipboard.writeText(String(args[0])); return true } if (method === 'read') return navigator.clipboard.readText() }
-      if (module === 'Linking') { const url = new URL(String(args[0]), location.href); const allowed = protocols.has(url.protocol); if (method === 'canOpenURL') return allowed; if (method === 'openURL' && allowed) { navigate(url.href); return true } return false }
-      if (module === 'Browser' && method === 'open') { const url = new URL(String(args[0]), location.href); if (!['https:', 'http:'].includes(url.protocol)) throw new TypeError('Browser URLs must use HTTP or HTTPS'); const popup = window.open('about:blank', '_blank'); if (!popup) throw Object.assign(new Error('Allow popups to open this page'), { code: 'POPUP_BLOCKED' }); popup.opener = null; popup.location.replace(url.href); return { opened: true } }
+      const invalid = (message: string) => Object.assign(new Error(message), { code: 'INVALID_ARGUMENT' })
+      if (module === 'Clipboard') {
+        if (!navigator.clipboard) return unsupported(module, method)
+        if (method === 'write') {
+          if (typeof args[0] !== 'string') throw invalid('Clipboard.write needs text')
+          await navigator.clipboard.writeText(args[0])
+          return true
+        }
+        if (method === 'read') return navigator.clipboard.readText()
+      }
+      if (module === 'Linking' && (method === 'canOpenURL' || method === 'openURL')) {
+        const raw = typeof args[0] === 'string' ? args[0].trim() : ''
+        if (!raw) throw invalid(`Linking.${method} needs a URL it can parse`)
+        let url: URL
+        try { url = new URL(raw) }
+        catch { throw invalid(`Linking.${method} needs a URL it can parse`) }
+        const allowed = protocols.has(url.protocol)
+        if (method === 'canOpenURL') return allowed
+        if (allowed) { navigate(url.href); return true }
+        return false
+      }
+      if (module === 'Browser' && method === 'open') {
+        const raw = typeof args[0] === 'string' ? args[0].trim() : ''
+        if (!raw) throw invalid('Browser.open needs an http or https URL')
+        let url: URL
+        try { url = new URL(raw) }
+        catch { throw invalid('Browser.open needs an http or https URL') }
+        if (url.protocol !== 'https:' && url.protocol !== 'http:') throw invalid('Browser.open needs an http or https URL')
+        const popup = window.open('about:blank', '_blank')
+        if (!popup) throw Object.assign(new Error('Allow popups to open this page'), { code: 'POPUP_BLOCKED' })
+        popup.opener = null
+        popup.location.replace(url.href)
+        return { opened: true }
+      }
       if (module === 'Files') {
         if (method === 'pickImage' || method === 'pickVideo') return new Promise((resolve, reject) => {
           const input = document.createElement('input'); input.type = 'file'; input.accept = method === 'pickVideo' ? 'video/*' : 'image/*'; input.style.display = 'none'; if (first.source === 'camera') input.setAttribute('capture', 'environment')
@@ -375,7 +406,28 @@ export async function createBrowserPlatform(options: BrowserPlatformOptions = {}
       if (module === 'Speech') {
         if (!('speechSynthesis' in window)) return unsupported(module, method)
         if (method === 'stop') { speechSynthesis.cancel(); return true }
-        if (method === 'speak') return new Promise((resolve, reject) => { const utterance = new SpeechSynthesisUtterance(String(args[0])); const settings = object(args[1]); utterance.lang = String(settings.language ?? settings.lang ?? options.locale ?? navigator.language); if (typeof settings.rate === 'number') utterance.rate = settings.rate; utterance.onend = () => { signal.removeEventListener('abort', abort); resolve(true) }; utterance.onerror = event => { signal.removeEventListener('abort', abort); if (event.error === 'canceled' || event.error === 'interrupted') resolve(false); else reject(new Error(event.error)) }; const abort = (): void => { speechSynthesis.cancel(); resolve(false) }; signal.addEventListener('abort', abort, { once: true }); speechSynthesis.speak(utterance) })
+        if (method === 'speak') {
+          const text = typeof args[0] === 'string' ? args[0] : ''
+          if (!text.trim()) throw invalid('speech.speak needs some text to say')
+          const settings = object(args[1])
+          return new Promise((resolve, reject) => {
+            if (settings.interrupt !== false) speechSynthesis.cancel()
+            const utterance = new SpeechSynthesisUtterance(text)
+            const lang = typeof settings.language === 'string' && settings.language.trim()
+              ? settings.language
+              : typeof settings.lang === 'string' && settings.lang.trim()
+                ? settings.lang
+                : options.locale ?? navigator.language
+            utterance.lang = lang
+            if (typeof settings.rate === 'number' && Number.isFinite(settings.rate)) utterance.rate = Math.max(0.5, Math.min(2, settings.rate))
+            if (typeof settings.pitch === 'number' && Number.isFinite(settings.pitch)) utterance.pitch = Math.max(0.5, Math.min(2, settings.pitch))
+            utterance.onend = () => { signal.removeEventListener('abort', abort); resolve(true) }
+            utterance.onerror = event => { signal.removeEventListener('abort', abort); if (event.error === 'canceled' || event.error === 'interrupted') resolve(false); else reject(new Error(event.error)) }
+            const abort = (): void => { speechSynthesis.cancel(); resolve(false) }
+            signal.addEventListener('abort', abort, { once: true })
+            speechSynthesis.speak(utterance)
+          })
+        }
       }
       if (module === 'Audio') {
         const id = typeof args[0] === 'string' ? args[0] : ''
