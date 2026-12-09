@@ -3986,7 +3986,7 @@ describe('native renderer component contract', () => {
     // The one-screen native host too: the screen avoids the keyboard itself
     // (its bottom safe area), and SwiftUI shrinking it as well took the
     // keyboard's height twice and squeezed its scroll and text views flat.
-    expect(app).toContain('CraftNativeScreen(config: appState.config)\n                        .ignoresSafeArea(.keyboard, edges: .bottom)')
+    expect(app).toMatch(/CraftNativeScreen\(config: appState\.config\)\n\s+\.ignoresSafeArea\(\.keyboard, edges: \.bottom\)/)
   })
 
   it('ends the hybrid web view at the keyboard, so sticky headers stay on screen', () => {
@@ -5332,7 +5332,7 @@ describe('native renderer component contract', () => {
     expect(ios).toContain('navigationItem.compactAppearance = styled(bar?.compactAppearance ?? standard)')
     expect(ios).toContain('navigationItem.compactScrollEdgeAppearance = styled(bar?.compactScrollEdgeAppearance ?? scrollEdge)')
     expect(ios).toContain('if #available(iOS 26.0, *) {\n                    appearance.configureWithTransparentBackground()\n                } else {\n                    appearance.configureWithOpaqueBackground()')
-    expect(ios).toContain('scroll?.topEdgeEffect.style = topEdgeToEdge ? (navigationBarSolid ? .hard : .soft) : .automatic')
+    expect(ios).toContain('topScroll?.topEdgeEffect.style = topEdgeToEdge ? (navigationBarSolid ? .hard : .soft) : .automatic')
     expect(iosLayoutUnitTests).toContain('for appearance in appearances')
     expect(iosLayoutUnitTests).toContain('XCTAssertNil(appearance.backgroundEffect)')
     expect(iosLayoutUnitTests).toContain('try assertColor(solidNavigationBackground(appearance, controller: controller)')
