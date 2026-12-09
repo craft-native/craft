@@ -1,5 +1,6 @@
 import { dirname, join, resolve } from 'node:path'
 import { createAndroidEmulator } from '../packages/android/src/emulator'
+import { collectAndroidNetworkDiagnostics } from '../packages/android/scripts/network-diagnostics'
 
 // The SDK owns startup and disposal; acceptance still requires a responsive
 // native launcher and rejects every platform ANR/crash before and after tests.
@@ -40,6 +41,23 @@ try {
       }
       catch (error) { console.error(`Could not retain Android ${name}: ${error}`) }
     }
+    // Retain host reachability and emulator resolver state so map basemap
+    // failures can distinguish guest DNS loss from upstream outages (#603).
+    try {
+      const network = await collectAndroidNetworkDiagnostics({
+        adb: session.adb,
+        serial: session.serial,
+        env: session.env,
+      })
+      await Bun.write(join('artifacts/android-navigation', 'failure-network-diagnostics.json'), JSON.stringify(network, null, 2) + '\n')
+      if (network.classification === 'guest-dns-failure') {
+        console.log(`::warning title=Android emulator DNS failure (#603)::${network.summary}`)
+      }
+      else {
+        console.log(`Android network diagnostics: ${network.summary}`)
+      }
+    }
+    catch (error) { console.error(`Could not retain Android network diagnostics: ${error}`) }
     throw new Error(`Native Android acceptance failed with exit ${code}`)
   }
 }
