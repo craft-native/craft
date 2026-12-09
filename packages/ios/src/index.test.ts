@@ -645,7 +645,7 @@ writeFileSync(join(dir, 'ios-permissions.json'), JSON.stringify({ version: 1, ma
     expect(nativeSwift).not.toContain('else if type == "TextInput", let field = view as? UITextField')
     expect(nativeSwift).toContain('traits.insert(.notEnabled)')
     expect(nativeSwift).toContain('traits.insert(.selected)')
-    expect(nativeSwift).toContain('if !ownsTouches(view) { view.isUserInteractionEnabled = handlers[id] != nil || linkTargets[id] != nil || longPressHandlers[id] != nil || view is CraftNativeFlowView }')
+    expect(nativeSwift).toContain('if !ownsTouches(view) { view.isUserInteractionEnabled = handlers[id] != nil || linkTargets[id] != nil || longPressHandlers[id] != nil || panHandlers[id] != nil || pinchHandlers[id] != nil || view is CraftNativeFlowView }')
     expect(nativeSwift).toContain('if let control = view as? UIControl {')
     expect(nativeSwift).toContain('else if handlers[ObjectIdentifier(view)] != nil || longPressHandlers[ObjectIdentifier(view)] != nil {')
     expect(flatListSwift).toContain('UICollectionViewDiffableDataSource<Int, String>')

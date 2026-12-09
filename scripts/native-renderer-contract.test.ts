@@ -4096,7 +4096,7 @@ describe('native renderer component contract', () => {
   })
 
   it('keeps generic pressable views interactive without disabling scroll containers', () => {
-    expect(ios).toContain('if !ownsTouches(view) { view.isUserInteractionEnabled = actionable || longPressHandlers[id] != nil || view is CraftNativeFlowView }')
+    expect(ios).toContain('if !ownsTouches(view) { view.isUserInteractionEnabled = actionable || longPressHandlers[id] != nil || panHandlers[id] != nil || pinchHandlers[id] != nil || view is CraftNativeFlowView }')
     expect(ios).toContain('if let handler, !handler.isEmpty { handlers[id] = handler }')
     expect(ios).toContain('let handler = handler?.isEmpty == false ? handler : nil')
     expect(ios).toContain('list.onMomentumScrollEnd = nonEmptyHandler(events["onMomentumScrollEnd"]).map')
@@ -4135,7 +4135,7 @@ describe('native renderer component contract', () => {
     expect(androidNavigationTest).toContain('fun aHeldPressableSendsItsLongPressAndNoPress()')
     expect(guide).toContain('a held finger is the long\npress, and lifting it afterwards is not a press')
     expect(ios).toContain('if !ownsTouches(view) { view.isUserInteractionEnabled = true }')
-    expect(ios).toContain('view.isUserInteractionEnabled = handlers[id] != nil || linkTargets[id] != nil || view is CraftNativeFlowView')
+    expect(ios).toContain('view.isUserInteractionEnabled = handlers[id] != nil || linkTargets[id] != nil || panHandlers[id] != nil || pinchHandlers[id] != nil || view is CraftNativeFlowView')
   })
 
   it('lets accessibility disabled state disable controls without re-enabling them', () => {
