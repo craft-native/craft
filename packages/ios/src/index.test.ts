@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { gunzipSync } from 'node:zlib'
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { createContext, runInContext } from 'node:vm'
 import { afterAll, describe, expect, it } from 'bun:test'
@@ -3911,4 +3911,192 @@ it('packs large native sources losslessly and idempotently without touching smal
     expect(readFileSync(file)).toEqual(packed)
   }
   finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+describe('Craft iOS remote site chooser (#601)', () => {
+  it('preserves fixed-URL mode and omits chooser sources when not opted in', async () => {
+    const output = createTempDir('craft-ios-fixed-url-')
+    await init({
+      runtimeDir: null,
+      name: 'FixedSite',
+      bundleId: 'org.example.fixedsite',
+      output,
+      config: { devServerURL: 'https://app.example.com' },
+    })
+
+    expect(existsSync(join(output, 'Sources', 'CraftRemoteSiteChooser.swift'))).toBe(false)
+    expect(readFileSync(join(output, 'project.yml'), 'utf8')).toContain('iOS: "16.0"')
+    const swift = readFileSync(join(output, 'Sources', 'FixedSiteApp.swift'), 'utf8')
+    expect(swift).not.toContain('CRAFT_FEATURE_REMOTE_SITE_CHOOSER')
+    expect(swift).toContain('CraftWebView(config: appState.config)')
+  })
+
+  it('validates remoteSiteChooser config and raises iOS minimum to 17.0 while preserving higher targets', async () => {
+    const badPath = createTempDir('craft-ios-chooser-bad-path-')
+    await expect(init({
+      runtimeDir: null,
+      name: 'BadPath',
+      bundleId: 'org.example.badpath',
+      output: badPath,
+      config: { remoteSiteChooser: { verifyPath: 'https://evil.example/check' } },
+    })).rejects.toThrow('verifyPath')
+
+    const badStart = createTempDir('craft-ios-chooser-bad-start-')
+    await expect(init({
+      runtimeDir: null,
+      name: 'BadStart',
+      bundleId: 'org.example.badstart',
+      output: badStart,
+      config: { remoteSiteChooser: { verifyPath: '/api/check', startPath: '//evil.example' } },
+    })).rejects.toThrow('startPath')
+
+    const badRenderer = createTempDir('craft-ios-chooser-bad-renderer-')
+    await expect(init({
+      runtimeDir: null,
+      name: 'BadRenderer',
+      bundleId: 'org.example.badrenderer',
+      output: badRenderer,
+      config: { renderer: 'native', remoteSiteChooser: { verifyPath: '/api/check' } },
+    })).rejects.toThrow('renderer: "web"')
+
+    const output = createTempDir('craft-ios-chooser-valid-')
+    await init({
+      runtimeDir: null,
+      name: 'Postline',
+      bundleId: 'org.example.postline',
+      output,
+      config: {
+        remoteSiteChooser: {
+          verifyPath: '/api/postline/workspace/connection',
+          expectedJson: { product: 'postline', protocol: 1 },
+          startPath: '/queue',
+        },
+      },
+    })
+
+    expect(existsSync(join(output, 'Sources', 'CraftRemoteSiteChooser.swift'))).toBe(true)
+    expect(readFileSync(join(output, 'project.yml'), 'utf8')).toContain('iOS: "17.0"')
+    const savedConfig = JSON.parse(readFileSync(join(output, 'craft.config.json'), 'utf8'))
+    expect(savedConfig.iosVersion).toBe('17.0')
+    expect(savedConfig.remoteSiteChooser).toEqual({
+      verifyPath: '/api/postline/workspace/connection',
+      expectedJson: { product: 'postline', protocol: 1 },
+      startPath: '/queue',
+    })
+
+    const chooserSwift = readFileSync(join(output, 'Sources', 'CraftRemoteSiteChooser.swift'), 'utf8')
+    expect(chooserSwift).toContain('WKWebsiteDataStore(forIdentifier: origin.storeIdentifier)')
+    expect(chooserSwift).toContain('sessionConfig.httpCookieStorage = nil')
+    expect(chooserSwift).toContain('sessionConfig.urlCredentialStorage = nil')
+    expect(chooserSwift).toContain('origin.matches(request.url)')
+    // Selected web origins must not receive Craft native bridge handlers or user scripts.
+    expect(chooserSwift).not.toContain('WKScriptMessageHandler')
+    expect(chooserSwift).not.toContain('addUserScript(')
+    expect(chooserSwift).not.toContain('bridgeScript')
+
+    // Higher explicit iosVersion is preserved rather than downgraded to 17.0.
+    const higher = createTempDir('craft-ios-chooser-ios18-')
+    await init({
+      runtimeDir: null,
+      name: 'Postline18',
+      bundleId: 'org.example.postline18',
+      output: higher,
+      config: {
+        iosVersion: '18.0',
+        remoteSiteChooser: { verifyPath: '/api/postline/workspace/connection' },
+      },
+    })
+    expect(readFileSync(join(higher, 'project.yml'), 'utf8')).toContain('iOS: "18.0"')
+  })
+
+  it('type-checks the generated arm64 iPhoneOS chooser shell and verifies origin/JSON rules in Swift', async () => {
+    if (process.platform !== 'darwin' || !Bun.which('swiftc') || !Bun.which('xcrun')) return
+
+    const output = createTempDir('craft-ios-chooser-swift-')
+    await init({
+      runtimeDir: null,
+      name: 'PostlineDevice',
+      bundleId: 'org.example.postlinedevice',
+      output,
+      config: {
+        remoteSiteChooser: {
+          verifyPath: '/api/postline/workspace/connection',
+          expectedJson: { product: 'postline', protocol: 1 },
+        },
+      },
+    })
+
+    const sdk = Bun.spawnSync(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], { stdout: 'pipe', stderr: 'pipe' })
+    expect(sdk.exitCode, sdk.stderr.toString()).toBe(0)
+    const swiftFiles = readdirSync(join(output, 'Sources'))
+      .filter(file => file.endsWith('.swift'))
+      .map(file => join(output, 'Sources', file))
+    const typecheck = Bun.spawnSync([
+      'swiftc',
+      '-typecheck',
+      '-target', 'arm64-apple-ios17.0',
+      '-sdk', sdk.stdout.toString().trim(),
+      ...swiftFiles,
+    ], { stdout: 'pipe', stderr: 'pipe', timeout: 180_000 })
+    expect(typecheck.exitCode, typecheck.stderr.toString()).toBe(0)
+
+    // Execute CraftRemoteSiteOrigin and strict JSONValue matching on macOS Swift.
+    const chooserTemplate = readFileSync(join(import.meta.dir, '../templates/CraftRemoteSiteChooser.swift'), 'utf8')
+    const originStart = chooserTemplate.indexOf('struct CraftRemoteSiteOrigin')
+    const originEnd = chooserTemplate.indexOf('/// Performs a credential-free HTTPS verification')
+    const originCode = chooserTemplate.slice(originStart, originEnd)
+
+    const appTemplate = readFileSync(join(import.meta.dir, '../templates/CraftApp.swift'), 'utf8')
+    const jsonStart = appTemplate.indexOf('enum JSONValue: Codable, Equatable {')
+    const jsonEnd = appTemplate.indexOf('var verifyPath: String', jsonStart)
+    const jsonCode = appTemplate.slice(jsonStart, jsonEnd)
+
+    const probeDir = createTempDir('craft-ios-chooser-probe-')
+    const probeFile = join(probeDir, 'main.swift')
+    const probeBin = join(probeDir, 'probe')
+    writeFileSync(probeFile, `import Foundation
+import CryptoKit
+
+${originCode}
+${jsonCode}
+
+func check(_ cond: Bool, _ msg: String) {
+    if !cond { fputs("FAIL: \\(msg)\\n", stderr); exit(1) }
+}
+
+// Strict HTTPS-only origin parsing
+if case .success = CraftRemoteSiteOrigin.parse("http://workspace.example.com") { check(false, "http must fail") }
+if case .success = CraftRemoteSiteOrigin.parse("javascript:alert(1)") { check(false, "javascript must fail") }
+if case .success = CraftRemoteSiteOrigin.parse("https://user:pass@workspace.example.com") { check(false, "credentials must fail") }
+if case .success = CraftRemoteSiteOrigin.parse("   ") { check(false, "empty must fail") }
+
+guard case .success(let a) = CraftRemoteSiteOrigin.parse("https://127.0.0.1:41601/some/path?x=1"),
+      case .success(let b) = CraftRemoteSiteOrigin.parse("https://127.0.0.1:41602"),
+      case .success(let bare) = CraftRemoteSiteOrigin.parse("Workspace.Example.com:443") else {
+    check(false, "valid origins must parse")
+    exit(1)
+}
+check(a.originString == "https://127.0.0.1:41601", "origin strips path/query")
+check(bare.originString == "https://workspace.example.com", "port 443 normalizes")
+check(a.storeIdentifier != b.storeIdentifier, "different ports on same host must get distinct store UUIDs")
+check(a.storeIdentifier == CraftRemoteSiteOrigin(host: "127.0.0.1", port: 41601).storeIdentifier, "store UUID must be deterministic")
+check(a.matches(URL(string: "https://127.0.0.1:41601/api/postline/workspace/connection")), "same origin matches")
+check(!a.matches(URL(string: "https://127.0.0.1:41602/api/postline/workspace/connection")), "different port rejected")
+check(!a.matches(URL(string: "http://127.0.0.1:41601/api/postline/workspace/connection")), "http downgrade rejected")
+
+// Strict Bool vs Number JSON matching
+let obj = try! JSONSerialization.jsonObject(with: Data(#"{"product":"postline","protocol":1,"flag":true}"#.utf8)) as! [String: Any]
+check(JSONValue.string("postline").matches(obj["product"]!), "string match")
+check(JSONValue.number(1).matches(obj["protocol"]!), "number match")
+check(!JSONValue.bool(true).matches(obj["protocol"]!), "bool must not match number 1")
+check(!JSONValue.number(1).matches(obj["flag"]!), "number 1 must not match bool true")
+check(JSONValue.bool(true).matches(obj["flag"]!), "bool match")
+print("OK")
+`)
+    const buildProbe = Bun.spawnSync(['swiftc', probeFile, '-o', probeBin], { stdout: 'pipe', stderr: 'pipe', timeout: 180_000 })
+    expect(buildProbe.exitCode, buildProbe.stderr.toString()).toBe(0)
+    const runProbe = Bun.spawnSync([probeBin], { stdout: 'pipe', stderr: 'pipe' })
+    expect(runProbe.exitCode, runProbe.stderr.toString()).toBe(0)
+    expect(runProbe.stdout.toString().trim()).toBe('OK')
+  }, 180_000)
 })

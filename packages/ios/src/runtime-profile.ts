@@ -29,6 +29,7 @@ export const iosFeatureNames = [
   'live_activities',
   'native_screens',
   'scheduled_workouts',
+  'remote_site_chooser',
 ] as const
 export type IOSFeature = typeof iosFeatureNames[number]
 
@@ -61,6 +62,7 @@ export function iosFeatures(config: Partial<CraftConfig>): IOSFeature[] {
     live_activities: config.enableLiveActivities,
     native_screens: usesNativeScreens(config),
     scheduled_workouts: config.enableScheduledWorkouts,
+    remote_site_chooser: Boolean(config.remoteSiteChooser),
   }
   return iosFeatureNames.filter(name => enabled[name] === true)
 }

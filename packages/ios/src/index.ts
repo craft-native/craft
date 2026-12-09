@@ -103,6 +103,25 @@ export interface CraftTabBarConfig {
   }
 }
 
+export interface RemoteSiteChooserConfig {
+  /** Path queried on the user-entered HTTPS origin before opening it (e.g. '/api/postline/workspace/connection'). */
+  verifyPath: string
+  /** Key/value JSON fields required in the verification response body (e.g. { product: 'postline', protocol: 1 }). */
+  expectedJson?: Record<string, string | number | boolean>
+  /** Path opened on the verified origin after validation succeeds (defaults to '/'). */
+  startPath?: string
+  /** Optional heading shown on the native chooser screen (defaults to the app name). */
+  title?: string
+  /** Optional short prompt shown below the heading. */
+  subtitle?: string
+  /** Optional placeholder for the HTTPS URL field. */
+  placeholder?: string
+  /** Optional label for the submit button (defaults to 'Continue'). */
+  submitLabel?: string
+  /** Optional label for the button that opens the site switcher (defaults to 'Switch Site'). */
+  switchLabel?: string
+}
+
 export interface CraftConfig {
   appShortcuts?: CraftAppShortcut[]
   /** Bundled font files keyed by their PostScript font name, used as native fontFamily. */
@@ -251,6 +270,15 @@ export interface CraftConfig {
    * `__stxNativeBridge.appURL`.
    */
   devServerURL?: string
+  /**
+   * Opt-in first-launch remote site chooser for self-hosted web apps (#601).
+   * Prompts for an HTTPS origin, validates it with a credential-free request
+   * to `verifyPath`, persists the verified choice, isolates each origin in its
+   * own persistent WKWebsiteDataStore (raising the minimum iOS target to 17.0),
+   * and gives the selected origin ordinary WebKit behavior without Craft native
+   * bridge handlers.
+   */
+  remoteSiteChooser?: RemoteSiteChooserConfig
   iosVersion?: string
   watchosVersion?: string
   teamId?: string
@@ -998,6 +1026,43 @@ function validateNotificationAttachments(config: CraftConfig): void {
     throw new Error('enableNotificationAttachments requires enablePushNotifications')
 }
 
+function parseVersionTuple(version: string | undefined): [number, number] | null {
+  if (!version) return null
+  const match = /^(\d+)(?:\.(\d+))?/.exec(version.trim())
+  if (!match) return null
+  return [Number(match[1]), Number(match[2] ?? 0)]
+}
+
+function ensureMinimumIOSVersion(current: string | undefined, minimum: string): string {
+  const cur = parseVersionTuple(current)
+  const min = parseVersionTuple(minimum)
+  if (!min) return current || minimum
+  if (!cur) return minimum
+  if (cur[0] < min[0] || (cur[0] === min[0] && cur[1] < min[1])) return minimum
+  return current!
+}
+
+function validateRemoteSiteChooser(config: CraftConfig): void {
+  const chooser = config.remoteSiteChooser
+  if (chooser === undefined) return
+  if (!chooser || typeof chooser !== 'object' || Array.isArray(chooser))
+    throw new Error('remoteSiteChooser must be an object')
+  if (config.renderer === 'native')
+    throw new Error('remoteSiteChooser requires renderer: "web"')
+  if (typeof chooser.verifyPath !== 'string' || !chooser.verifyPath.startsWith('/') || chooser.verifyPath.startsWith('//'))
+    throw new Error('remoteSiteChooser.verifyPath must be an absolute path starting with "/"')
+  if (chooser.startPath !== undefined && (typeof chooser.startPath !== 'string' || !chooser.startPath.startsWith('/') || chooser.startPath.startsWith('//')))
+    throw new Error('remoteSiteChooser.startPath must be an absolute path starting with "/"')
+  if (chooser.expectedJson !== undefined) {
+    if (!chooser.expectedJson || typeof chooser.expectedJson !== 'object' || Array.isArray(chooser.expectedJson))
+      throw new Error('remoteSiteChooser.expectedJson must be a flat object of string, number, or boolean values')
+    for (const [key, value] of Object.entries(chooser.expectedJson)) {
+      if (typeof value !== 'string' && typeof value !== 'boolean' && !(typeof value === 'number' && Number.isFinite(value)))
+        throw new Error(`remoteSiteChooser.expectedJson.${key} must be a string, finite number, or boolean`)
+    }
+  }
+}
+
 const notificationServiceInclude = '  - path: CraftNotificationService.yml\n'
 
 function syncNotificationService(output: string, config: CraftConfig): void {
@@ -1737,6 +1802,11 @@ function writeShell(output: string, config: CraftConfig): void {
     'CraftCrashReporter.swift',
     raw => raw.replace(/\{\{CRAFT_VERSION\}\}/g, CRAFT_VERSION),
   )
+  syncOptionalSource(
+    Boolean(config.remoteSiteChooser),
+    join(output, 'Sources', 'CraftRemoteSiteChooser.swift'),
+    'CraftRemoteSiteChooser.swift',
+  )
 
   syncOptionalSource(Boolean(config.enableLiveActivities), join(output, 'Sources', 'CraftLiveActivities.swift'), 'CraftLiveActivities.swift')
   syncOptionalSource(Boolean(config.enableLiveActivities), join(output, 'Shared', 'CraftActivityAttributes.swift'), 'CraftActivityAttributes.swift')
@@ -1832,6 +1902,10 @@ export async function init(options: InitOptions): Promise<void> {
   }
   validateHealthKitBackground(config)
   validateNotificationAttachments(config)
+  validateRemoteSiteChooser(config)
+  if (config.remoteSiteChooser) {
+    config.iosVersion = ensureMinimumIOSVersion(config.iosVersion, '17.0')
+  }
   if (config.renderer !== 'web' && config.renderer !== 'native') {
     throw new Error(`Unknown iOS renderer: ${config.renderer}. Expected web or native.`)
   }

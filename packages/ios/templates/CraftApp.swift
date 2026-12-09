@@ -849,47 +849,15 @@ struct CraftApp: App {
     var body: some SwiftUI.Scene {
         WindowGroup {
             Group {
-                if CraftHybrid.shared.isEnabled {
-                    // Native screens by path, with tabs (CraftHybrid.swift):
-                    // the native screen for the start path at once, and in a
-                    // web app (hybrid) the page warm behind it. An all-native
-                    // app (renderer "native" with nativeScreens) has the same
-                    // shell and no web view at all.
-                    ZStack(alignment: .bottom) {
-                        CraftColorSchemeObserver()
-                        CraftHybridRoot(config: appState.config)
-                            .ignoresSafeArea()
-                        CraftSplashView(background: appState.config.resolvedBackgroundColor)
-                    }
-                    // The keyboard covers the tab bar, as it does UIKit's: the
-                    // stack kept out of the keyboard's way and carried the bar
-                    // up above it, over the field being typed in.
-                    .ignoresSafeArea(.keyboard, edges: .bottom)
-                } else if appState.config.renderer == "native" {
-                    #if CRAFT_FEATURE_NATIVE_SCREENS
-                    // One native screen and its stack: no paths, no tabs.
-                    // The screen keeps itself out of the keyboard's way (its
-                    // own bottom safe area, CraftNativeScreen.swift); SwiftUI
-                    // shrinking it as well took the keyboard's height twice,
-                    // and a screen's scroll views and text views were squeezed
-                    // to nothing whenever the keyboard came up.
-                    CraftNativeScreen(config: appState.config)
-                        .ignoresSafeArea(.keyboard, edges: .bottom)
-                    #else
-                    EmptyView()
-                    #endif
+                #if CRAFT_FEATURE_REMOTE_SITE_CHOOSER
+                if let chooser = appState.config.remoteSiteChooser {
+                    CraftRemoteSiteShell(config: appState.config, chooser: chooser)
                 } else {
-                    // The page's own chrome, drawn natively over it: the tab
-                    // bar the page asks for, and the splash until it is ready.
-                    ZStack(alignment: .bottom) {
-                        CraftColorSchemeObserver()
-                        CraftWebView(config: appState.config)
-                            .ignoresSafeArea()
-                        CraftTabBarView()
-                        CraftSplashView(background: appState.config.resolvedBackgroundColor)
-                    }
-                    .ignoresSafeArea(.keyboard, edges: .bottom)
+                    rootContent
                 }
+                #else
+                rootContent
+                #endif
             }
                 .tint(appState.config.tintColor.flatMap { UIColor(hex: $0) }.map { Color($0) })
                 .preferredColorScheme(appState.appearanceScheme)
@@ -903,6 +871,51 @@ struct CraftApp: App {
                         DeepLinkManager.shared.handleURL(url)
                     }
                 }
+        }
+    }
+
+    @ViewBuilder
+    private var rootContent: some View {
+        if CraftHybrid.shared.isEnabled {
+            // Native screens by path, with tabs (CraftHybrid.swift):
+            // the native screen for the start path at once, and in a
+            // web app (hybrid) the page warm behind it. An all-native
+            // app (renderer "native" with nativeScreens) has the same
+            // shell and no web view at all.
+            ZStack(alignment: .bottom) {
+                CraftColorSchemeObserver()
+                CraftHybridRoot(config: appState.config)
+                    .ignoresSafeArea()
+                CraftSplashView(background: appState.config.resolvedBackgroundColor)
+            }
+            // The keyboard covers the tab bar, as it does UIKit's: the
+            // stack kept out of the keyboard's way and carried the bar
+            // up above it, over the field being typed in.
+            .ignoresSafeArea(.keyboard, edges: .bottom)
+        } else if appState.config.renderer == "native" {
+            #if CRAFT_FEATURE_NATIVE_SCREENS
+            // One native screen and its stack: no paths, no tabs.
+            // The screen keeps itself out of the keyboard's way (its
+            // own bottom safe area, CraftNativeScreen.swift); SwiftUI
+            // shrinking it as well took the keyboard's height twice,
+            // and a screen's scroll views and text views were squeezed
+            // to nothing whenever the keyboard came up.
+            CraftNativeScreen(config: appState.config)
+                .ignoresSafeArea(.keyboard, edges: .bottom)
+            #else
+            EmptyView()
+            #endif
+        } else {
+            // The page's own chrome, drawn natively over it: the tab
+            // bar the page asks for, and the splash until it is ready.
+            ZStack(alignment: .bottom) {
+                CraftColorSchemeObserver()
+                CraftWebView(config: appState.config)
+                    .ignoresSafeArea()
+                CraftTabBarView()
+                CraftSplashView(background: appState.config.resolvedBackgroundColor)
+            }
+            .ignoresSafeArea(.keyboard, edges: .bottom)
         }
     }
 }
@@ -2329,6 +2342,60 @@ struct CraftConfig: Codable {
     /// Crash and error reporting to bughq (CraftCrashReporter.swift). Off
     /// unless the config names a project key.
     var crashReporting: CrashReporting? = nil
+    /// Opt-in first-launch remote site chooser for self-hosted web apps (#601).
+    var remoteSiteChooser: RemoteSiteChooser? = nil
+
+    struct RemoteSiteChooser: Codable {
+        enum JSONValue: Codable, Equatable {
+            case string(String)
+            case bool(Bool)
+            case number(Double)
+
+            init(from decoder: Decoder) throws {
+                let container = try decoder.singleValueContainer()
+                if let b = try? container.decode(Bool.self) {
+                    self = .bool(b)
+                } else if let n = try? container.decode(Double.self) {
+                    self = .number(n)
+                } else if let s = try? container.decode(String.self) {
+                    self = .string(s)
+                } else {
+                    throw DecodingError.dataCorruptedError(in: container, debugDescription: "Expected JSON string, number, or boolean")
+                }
+            }
+
+            func encode(to encoder: Encoder) throws {
+                var container = encoder.singleValueContainer()
+                switch self {
+                case .string(let s): try container.encode(s)
+                case .bool(let b): try container.encode(b)
+                case .number(let n): try container.encode(n)
+                }
+            }
+
+            func matches(_ raw: Any) -> Bool {
+                switch self {
+                case .string(let expected):
+                    return (raw as? String) == expected
+                case .bool(let expected):
+                    guard let number = raw as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { return false }
+                    return number.boolValue == expected
+                case .number(let expected):
+                    guard let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return false }
+                    return number.doubleValue == expected
+                }
+            }
+        }
+
+        var verifyPath: String
+        var expectedJson: [String: JSONValue]? = nil
+        var startPath: String? = nil
+        var title: String? = nil
+        var subtitle: String? = nil
+        var placeholder: String? = nil
+        var submitLabel: String? = nil
+        var switchLabel: String? = nil
+    }
 
     /// An auth gate the shell applies while resolving the start path.
     ///
