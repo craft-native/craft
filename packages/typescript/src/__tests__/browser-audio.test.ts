@@ -131,3 +131,111 @@ test('a fade is a number or none, and a malformed setVolume leaves the sound as 
   }
   finally { for (const [key, descriptor] of saved) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else Reflect.deleteProperty(globalThis, key) } }
 })
+
+test('a sound paused mid-fade resumes at the asked-for volume, and resume answers false when already playing (#397)', async () => {
+  let now = 1000
+  let nextFrameId = 1
+  const pending = new Map<number, (time: number) => void>()
+  const saved = ['requestAnimationFrame', 'cancelAnimationFrame', 'performance'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const)
+  Object.defineProperty(globalThis, 'performance', { configurable: true, writable: true, value: { now: () => now } })
+  Object.defineProperty(globalThis, 'requestAnimationFrame', {
+    configurable: true,
+    writable: true,
+    value: (cb: (time: number) => void) => {
+      const id = nextFrameId++
+      pending.set(id, cb)
+      return id
+    },
+  })
+  Object.defineProperty(globalThis, 'cancelAnimationFrame', {
+    configurable: true,
+    writable: true,
+    value: (id: number) => { pending.delete(id) },
+  })
+  const step = (ms: number) => {
+    now += ms
+    const batch = [...pending.entries()]
+    pending.clear()
+    for (const [, cb] of batch) cb(now)
+  }
+
+  try {
+    // 1. Fade-in paused a quarter of the way through resumes at asked-for volume 1.0.
+    await fixture(async (host, sounds) => {
+      await host.call('Audio', 'play', ['tone', '/tone.wav', { volume: 1, fadeIn: 2000 }], signal())
+      step(500)
+      expect(sounds[0]!.volume).toBeCloseTo(0.25, 2)
+      expect(await host.call('Audio', 'pause', ['tone'], signal())).toBe(true)
+      expect(pending.size).toBe(0)
+      step(5000)
+      expect(sounds[0]!.volume).toBeCloseTo(0.25, 2)
+      expect(await host.call('Audio', 'resume', ['tone'], signal())).toBe(true)
+      expect(sounds[0]!.volume).toBeCloseTo(1, 2)
+      expect(sounds[0]!.paused).toBe(false)
+    })
+
+    // 2. Faded setVolume paused halfway resumes at asked-for target 0.2.
+    await fixture(async (host, sounds) => {
+      await host.call('Audio', 'play', ['tone', '/tone.wav', { volume: 1 }], signal())
+      const fading = host.call('Audio', 'setVolume', ['tone', 0.2, { fade: 2000 }], signal())
+      step(1000)
+      expect(sounds[0]!.volume).toBeCloseTo(0.6, 2)
+      expect(await host.call('Audio', 'pause', ['tone'], signal())).toBe(true)
+      expect(await fading).toBe(true)
+      expect(await host.call('Audio', 'resume', ['tone'], signal())).toBe(true)
+      expect(sounds[0]!.volume).toBeCloseTo(0.2, 2)
+    })
+
+    // 3. Fade-out stop abandoned by pause leaves the sound resumable at its asked-for volume.
+    await fixture(async (host, sounds) => {
+      await host.call('Audio', 'play', ['tone', '/tone.wav', { volume: 0.8 }], signal())
+      const stopping = host.call('Audio', 'stop', ['tone', { fadeOut: 2000 }], signal())
+      step(1000)
+      expect(sounds[0]!.volume).toBeCloseTo(0.4, 2)
+      expect(await host.call('Audio', 'pause', ['tone'], signal())).toBe(true)
+      expect(await stopping).toBe(true)
+      expect(await host.call('Audio', 'resume', ['tone'], signal())).toBe(true)
+      expect(sounds[0]!.volume).toBeCloseTo(0.8, 2)
+      expect(sounds[0]!.paused).toBe(false)
+    })
+
+    // 4. setVolume while paused applies immediately without starting a fade, and resume answers false when already playing.
+    await fixture(async (host, sounds) => {
+      await host.call('Audio', 'play', ['tone', '/tone.wav', { volume: 1 }], signal())
+      expect(await host.call('Audio', 'resume', ['tone'], signal())).toBe(false)
+      expect(sounds[0]!.paused).toBe(false)
+      expect(await host.call('Audio', 'pause', ['tone'], signal())).toBe(true)
+      expect(await host.call('Audio', 'setVolume', ['tone', 0.3, { fade: 2000 }], signal())).toBe(true)
+      expect(pending.size).toBe(0)
+      expect(sounds[0]!.volume).toBeCloseTo(0.3, 2)
+      expect(await host.call('Audio', 'resume', ['tone'], signal())).toBe(true)
+      expect(sounds[0]!.volume).toBeCloseTo(0.3, 2)
+      expect(await host.call('Audio', 'resume', ['missing'], signal())).toBe(false)
+    })
+  }
+  finally { for (const [key, descriptor] of saved) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else Reflect.deleteProperty(globalThis, key) } }
+})
+
+test('malformed audio.play arguments reject with INVALID_ARGUMENT without stopping a playing sound (#397)', async () => {
+  await fixture(async (host, sounds) => {
+    await host.call('Audio', 'play', ['tone', '/tone.wav', { volume: 0.8 }], signal())
+    const badCalls: unknown[][] = [
+      ['', '/next.wav', {}],
+      ['   ', '/next.wav', {}],
+      [123, '/next.wav', {}],
+      ['tone', '', {}],
+      ['tone', '   ', {}],
+      ['tone', null, {}],
+      ['tone', '/next.wav', { volume: Number.NaN }],
+      ['tone', '/next.wav', { volume: '0.5' }],
+      ['tone', '/next.wav', { fadeIn: -10 }],
+      ['tone', '/next.wav', { fadeIn: '500' }],
+    ]
+    for (const args of badCalls) {
+      await expect(host.call('Audio', 'play', args, signal())).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' })
+    }
+    expect(sounds).toHaveLength(1)
+    expect(sounds[0]!.paused).toBe(false)
+    expect(sounds[0]!.volume).toBeCloseTo(0.8, 2)
+  })
+})

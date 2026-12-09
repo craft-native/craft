@@ -12078,7 +12078,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
             webSockets.close(id: id, code: code, reason: reason)
             reply(.success(true))
         case ("Audio", "play"):
-            guard args.count > 1, let address = args[1] as? String, let url = URL(string: address), url.scheme != nil, !id.isEmpty else {
+            guard args.count > 1, let address = args[1] as? String, let url = URL(string: address), url.scheme != nil, !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 reply(.failure(CraftNativeActionError(code: "INVALID_ARGUMENT", message: "audio.play needs a URL")))
                 return true
             }

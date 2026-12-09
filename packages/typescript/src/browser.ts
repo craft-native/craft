@@ -78,17 +78,18 @@ export async function createBrowserPlatform(options: BrowserPlatformOptions = {}
   const files = new Map<string, File>()
   const mediaURLs = new Map<string, string>()
   const sounds = new Map<string, HTMLAudioElement>()
+  const soundVolumes = new Map<HTMLAudioElement, number>()
   const soundRequests = new Map<string, object>()
   const soundCleanup = new Map<HTMLAudioElement, () => void>()
-  const fades = new Map<HTMLAudioElement, { frame: number, done: () => void }>()
+  const fades = new Map<HTMLAudioElement, { frame: number, done: (completed: boolean) => void }>()
   const cancelFade = (sound: HTMLAudioElement): void => {
-    const fade = fades.get(sound)
-    if (fade) { cancelAnimationFrame(fade.frame); fades.delete(sound); fade.done() }
+    const active = fades.get(sound)
+    if (active) { cancelAnimationFrame(active.frame); fades.delete(sound); active.done(false) }
   }
-  const fade = (sound: HTMLAudioElement, volume: number, milliseconds: number): Promise<void> => {
+  const fade = (sound: HTMLAudioElement, volume: number, milliseconds: number): Promise<boolean> => {
     cancelFade(sound)
     const to = Math.max(0, Math.min(1, volume))
-    if (!Number.isFinite(milliseconds) || milliseconds <= 0) { sound.volume = to; return Promise.resolve() }
+    if (!Number.isFinite(milliseconds) || milliseconds <= 0) { sound.volume = to; return Promise.resolve(true) }
     const from = sound.volume
     const start = performance.now()
     return new Promise((resolve) => {
@@ -96,7 +97,7 @@ export async function createBrowserPlatform(options: BrowserPlatformOptions = {}
         const progress = Math.min(1, (now - start) / milliseconds)
         sound.volume = from + (to - from) * progress
         if (progress < 1) fades.set(sound, { frame: requestAnimationFrame(tick), done: resolve })
-        else { fades.delete(sound); resolve() }
+        else { fades.delete(sound); resolve(true) }
       }
       fades.set(sound, { frame: requestAnimationFrame(tick), done: resolve })
     })
@@ -104,8 +105,10 @@ export async function createBrowserPlatform(options: BrowserPlatformOptions = {}
   const stopSound = async (id: string, milliseconds = 0): Promise<void> => {
     const sound = sounds.get(id)
     if (!sound) return
-    await fade(sound, 0, sound.paused ? 0 : milliseconds)
+    const completed = await fade(sound, 0, sound.paused ? 0 : milliseconds)
+    if (!completed) return
     soundCleanup.get(sound)?.(); soundCleanup.delete(sound)
+    soundVolumes.delete(sound)
     sound.pause(); sound.removeAttribute('src')
     if (sounds.get(id) === sound) sounds.delete(id)
   }
@@ -176,6 +179,7 @@ export async function createBrowserPlatform(options: BrowserPlatformOptions = {}
     files.clear(); mediaURLs.clear()
     for (const audio of sounds.values()) { soundCleanup.get(audio)?.(); cancelFade(audio); audio.pause(); audio.src = '' }
     soundCleanup.clear()
+    soundVolumes.clear()
     sounds.clear()
     await persistence.accountChanged()
     mediaScope = persistence.scope()
@@ -336,8 +340,24 @@ export async function createBrowserPlatform(options: BrowserPlatformOptions = {}
         if (method === 'speak') return new Promise((resolve, reject) => { const utterance = new SpeechSynthesisUtterance(String(args[0])); const settings = object(args[1]); utterance.lang = String(settings.language ?? settings.lang ?? options.locale ?? navigator.language); if (typeof settings.rate === 'number') utterance.rate = settings.rate; utterance.onend = () => { signal.removeEventListener('abort', abort); resolve(true) }; utterance.onerror = event => { signal.removeEventListener('abort', abort); if (event.error === 'canceled' || event.error === 'interrupted') resolve(false); else reject(new Error(event.error)) }; const abort = (): void => { speechSynthesis.cancel(); resolve(false) }; signal.addEventListener('abort', abort, { once: true }); speechSynthesis.speak(utterance) })
       }
       if (module === 'Audio') {
-        const id = String(args[0]); const sound = sounds.get(id)
+        const id = typeof args[0] === 'string' ? args[0] : ''
+        const sound = id ? sounds.get(id) : undefined
         if (method === 'play') {
+          const refuse = (message: string) => Object.assign(new Error(message), { code: 'INVALID_ARGUMENT' })
+          if (!id.trim()) throw refuse('audio.play needs an id')
+          const address = args[1]
+          if (typeof address !== 'string' || !address.trim()) throw refuse('audio.play needs a URL')
+          const settings = object(args[2])
+          const rawVolume = settings.volume
+          if (rawVolume !== undefined && (typeof rawVolume !== 'number' || !Number.isFinite(rawVolume))) {
+            throw refuse('audio.play volume must be a finite number between 0 and 1')
+          }
+          const rawFadeIn = settings.fadeIn
+          if (rawFadeIn !== undefined && (typeof rawFadeIn !== 'number' || !Number.isFinite(rawFadeIn) || rawFadeIn < 0)) {
+            throw refuse('audio.play fadeIn must be a non-negative finite number')
+          }
+          const volume = Math.max(0, Math.min(1, rawVolume ?? 1))
+          const fadeIn = rawFadeIn ?? 0
           // Claim the ID before awaiting media or playback. A newer play, stop,
           // account change or disposal must also invalidate work still loading.
           const request = {}; soundRequests.set(id, request)
@@ -349,23 +369,22 @@ export async function createBrowserPlatform(options: BrowserPlatformOptions = {}
           const release = (): void => {
             if (!audio) return
             signal.removeEventListener('abort', release)
-            soundCleanup.delete(audio); cancelFade(audio)
+            soundCleanup.delete(audio); soundVolumes.delete(audio); cancelFade(audio)
             audio.pause(); audio.removeAttribute('src')
             if (sounds.get(id) === audio) sounds.delete(id)
           }
           try {
             await stopSound(id); current()
-            const url = await platform.resolveMedia(String(args[1])); current()
+            const url = await platform.resolveMedia(address); current()
             audio = new Audio(url)
-            const settings = object(args[2]); audio.loop = Boolean(settings.loop)
-            const volume = Math.max(0, Math.min(1, Number(settings.volume ?? 1)))
-            audio.volume = Number(settings.fadeIn) > 0 ? 0 : volume
+            audio.loop = Boolean(settings.loop)
+            audio.volume = fadeIn > 0 ? 0 : volume
             audio.onended = () => { release(); if (soundRequests.get(id) === request) { soundRequests.delete(id); emit('SOUND_EVENT', { id, event: 'ended' }) } }
             audio.onerror = () => { const message = audio?.error?.message; release(); if (soundRequests.get(id) === request) { soundRequests.delete(id); emit('SOUND_EVENT', { id, event: 'error', message }) } }
-            sounds.set(id, audio); soundCleanup.set(audio, release)
+            sounds.set(id, audio); soundVolumes.set(audio, volume); soundCleanup.set(audio, release)
             signal.addEventListener('abort', release, { once: true })
             await audio.play(); current()
-            void fade(audio, volume, Number(settings.fadeIn ?? 0))
+            void fade(audio, volume, fadeIn)
             return true
           }
           catch (error) { release(); if (soundRequests.get(id) === request) soundRequests.delete(id); throw error }
@@ -376,8 +395,17 @@ export async function createBrowserPlatform(options: BrowserPlatformOptions = {}
         if (method === 'stopAll') { soundRequests.clear(); await Promise.all([...sounds.keys()].map(key => stopSound(key, fadeOut(first)))); return true }
         if (method === 'stop') { soundRequests.delete(id); await stopSound(id, fadeOut(object(args[1]))); return Boolean(sound) }
         if (!sound) return false
-        if (method === 'pause') { sound.pause(); return true }
-        if (method === 'resume') { await sound.play(); return true }
+        // Pause cancels any active fade where it stands; resume returns false
+        // if already playing and otherwise restores the asked-for volume,
+        // matching UIKit and Android (#397).
+        if (method === 'pause') { cancelFade(sound); sound.pause(); return true }
+        if (method === 'resume') {
+          if (!sound.paused) return false
+          cancelFade(sound)
+          sound.volume = soundVolumes.get(sound) ?? sound.volume
+          await sound.play()
+          return true
+        }
         if (method === 'setVolume') {
           // The native hosts answer false and leave the sound as it was for
           // a volume that is not a finite number or a fade below zero.
@@ -385,7 +413,9 @@ export async function createBrowserPlatform(options: BrowserPlatformOptions = {}
           // by throwing, and a negative fade set the volume at once.
           const volume = args[1]; const asked = object(args[2]).fade; const milliseconds = typeof asked === 'number' ? asked : 0
           if (typeof volume !== 'number' || !Number.isFinite(volume) || !Number.isFinite(milliseconds) || milliseconds < 0) return false
-          await fade(sound, volume, milliseconds); return true
+          const target = Math.max(0, Math.min(1, volume))
+          soundVolumes.set(sound, target)
+          await fade(sound, target, sound.paused ? 0 : milliseconds); return true
         }
       }
       if (module === 'Media') {
@@ -444,6 +474,7 @@ export async function createBrowserPlatform(options: BrowserPlatformOptions = {}
       files.clear(); mediaURLs.clear()
       for (const audio of sounds.values()) { soundCleanup.get(audio)?.(); cancelFade(audio); audio.pause(); audio.src = '' }
       soundCleanup.clear()
+      soundVolumes.clear()
       sounds.clear()
       void wakeLock?.release()
       listeners.clear()

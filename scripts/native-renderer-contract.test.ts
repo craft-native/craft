@@ -3295,6 +3295,23 @@ describe('native renderer component contract', () => {
     expect(browser).toContain('typeof options.fadeOut === \'number\' ? options.fadeOut : 0')
   })
 
+  it('pauses mid-fade cleanly and answers false from resume when already playing, on every host', () => {
+    // UIKit and Android keep the asked-for volume separate from an in-flight
+    // fade so pause -> resume lands on the asked-for volume and resume answers
+    // false when the sound is already playing; the browser host now matches
+    // both invariants and trims blank audio ids across hosts (#397).
+    const browser = readFileSync(join(root, 'packages/typescript/src/browser.ts'), 'utf8')
+    const iosServices = readFileSync(join(root, 'packages/ios/templates/CraftNativeServices.swift'), 'utf8')
+    const androidSounds = readFileSync(join(root, 'packages/android/templates/CraftNativeSounds.kt.template'), 'utf8')
+    expect(ios).toContain('!id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty')
+    expect(iosServices).toContain('guard !Self.sessionInterrupted, let sound = sounds[id], sound.paused else { return false }')
+    expect(androidSounds).toContain('if (!sound.paused) return false')
+    expect(browser).toContain('if (method === \'pause\') { cancelFade(sound); sound.pause(); return true }')
+    expect(browser).toContain('if (!sound.paused) return false')
+    expect(browser).toContain('sound.volume = soundVolumes.get(sound) ?? sound.volume')
+    expect(browser).toContain('await fade(sound, target, sound.paused ? 0 : milliseconds)')
+  })
+
   it('refuses a files.write whose name or contents are not strings, on every host', () => {
     // Reading an argument as "whatever it is, as text" wrote the digits of a
     // number, the word null, and the JSON of a byte array as files and called
