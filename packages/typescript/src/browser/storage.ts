@@ -83,6 +83,7 @@ export async function createBrowserStorage(options: BrowserStorageOptions): Prom
   const scopeChanged = (): Error => Object.assign(new Error('The storage account changed'), { code: 'STORAGE_SCOPE_CHANGED' })
   const invalidArgument = (message: string): Error => Object.assign(new Error(message), { code: 'INVALID_ARGUMENT' })
   const validKey = (value: unknown): string | null => typeof value === 'string' && value.trim().length > 0 ? value : null
+  const validSnapshotName = (value: unknown): string | null => typeof value === 'string' && /^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,127}$/.test(value) ? value : null
   const pending = new Map<string, { json: string | null }>()
   let token = storage.getItem(tokenKey)
   let reported = token
@@ -174,14 +175,22 @@ export async function createBrowserStorage(options: BrowserStorageOptions): Prom
       secureStorage: { getSync: name => name === sessionTokenKey || available() ? storage.getItem(secureKey(name)) : null },
       snapshots: {
         get: (name) => {
-          if (!available() && name !== 'app') return null
-          const value = storage.getItem(snapshotKey(name))
+          const valid = validSnapshotName(name)
+          if (valid === null || (!available() && valid !== 'app')) return null
+          const value = storage.getItem(snapshotKey(valid))
           if (value === null) return null
           try { return JSON.parse(value) } catch { return value }
         },
-        async set(name, value) { if (name !== 'app' && !available()) return false; storage.setItem(snapshotKey(name), typeof value === 'string' ? value : JSON.stringify(value)); changed(name); return true },
+        async set(name, value) {
+          const valid = validSnapshotName(name)
+          if (valid === null) throw invalidArgument('Snapshot names are letters, digits, ".", "_", "-" and ":"')
+          if (valid !== 'app' && !available()) return false
+          storage.setItem(snapshotKey(valid), encode(value))
+          changed(valid)
+          return true
+        },
         async clear(keep = []) { if (!available()) return false; for (const name of keys(key('snapshot:'))) { const label = name.slice(key('snapshot:').length); if (!keep.includes(label)) { storage.removeItem(name); changed(label) } } if (!keep.includes('app')) storage.removeItem(snapshotKey('app')); return true },
-        keys: () => available() ? keys(key('snapshot:')).map(name => name.slice(key('snapshot:').length)) : [],
+        keys: () => available() ? keys(key('snapshot:')).map(name => name.slice(key('snapshot:').length)).sort() : [],
       },
     },
     async call(module, method, args, signal) {

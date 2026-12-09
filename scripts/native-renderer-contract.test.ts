@@ -227,13 +227,18 @@ describe('native renderer component contract', () => {
       && [...name].every(character => /[A-Za-z0-9]/.test(character) || '-_.:'.includes(character))
     const kotlin = /Regex\("(\[[^"]+)"\)/.exec(androidShell.slice(androidShell.indexOf('private fun isSnapshotName')))?.[1]
     const shimJs = /return (\/\^\[[^/]+\$\/)\.test\(name\)/.exec(androidShell.slice(androidShell.indexOf('function validSnapshotName')))?.[1]
+    const browserStorage = readFileSync(join(root, 'packages/typescript/src/browser/storage.ts'), 'utf8')
+    const browserJs = /(\/\^\[[^/]+\$\/)\.test\(value\)/.exec(browserStorage.slice(browserStorage.indexOf('const validSnapshotName')))?.[1]
     expect(kotlin, 'the Kotlin rule must be a single extractable Regex literal').toBeTruthy()
     expect(shimJs, 'the isolate gate must be a single extractable regex literal').toBeTruthy()
+    expect(browserJs, 'the browser storage gate must be a single extractable regex literal').toBeTruthy()
     const rules: Array<[string, (name: string) => boolean]> = [
       ['UIKit host', iosValid],
       ['Android host (Kotlin)', name => new RegExp(`^${kotlin}$`).test(name)],
       // eslint-disable-next-line no-eval
       ['Android isolate gate', name => (eval(shimJs!) as RegExp).test(name)],
+      // eslint-disable-next-line no-eval
+      ['Browser storage gate', name => (eval(browserJs!) as RegExp).test(name)],
       ['SDK isSnapshotName', isSnapshotName],
     ]
     for (const name of ['a', 'account:slot', ':lead', '-lead', '_lead', '.lead', '1', 'a.b', 'a-b_c.d:e', 'a'.repeat(127), 'a'.repeat(128), 'a'.repeat(129), '', 'has space', 'has/slash', 'h\u00e9llo', ':', ':'.repeat(128)]) {

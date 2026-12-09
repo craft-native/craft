@@ -150,4 +150,135 @@ describe('browser portable capability argument contracts (#395)', () => {
       expect(harness.spoken[1]).toEqual({ text: 'Next', lang: 'en-US', rate: 1, pitch: 1 })
     })
   })
+
+  it('aligns Dialog alert/confirm/actionSheet return values, okLabel, destructive styling, and unsupported kinds (#397)', async () => {
+    // DOM-free host rejects cleanly with UNSUPPORTED instead of throwing ReferenceError.
+    await fixture(async (platform) => {
+      await expect(platform.call('Dialog', 'alert', [{ title: 'Notice' }], signal())).rejects.toMatchObject({ code: 'UNSUPPORTED' })
+      await expect(platform.call('Dialog', 'prompt', [{ title: 'Ask' }], signal())).rejects.toMatchObject({ code: 'UNSUPPORTED' })
+    })
+
+    // Minimal DOM stub for <dialog> / <button>.
+    interface FakeEl {
+      tag: string
+      id: string
+      type: string
+      textContent: string
+      style: { cssText: string }
+      attrs: Record<string, string>
+      children: FakeEl[]
+      listeners: Record<string, ((event: { preventDefault: () => void }) => void)[]>
+      closed: boolean
+      removed: boolean
+      shownModal: boolean
+      onclick: (() => void) | null
+      setAttribute: (k: string, v: string) => void
+      append: (...nodes: FakeEl[]) => void
+      addEventListener: (name: string, fn: (event: { preventDefault: () => void }) => void) => void
+      close: () => void
+      remove: () => void
+      showModal: () => void
+    }
+    const makeEl = (tag: string): FakeEl => {
+      const el: FakeEl = {
+        tag,
+        id: '',
+        type: '',
+        textContent: '',
+        style: { cssText: '' },
+        attrs: {},
+        children: [],
+        listeners: {},
+        closed: false,
+        removed: false,
+        shownModal: false,
+        onclick: null,
+        setAttribute(k, v) { el.attrs[k] = v },
+        append(...nodes) { el.children.push(...nodes) },
+        addEventListener(name, fn) { (el.listeners[name] ??= []).push(fn) },
+        close() { el.closed = true },
+        remove() { el.removed = true },
+        showModal() { el.shownModal = true },
+      }
+      return el
+    }
+    const body = makeEl('body')
+    let focusedPrevious = 0
+    const savedDoc = Object.getOwnPropertyDescriptor(globalThis, 'document')
+    Object.defineProperty(globalThis, 'document', {
+      configurable: true,
+      writable: true,
+      value: {
+        hidden: false,
+        addEventListener() {},
+        removeEventListener() {},
+        activeElement: { focus() { focusedPrevious += 1 } },
+        body,
+        createElement: makeEl,
+      },
+    })
+    try {
+      await fixture(async (platform) => {
+        // 1. alert honors okLabel and resolves null (matching iOS/Android).
+        const alertPromise = platform.call('Dialog', 'alert', [{ title: 'Done', message: 'Saved', okLabel: 'Got it' }], signal())
+        const alertDialog = body.children.at(-1)!
+        const alertControls = alertDialog.children.at(-1)!
+        expect(alertControls.children).toHaveLength(1)
+        expect(alertControls.children[0]!.textContent).toBe('Got it')
+        alertControls.children[0]!.onclick!()
+        expect(await alertPromise).toBeNull()
+        expect(alertDialog.closed && alertDialog.removed).toBe(true)
+
+        // 2. confirm supports destructive styling and Escape -> false.
+        const confirmPromise = platform.call('Dialog', 'confirm', [{ title: 'Delete?', confirmLabel: 'Remove', destructive: true }], signal())
+        const confirmDialog = body.children.at(-1)!
+        const confirmControls = confirmDialog.children.at(-1)!
+        expect(confirmControls.children[0]!.textContent).toBe('Remove')
+        expect(confirmControls.children[0]!.style.cssText).toContain('#e11d48')
+        confirmDialog.listeners.cancel?.[0]?.({ preventDefault() {} })
+        expect(await confirmPromise).toBe(false)
+
+        // 3. actionSheet falls back id to title and cancel resolves null.
+        const pickPromise = platform.call('Dialog', 'actionSheet', [{ title: 'Choose', actions: [{ title: 'Export CSV' }, { title: 'Dismiss', style: 'cancel' }] }], signal())
+        const pickDialog = body.children.at(-1)!
+        const pickControls = pickDialog.children.at(-1)!
+        expect(pickControls.children[0]!.textContent).toBe('Export CSV')
+        expect(pickControls.children[1]!.textContent).toBe('Dismiss')
+        pickControls.children[0]!.onclick!()
+        expect(await pickPromise).toBe('Export CSV')
+
+        const cancelSheetPromise = platform.call('Dialog', 'actionSheet', [{ title: 'Choose', actions: [{ id: 'a', title: 'A' }] }], signal())
+        const cancelSheet = body.children.at(-1)!
+        cancelSheet.children.at(-1)!.children[1]!.onclick!()
+        expect(await cancelSheetPromise).toBeNull()
+
+        expect(focusedPrevious).toBe(4)
+      })
+    }
+    finally {
+      if (savedDoc) Object.defineProperty(globalThis, 'document', savedDoc)
+      else Reflect.deleteProperty(globalThis, 'document')
+    }
+  })
+
+  it('validates browser snapshot names, preserves string JSON types, and sorts snapshot keys (#396)', async () => {
+    await fixture(async (platform) => {
+      const snapshots = platform.craft.snapshots as {
+        get: (name: string) => unknown
+        set: (name: string, value: unknown) => Promise<boolean>
+        keys: () => string[]
+      }
+      for (const bad of ['', '.lead', 'has space', 'has/slash', 'a'.repeat(129)]) {
+        await expect(snapshots.set(bad, { ok: true })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' })
+        expect(snapshots.get(bad)).toBeNull()
+      }
+      await expect(snapshots.set('valid', undefined)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' })
+
+      expect(await snapshots.set('zeta', '42')).toBe(true)
+      expect(await snapshots.set('alpha:slot', 'true')).toBe(true)
+      expect(snapshots.get('zeta')).toBe('42')
+      expect(snapshots.get('alpha:slot')).toBe('true')
+      expect(snapshots.keys()).toEqual(['alpha:slot', 'zeta'])
+    })
+  })
 })
