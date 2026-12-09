@@ -41,7 +41,10 @@ internal object CraftAppLinks {
             .put("scheme", uri.scheme ?: "")
             .put("host", uri.host ?: "")
             .put("path", if (rest == null) uri.path ?: "" else Uri.decode(rest.substringBefore('?')))
-            .put("query", asked.query ?: "")
+            // Keep `query` percent-encoded like Foundation's URL.query so
+            // encoded `&` / `=` delimiters survive reparsing; `queryParams`
+            // carries the decoded values.
+            .put("query", asked.encodedQuery ?: "")
             .put("queryParams", JSONObject().apply {
                 named.forEach { name -> put(name, asked.getQueryParameter(name) ?: "") }
             })

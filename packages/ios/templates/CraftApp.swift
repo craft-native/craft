@@ -2038,30 +2038,31 @@ class DeepLinkManager {
         for receiver in receivers { receiver.receive(url, initial) }
     }
 
-    private func dispatchDeepLink(_ url: URL, initial: Bool) {
-        guard let webView = webView else { return }
-
-        // Parse URL components
-        var params: [String: Any] = [
+    /// Describe a link once for both the page bridge and native screens.
+    ///
+    /// A link is whatever its sender wrote, and may name a parameter twice.
+    /// Built with unique keys this trapped, and the page bridge used to keep
+    /// the last value while native screens kept the first. Both keep the first
+    /// value, always include `queryParams`, and keep `query` percent-encoded.
+    static func describe(_ url: URL) -> [String: Any] {
+        let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        return [
             "url": url.absoluteString,
             "scheme": url.scheme ?? "",
             "host": url.host ?? "",
             "path": url.path,
             "query": url.query ?? "",
-            // Lets the page tell the launch link apart from later ones, so a
-            // page that reads getInitialURL is not also handed it again.
-            "initial": initial
+            "queryParams": Dictionary((components?.queryItems ?? []).map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { first, _ in first }),
         ]
+    }
 
-        // Parse query parameters
-        if let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-           let queryItems = components.queryItems {
-            var queryParams: [String: String] = [:]
-            for item in queryItems {
-                queryParams[item.name] = item.value ?? ""
-            }
-            params["queryParams"] = queryParams
-        }
+    private func dispatchDeepLink(_ url: URL, initial: Bool) {
+        guard let webView = webView else { return }
+
+        var params = DeepLinkManager.describe(url)
+        // Lets the page tell the launch link apart from later ones, so a
+        // page that reads getInitialURL is not also handed it again.
+        params["initial"] = initial
 
         do {
             let jsonData = try JSONSerialization.data(withJSONObject: params)
@@ -3676,13 +3677,7 @@ struct CraftWebView: UIViewRepresentable {
             case "getInitialURL":
                 if config.enableDeepLinks {
                     if let url = DeepLinkManager.shared.getInitialURL() {
-                        resolveCallbackJSON(callbackId, json: [
-                            "url": url.absoluteString,
-                            "scheme": url.scheme ?? "",
-                            "host": url.host ?? "",
-                            "path": url.path,
-                            "query": url.query ?? ""
-                        ])
+                        resolveCallbackJSON(callbackId, json: DeepLinkManager.describe(url))
                     } else {
                         resolveCallback(callbackId, result: NSNull())
                     }
@@ -9357,13 +9352,7 @@ struct CraftWebView: UIViewRepresentable {
         // MARK: - Deep Links
         func handleDeepLink(_ url: URL) {
             pendingDeepLink = url
-            sendToWeb("craftDeepLink", data: [
-                "url": url.absoluteString,
-                "scheme": url.scheme ?? "",
-                "host": url.host ?? "",
-                "path": url.path,
-                "query": url.query ?? ""
-            ])
+            sendToWeb("craftDeepLink", data: DeepLinkManager.describe(url))
         }
 
         // MARK: - QR/Barcode Scanner

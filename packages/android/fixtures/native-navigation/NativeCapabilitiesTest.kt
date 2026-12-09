@@ -1989,7 +1989,12 @@ class NativeCapabilitiesTest {
             assertEquals(mapOf("tag" to "a", "id" to "7"), params("myapp://open?tag=a&id=7"))
             // A parameter named twice gives its first value, as on UIKit.
             assertEquals(mapOf("tag" to "a", "id" to "7"), params("myapp://open?tag=a&id=7&tag=b&id=8"))
+            val encoded = describe("myapp://open?q=a%20b&q=c")
+            assertEquals("q=a%20b&q=c", encoded.getString("query"))
             assertEquals(mapOf("q" to "a b"), params("myapp://open?q=a%20b&q=c"))
+            val nested = describe("myapp://open?redirect=https%3A%2F%2Fa.com%2F%3Fx%3D1%26y%3D2&k=v")
+            assertEquals("redirect=https%3A%2F%2Fa.com%2F%3Fx%3D1%26y%3D2&k=v", nested.getString("query"))
+            assertEquals(mapOf("redirect" to "https://a.com/?x=1&y=2", "k" to "v"), params("myapp://open?redirect=https%3A%2F%2Fa.com%2F%3Fx%3D1%26y%3D2&k=v"))
             assertEquals(emptyMap<String, String>(), params("myapp://open"))
             assertEquals(emptyMap<String, String>(), params("myapp://open?"))
             // Without `//`: the same answers, where this threw.
@@ -1997,6 +2002,7 @@ class NativeCapabilitiesTest {
             assertEquals("myapp", opaque.getString("scheme"))
             assertEquals("", opaque.getString("host"))
             assertEquals("open", opaque.getString("path"))
+            assertEquals("x=1&x=2&name=a%20b", opaque.getString("query"))
             assertEquals(mapOf("x" to "1", "name" to "a b"), params("myapp:open?x=1&x=2&name=a%20b#top"))
             assertEquals(emptyMap<String, String>(), params("myapp:open"))
             assertEquals(emptyMap<String, String>(), params("myapp:open?"))

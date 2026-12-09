@@ -7,10 +7,14 @@ import { join } from 'node:path'
 // UIKit lifecycle delivery remains covered by the native acceptance journey.
 test.skipIf(process.platform !== 'darwin')('the headless app and visible navigator each receive the cold link once', async () => {
   const actions = readFileSync(join(import.meta.dir, '../templates/CraftNativeActions.swift'), 'utf8')
+  const app = readFileSync(join(import.meta.dir, '../templates/CraftApp.swift'), 'utf8')
   const begin = actions.indexOf('        case ("DeepLinks", "getInitialURL"):')
   const end = actions.indexOf('        case ("Database", _):', begin)
   expect(begin).toBeGreaterThan(0)
   expect(end).toBeGreaterThan(begin)
+  const describeStart = app.indexOf('    static func describe(_ url: URL) -> [String: Any] {')
+  expect(describeStart).toBeGreaterThan(0)
+  const describeMethod = app.slice(describeStart, app.indexOf('\n    }', describeStart) + '\n    }'.length)
   const method = (name: string) => {
     const start = actions.indexOf(`    ${name}`)
     expect(start).toBeGreaterThan(0)
@@ -33,6 +37,7 @@ class CraftHybrid {
 }
 class DeepLinkManager {
     static let shared = DeepLinkManager()
+${describeMethod}
     func resolveInitialURL(_ completion: (URL?) -> Void) { completion(URL(string: CommandLine.arguments[2])) }
 }
 enum Actions {
