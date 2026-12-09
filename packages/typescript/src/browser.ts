@@ -6,6 +6,8 @@ import { base64ToUint8 } from './utils/base64.js'
 
 const MAX_RETAINED_FILES = 256
 const MAX_RETAINED_MEDIA_URLS = 256
+const MAX_DOWNLOAD_BYTES = 100 * 1024 * 1024
+const MAX_DOWNLOAD_ERROR_BODY_CHARS = 64 * 1024
 
 export interface BrowserPlatformOptions {
   namespace?: string
@@ -288,10 +290,46 @@ export async function createBrowserPlatform(options: BrowserPlatformOptions = {}
           signal.addEventListener('abort', abort, { once: true }); input.addEventListener('cancel', () => done(null), { once: true }); input.onchange = () => { const chosen = input.files?.[0]; if (chosen && typeof first.maxBytes === 'number' && chosen.size > first.maxBytes) { signal.removeEventListener('abort', abort); input.remove(); reject(Object.assign(new Error('The selected video is too large'), { code: 'FILE_TOO_LARGE' })); return } done(chosen ? file([chosen], chosen.name, chosen.type) : null) }; document.body.append(input); input.click()
         })
         if (method === 'download') {
-          const settings = object(args[1]); const url = requireHttpUrl(String(args[0])); const response = await fetch(url, { headers: settings.headers as HeadersInit, signal, cache: 'no-store' })
-          if (!response.ok) return { ok: false, status: response.status, body: await response.text() }
-          const body = await response.blob(); signal.throwIfAborted(); const disposition = response.headers.get('content-disposition') ?? ''; const rawName = typeof settings.name === 'string' ? settings.name : /filename="?([^";]+)/i.exec(disposition)?.[1]; const name = sanitizeDownloadName(rawName, 'download')
-          return Object.assign(file([body], name, body.type), { ok: true, status: response.status })
+          const refuse = (message: string, code = 'INVALID_ARGUMENT') => Object.assign(new Error(message), { code })
+          const rawUrl = typeof args[0] === 'string' ? args[0].trim() : ''
+          if (!rawUrl) throw refuse('files.download needs an absolute http or https URL')
+          let url: string
+          try { url = requireHttpUrl(rawUrl) }
+          catch { throw refuse('files.download needs an absolute http or https URL') }
+          const settings = object(args[1])
+          let maxBytes = MAX_DOWNLOAD_BYTES
+          if (settings.maxBytes !== undefined && settings.maxBytes !== null) {
+            if (typeof settings.maxBytes !== 'number' || !Number.isInteger(settings.maxBytes) || settings.maxBytes <= 0) {
+              throw refuse('files.download maxBytes must be a positive integer')
+            }
+            maxBytes = Math.min(settings.maxBytes, MAX_DOWNLOAD_BYTES)
+          }
+          const response = await fetch(url, { headers: settings.headers as HeadersInit, signal, cache: 'no-store' })
+          if (!response.ok) {
+            const errorText = await response.text()
+            return { ok: false, status: response.status, body: errorText.slice(0, MAX_DOWNLOAD_ERROR_BODY_CHARS) }
+          }
+          const declared = Number(response.headers.get('content-length') ?? '')
+          if (Number.isFinite(declared) && declared > maxBytes) {
+            throw refuse(`File downloads are limited to ${maxBytes} bytes`, 'RESPONSE_TOO_LARGE')
+          }
+          const body = await response.blob(); signal.throwIfAborted()
+          if (body.size > maxBytes) {
+            throw refuse(`File downloads are limited to ${maxBytes} bytes`, 'RESPONSE_TOO_LARGE')
+          }
+          const disposition = response.headers.get('content-disposition') ?? ''
+          const encodedName = /filename\*\s*=\s*(?:UTF-8''|utf-8'')([^;\s]+)/i.exec(disposition)?.[1]
+          const headerName = encodedName
+            ? (() => { try { return decodeURIComponent(encodedName) } catch { return encodedName } })()
+            : /filename="?([^";]+)/i.exec(disposition)?.[1]
+          const pathSegment = (() => {
+            const last = new URL(url).pathname.split('/').pop() ?? ''
+            if (!last) return undefined
+            try { return decodeURIComponent(last) } catch { return last }
+          })()
+          const rawName = typeof settings.name === 'string' && settings.name.trim() ? settings.name : headerName ?? pathSegment
+          const name = sanitizeDownloadName(rawName, 'download')
+          return Object.assign(file([body], name, body.type || 'application/octet-stream'), { ok: true, status: response.status })
         }
         if (method === 'write') {
           // The native hosts' contract: the name and the contents are
@@ -311,7 +349,7 @@ export async function createBrowserPlatform(options: BrowserPlatformOptions = {}
           }
           return file([contents], name, String(settings.type ?? 'application/octet-stream'))
         }
-        if (method === 'remove') { const path = String(args[0]); const found = files.delete(path); if (found) URL.revokeObjectURL(path); return found }
+        if (method === 'remove') { const path = typeof args[0] === 'string' ? args[0] : ''; const found = files.delete(path); if (found) URL.revokeObjectURL(path); return found }
       }
       if (module === 'Share' && method === 'share') {
         const shared = Array.isArray(first.files) ? first.files.map(getFile).filter((value): value is File => value !== null) : []
@@ -444,7 +482,7 @@ export async function createBrowserPlatform(options: BrowserPlatformOptions = {}
           const old = await cache.match(url)
           if (old) return { ok: true, url, path: url, size: Number(old.headers.get('x-craft-size') ?? 0) }
           const response = await fetch(url, { headers: settings.headers as HeadersInit, signal })
-          if (!response.ok) return { ok: false, status: response.status }
+          if (!response.ok) return { ok: false, url, status: response.status }
           const body = await response.blob(); signal.throwIfAborted(); const headers = new Headers(response.headers); headers.set('x-craft-size', String(body.size))
           await writeMedia(async () => { signal.throwIfAborted(); await cache.put(url, new Response(body, { headers, status: response.status })); signal.throwIfAborted() })
           return { ok: true, url, path: url, size: body.size }
@@ -455,7 +493,7 @@ export async function createBrowserPlatform(options: BrowserPlatformOptions = {}
           const matched = await Promise.all(entries.map(entry => cache.match(entry)))
           let bytes = 0
           for (const response of matched) bytes += Number(response?.headers.get('x-craft-size') ?? 0)
-          return { bytes, count: entries.length }
+          return { files: entries.length, bytes, count: entries.length }
         }
         if (method === 'prune') { const keep = new Set(Array.isArray(args[0]) ? args[0].map(String) : []); let removed = 0; for (const entry of await cache.keys()) if (!keep.has(entry.url)) { await cache.delete(entry); const local = mediaURLs.get(entry.url); if (local) URL.revokeObjectURL(local); mediaURLs.delete(entry.url); removed++ } return removed }
       }

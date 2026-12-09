@@ -1964,6 +1964,18 @@ enum CraftNativeActions {
             return
         }
         let options = args.count > 1 ? args[1] as? [String: Any] ?? [:] : [:]
+        var maxBytes = CraftNativeFiles.defaultDownloadMaxBytes
+        if let rawLimit = options["maxBytes"], !(rawLimit is NSNull) {
+            guard let number = craftNativeNumber(rawLimit),
+                  number.doubleValue.isFinite,
+                  number.doubleValue > 0,
+                  number.doubleValue.rounded() == number.doubleValue,
+                  number.doubleValue <= Double(Int64.max) else {
+                complete(requestToken, failure("INVALID_ARGUMENT", "files.download maxBytes must be a positive integer"), completion)
+                return
+            }
+            maxBytes = min(Int64(number.doubleValue), CraftNativeFiles.defaultDownloadMaxBytes)
+        }
         var request = URLRequest(url: url, timeoutInterval: craftNativeFetchTimeoutSeconds)
         request.httpMethod = "GET"
         if let headers = options["headers"] as? [String: Any] {
@@ -1996,6 +2008,10 @@ enum CraftNativeActions {
             // The system deletes `location` once this returns: keep or read it now.
             guard (200..<300).contains(http.statusCode), let location else {
                 complete(requestToken, .success(CraftNativeFiles.refusedDownload(at: location, response: http)), completion)
+                return
+            }
+            if CraftNativeFiles.downloadExceedsLimit(at: location, response: http, maxBytes: maxBytes) {
+                complete(requestToken, failure("RESPONSE_TOO_LARGE", "File downloads are limited to \(maxBytes) bytes"), completion)
                 return
             }
             completeFile(requestToken, CraftNativeFiles.keepDownload(at: location, response: http, name: name), completion)

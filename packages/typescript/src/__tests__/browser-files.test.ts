@@ -145,4 +145,70 @@ describe('browser files across the JSON capability protocol', () => {
       },
     })
   })
+
+  it('enforces Files.download URL/maxBytes validation, filename fallback order, and Media.usage/keep parity (#397)', async () => {
+    const entries = new Map<string, Response>()
+    const cache = {
+      match: async (key: string | Request) => entries.get(typeof key === 'string' ? key : key.url)?.clone(),
+      put: async (key: string, value: Response) => { entries.set(key, value) },
+      keys: async () => [...entries.keys()].map(url => new Request(url)),
+      delete: async (key: Request) => entries.delete(key.url),
+    }
+    const caches = { open: async () => cache, delete: async () => { entries.clear(); return true } }
+    let nextResponse: () => Response = () => new Response('csv-body', { status: 200, headers: { 'content-type': 'text/csv' } })
+
+    await fixture(async (platform) => {
+      const signal = new AbortController().signal
+
+      // Invalid download URLs and maxBytes reject with INVALID_ARGUMENT.
+      for (const badUrl of ['', '   ', null, 42, 'javascript:alert(1)', 'file:///etc/passwd']) {
+        await expect(platform.call('Files', 'download', [badUrl, {}], signal)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' })
+      }
+      for (const badMax of [0, -1, 1.5, Number.NaN, '100', true]) {
+        await expect(platform.call('Files', 'download', ['https://fixture.invalid/a.csv', { maxBytes: badMax }], signal))
+          .rejects.toMatchObject({ code: 'INVALID_ARGUMENT' })
+      }
+
+      // Oversized declared Content-Length and oversized body reject with RESPONSE_TOO_LARGE.
+      nextResponse = () => new Response('ok', { status: 200, headers: { 'content-length': '2048' } })
+      await expect(platform.call('Files', 'download', ['https://fixture.invalid/big.bin', { maxBytes: 1024 }], signal))
+        .rejects.toMatchObject({ code: 'RESPONSE_TOO_LARGE' })
+
+      nextResponse = () => new Response('0123456789abcdef', { status: 200 })
+      await expect(platform.call('Files', 'download', ['https://fixture.invalid/big.bin', { maxBytes: 8 }], signal))
+        .rejects.toMatchObject({ code: 'RESPONSE_TOO_LARGE' })
+
+      // Filename fallback order: explicit name > Content-Disposition > URL basename > 'download'.
+      nextResponse = () => new Response('a,b\n1,2', { status: 200, headers: { 'content-type': 'text/csv' } })
+      const fromUrl = await platform.call('Files', 'download', ['https://fixture.invalid/exports/route%20export.csv', {}], signal) as { ok: boolean, status: number, name: string, path: string }
+      expect(fromUrl).toMatchObject({ ok: true, status: 200, name: 'route export.csv' })
+      expect(await platform.call('Files', 'remove', [fromUrl.path], signal)).toBe(true)
+      expect(await platform.call('Files', 'remove', [fromUrl.path], signal)).toBe(false)
+      expect(await platform.call('Files', 'remove', [undefined], signal)).toBe(false)
+
+      nextResponse = () => new Response('a,b', {
+        status: 200,
+        headers: { 'content-disposition': 'attachment; filename*=UTF-8\'\'track%20data.csv' },
+      })
+      const fromHeader = await platform.call('Files', 'download', ['https://fixture.invalid/exports/fallback.csv', {}], signal) as { name: string }
+      expect(fromHeader.name).toBe('track data.csv')
+
+      const fromOption = await platform.call('Files', 'download', ['https://fixture.invalid/exports/fallback.csv', { name: 'custom.csv' }], signal) as { name: string }
+      expect(fromOption.name).toBe('custom.csv')
+
+      // Media.keep non-2xx includes `url`, and Media.usage includes `files` + `bytes` matching iOS/Android.
+      nextResponse = () => new Response('missing', { status: 404 })
+      expect(await platform.call('Media', 'keep', ['https://fixture.invalid/missing.mp4', {}], signal))
+        .toEqual({ ok: false, url: 'https://fixture.invalid/missing.mp4', status: 404 })
+
+      nextResponse = () => new Response('hello media', { status: 200 })
+      expect(await platform.call('Media', 'keep', ['https://fixture.invalid/clip.mp4', {}], signal))
+        .toMatchObject({ ok: true, url: 'https://fixture.invalid/clip.mp4', size: 11 })
+      expect(await platform.call('Media', 'usage', [], signal)).toEqual({ files: 1, bytes: 11, count: 1 })
+    }, {
+      window: { addEventListener() {}, removeEventListener() {}, caches },
+      caches,
+      fetch: async () => nextResponse(),
+    })
+  })
 })

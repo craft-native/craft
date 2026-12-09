@@ -2999,7 +2999,7 @@ describe('native renderer component contract', () => {
     const refused: Record<string, [string, string]> = {
       UIKit: [iosFiles, '["ok": false, "status": response.statusCode, "body": text]'],
       Android: [androidCapabilities, '.put("ok", false).put("status", status).put("body"'],
-      browser: [browser, '{ ok: false, status: response.status, body: await response.text() }'],
+      browser: [browser, '{ ok: false, status: response.status, body:'],
     }
     for (const [host, [source, shape]] of Object.entries(kept)) expect(source, `${host} must answer a kept download with ok and its status`).toContain(shape)
     for (const [host, [source, shape]] of Object.entries(refused)) expect(source, `${host} must answer a refused download with ok false`).toContain(shape)
@@ -3332,6 +3332,21 @@ describe('native renderer component contract', () => {
     // And the table all three are held to is the one file.
     for (const reader of ['packages/android/src/files-write-contract.test.ts', 'packages/ios/src/files-write-contract.test.ts', 'packages/typescript/src/__tests__/browser-files.test.ts'])
       expect(readFileSync(join(root, reader), 'utf8'), reader).toContain('files-write-cases.json')
+  })
+
+  it('enforces files.download maxBytes and media.usage shape consistently across iOS, Android, and browser', () => {
+    const browser = readFileSync(join(root, 'packages/typescript/src/browser.ts'), 'utf8')
+    const androidShell = readFileSync(join(root, 'packages/android/templates/CraftNativeShell.kt.template'), 'utf8')
+    expect(iosActions).toContain('files.download maxBytes must be a positive integer')
+    expect(iosActions).toContain('CraftNativeFiles.downloadExceedsLimit(at: location, response: http, maxBytes: maxBytes)')
+    expect(iosFiles).toContain('static let defaultDownloadMaxBytes: Int64 = 100 * 1024 * 1024')
+    expect(androidCapabilities).toContain('files.download maxBytes must be a positive integer')
+    expect(browser).toContain('files.download maxBytes must be a positive integer')
+    expect(browser).toContain('\'RESPONSE_TOO_LARGE\'')
+    expect(iosFiles).toContain('return ["files": kept.count, "bytes": bytes]')
+    expect(androidShell).toContain('return JSONObject().put("files", kept.size).put("bytes", kept.sumOf { it.length() })')
+    expect(browser).toContain('return { files: entries.length, bytes, count: entries.length }')
+    expect(browser).toContain('if (!response.ok) return { ok: false, url, status: response.status }')
   })
 
   it('rolls back a transaction whose screen closed, on both hosts', () => {

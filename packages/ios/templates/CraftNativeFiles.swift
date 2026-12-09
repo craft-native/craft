@@ -173,6 +173,8 @@ enum CraftNativeFiles {
     static let defaultQuality = 0.85
     /// The part of a refused download's answer handed back, for its error.
     static let errorBodyLimit = 64 * 1024
+    /// Ceiling for `files.download` (100 MiB), matching Android and browser.
+    static let defaultDownloadMaxBytes: Int64 = 100 * 1024 * 1024
 
     static var root: URL {
         FileManager.default.temporaryDirectory.appendingPathComponent("craft-files", isDirectory: true)
@@ -1012,7 +1014,17 @@ enum CraftNativeFiles {
 
     /// Keep a downloaded body as a file made here: the name the screen gave,
     /// else the server's (`Content-Disposition`), else the address's.
-    static func keepDownload(at location: URL, response: HTTPURLResponse, name: String?) -> Result<Any, CraftNativeActionError> {
+    static func downloadExceedsLimit(at location: URL, response: HTTPURLResponse, maxBytes: Int64) -> Bool {
+        if response.expectedContentLength > maxBytes { return true }
+        if let size = (try? FileManager.default.attributesOfItem(atPath: location.path)[.size] as? NSNumber)?.int64Value,
+           size > maxBytes { return true }
+        return false
+    }
+
+    static func keepDownload(at location: URL, response: HTTPURLResponse, name: String?, maxBytes: Int64 = defaultDownloadMaxBytes) -> Result<Any, CraftNativeActionError> {
+        if downloadExceedsLimit(at: location, response: response, maxBytes: maxBytes) {
+            return .failure(CraftNativeActionError(code: "RESPONSE_TOO_LARGE", message: "File downloads are limited to \(maxBytes) bytes"))
+        }
         let chosen = name.flatMap { $0.isEmpty ? nil : $0 } ?? response.suggestedFilename ?? "download"
         do {
             let url = try newFile(named: chosen)
