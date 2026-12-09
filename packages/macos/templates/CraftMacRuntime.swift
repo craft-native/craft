@@ -737,18 +737,13 @@ final class CraftMacRuntime {
                 }
                 answer(id, parsed)
             case "set":
-                guard args.count >= 2, let name = args.first as? String, CraftMacSnapshots.isValidName(name) else {
+                guard args.count == 2, let name = args.first as? String, CraftMacSnapshots.isValidName(name) else {
                     fail(id, "INVALID_ARGUMENT", "Snapshots.set needs a valid snapshot name and value")
                     return
                 }
-                let encoded: String
-                if let rawString = args[1] as? String,
-                   (try? JSONSerialization.jsonObject(with: Data(rawString.utf8), options: [.fragmentsAllowed])) != nil {
-                    encoded = rawString
-                } else if let bytes = try? JSONSerialization.data(withJSONObject: args[1], options: [.fragmentsAllowed]),
-                          let text = String(data: bytes, encoding: .utf8) {
-                    encoded = text
-                } else {
+                guard Self.isValidJSONValue(args[1]),
+                      let bytes = try? JSONSerialization.data(withJSONObject: args[1], options: [.fragmentsAllowed]),
+                      let encoded = String(data: bytes, encoding: .utf8) else {
                     fail(id, "INVALID_ARGUMENT", "Snapshots.set value must be JSON-serializable")
                     return
                 }
@@ -867,9 +862,11 @@ final class CraftMacRuntime {
             let accepted = alert.runModal() == .alertFirstButtonReturn
             answer(id, method == "confirm" ? accepted : NSNull())
         case "Linking":
+            guard method == "canOpenURL" || method == "openURL" else { fail(id, "UNKNOWN_ACTION", "Unsupported Linking method"); return }
             guard let text = args.first as? String, let url = URL(string: text), let scheme = url.scheme?.lowercased(), ["https", "http", "imessage", "sms", "mailto", "x-apple.systempreferences"].contains(scheme) else { fail(id, "INVALID_ARGUMENT", "Unsupported URL scheme"); return }
             answer(id, method == "canOpenURL" ? NSWorkspace.shared.urlForApplication(toOpen: url) != nil : NSWorkspace.shared.open(url))
         case "Browser":
+            guard method == "open" else { fail(id, "UNKNOWN_ACTION", "Unsupported Browser method"); return }
             let text = args.first as? String ?? options["url"] as? String ?? ""
             guard let url = URL(string: text), let scheme = url.scheme?.lowercased(), ["https", "http"].contains(scheme) else { fail(id, "INVALID_ARGUMENT", "Browser.open requires an http(s) URL"); return }
             let opened = NSWorkspace.shared.open(url)
@@ -975,12 +972,26 @@ final class CraftMacNetwork: NSObject, URLSessionDataDelegate {
         if authorized { gate.unlock(); task.resume(); return }
         held.append(task); gate.unlock()
     }
+    static func isValidHTTPHeader(name: String, value: String) -> Bool {
+        guard !name.isEmpty else { return false }
+        let validName = name.unicodeScalars.allSatisfy { scalar in
+            let v = scalar.value
+            return v > 0x20 && v < 0x7F && !"()<>@,;:\\\"/[]?={}".unicodeScalars.contains(scalar)
+        }
+        guard validName else { return false }
+        return !value.unicodeScalars.contains { $0.value == 0 || $0.value == 0x0A || $0.value == 0x0D }
+    }
     func request(_ options: [String: Any]) -> URLRequest? {
         guard let address = options["url"] as? String, let url = URL(string: address, relativeTo: base)?.absoluteURL,
               let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme), url.host != nil else { return nil }
         var request = URLRequest(url: url)
         request.httpMethod = (options["method"] as? String ?? "GET").uppercased()
-        for (key, value) in options["headers"] as? [String: String] ?? [:] { request.setValue(value, forHTTPHeaderField: key) }
+        if let rawHeaders = options["headers"] as? [String: Any] {
+            for (key, rawValue) in rawHeaders {
+                guard let value = rawValue as? String, Self.isValidHTTPHeader(name: key, value: value) else { return nil }
+                request.setValue(value, forHTTPHeaderField: key)
+            }
+        }
         // fetch's `credentials: 'omit'`, and cross-origin requests by default, do not attach or store
         // session cookies from the shared native cookie store.
         let credentials = options["credentials"] as? String
@@ -1022,8 +1033,14 @@ final class CraftMacNetwork: NSObject, URLSessionDataDelegate {
         }
         var redirected = request
         let previousURL = response.url ?? task.currentRequest?.url ?? task.originalRequest?.url
+        // Block HTTPS -> HTTP redirect downgrades, matching Android and iOS.
+        if previousURL?.scheme?.lowercased() == "https", scheme == "http" {
+            completionHandler(nil)
+            return
+        }
         if let previousURL, !Self.isSameOrigin(previousURL, newURL) {
             redirected.setValue(nil, forHTTPHeaderField: "Authorization")
+            redirected.setValue(nil, forHTTPHeaderField: "Proxy-Authorization")
             redirected.setValue(nil, forHTTPHeaderField: "Cookie")
             if !isSameOrigin(newURL) {
                 redirected.httpShouldHandleCookies = false

@@ -209,6 +209,17 @@ test.skipIf(process.platform !== 'darwin')('a menu-bar app shows a status item w
       expect((await first.call('clipboard-non-string', 'Clipboard', 'write', [42])).error).toBe('INVALID_ARGUMENT')
       expect((await first.call('clipboard-unknown', 'Clipboard', 'bogus', [])).error).toBe('UNKNOWN_ACTION')
       expect((await first.call('dialog-unknown', 'Dialog', 'bogus', [{}])).error).toBe('UNKNOWN_ACTION')
+      expect((await first.call('linking-unknown', 'Linking', 'bogus', ['https://example.test'])).error).toBe('UNKNOWN_ACTION')
+      expect((await first.call('browser-unknown', 'Browser', 'bogus', ['https://example.test'])).error).toBe('UNKNOWN_ACTION')
+      const snapKey = `snap-${crypto.randomUUID()}`
+      try {
+        // String snapshot values like "42" must round-trip as strings, not numbers.
+        expect(await first.call('snap-set-str', 'Snapshots', 'set', [snapKey, '42'])).toEqual({ data: true })
+        expect(await first.call('snap-get-str', 'Snapshots', 'get', [snapKey])).toEqual({ data: '42' })
+      }
+      finally {
+        await first.call('snap-remove-str', 'Snapshots', 'remove', [snapKey])
+      }
     }
     finally {
       await first.call('storage-cleanup-a', 'Storage', 'remove', [alphaKey])

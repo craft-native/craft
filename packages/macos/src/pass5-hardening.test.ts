@@ -167,4 +167,80 @@ print("PASS CraftMacApplication.matchRoute localePrefixes")
       rmSync(dir, { recursive: true, force: true })
     }
   }, 60_000)
+
+  it.skipIf(process.platform !== 'darwin')('validates HTTP headers, blocks HTTPS->HTTP redirect downgrades, and strips Proxy-Authorization in CraftMacNetwork', () => {
+    const netStart = runtime.indexOf('final class CraftMacNetwork: NSObject, URLSessionDataDelegate {')
+    expect(netStart).toBeGreaterThan(0)
+    const netSource = runtime.slice(netStart)
+    const dir = mkdtempSync(join(tmpdir(), 'craft-macos-network-'))
+    try {
+      const swiftFile = join(dir, 'check.swift')
+      const bin = join(dir, 'check')
+      writeFileSync(swiftFile, `
+import Foundation
+
+final class CraftMacRuntime {
+    func answer(_ id: String, _ value: Any) {}
+    func fail(_ id: String, _ code: String, _ message: String) {}
+    func send(_ type: String, _ payload: [String: Any]) {}
+}
+
+${netSource}
+
+let net = CraftMacNetwork(base: URL(string: "https://api.example.test")!)
+precondition(CraftMacNetwork.isValidHTTPHeader(name: "X-Custom-Token", value: "abc123"))
+precondition(!CraftMacNetwork.isValidHTTPHeader(name: "Bad Header", value: "abc"))
+precondition(!CraftMacNetwork.isValidHTTPHeader(name: "X-Test", value: "ok\\r\\nInjected: yes"))
+precondition(!CraftMacNetwork.isValidHTTPHeader(name: "", value: "abc"))
+
+precondition(net.request(["url": "/ok", "headers": ["X-Test": "val"]]) != nil)
+precondition(net.request(["url": "/ok", "headers": ["X-Test": "bad\\nheader"]]) == nil)
+precondition(net.request(["url": "/ok", "headers": ["X-Test": 123]]) == nil)
+
+let session = URLSession(configuration: .ephemeral)
+let originReq = URLRequest(url: URL(string: "https://api.example.test/start")!)
+let task = session.dataTask(with: originReq)
+let httpsResp = HTTPURLResponse(url: URL(string: "https://api.example.test/start")!, statusCode: 302, httpVersion: nil, headerFields: nil)!
+
+// 1. HTTPS -> HTTP downgrade must be rejected (nil).
+var downgradeReq = URLRequest(url: URL(string: "http://api.example.test/plain")!)
+downgradeReq.setValue("Bearer secret", forHTTPHeaderField: "Authorization")
+var downgradeResult: URLRequest? = downgradeReq
+net.urlSession(session, task: task, willPerformHTTPRedirection: httpsResp, newRequest: downgradeReq) { downgradeResult = $0 }
+precondition(downgradeResult == nil, "HTTPS -> HTTP redirect downgrade must be blocked")
+
+// 2. Cross-origin HTTPS redirect must strip Authorization, Proxy-Authorization, and Cookie.
+var crossReq = URLRequest(url: URL(string: "https://other.example.test/next")!)
+crossReq.setValue("Bearer secret", forHTTPHeaderField: "Authorization")
+crossReq.setValue("Basic proxy", forHTTPHeaderField: "Proxy-Authorization")
+crossReq.setValue("sid=1", forHTTPHeaderField: "Cookie")
+crossReq.setValue("keep", forHTTPHeaderField: "X-Trace")
+var crossResult: URLRequest?
+net.urlSession(session, task: task, willPerformHTTPRedirection: httpsResp, newRequest: crossReq) { crossResult = $0 }
+precondition(crossResult != nil)
+precondition(crossResult?.value(forHTTPHeaderField: "Authorization") == nil)
+precondition(crossResult?.value(forHTTPHeaderField: "Proxy-Authorization") == nil)
+precondition(crossResult?.value(forHTTPHeaderField: "Cookie") == nil)
+precondition(crossResult?.value(forHTTPHeaderField: "X-Trace") == "keep")
+precondition(crossResult?.httpShouldHandleCookies == false)
+
+// 3. Same-origin HTTPS redirect preserves headers.
+var sameReq = URLRequest(url: URL(string: "https://api.example.test/other")!)
+sameReq.setValue("Bearer secret", forHTTPHeaderField: "Authorization")
+var sameResult: URLRequest?
+net.urlSession(session, task: task, willPerformHTTPRedirection: httpsResp, newRequest: sameReq) { sameResult = $0 }
+precondition(sameResult?.value(forHTTPHeaderField: "Authorization") == "Bearer secret")
+
+print("PASS CraftMacNetwork security")
+`)
+      const compiled = Bun.spawnSync(['swiftc', '-swift-version', '5', swiftFile, '-o', bin], { stdout: 'pipe', stderr: 'pipe', timeout: 60_000 })
+      expect(compiled.exitCode, compiled.stderr.toString()).toBe(0)
+      const ran = Bun.spawnSync([bin], { stdout: 'pipe', stderr: 'pipe', timeout: 10_000 })
+      expect(ran.exitCode, ran.stderr.toString()).toBe(0)
+      expect(ran.stdout.toString().trim()).toBe('PASS CraftMacNetwork security')
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }, 60_000)
 })

@@ -3371,6 +3371,11 @@ describe('native renderer component contract', () => {
     expect(macRuntime).toContain('guard Self.isValidJSONValue(args[1]),')
     expect(macRuntime).toContain('if method == "clear" {')
     expect(macRuntime).toContain('guard method == "alert" || method == "confirm" else {')
+    expect(macRuntime).toContain('guard method == "canOpenURL" || method == "openURL" else {')
+    expect(macRuntime).toContain('guard method == "open" else {')
+    expect(macRuntime).toContain('if previousURL?.scheme?.lowercased() == "https", scheme == "http" {')
+    expect(macRuntime).toContain('redirected.setValue(nil, forHTTPHeaderField: "Proxy-Authorization")')
+    expect(macRuntime).toContain('static func isValidHTTPHeader(name: String, value: String) -> Bool')
   })
 
   it('rolls back a transaction whose screen closed, on both hosts', () => {
