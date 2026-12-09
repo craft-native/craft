@@ -1057,8 +1057,28 @@ final class CraftNativeWebSockets: NSObject, URLSessionWebSocketDelegate {
     /// `{ id, event: "open" | "message" | "close" | "error", ... }`
     var emit: (([String: Any]) -> Void)?
 
+    private static let maxCloseReasonBytes = 123
+
+    private static func isValidSubprotocol(_ value: String) -> Bool {
+        guard !value.isEmpty else { return false }
+        return value.unicodeScalars.allSatisfy { scalar in
+            let v = scalar.value
+            return v > 0x20 && v < 0x7F && !"()<>@,;:\\\"/[]?={}".unicodeScalars.contains(scalar)
+        }
+    }
+
+    private static func boundedCloseReason(_ reason: String) -> Data? {
+        guard !reason.isEmpty else { return nil }
+        var bytes = Data(reason.utf8)
+        if bytes.count <= maxCloseReasonBytes { return bytes }
+        var end = maxCloseReasonBytes
+        while end > 0 && (bytes[end] & 0xC0) == 0x80 { end -= 1 }
+        bytes = bytes.prefix(end)
+        return bytes.isEmpty ? nil : bytes
+    }
+
     func open(id: String, options: [String: Any], answer: @escaping (Result<Any, CraftNativeActionError>) -> Void) {
-        guard !id.isEmpty, tasks[id] == nil,
+        guard !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, tasks[id] == nil,
               let address = options["url"] as? String,
               let url = URL(string: address),
               let scheme = url.scheme?.lowercased(),
@@ -1068,8 +1088,22 @@ final class CraftNativeWebSockets: NSObject, URLSessionWebSocketDelegate {
             return
         }
         var request = URLRequest(url: url)
-        if let protocols = options["protocols"] as? [String], !protocols.isEmpty {
-            request.setValue(protocols.joined(separator: ", "), forHTTPHeaderField: "Sec-WebSocket-Protocol")
+        if let rawProtocols = options["protocols"] as? [Any], !rawProtocols.isEmpty {
+            var seen = Set<String>()
+            var validated: [String] = []
+            for entry in rawProtocols {
+                guard let value = entry as? String else {
+                    answer(.failure(CraftNativeActionError(code: "INVALID_ARGUMENT", message: "WebSocket subprotocols must be unique valid HTTP tokens")))
+                    return
+                }
+                let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard Self.isValidSubprotocol(trimmed), seen.insert(trimmed).inserted else {
+                    answer(.failure(CraftNativeActionError(code: "INVALID_ARGUMENT", message: "WebSocket subprotocols must be unique valid HTTP tokens")))
+                    return
+                }
+                validated.append(trimmed)
+            }
+            request.setValue(validated.joined(separator: ", "), forHTTPHeaderField: "Sec-WebSocket-Protocol")
         }
         started = true
         closedIds.remove(id)
@@ -1101,7 +1135,7 @@ final class CraftNativeWebSockets: NSObject, URLSessionWebSocketDelegate {
         guard let task = tasks.removeValue(forKey: id) else { return }
         socketIds.removeValue(forKey: task.taskIdentifier)
         let closeCode = URLSessionWebSocketTask.CloseCode(rawValue: code) ?? .normalClosure
-        task.cancel(with: closeCode, reason: reason.isEmpty ? nil : Data(reason.utf8))
+        task.cancel(with: closeCode, reason: Self.boundedCloseReason(reason))
         emitCloseOnce(id: id, code: code, reason: reason, wasClean: true)
     }
 

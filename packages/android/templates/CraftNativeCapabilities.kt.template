@@ -2301,6 +2301,32 @@ internal class CraftNativeWebSockets {
     private companion object {
         const val MAX_FRAME_BYTES = 32 * 1024 * 1024
         const val CONNECT_TIMEOUT_MS = 15_000
+        const val WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+        const val MAX_CLOSE_REASON_BYTES = 123
+
+        fun isValidSubprotocol(value: String): Boolean {
+            if (value.isEmpty()) return false
+            for (ch in value) {
+                val code = ch.code
+                if (code <= 0x20 || code >= 0x7F || ch in "()<>@,;:\\\"/[]?={}") return false
+            }
+            return true
+        }
+
+        fun expectedAccept(wsKey: String): String {
+            val digest = java.security.MessageDigest.getInstance("SHA-1")
+                .digest((wsKey + WS_GUID).toByteArray(Charsets.US_ASCII))
+            return Base64.encodeToString(digest, Base64.NO_WRAP)
+        }
+
+        fun boundedCloseReason(reason: String): ByteArray {
+            val bytes = reason.toByteArray(Charsets.UTF_8)
+            if (bytes.size <= MAX_CLOSE_REASON_BYTES) return bytes
+            var end = MAX_CLOSE_REASON_BYTES
+            // Avoid splitting a multi-byte UTF-8 sequence (continuation bytes 10xxxxxx).
+            while (end > 0 && (bytes[end].toInt() and 0xC0) == 0x80) end -= 1
+            return bytes.copyOf(end)
+        }
     }
 
     private class Connection(
@@ -2348,10 +2374,16 @@ internal class CraftNativeWebSockets {
             return
         }
         val protocols = mutableListOf<String>()
+        val seenProtocols = HashSet<String>()
         options?.optJSONArray("protocols")?.let { arr ->
             for (i in 0 until arr.length()) {
-                val p = arr.optString(i).trim()
-                if (p.isNotEmpty()) protocols.add(p)
+                val raw = arr.opt(i) as? String
+                val p = raw?.trim().orEmpty()
+                if (raw == null || !isValidSubprotocol(p) || !seenProtocols.add(p)) {
+                    completion(CraftNativeCapabilityResult(code = "INVALID_ARGUMENT", message = "WebSocket subprotocols must be unique valid HTTP tokens"))
+                    return
+                }
+                protocols.add(p)
             }
         }
         val conn = Connection(id, uri, protocols)
@@ -2386,7 +2418,7 @@ internal class CraftNativeWebSockets {
         if (!conn.closed.compareAndSet(false, true)) return
         writerExecutor.execute {
             runCatching {
-                val reasonBytes = reason.toByteArray(Charsets.UTF_8)
+                val reasonBytes = boundedCloseReason(reason)
                 val payload = ByteArray(2 + reasonBytes.size)
                 payload[0] = ((code ushr 8) and 0xFF).toByte()
                 payload[1] = (code and 0xFF).toByte()
@@ -2437,7 +2469,14 @@ internal class CraftNativeWebSockets {
                 plain.connect(java.net.InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
                 val ssl = sslFactory.createSocket(plain, host, port, true) as javax.net.ssl.SSLSocket
                 ssl.soTimeout = CONNECT_TIMEOUT_MS
+                val params = ssl.sslParameters
+                params.endpointIdentificationAlgorithm = "HTTPS"
+                ssl.sslParameters = params
                 ssl.startHandshake()
+                if (!javax.net.ssl.HttpsURLConnection.getDefaultHostnameVerifier().verify(host, ssl.session)) {
+                    runCatching { ssl.close() }
+                    throw javax.net.ssl.SSLPeerUnverifiedException("WebSocket TLS hostname verification failed for $host")
+                }
                 ssl
             } else {
                 java.net.Socket().apply {
@@ -2479,12 +2518,25 @@ internal class CraftNativeWebSockets {
                 throw IOException("WebSocket upgrade rejected: $statusLine")
             }
             var selectedProtocol = ""
+            var acceptHeader = ""
+            var upgradeHeader = ""
             while (true) {
                 val line = readHttpLine(input) ?: throw IOException("WebSocket headers truncated")
                 if (line.isEmpty()) break
-                if (line.startsWith("sec-websocket-protocol:", ignoreCase = true)) {
-                    selectedProtocol = line.substringAfter(':').trim()
+                when {
+                    line.startsWith("sec-websocket-protocol:", ignoreCase = true) -> {
+                        selectedProtocol = line.substringAfter(':').trim()
+                    }
+                    line.startsWith("sec-websocket-accept:", ignoreCase = true) -> {
+                        acceptHeader = line.substringAfter(':').trim()
+                    }
+                    line.startsWith("upgrade:", ignoreCase = true) -> {
+                        upgradeHeader = line.substringAfter(':').trim()
+                    }
                 }
+            }
+            if (!upgradeHeader.equals("websocket", ignoreCase = true) || acceptHeader != expectedAccept(wsKey)) {
+                throw IOException("WebSocket handshake failed Sec-WebSocket-Accept verification")
             }
             sock.soTimeout = 0
             val openEvent = JSONObject().put("id", conn.id).put("event", "open")

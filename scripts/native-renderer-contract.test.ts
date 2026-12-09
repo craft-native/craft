@@ -3378,6 +3378,19 @@ describe('native renderer component contract', () => {
     expect(macRuntime).toContain('static func isValidHTTPHeader(name: String, value: String) -> Bool')
   })
 
+  it('enforces WebSocket TLS hostname verification, RFC 6455 accept checks, subprotocol tokens, and close reason bounds', () => {
+    const iosServices = readFileSync(join(root, 'packages/ios/templates/CraftNativeServices.swift'), 'utf8')
+    expect(androidCapabilities).toContain('params.endpointIdentificationAlgorithm = "HTTPS"')
+    expect(androidCapabilities).toContain('HttpsURLConnection.getDefaultHostnameVerifier().verify(host, ssl.session)')
+    expect(androidCapabilities).toContain('258EAFA5-E914-47DA-95CA-C5AB0DC85B11')
+    expect(androidCapabilities).toContain('acceptHeader != expectedAccept(wsKey)')
+    expect(androidCapabilities).toContain('WebSocket subprotocols must be unique valid HTTP tokens')
+    expect(androidCapabilities).toContain('fun boundedCloseReason(reason: String): ByteArray')
+    expect(iosServices).toContain('private static func isValidSubprotocol(_ value: String) -> Bool')
+    expect(iosServices).toContain('WebSocket subprotocols must be unique valid HTTP tokens')
+    expect(iosServices).toContain('private static func boundedCloseReason(_ reason: String) -> Data?')
+  })
+
   it('rolls back a transaction whose screen closed, on both hosts', () => {
     // One connection is shared by every screen, so a transaction left open
     // by a screen that is gone swallows every later write until the process
