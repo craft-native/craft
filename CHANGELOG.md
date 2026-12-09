@@ -1,5 +1,22 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.588...v0.0.589)
+
+## 🚀 Features
+
+- **release**: build slim webview-only runtimes for Linux and Windows ([90b82c8](https://github.com/craft-native/craft/commit/90b82c8)) _(by Chris Breuer)_
+- **android**: add native onPan and onPinch gesture view events ([370462c](https://github.com/craft-native/craft/commit/370462c)) _(by Chris Breuer)_
+- **ios**: add native UIPanGestureRecognizer and UIPinchGestureRecognizer view events ([7a077da](https://github.com/craft-native/craft/commit/7a077da)) _(by Chris Breuer)_
+- **window**: add macOS ignoresMouseEvents support for click-through overlay windows ([38c1fee](https://github.com/craft-native/craft/commit/38c1fee)) _(by Chris Breuer)_
+
+## 🐛 Bug Fixes
+
+- **ci**: format bridge_test.zig and update iOS gesture interaction assertions ([7c4deba](https://github.com/craft-native/craft/commit/7c4deba)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.587...v0.0.588)
 
 ## 🚀 Features
