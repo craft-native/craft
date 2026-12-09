@@ -363,4 +363,50 @@ describe('browser atomic account checkpoints', () => {
     expect(await a.call('SecureStorage', 'get', ['private-key'])).toBe('B-secret')
     expect(saved.getItem('atomic:account:hash-B:credential:private-key')).toBe('B-secret')
   })
+
+  it('rejects invalid keys, wrong arities, and non-string credentials like the native hosts (#396)', async () => {
+    const { saved, a } = await atomicFixture()
+    const badKeys: unknown[] = ['', '   ', null, undefined, 123, {}]
+    for (const bad of badKeys) {
+      await expect(a.call('Storage', 'get', [bad])).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' })
+      await expect(a.call('Storage', 'set', [bad, 'v'])).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' })
+      await expect(a.call('Storage', 'remove', [bad])).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' })
+      await expect(a.call('Storage', 'setIfAbsent', [bad, 'v'])).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' })
+      await expect(a.call('Storage', 'compareAndSet', [bad, 'a', 'b'])).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' })
+      await expect(a.call('SecureStorage', 'get', [bad])).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' })
+      await expect(a.call('SecureStorage', 'set', [bad, 'secret'])).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' })
+      await expect(a.call('SecureStorage', 'remove', [bad])).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' })
+    }
+
+    await expect(a.call('Storage', 'set', ['k'])).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' })
+    await expect(a.call('Storage', 'set', ['k', 1, 2])).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' })
+    await expect(a.call('Storage', 'setIfAbsent', ['k'])).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' })
+    await expect(a.call('Storage', 'compareAndSet', ['k', 1])).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' })
+    await expect(a.call('SecureStorage', 'set', ['token'])).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' })
+    await expect(a.call('SecureStorage', 'set', ['token', 42])).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' })
+    await expect(a.call('SecureStorage', 'set', ['token', null])).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' })
+    await expect(a.call('SecureStorage', 'set', ['token', 'a', 'b'])).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' })
+    await expect(a.call('Storage', 'bogus', [])).rejects.toMatchObject({ code: 'UNSUPPORTED' })
+    await expect(a.call('SecureStorage', 'bogus', [])).rejects.toMatchObject({ code: 'UNSUPPORTED' })
+    expect(saved.length).toBe(0)
+  })
+
+  it('returns sorted Storage.keys and preserves corrupt-entry semantics beside healthy keys (#396)', async () => {
+    const { saved, a } = await atomicFixture()
+    await a.call('Storage', 'set', ['zeta', 1])
+    await a.call('Storage', 'set', ['alpha', 2])
+    saved.setItem('atomic:account:guest:storage:damaged', '{"visits":')
+
+    expect(await a.call('Storage', 'keys', [])).toEqual(['alpha', 'damaged', 'zeta'])
+    await expect(a.call('Storage', 'get', ['damaged'])).rejects.toMatchObject({ code: 'STORAGE_CORRUPT' })
+    await expect(a.call('Storage', 'compareAndSet', ['damaged', 1, 2])).rejects.toMatchObject({ code: 'STORAGE_CORRUPT' })
+    expect(await a.call('Storage', 'setIfAbsent', ['damaged', 3])).toBe(false)
+    expect(await a.call('Storage', 'get', ['alpha'])).toBe(2)
+    expect(await a.call('Storage', 'remove', ['damaged'])).toBe(true)
+    expect(await a.call('Storage', 'get', ['damaged'])).toBeNull()
+
+    saved.setItem('atomic:account:guest:storage:damaged', '{"visits":')
+    expect(await a.call('Storage', 'clear', [])).toBe(true)
+    expect(await a.call('Storage', 'keys', [])).toEqual([])
+  })
 })

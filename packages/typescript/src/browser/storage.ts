@@ -81,6 +81,8 @@ export async function createBrowserStorage(options: BrowserStorageOptions): Prom
   const checkpoint = <T>(operation: (store: Storage) => T, signal?: AbortSignal, readOnly = false): Promise<T> => checkpoints
     ? checkpoints(operation, signal, readOnly) : Promise.resolve().then(() => { signal?.throwIfAborted(); return operation(storage) })
   const scopeChanged = (): Error => Object.assign(new Error('The storage account changed'), { code: 'STORAGE_SCOPE_CHANGED' })
+  const invalidArgument = (message: string): Error => Object.assign(new Error(message), { code: 'INVALID_ARGUMENT' })
+  const validKey = (value: unknown): string | null => typeof value === 'string' && value.trim().length > 0 ? value : null
   const pending = new Map<string, { json: string | null }>()
   let token = storage.getItem(tokenKey)
   let reported = token
@@ -186,15 +188,16 @@ export async function createBrowserStorage(options: BrowserStorageOptions): Prom
       signal?.throwIfAborted()
       const captured = capture()
       const wasAvailable = available()
-      const name = String(args[0] ?? '')
+      const validatedKey = validKey(args[0])
       // Match a native bridge's JSON message boundary: capture the save at
       // invocation, not after account cleanup or another tab's lock releases.
       // The caller can keep advancing its simulation while this write waits.
       let json: string | undefined
       let expected: unknown
-      if (wasAvailable && module === 'Storage') {
-        if (method === 'set' || (method === 'setIfAbsent' && atomicStorage)) json = encode(args[1])
-        if (method === 'compareAndSet' && atomicStorage) {
+      if (wasAvailable && module === 'Storage' && validatedKey !== null) {
+        if (method === 'set' && args.length === 2) json = encode(args[1])
+        if (method === 'setIfAbsent' && atomicStorage && args.length === 2) json = encode(args[1])
+        if (method === 'compareAndSet' && atomicStorage && args.length === 3) {
           expected = parse(encode(args[1]))
           json = encode(args[2])
         }
@@ -202,6 +205,17 @@ export async function createBrowserStorage(options: BrowserStorageOptions): Prom
       await waitForAccount(accountChanged(), signal)
       if (module === 'Storage') {
         if (!wasAvailable) throw scopeChanged()
+        if (method !== 'get' && method !== 'set' && method !== 'remove' && method !== 'keys' && method !== 'clear' && method !== 'compareAndSet' && method !== 'setIfAbsent') {
+          throw Object.assign(new Error(`Unsupported browser storage operation ${method}`), { code: 'UNSUPPORTED' })
+        }
+        let name = ''
+        if (method !== 'keys' && method !== 'clear') {
+          if (validatedKey === null) throw invalidArgument('Storage needs a non-empty key')
+          name = validatedKey
+          if (method === 'set' && args.length !== 2) throw invalidArgument('Storage.set needs a key and value')
+          if (method === 'setIfAbsent' && args.length !== 2) throw invalidArgument('Storage.setIfAbsent needs a key and value')
+          if (method === 'compareAndSet' && args.length !== 3) throw invalidArgument('Storage.compareAndSet needs a key, expected value and next value')
+        }
         const readOnly = method === 'get' || method === 'keys'
         return exclusive(() => checkpoint(source => {
           requireScope(captured)
@@ -209,7 +223,7 @@ export async function createBrowserStorage(options: BrowserStorageOptions): Prom
           if (method === 'get') return parse(source.getItem(address))
           if (method === 'set') { source.setItem(address, json!); return true }
           if (method === 'remove') { source.removeItem(address); return true }
-          if (method === 'keys') return keys(key('storage:'), source).map(item => item.slice(key('storage:').length))
+          if (method === 'keys') return keys(key('storage:'), source).map(item => item.slice(key('storage:').length)).sort()
           if (method === 'clear') { for (const item of keys(key('storage:'), source)) source.removeItem(item); return true }
           if (method === 'compareAndSet' || method === 'setIfAbsent') {
             if (!atomicStorage) throw Object.assign(new Error('Atomic browser storage requires transactional persistence and Web Locks'), { code: method === 'setIfAbsent' ? 'STORAGE_SET_IF_ABSENT_UNSUPPORTED' : 'STORAGE_COMPARE_AND_SET_UNSUPPORTED' })
@@ -228,11 +242,22 @@ export async function createBrowserStorage(options: BrowserStorageOptions): Prom
       }
       if (module === 'SecureStorage') {
         if (!wasAvailable) throw scopeChanged()
+        if (method !== 'get' && method !== 'set' && method !== 'remove' && method !== 'clear') {
+          throw Object.assign(new Error(`Unsupported browser storage operation ${module}.${method}`), { code: 'UNSUPPORTED' })
+        }
+        let name = ''
+        if (method !== 'clear') {
+          if (validatedKey === null) throw invalidArgument('Secure storage needs a non-empty key')
+          name = validatedKey
+          if (method === 'set' && (args.length !== 2 || typeof args[1] !== 'string')) {
+            throw invalidArgument('SecureStorage.set needs a key and string value')
+          }
+        }
         const result = await exclusive(() => {
           requireScope(captured)
           const address = name === sessionTokenKey ? tokenKey : `${prefix}account:${captured.scope}:credential:${name}`
           if (method === 'get') return storage.getItem(address)
-          if (method === 'set') { storage.setItem(address, String(args[1])); return true }
+          if (method === 'set') { storage.setItem(address, args[1] as string); return true }
           if (method === 'remove') { storage.removeItem(address); return true }
           if (method === 'clear') {
             for (const item of keys(`${prefix}account:${captured.scope}:credential:`)) storage.removeItem(item)
