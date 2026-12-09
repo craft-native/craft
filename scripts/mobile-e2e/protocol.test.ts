@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'bun:test'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { ANDROID_DECLINE_PHRASES, androidDeclines, awaitedNeeds, deepLinkProblems, droppedSimulatorTaps, droppedTapProblems, droppedTapReport, deepLinkReports, deepLinkResults, DISMISS_SHARE_MENU, elfSectionNames, evaluateRun, hasTerminated, localNotificationProblems, NOTIFICATION_ROUTE, notificationBody, notificationPayload, notificationReceiptProblems, notificationReceiptReport, notificationTapProblems, notificationTapReport, parseDriverOutput, REQUIRED_CASES, requiredCaseProblems, runtimePermissionGranted, shareMenuInFront, simulatorPasteboardProblems, strippedLibraryProblems, ZIG_REFUSED_ACTIONS, ZIG_SERVED_ACTIONS, ZIG_TESTED_ACTIONS, zigDispatchedActions, zigHandBacks, zigRefusals } from './protocol'
+import { ANDROID_DECLINE_PHRASES, androidDeclines, awaitedNeeds, deepLinkProblems, droppedSimulatorTaps, droppedTapProblems, droppedTapReport, deepLinkReports, deepLinkResults, DISMISS_SHARE_MENU, elfSectionNames, evaluateRun, hasTerminated, localNotificationProblems, NOTIFICATION_ROUTE, notificationBody, notificationPayload, notificationReceiptProblems, notificationReceiptReport, notificationTapProblems, notificationTapReport, parseDriverOutput, REQUIRED_CASES, requiredCaseProblems, runtimePermissionGranted, shareMenuInFront, simulatorPasteboardProblems, strippedLibraryProblems, xctestBackgroundAssertionReport, xctestBackgroundAssertionTimeouts, ZIG_REFUSED_ACTIONS, ZIG_SERVED_ACTIONS, ZIG_TESTED_ACTIONS, zigDispatchedActions, zigHandBacks, zigRefusals } from './protocol'
 import { LOCAL_NOTIFICATION_DELAY_MS, NOTIFICATION_TEST_TIMEOUT_MS } from './protocol'
 import { iosRuntimeLegs } from './ios'
 
@@ -821,5 +822,65 @@ describe('a synthesized tap the simulator dropped', () => {
     const detach = '2026-11-24 11:46:07.115 Df backboardd[5785:ed86] [com.apple.BackBoard:TouchEvents] digitizer detached (sender 104E140E00002) builtIn:1'
     const later = rest[0]!.replace('11:46:06', '11:47:06')
     expect(droppedSimulatorTaps([raced, detach, later].join('\n'))).toEqual([])
+  })
+})
+
+describe('XCTest background assertion timeout (#598)', () => {
+  const sampleLine = 'NativeNavigationUITests.swift:1392: error: -[NativeNavigationUITests testAShortScrollFromAPressableDoesNotPressIt] : Failed to get background assertion for target app with pid 18603: Timed out while acquiring background assertion.'
+
+  it('names the affected test case and pid from the exact Mobile E2E failure line', () => {
+    const log = [
+      'Test Case \'-[NativeNavigationUITests testAShortScrollFromAPressableDoesNotPressIt]\' started.',
+      `\x1B[31m${sampleLine}\x1B[0m`,
+      sampleLine,
+      'Failed to get background assertion for target app with pid 42: Timed out while acquiring background assertion.',
+      'Test Case \'-[NativeNavigationUITests testAShortScrollFromAPressableDoesNotPressIt]\' failed (24.408 seconds).',
+    ].join('\n')
+    expect(xctestBackgroundAssertionTimeouts(log)).toEqual([
+      'NativeNavigationUITests.testAShortScrollFromAPressableDoesNotPressIt (pid 18603)',
+      'pid 42',
+    ])
+    expect(xctestBackgroundAssertionReport(sampleLine, 'artifacts/mobile-e2e/ios-native/navigation.log')).toBe(
+      'XCTest timed out acquiring a background assertion on the simulator (NativeNavigationUITests.testAShortScrollFromAPressableDoesNotPressIt (pid 18603)): this is XCTest infrastructure rather than an app assertion failure (#598); see artifacts/mobile-e2e/ios-native/navigation.log',
+    )
+    expect(xctestBackgroundAssertionReport('Test Suite \'All tests\' passed at 2026-11-25.', 'navigation.log')).toBeUndefined()
+  })
+
+  it('the iOS UI legs run xctest-infra.ts and surface warnings plus step summaries without changing exit status', () => {
+    const workflow = readFileSync(join(import.meta.dir, '..', '..', '.github', 'workflows', 'mobile-e2e.yml'), 'utf8')
+    expect(workflow).toContain('bun scripts/mobile-e2e/xctest-infra.ts artifacts/mobile-e2e/ios-native/uikit.log artifacts/mobile-e2e/ios-native/driver-text.log artifacts/mobile-e2e/ios-native/navigation.log artifacts/mobile-e2e/ios-native/navigation-background.log')
+
+    const dir = mkdtempSync(join(tmpdir(), 'craft-xctest-infra-'))
+    try {
+      const logPath = join(dir, 'navigation.log')
+      const cleanPath = join(dir, 'uikit.log')
+      const missingPath = join(dir, 'missing.log')
+      const summaryPath = join(dir, 'summary.md')
+      writeFileSync(logPath, `${sampleLine}\n`)
+      writeFileSync(cleanPath, 'Test Suite \'All tests\' passed.\n')
+
+      const run = Bun.spawnSync(
+        ['bun', join(import.meta.dir, 'xctest-infra.ts'), missingPath, cleanPath, logPath],
+        {
+          env: { ...process.env, GITHUB_STEP_SUMMARY: summaryPath },
+          stdout: 'pipe',
+          stderr: 'pipe',
+        },
+      )
+      expect(run.exitCode, run.stderr.toString()).toBe(0)
+      expect(run.stdout.toString()).toContain('::warning title=XCTest background assertion timeout (#598)::')
+      expect(run.stdout.toString()).toContain('NativeNavigationUITests.testAShortScrollFromAPressableDoesNotPressIt (pid 18603)')
+      expect(readFileSync(summaryPath, 'utf8')).toContain('#598')
+
+      const cleanRun = Bun.spawnSync(
+        ['bun', join(import.meta.dir, 'xctest-infra.ts'), cleanPath],
+        { stdout: 'pipe', stderr: 'pipe' },
+      )
+      expect(cleanRun.exitCode, cleanRun.stderr.toString()).toBe(0)
+      expect(cleanRun.stdout.toString()).toContain('No XCTest background-assertion timeouts')
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

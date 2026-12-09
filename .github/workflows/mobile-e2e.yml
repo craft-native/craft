@@ -299,6 +299,8 @@ jobs:
           # can say whether the simulator discarded it before the app (#450).
           run_bounded 90 xcrun simctl spawn booted log show --last 60m --style compact --predicate 'process == "backboardd" AND category == "TouchEvents"' > "$evidence_dir/backboard-touch.log" 2>&1 || true
           bun scripts/mobile-e2e/dropped-taps.ts "$evidence_dir/backboard-touch.log" || true
+          # Name XCTest background-assertion timeouts separately from app failures (#598).
+          bun scripts/mobile-e2e/xctest-infra.ts artifacts/mobile-e2e/ios-native/uikit.log artifacts/mobile-e2e/ios-native/driver-text.log artifacts/mobile-e2e/ios-native/navigation.log artifacts/mobile-e2e/ios-native/navigation-background.log || true
           {
             find "$HOME/Library/Logs/DiagnosticReports" -maxdepth 1 -type f \
               \( -name '*NativeNavigation*' -o -name '*NativeRender*' -o -name '*Craft*' \) -print 2>/dev/null || true

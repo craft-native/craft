@@ -600,6 +600,40 @@ export function droppedTapReport(log: string, evidence: string): string | undefi
 }
 
 /**
+ * XCTest background-assertion timeouts on the iOS simulator (#598).
+ *
+ * Xcode's test runner occasionally fails a UI test with:
+ *   Failed to get background assertion for target app with pid 18603: Timed out while acquiring background assertion.
+ * even when backboardd delivered every synthesized touch. Parsing these lines
+ * lets CI surface and count the infrastructure flake beside the failure rather
+ * than misreading it as an app regression. It never turns a failure into a pass.
+ */
+export function xctestBackgroundAssertionTimeouts(log: string): string[] {
+  const hits: string[] = []
+  const seen = new Set<string>()
+  for (const rawLine of log.split('\n')) {
+    const line = rawLine.replace(ANSI, '').replace(/\r$/, '')
+    const assertion = line.match(/Failed to get background assertion for target app with pid (\d+):\s*Timed out while acquiring background assertion/i)
+    if (!assertion) continue
+    const pid = assertion[1]!
+    const testCase = line.match(/-\[([A-Za-z0-9_]+)\s+([A-Za-z0-9_]+)\]/)
+    const label = testCase ? `${testCase[1]}.${testCase[2]} (pid ${pid})` : `pid ${pid}`
+    if (!seen.has(label)) {
+      seen.add(label)
+      hits.push(label)
+    }
+  }
+  return hits
+}
+
+/** Summary line for XCTest background-assertion timeouts (#598), or undefined when none occurred. */
+export function xctestBackgroundAssertionReport(log: string, evidence: string): string | undefined {
+  const hits = xctestBackgroundAssertionTimeouts(log)
+  if (!hits.length) return undefined
+  return `XCTest timed out acquiring a background assertion on the simulator (${hits.join(', ')}): this is XCTest infrastructure rather than an app assertion failure (#598); see ${evidence}`
+}
+
+/**
  * Why the tap on the notification the page scheduled is not a pass (#258).
  *
  * The page scheduled it with `data`, and the tap must hand that back once,
