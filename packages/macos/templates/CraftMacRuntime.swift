@@ -919,11 +919,14 @@ final class CraftMacNetwork: NSObject, URLSessionDataDelegate {
         return queue
     }()
     static let maxFetchBytes = 32 * 1024 * 1024
+    static let maxRedirects = 10
     private(set) var session: URLSession!
     private struct Stream { let id: String; weak var owner: CraftMacRuntime?; let requestId: String; var opened: Bool = false; var carry = Data() }
     private struct Fetch { weak var owner: CraftMacRuntime?; let requestId: String; let originalURL: URL?; var response: HTTPURLResponse?; var data = Data(); var exceeded = false }
     private var streams: [Int: Stream] = [:]
     private var fetches: [Int: Fetch] = [:]
+    private var redirectCounts: [Int: Int] = [:]
+    private var redirectErrors: [Int: String] = [:]
     /// Requests made before the agent issued the session cookie, sent once it has (`authorize`).
     private let gate = NSLock()
     private var authorized = true
@@ -982,10 +985,19 @@ final class CraftMacNetwork: NSObject, URLSessionDataDelegate {
         return !value.unicodeScalars.contains { $0.value == 0 || $0.value == 0x0A || $0.value == 0x0D }
     }
     func request(_ options: [String: Any]) -> URLRequest? {
-        guard let address = options["url"] as? String, let url = URL(string: address, relativeTo: base)?.absoluteURL,
-              let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme), url.host != nil else { return nil }
+        guard let address = options["url"] as? String,
+              let url = URL(string: address.trimmingCharacters(in: .whitespacesAndNewlines), relativeTo: base)?.absoluteURL,
+              let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme), url.host?.isEmpty == false else { return nil }
+        let method: String
+        if let rawMethod = options["method"], !(rawMethod is NSNull) {
+            guard let text = rawMethod as? String else { return nil }
+            method = text.uppercased()
+        } else {
+            method = "GET"
+        }
+        guard !method.isEmpty, method.allSatisfy({ $0.isLetter && $0.isASCII }) else { return nil }
         var request = URLRequest(url: url)
-        request.httpMethod = (options["method"] as? String ?? "GET").uppercased()
+        request.httpMethod = method
         if let rawHeaders = options["headers"] as? [String: Any] {
             for (key, rawValue) in rawHeaders {
                 guard let value = rawValue as? String, Self.isValidHTTPHeader(name: key, value: value) else { return nil }
@@ -998,7 +1010,12 @@ final class CraftMacNetwork: NSObject, URLSessionDataDelegate {
         if credentials == "omit" || (!isSameOrigin(url) && credentials != "include") {
             request.httpShouldHandleCookies = false
         }
-        if let body = options["body"] as? String { request.httpBody = Data(body.utf8) }
+        if let body = options["body"] as? String {
+            guard method != "GET", method != "HEAD" else { return nil }
+            request.httpBody = Data(body.utf8)
+        } else if let body = options["body"], !(body is NSNull) {
+            return nil
+        }
         return request
     }
     static func response(_ response: HTTPURLResponse, original: URL?, body: String = "") -> [String: Any] {
@@ -1022,12 +1039,22 @@ final class CraftMacNetwork: NSObject, URLSessionDataDelegate {
     func cancelStream(_ id: String, owner: CraftMacRuntime) {
         queue.addOperation {
             let identifiers = self.streams.filter { $0.value.id == id && $0.value.owner === owner }.map(\.key)
-            self.session.getAllTasks { tasks in self.queue.addOperation { for task in tasks where identifiers.contains(task.taskIdentifier) { self.streams.removeValue(forKey: task.taskIdentifier); task.cancel() } } }
+            self.session.getAllTasks { tasks in self.queue.addOperation { for task in tasks where identifiers.contains(task.taskIdentifier) { self.streams.removeValue(forKey: task.taskIdentifier); self.redirectCounts.removeValue(forKey: task.taskIdentifier); self.redirectErrors.removeValue(forKey: task.taskIdentifier); task.cancel() } } }
         }
     }
     func cancelStreams(owner: CraftMacRuntime) { queue.addOperation { for stream in self.streams.values where stream.owner === owner { self.cancelStream(stream.id, owner: owner) } } }
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        guard let newURL = request.url, let scheme = newURL.scheme?.lowercased(), ["http", "https"].contains(scheme) else {
+        let count = (redirectCounts[task.taskIdentifier] ?? 0) + 1
+        redirectCounts[task.taskIdentifier] = count
+        if count > Self.maxRedirects {
+            redirectErrors[task.taskIdentifier] = "Too many redirects"
+            task.cancel()
+            completionHandler(nil)
+            return
+        }
+        guard let newURL = request.url, let scheme = newURL.scheme?.lowercased(), ["http", "https"].contains(scheme), newURL.host?.isEmpty == false else {
+            redirectErrors[task.taskIdentifier] = "Blocked or invalid redirect target"
+            task.cancel()
             completionHandler(nil)
             return
         }
@@ -1035,6 +1062,8 @@ final class CraftMacNetwork: NSObject, URLSessionDataDelegate {
         let previousURL = response.url ?? task.currentRequest?.url ?? task.originalRequest?.url
         // Block HTTPS -> HTTP redirect downgrades, matching Android and iOS.
         if previousURL?.scheme?.lowercased() == "https", scheme == "http" {
+            redirectErrors[task.taskIdentifier] = "Blocked or invalid redirect target"
+            task.cancel()
             completionHandler(nil)
             return
         }
@@ -1069,7 +1098,14 @@ final class CraftMacNetwork: NSObject, URLSessionDataDelegate {
             return
         }
         guard var stream = streams[dataTask.taskIdentifier] else { completionHandler(.allow); return }
-        guard let http = response as? HTTPURLResponse else { completionHandler(.cancel); stream.owner?.fail(stream.requestId, "NETWORK_ERROR", "Invalid stream response"); return }
+        guard let http = response as? HTTPURLResponse else {
+            streams.removeValue(forKey: dataTask.taskIdentifier)
+            redirectCounts.removeValue(forKey: dataTask.taskIdentifier)
+            redirectErrors.removeValue(forKey: dataTask.taskIdentifier)
+            completionHandler(.cancel)
+            stream.owner?.fail(stream.requestId, "NETWORK_ERROR", "Invalid stream response")
+            return
+        }
         stream.opened = true; streams[dataTask.taskIdentifier] = stream
         stream.owner?.answer(stream.requestId, Self.response(http, original: dataTask.originalRequest?.url))
         completionHandler(.allow)
@@ -1102,16 +1138,22 @@ final class CraftMacNetwork: NSObject, URLSessionDataDelegate {
         if !text.isEmpty { stream.owner?.send("NETWORK_STREAM", ["id": stream.id, "chunk": text]) }
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let redirectError = redirectErrors.removeValue(forKey: task.taskIdentifier)
+        redirectCounts.removeValue(forKey: task.taskIdentifier)
         if let fetch = fetches.removeValue(forKey: task.taskIdentifier) {
             if fetch.exceeded { return }
-            if let error { fetch.owner?.fail(fetch.requestId, "NETWORK_ERROR", error.localizedDescription) }
+            if let redirectError { fetch.owner?.fail(fetch.requestId, "NETWORK_ERROR", redirectError) }
+            else if let error { fetch.owner?.fail(fetch.requestId, "NETWORK_ERROR", error.localizedDescription) }
             else if let http = fetch.response { fetch.owner?.answer(fetch.requestId, Self.response(http, original: fetch.originalURL, body: String(decoding: fetch.data, as: UTF8.self))) }
             else { fetch.owner?.fail(fetch.requestId, "NETWORK_ERROR", "Invalid HTTP response") }
             return
         }
         guard let stream = streams.removeValue(forKey: task.taskIdentifier) else { return }
-        if !stream.opened { stream.owner?.fail(stream.requestId, "NETWORK_ERROR", error?.localizedDescription ?? "Stream failed") }
-        else if let error { stream.owner?.send("NETWORK_STREAM", ["id": stream.id, "error": error.localizedDescription]) }
-        else { stream.owner?.send("NETWORK_STREAM", ["id": stream.id, "done": true]) }
+        if !stream.opened { stream.owner?.fail(stream.requestId, "NETWORK_ERROR", redirectError ?? error?.localizedDescription ?? "Stream failed") }
+        else if let error { stream.owner?.send("NETWORK_STREAM", ["id": stream.id, "error": redirectError ?? error.localizedDescription]) }
+        else {
+            if !stream.carry.isEmpty { stream.owner?.send("NETWORK_STREAM", ["id": stream.id, "chunk": String(decoding: stream.carry, as: UTF8.self)]) }
+            stream.owner?.send("NETWORK_STREAM", ["id": stream.id, "done": true])
+        }
     }
 }

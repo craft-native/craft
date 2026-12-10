@@ -5601,3 +5601,43 @@ describe('a screen\'s own pull-to-refresh figure', () => {
     expect(android).toContain('setRefreshAppearance(craftNativeRefreshProps(propRefresh, craftNativeHasRefreshIndicator(children))')
   })
 })
+
+describe('streaming fetch redirect, header, and UTF-8 parity across native hosts', () => {
+  const iosServices = readFileSync(join(root, 'packages/ios/templates/CraftNativeServices.swift'), 'utf8')
+  const macRuntime = readFileSync(join(root, 'packages/macos/templates/CraftMacRuntime.swift'), 'utf8')
+  const iosEventStreams = iosServices.slice(
+    iosServices.indexOf('final class CraftNativeEventStreams: NSObject, URLSessionDataDelegate {'),
+    iosServices.indexOf('\n// MARK: - Push'),
+  )
+  const androidEventStreams = androidCapabilities.slice(
+    androidCapabilities.indexOf('internal class CraftNativeEventStreams {'),
+    androidCapabilities.indexOf('\n/**\n * Pure zero-dependency RFC 6455 WebSocket client'),
+  )
+  const macNetwork = macRuntime.slice(macRuntime.indexOf('final class CraftMacNetwork: NSObject, URLSessionDataDelegate {'))
+
+  it('validates HTTP headers, methods, and bodies and blocks HTTPS->HTTP downgrades and cross-origin credential leaks on iOS, Android, and macOS', () => {
+    for (const host of [iosEventStreams, androidEventStreams]) {
+      expect(host).toContain('fetch method must be an HTTP token')
+      expect(host).toContain('fetch header values must be strings')
+      expect(host).toContain('Invalid HTTP header name')
+      expect(host).toContain('Invalid HTTP header value')
+      expect(host).toContain('A GET or HEAD request cannot have a body')
+      expect(host).toContain('fetch body must be a string')
+      expect(host).toContain('HOST_CLOSED')
+      expect(host).toContain('Too many redirects')
+      expect(host).toContain('Blocked or invalid redirect target')
+    }
+
+    expect(iosEventStreams).toContain('willPerformHTTPRedirection response: HTTPURLResponse')
+    expect(iosEventStreams).toContain('if lower == "authorization" || lower == "cookie" || lower == "proxy-authorization"')
+    expect(iosEventStreams).toContain('if let trailing, !trailing.isEmpty {')
+
+    expect(androidEventStreams).toContain('!it.equals("Proxy-Authorization", ignoreCase = true)')
+    expect(androidEventStreams).toContain('if (carry.isNotEmpty()) deliver(stream, JSONObject().put("id", stream.id).put("chunk", String(carry, Charsets.UTF_8)))')
+
+    expect(macNetwork).toContain('static let maxRedirects = 10')
+    expect(macNetwork).toContain('guard method != "GET", method != "HEAD" else { return nil }')
+    expect(macNetwork).toContain('redirected.setValue(nil, forHTTPHeaderField: "Proxy-Authorization")')
+    expect(macNetwork).toContain('if !stream.carry.isEmpty { stream.owner?.send("NETWORK_STREAM", ["id": stream.id, "chunk": String(decoding: stream.carry, as: UTF8.self)]) }')
+  })
+})

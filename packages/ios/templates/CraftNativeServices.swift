@@ -675,6 +675,8 @@ final class CraftNativeSounds {
 /// the end or the failure last. Streams belong to their screen and close with
 /// it.
 final class CraftNativeEventStreams: NSObject, URLSessionDataDelegate {
+    static let maxRedirects = 10
+
     private lazy var session: URLSession = {
         let configuration = URLSessionConfiguration.default
         // A quiet stream is still open: the idle limit is generous, and the
@@ -685,27 +687,93 @@ final class CraftNativeEventStreams: NSObject, URLSessionDataDelegate {
         return URLSession(configuration: configuration, delegate: self, delegateQueue: .main)
     }()
     private var started = false
+    private var closed = false
     private var tasks: [String: URLSessionDataTask] = [:]
     private var streamIds: [Int: String] = [:]
     private var heads: [String: (Result<Any, CraftNativeActionError>) -> Void] = [:]
     /// The bytes of a character split across two pieces, until the rest comes.
     private var carry: [String: Data] = [:]
+    private var redirectCounts: [Int: Int] = [:]
+    private var redirectErrors: [Int: String] = [:]
+    private var redirectedTasks = Set<Int>()
     /// `{ id, chunk }`, then `{ id, done: true }` or `{ id, error }`.
     var emit: (([String: Any]) -> Void)?
 
+    static func sameOrigin(_ a: URL?, _ b: URL?) -> Bool {
+        guard let a, let b,
+              let schemeA = a.scheme?.lowercased(), let schemeB = b.scheme?.lowercased(),
+              let hostA = a.host?.lowercased(), let hostB = b.host?.lowercased() else { return false }
+        let portA = a.port ?? (schemeA == "https" ? 443 : 80)
+        let portB = b.port ?? (schemeB == "https" ? 443 : 80)
+        return schemeA == schemeB && hostA == hostB && portA == portB
+    }
+
+    static func validateHTTPHeader(name: String, value: String) -> String? {
+        if name.isEmpty || name.utf8.contains(where: { $0 <= 0x20 || $0 >= 0x7f || $0 == 0x3a }) {
+            return "Invalid HTTP header name"
+        }
+        if value.utf8.contains(where: { $0 == 0x0d || $0 == 0x0a || $0 == 0x00 }) {
+            return "Invalid HTTP header value"
+        }
+        return nil
+    }
+
     func open(id: String, options: [String: Any], answer: @escaping (Result<Any, CraftNativeActionError>) -> Void) {
-        guard !id.isEmpty, tasks[id] == nil,
-              let address = options["url"] as? String, let url = URL(string: address),
+        let trimmedId = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedId.isEmpty,
+              let rawAddress = options["url"] as? String,
+              let url = URL(string: rawAddress.trimmingCharacters(in: .whitespacesAndNewlines)),
               let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http", url.host?.isEmpty == false else {
             answer(.failure(CraftNativeActionError(code: "INVALID_ARGUMENT", message: "A streaming fetch needs an id and an absolute http or https URL")))
             return
         }
-        var request = URLRequest(url: url)
-        request.httpMethod = ((options["method"] as? String) ?? "GET").uppercased()
-        for (name, value) in options["headers"] as? [String: Any] ?? [:] {
-            if let value = value as? String { request.setValue(value, forHTTPHeaderField: name) }
+        let method: String
+        if let rawMethod = options["method"], !(rawMethod is NSNull) {
+            guard let text = rawMethod as? String else {
+                answer(.failure(CraftNativeActionError(code: "INVALID_ARGUMENT", message: "fetch method must be an HTTP token")))
+                return
+            }
+            method = text.uppercased()
+        } else {
+            method = "GET"
         }
-        if let body = options["body"] as? String { request.httpBody = Data(body.utf8) }
+        guard !method.isEmpty, method.allSatisfy({ $0.isLetter && $0.isASCII }) else {
+            answer(.failure(CraftNativeActionError(code: "INVALID_ARGUMENT", message: "fetch method must be an HTTP token")))
+            return
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        if let headers = options["headers"] as? [String: Any] {
+            for (name, value) in headers {
+                guard let value = value as? String else {
+                    answer(.failure(CraftNativeActionError(code: "INVALID_ARGUMENT", message: "fetch header values must be strings")))
+                    return
+                }
+                if let problem = Self.validateHTTPHeader(name: name, value: value) {
+                    answer(.failure(CraftNativeActionError(code: "INVALID_ARGUMENT", message: problem)))
+                    return
+                }
+                request.setValue(value, forHTTPHeaderField: name)
+            }
+        }
+        if let body = options["body"] as? String {
+            guard method != "GET", method != "HEAD" else {
+                answer(.failure(CraftNativeActionError(code: "INVALID_ARGUMENT", message: "A GET or HEAD request cannot have a body")))
+                return
+            }
+            request.httpBody = Data(body.utf8)
+        } else if let body = options["body"], !(body is NSNull) {
+            answer(.failure(CraftNativeActionError(code: "INVALID_ARGUMENT", message: "fetch body must be a string")))
+            return
+        }
+        guard !closed else {
+            answer(.failure(CraftNativeActionError(code: "HOST_CLOSED", message: "The screen is closed")))
+            return
+        }
+        guard tasks[id] == nil else {
+            answer(.failure(CraftNativeActionError(code: "INVALID_ARGUMENT", message: "A stream with this id is already open")))
+            return
+        }
         started = true
         let task = session.dataTask(with: request)
         tasks[id] = task
@@ -718,6 +786,9 @@ final class CraftNativeEventStreams: NSObject, URLSessionDataDelegate {
     func cancel(id: String) {
         guard let task = tasks.removeValue(forKey: id) else { return }
         streamIds.removeValue(forKey: task.taskIdentifier)
+        redirectCounts.removeValue(forKey: task.taskIdentifier)
+        redirectErrors.removeValue(forKey: task.taskIdentifier)
+        redirectedTasks.remove(task.taskIdentifier)
         heads.removeValue(forKey: id)?(.failure(CraftNativeActionError(code: "CANCELLED", message: "The request was aborted")))
         carry.removeValue(forKey: id)
         task.cancel()
@@ -725,11 +796,60 @@ final class CraftNativeEventStreams: NSObject, URLSessionDataDelegate {
 
     /// The screen closed. The session holds its delegate until invalidated.
     func close() {
+        closed = true
+        emit = nil
         tasks.removeAll()
         streamIds.removeAll()
         heads.removeAll()
         carry.removeAll()
+        redirectCounts.removeAll()
+        redirectErrors.removeAll()
+        redirectedTasks.removeAll()
         if started { session.invalidateAndCancel() }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        let count = (redirectCounts[task.taskIdentifier] ?? 0) + 1
+        redirectCounts[task.taskIdentifier] = count
+        if count > Self.maxRedirects {
+            redirectErrors[task.taskIdentifier] = "Too many redirects"
+            task.cancel()
+            completionHandler(nil)
+            return
+        }
+        guard let targetURL = request.url,
+              let targetScheme = targetURL.scheme?.lowercased(),
+              (targetScheme == "http" || targetScheme == "https"),
+              targetURL.host?.isEmpty == false else {
+            redirectErrors[task.taskIdentifier] = "Blocked or invalid redirect target"
+            task.cancel()
+            completionHandler(nil)
+            return
+        }
+        let sourceURL = response.url ?? task.currentRequest?.url ?? task.originalRequest?.url
+        if sourceURL?.scheme?.lowercased() == "https", targetScheme == "http" {
+            redirectErrors[task.taskIdentifier] = "Blocked or invalid redirect target"
+            task.cancel()
+            completionHandler(nil)
+            return
+        }
+        redirectedTasks.insert(task.taskIdentifier)
+        var forwarded = request
+        if !Self.sameOrigin(sourceURL, targetURL), let fields = forwarded.allHTTPHeaderFields {
+            for key in fields.keys {
+                let lower = key.lowercased()
+                if lower == "authorization" || lower == "cookie" || lower == "proxy-authorization" {
+                    forwarded.setValue(nil, forHTTPHeaderField: key)
+                }
+            }
+        }
+        completionHandler(forwarded)
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
@@ -738,6 +858,12 @@ final class CraftNativeEventStreams: NSObject, URLSessionDataDelegate {
             return
         }
         guard let http = response as? HTTPURLResponse else {
+            streamIds.removeValue(forKey: dataTask.taskIdentifier)
+            tasks.removeValue(forKey: id)
+            carry.removeValue(forKey: id)
+            redirectCounts.removeValue(forKey: dataTask.taskIdentifier)
+            redirectErrors.removeValue(forKey: dataTask.taskIdentifier)
+            redirectedTasks.remove(dataTask.taskIdentifier)
             completionHandler(.cancel)
             answer(.failure(CraftNativeActionError(code: "NETWORK_ERROR", message: "fetch received a response that is not HTTP")))
             return
@@ -750,7 +876,7 @@ final class CraftNativeEventStreams: NSObject, URLSessionDataDelegate {
             "status": http.statusCode,
             "statusText": HTTPURLResponse.localizedString(forStatusCode: http.statusCode),
             "headers": headers,
-            "redirected": http.url != dataTask.originalRequest?.url,
+            "redirected": redirectedTasks.contains(dataTask.taskIdentifier) || http.url != dataTask.originalRequest?.url,
         ]))
     }
 
@@ -762,16 +888,30 @@ final class CraftNativeEventStreams: NSObject, URLSessionDataDelegate {
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let redirectError = redirectErrors.removeValue(forKey: task.taskIdentifier)
+        redirectCounts.removeValue(forKey: task.taskIdentifier)
+        redirectedTasks.remove(task.taskIdentifier)
         guard let id = streamIds.removeValue(forKey: task.taskIdentifier) else { return }
         tasks.removeValue(forKey: id)
-        carry.removeValue(forKey: id)
+        let trailing = carry.removeValue(forKey: id)
         if let answer = heads.removeValue(forKey: id) {
+            if let redirectError {
+                answer(.failure(CraftNativeActionError(code: "NETWORK_ERROR", message: redirectError)))
+                return
+            }
             let code = (error as? URLError)?.code == .timedOut ? "TIMEOUT" : "NETWORK_ERROR"
             answer(.failure(CraftNativeActionError(code: code, message: error?.localizedDescription ?? "Network request failed")))
             return
         }
-        if let error { emit?(["id": id, "error": error.localizedDescription]) }
-        else { emit?(["id": id, "done": true]) }
+        if let error {
+            emit?(["id": id, "error": redirectError ?? error.localizedDescription])
+        } else {
+            // A character the response ended in the middle of.
+            if let trailing, !trailing.isEmpty {
+                emit?(["id": id, "chunk": String(decoding: trailing, as: UTF8.self)])
+            }
+            emit?(["id": id, "done": true])
+        }
     }
 
     /// The text in `data`, and the bytes at its end that only begin a
