@@ -487,6 +487,11 @@ internal class CraftNativeServices(
     private val locationClient by lazy { com.google.android.gms.location.LocationServices.getFusedLocationProviderClient(context) }
     private var watchCallback: com.google.android.gms.location.LocationCallback? = null
 
+    private fun hasFusedLocationProvider(): Boolean =
+        runCatching {
+            com.google.android.gms.common.GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(context) == com.google.android.gms.common.ConnectionResult.SUCCESS
+        }.getOrDefault(false)
+
     /** Location, asked for once a person starts something that needs it. */
     private fun withLocation(done: (CraftNativeCapabilityResult) -> Unit, then: () -> Unit) {
         val authorized = {
@@ -512,6 +517,7 @@ internal class CraftNativeServices(
         val store = com.craft.runtime.CraftLocationRecordingStore
         when (method) {
             "getCurrentPosition" -> withLocation(done) {
+                if (!hasFusedLocationProvider()) return@withLocation done(failure("POSITION_UNAVAILABLE", "Google Play Services is unavailable"))
                 val options = args.optJSONObject(0) ?: JSONObject()
                 val priority = if (options.optBoolean("enableHighAccuracy", true)) com.google.android.gms.location.Priority.PRIORITY_HIGH_ACCURACY
                 else com.google.android.gms.location.Priority.PRIORITY_BALANCED_POWER_ACCURACY
@@ -520,6 +526,7 @@ internal class CraftNativeServices(
                     .addOnFailureListener { error -> done(failure("POSITION_UNAVAILABLE", error.message ?: "No location fix")) }
             }
             "watchPosition" -> withLocation(done) {
+                if (!hasFusedLocationProvider()) return@withLocation done(failure("POSITION_UNAVAILABLE", "Google Play Services is unavailable"))
                 watchCallback?.let(locationClient::removeLocationUpdates)
                 val callback = object : com.google.android.gms.location.LocationCallback() {
                     override fun onLocationResult(result: com.google.android.gms.location.LocationResult) {

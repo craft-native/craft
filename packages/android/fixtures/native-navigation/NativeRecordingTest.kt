@@ -180,7 +180,7 @@ class NativeRecordingTest {
         }
         val intent = File(root, "draft.json")
         intent.writeText(JSONObject().put("owner", "A").put("gpsRecordingId", planned).toString())
-        val started = JSONObject(Store.perform(host, "startRecording", JSONObject().put("recordingId", planned).toString()))
+        val started = JSONObject(Store.perform(host, "startRecording", JSONObject().put("recordingId", planned).toString()) { true })
         assertTrue(started.toString(), started.getBoolean("ok"))
         // Discard the response's ID; recover only the precommitted intent.
         val reopened = JSONObject(intent.readText()).getString("gpsRecordingId")
@@ -191,13 +191,84 @@ class NativeRecordingTest {
         assertEquals(planned, Store.state(context, options = owner(reopened)).getString("id"))
         assertEquals(1, Store.read(context, owner(reopened)).getJSONObject(0).getInt("latitude"))
         Store.finish(context, owner(reopened))
-        val reused = JSONObject(Store.perform(host, "startRecording", JSONObject().put("recordingId", planned).toString()))
+        val reused = JSONObject(Store.perform(host, "startRecording", JSONObject().put("recordingId", planned).toString()) { true })
         assertEquals("RECORDING_CONFLICT", reused.getString("code"))
         assertEquals("{\"latitude\":1}\n", current.readText())
         Store.acknowledge(context, owner(reopened))
-        val acknowledged = JSONObject(Store.perform(host, "startRecording", JSONObject().put("recordingId", planned).toString()))
+        val acknowledged = JSONObject(Store.perform(host, "startRecording", JSONObject().put("recordingId", planned).toString()) { true })
         assertEquals("RECORDING_CONFLICT", acknowledged.getString("code"))
         assertFalse(current.exists())
+    }
+
+    /**
+     * #637: starting or resuming a recording when the fused location provider
+     * is unavailable must fail with `POSITION_UNAVAILABLE` before creating a
+     * recording, altering a paused recording, or launching the foreground service.
+     */
+    @Test fun unavailableFusedProviderRejectsStartAndResumeWithoutMutatingState() = fixture { context, root ->
+        val launches = AtomicInteger()
+        val host = object : ContextWrapper(context) {
+            override fun checkPermission(permission: String, pid: Int, uid: Int) = android.content.pm.PackageManager.PERMISSION_GRANTED
+            override fun checkSelfPermission(permission: String) = android.content.pm.PackageManager.PERMISSION_GRANTED
+            override fun startForegroundService(intent: android.content.Intent): android.content.ComponentName {
+                launches.incrementAndGet()
+                return android.content.ComponentName(packageName, "FixtureLocationService")
+            }
+            override fun startService(intent: android.content.Intent): android.content.ComponentName {
+                launches.incrementAndGet()
+                return android.content.ComponentName(packageName, "FixtureLocationService")
+            }
+        }
+        val journal = File(root, "craft-location-recording.jsonl")
+
+        // Failed start creates no recording, no journal file, and no service launch.
+        val failedStart = JSONObject(Store.perform(host, "startRecording", JSONObject().put("recordingId", "aosp-start").toString()) { false })
+        assertFalse(failedStart.toString(), failedStart.getBoolean("ok"))
+        assertEquals("POSITION_UNAVAILABLE", failedStart.getString("code"))
+        assertEquals(0, launches.get())
+        assertFalse(Store.isActive(context))
+        assertNull(Store.recordingId(context))
+        assertFalse(journal.exists())
+
+        // Failed resume keeps the existing paused recording and its saved fix intact.
+        val started = JSONObject(Store.perform(host, "startRecording", JSONObject().put("recordingId", "aosp-resume").toString()) { true })
+        assertTrue(started.toString(), started.getBoolean("ok"))
+        assertEquals(1, launches.get())
+        val fix = Location("fixture").apply { latitude = 37.7749; longitude = -122.4194; time = 1_700_000_123_000L }
+        Store.append(context, fix, "aosp-resume")
+        val paused = JSONObject(Store.perform(host, "pauseRecording", owner("aosp-resume").toString()))
+        assertTrue(paused.toString(), paused.getBoolean("ok"))
+        assertTrue(Store.isPaused(context))
+
+        val failedResume = JSONObject(Store.perform(host, "resumeRecording", owner("aosp-resume").toString()) { false })
+        assertFalse(failedResume.toString(), failedResume.getBoolean("ok"))
+        assertEquals("POSITION_UNAVAILABLE", failedResume.getString("code"))
+        assertEquals(1, launches.get())
+        assertTrue(Store.isActive(context))
+        assertTrue(Store.isPaused(context))
+        assertEquals("aosp-resume", Store.recordingId(context))
+        val saved = Store.read(context, owner("aosp-resume"))
+        assertEquals(1, saved.length())
+        assertEquals(37.7749, saved.getJSONObject(0).getDouble("latitude"), 0.0001)
+        assertEquals(1_700_000_123_000L, saved.getJSONObject(0).getLong("timestamp"))
+
+        // Clean up and verify the default production provider check matches the device.
+        Store.finish(context, owner("aosp-resume"))
+        Store.acknowledge(context, owner("aosp-resume"))
+        val launchesBeforeDefault = launches.get()
+        val defaultStart = JSONObject(Store.perform(host, "startRecording", JSONObject().put("recordingId", "default-check").toString()))
+        if (Store.hasFusedLocationProvider(host)) {
+            assertTrue(defaultStart.toString(), defaultStart.getBoolean("ok"))
+            assertEquals(launchesBeforeDefault + 1, launches.get())
+            Store.finish(context, owner("default-check"))
+            Store.acknowledge(context, owner("default-check"))
+        } else {
+            assertFalse(defaultStart.toString(), defaultStart.getBoolean("ok"))
+            assertEquals("POSITION_UNAVAILABLE", defaultStart.getString("code"))
+            assertEquals(launchesBeforeDefault, launches.get())
+            assertFalse(Store.isActive(context))
+            assertNull(Store.recordingId(context))
+        }
     }
 
     @Test fun aPageStartedRecordingAlsoReachesTheNativeScreenHub() = fixture { context, _ ->

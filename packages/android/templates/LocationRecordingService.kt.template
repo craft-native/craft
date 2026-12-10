@@ -21,6 +21,8 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import {{PACKAGE_NAME}}.R
+import com.google.android.gms.common.ConnectionResult
+import com.google.android.gms.common.GoogleApiAvailability
 import com.google.android.gms.location.LocationCallback
 import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationResult
@@ -255,9 +257,26 @@ object CraftLocationRecordingStore {
         return nested?.takeIf { it.isNotBlank() }?.trim()
     }
 
+    fun hasFusedLocationProvider(context: Context): Boolean =
+        runCatching {
+            GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(context) == ConnectionResult.SUCCESS
+        }.getOrDefault(false)
+
+    private fun requireFusedLocationProvider(context: Context, providerAvailable: (Context) -> Boolean) {
+        if (!providerAvailable(context)) {
+            throw CraftRecordingException("POSITION_UNAVAILABLE", "Google Play Services is unavailable")
+        }
+    }
+
     /** One native backend used by the STX host and the page's JNI entry point. */
     @JvmStatic
-    fun perform(context: Context, method: String, optionsJson: String): String = synchronized(this) {
+    @JvmOverloads
+    fun perform(
+        context: Context,
+        method: String,
+        optionsJson: String,
+        providerAvailable: (Context) -> Boolean = ::hasFusedLocationProvider,
+    ): String = synchronized(this) {
         return try {
             recover(context)
             val options = JSONObject(optionsJson)
@@ -273,6 +292,8 @@ object CraftLocationRecordingStore {
                     if (options.has("barometer") && options.opt("barometer") !is Boolean)
                         throw CraftRecordingException("INVALID_ARGUMENT", "barometer must be boolean")
                     val pressure = options.optBoolean("barometer", false)
+                    requestedPowerMode(options, "default")
+                    requireFusedLocationProvider(context, providerAvailable)
                     if (pressure) CraftRecordingPressure.requireAvailable(context)
                     val notificationTitle = optionText(options, "notificationTitle", "title")
                     val notificationText = optionText(options, "notificationText", "text")
@@ -303,6 +324,9 @@ object CraftLocationRecordingStore {
                 "resumeRecording" -> {
                     val permitted = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED || ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
                     if (!permitted) throw CraftRecordingException("PERMISSION_DENIED", "Location is not allowed")
+                    requireOwner(context, options)
+                    if (!isActive(context)) throw CraftRecordingException("NO_ACTIVE_RECORDING", "No active location recording")
+                    requireFusedLocationProvider(context, providerAvailable)
                     val wasPaused = isPaused(context)
                     val resumed = updatePause(context, false, options)
                     try { ContextCompat.startForegroundService(context, Intent(context, LocationRecordingService::class.java).setAction(LocationRecordingService.ACTION_START).putExtra("recordingId", recordingId(context))) }
@@ -610,7 +634,7 @@ class LocationRecordingService : Service() {
         val hasForegroundLocation =
             ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
                 ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        if (!hasForegroundLocation) {
+        if (!hasForegroundLocation || !CraftLocationRecordingStore.hasFusedLocationProvider(this)) {
             runCatching { CraftLocationRecordingStore.finish(this, JSONObject().put("expectedId", id)) }
             return false
         }
