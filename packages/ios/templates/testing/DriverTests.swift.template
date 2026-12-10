@@ -234,18 +234,21 @@ final class DriverTests: XCTestCase {
         return CGRect(x: frame.minX, y: top, width: frame.width, height: max(0, bottom - top))
     }
 
-    func scrollViewport() -> CGRect {
+    func scrollViewport(in window: CGRect) -> CGRect {
         let webView = app.webViews.firstMatch
         let topBar = app.otherElements["TopBrowserBar"]
         let bottomBar = app.toolbars["BottomBrowserToolbar"]
         if webView.exists, topBar.exists || bottomBar.exists {
-            return browserContentFrame(webView.frame.intersection(app.frame),
-                topBar: topBar.exists ? topBar.frame : nil,
-                bottomBar: bottomBar.exists ? bottomBar.frame : nil)
+            let content = webView.frame.intersection(window)
+            if !content.isEmpty {
+                return browserContentFrame(content,
+                    topBar: topBar.exists ? topBar.frame : nil,
+                    bottomBar: bottomBar.exists ? bottomBar.frame : nil)
+            }
         }
         let navigationBar = app.navigationBars.firstMatch
         let tabBar = app.tabBars.firstMatch
-        return browserContentFrame(app.frame,
+        return browserContentFrame(window,
             topBar: navigationBar.exists ? navigationBar.frame : nil,
             bottomBar: tabBar.exists ? tabBar.frame : nil)
     }
@@ -282,27 +285,22 @@ final class DriverTests: XCTestCase {
         return true
     }
 
-    /// About a third of a screen of scrolling, as a held drag.
-    ///
-    /// `app.swipeUp()` is a flick, and how far a flick throws a scroll view
-    /// depends on how its touches arrive: on a loaded machine, with a map
-    /// keeping the app busy, eight of them moved a trail page less than one
-    /// screen. A drag that stops before it lifts moves the content by its
-    /// own length every time. It runs between the middle of the screen and
-    /// the upper part, where a flick began too, so it stays off the keys when
-    /// a keyboard is up - an iOS 27 simulator reports its keyboard's frame
-    /// below the screen while drawing it over the lower half - and it stops
-    /// short of a keyboard whose frame is known.
-    func scrollPage(towardTop: Bool, in frame: CGRect) {
+    /// Use a held drag of fixed length. A flick travels an unpredictable
+    /// distance on a busy simulator, and the keyboard can overlap its start.
+    func scrollDrag(in viewport: CGRect, window: CGRect, keyboard: CGRect?) -> (upper: CGVector, lower: CGVector)? {
+        let frame = viewport.intersection(window)
+        guard !frame.isEmpty, !frame.isInfinite, !window.isEmpty, !window.isInfinite,
+              [window.minX, window.minY, window.width, window.height,
+               frame.minX, frame.maxX, frame.minY, frame.maxY].allSatisfy({ $0.isFinite }) else { return nil }
         var lower = frame.minY + frame.height * 0.55
-        let keyboard = app.keyboards.firstMatch
-        if keyboard.exists, !keyboard.frame.isEmpty, keyboard.frame.minY < frame.maxY {
-            lower = min(lower, keyboard.frame.minY - 24)
+        if let keyboard, !keyboard.isEmpty, keyboard.intersects(frame) {
+            lower = min(lower, keyboard.minY - 24)
         }
         let upper = max(frame.minY + frame.height * 0.15, lower - frame.height * 0.4)
-        let point = { (y: CGFloat) in self.app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: frame.midX, dy: y)) }
-        let (from, to) = towardTop ? (point(upper), point(lower)) : (point(lower), point(upper))
-        from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .default, thenHoldForDuration: 0.2)
+        guard upper < lower else { return nil }
+        let x = (frame.midX - window.minX) / window.width
+        return (CGVector(dx: x, dy: (upper - window.minY) / window.height),
+                CGVector(dx: x, dy: (lower - window.minY) / window.height))
     }
 
     /// Whether `target`, or a field inside it, holds the keyboard.
@@ -920,15 +918,29 @@ final class DriverTests: XCTestCase {
             else { XCTFail("Element not found"); note("FAIL tab \(arg): NOT FOUND") }
         case "scrollto":
             for attempt in 0...12 {
-                let viewport = scrollViewport()
+                let window = app.windows.firstMatch
+                guard window.exists else {
+                    Thread.sleep(forTimeInterval: 0.25)
+                    continue
+                }
+                let windowFrame = window.frame
+                let viewport = scrollViewport(in: windowFrame)
                 let found = element(containing: arg)
                 if scrollTargetVisible(found, in: viewport) {
                     check(true, "scrollto \(arg)")
                     return
                 }
                 guard attempt < 12 else { break }
+                let keyboard = app.keyboards.firstMatch
+                guard let drag = scrollDrag(in: viewport, window: windowFrame, keyboard: keyboard.exists ? keyboard.frame : nil) else {
+                    Thread.sleep(forTimeInterval: 0.25)
+                    continue
+                }
                 let towardTop = found.map { !$0.frame.isEmpty && $0.frame.midY < viewport.midY } ?? false
-                scrollPage(towardTop: towardTop, in: viewport)
+                let upper = window.coordinate(withNormalizedOffset: drag.upper)
+                let lower = window.coordinate(withNormalizedOffset: drag.lower)
+                let (from, to) = towardTop ? (upper, lower) : (lower, upper)
+                from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .default, thenHoldForDuration: 0.2)
             }
             check(false, "scrollto \(arg)")
         case "swipe":

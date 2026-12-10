@@ -11,6 +11,8 @@ test.skipIf(process.platform !== 'darwin')('keeps Safari page gestures and contr
   const visibleEnd = template.indexOf('    func scrollTargetVisible(', visibleStart)
   expect(contentStart).toBeGreaterThan(0)
   expect(contentEnd).toBeGreaterThan(contentStart)
+  const dragStart = template.indexOf('    func scrollDrag(')
+  const dragEnd = template.indexOf('    /// Whether', dragStart)
   const dir = createTempDir('craft-browser-scroll-')
   try {
     const source = join(dir, 'main.swift')
@@ -18,6 +20,7 @@ test.skipIf(process.platform !== 'darwin')('keeps Safari page gestures and contr
 import CoreGraphics
 ${template.slice(contentStart, contentEnd)}
 ${template.slice(visibleStart, visibleEnd)}
+${template.slice(dragStart, dragEnd)}
 // Recorded from an actual SFSafariViewController on a 375x667 phone.
 let web = CGRect(x: 0, y: 40, width: 375, height: 627)
 let topBar = CGRect(x: 0, y: 40, width: 375, height: 70)
@@ -47,6 +50,16 @@ precondition(visibleScrollFrame(CGRect(x: 24, y: 700, width: 354, height: 44), i
 precondition(browserContentFrame(app, topBar: CGRect(x: 0, y: 59, width: 402, height: 44), bottomBar: nativeBar).minY == 103)
 precondition(browserContentFrame(app, topBar: nil, bottomBar: .zero) == app)
 precondition(browserContentFrame(app, topBar: nil, bottomBar: CGRect(x: 0, y: 900, width: 402, height: 83)) == app)
+// No XCTest gesture can start from a missing window or off-screen web view.
+precondition(scrollDrag(in: .null, window: app, keyboard: nil) == nil)
+precondition(scrollDrag(in: .infinite, window: .infinite, keyboard: nil) == nil)
+precondition(scrollDrag(in: app, window: .zero, keyboard: nil) == nil)
+precondition(scrollDrag(in: app.offsetBy(dx: app.width + 1, dy: 0), window: app, keyboard: nil) == nil)
+precondition(scrollDrag(in: app, window: app, keyboard: CGRect(x: 0, y: 45, width: 402, height: 400)) == nil)
+let offsetWindow = app.offsetBy(dx: 60, dy: 30)
+let drag = scrollDrag(in: nativeContent.offsetBy(dx: 60, dy: 30), window: offsetWindow, keyboard: nil)!
+precondition(drag.upper.dx == 0.5 && drag.lower.dx == 0.5)
+precondition(0 < drag.upper.dy && drag.upper.dy < drag.lower.dy && drag.lower.dy < 1)
 print("browser scroll viewport passed")
 `)
     const child = Bun.spawn(['swift', source], { stdout: 'pipe', stderr: 'pipe' })
