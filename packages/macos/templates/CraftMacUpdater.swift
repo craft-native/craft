@@ -348,6 +348,8 @@ final class CraftMacUpdater: NSObject, URLSessionDownloadDelegate {
     private var queuedInstalls: [([String: Any]) -> Void] = []
     private var timer: Timer?
     private var download: (task: Int, manifest: CraftUpdateManifest, staged: URL?, failure: String?)?
+    private var redirectCounts: [Int: Int] = [:]
+    private static let maxRedirects = 10
     private let lock = NSLock()
     private var snapshot: [String: Any] = [:]
     private let worker = DispatchQueue(label: "craft.updater", qos: .utility)
@@ -530,10 +532,49 @@ final class CraftMacUpdater: NSObject, URLSessionDownloadDelegate {
         } catch { finish(error) }
     }
 
-    /// A redirect is followed only to another secure address: HTTPS must not end at plain HTTP.
+    private static func sameOrigin(_ a: URL?, _ b: URL?) -> Bool {
+        guard let a, let b,
+              let schemeA = a.scheme?.lowercased(), let schemeB = b.scheme?.lowercased(),
+              let hostA = a.host?.lowercased(), let hostB = b.host?.lowercased() else { return false }
+        let portA = a.port ?? (schemeA == "https" ? 443 : 80)
+        let portB = b.port ?? (schemeB == "https" ? 443 : 80)
+        return schemeA == schemeB && hostA == hostB && portA == portB
+    }
+
+    /// A redirect is followed only to another secure address, capped at 10 hops, never downgrading HTTPS->HTTP,
+    /// and stripping credentials across origins.
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        let secure = request.url.map { (try? CraftUpdateRules.assertSecure($0.absoluteString)) != nil } ?? false
-        completionHandler(secure ? request : nil)
+        let count = (redirectCounts[task.taskIdentifier] ?? 0) + 1
+        redirectCounts[task.taskIdentifier] = count
+        if count > Self.maxRedirects {
+            if var current = download, current.task == task.taskIdentifier {
+                current.failure = "Update download failed: too many redirects"
+                download = current
+            }
+            task.cancel()
+            completionHandler(nil)
+            return
+        }
+        guard let targetURL = request.url,
+              (try? CraftUpdateRules.assertSecure(targetURL.absoluteString)) != nil else {
+            completionHandler(nil)
+            return
+        }
+        let sourceURL = response.url ?? task.currentRequest?.url ?? task.originalRequest?.url
+        if sourceURL?.scheme?.lowercased() == "https", targetURL.scheme?.lowercased() == "http" {
+            completionHandler(nil)
+            return
+        }
+        var forwarded = request
+        if !Self.sameOrigin(sourceURL, targetURL), let fields = forwarded.allHTTPHeaderFields {
+            for key in fields.keys {
+                let lower = key.lowercased()
+                if lower == "authorization" || lower == "cookie" || lower == "proxy-authorization" {
+                    forwarded.setValue(nil, forHTTPHeaderField: key)
+                }
+            }
+        }
+        completionHandler(forwarded)
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
@@ -562,6 +603,7 @@ final class CraftMacUpdater: NSObject, URLSessionDownloadDelegate {
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        redirectCounts.removeValue(forKey: task.taskIdentifier)
         guard let current = download, current.task == task.taskIdentifier else { return }
         if let failure = current.failure { finish(CraftUpdateFailure(failure)); return }
         if let error { finish(CraftUpdateFailure("Update download failed: \(error.localizedDescription)")); return }

@@ -257,6 +257,45 @@ private struct CraftImage: Codable {
     let inApp: Bool
 }
 
+/// Redirect-denying session delegate and endpoint/key validator for `CraftCrashReporter`.
+/// Crash POSTs carry `X-BugHQ-Key` and diagnostic payloads, so redirects are never followed.
+final class CraftCrashReporterSessionDelegate: NSObject, URLSessionTaskDelegate {
+    static func isValidKey(_ key: String) -> Bool {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        return !key.utf8.contains(where: { $0 == 0x0d || $0 == 0x0a || $0 == 0x00 })
+    }
+
+    static func validatedEndpointURL(host: String?, endpoint: String) -> URL? {
+        let rawHost = (host?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? host! : "https://bughq.org")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let path = endpoint == "sessions" ? "sessions" : "errors"
+        guard let url = URL(string: "\(rawHost)/\(path)"),
+              let scheme = url.scheme?.lowercased(),
+              let hostName = url.host?.lowercased(), !hostName.isEmpty,
+              url.user == nil, url.password == nil else {
+            return nil
+        }
+        if scheme == "https" { return url }
+        if scheme == "http", hostName == "127.0.0.1" || hostName == "localhost" || hostName == "::1" {
+            return url
+        }
+        return nil
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        // Never follow redirects on crash report POSTs carrying X-BugHQ-Key.
+        completionHandler(nil)
+    }
+}
+
 final class CraftCrashReporter: NSObject, MXMetricManagerSubscriber {
     static let shared = CraftCrashReporter()
     static let sdkName = "bughq.craft.ios"
@@ -275,12 +314,13 @@ final class CraftCrashReporter: NSObject, MXMetricManagerSubscriber {
     private var breadcrumbsDirty = false
     private var userId: String?
     private var lastJavaScriptError: (key: String, at: Date)?
+    private let sessionDelegate = CraftCrashReporterSessionDelegate()
     private lazy var urlSession: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 20
         configuration.timeoutIntervalForResource = 30
         configuration.waitsForConnectivity = false
-        return URLSession(configuration: configuration)
+        return URLSession(configuration: configuration, delegate: sessionDelegate, delegateQueue: nil)
     }()
 
     let sessionId = UUID().uuidString.lowercased()
@@ -301,7 +341,9 @@ final class CraftCrashReporter: NSObject, MXMetricManagerSubscriber {
     /// Installs everything. Called first thing in didFinishLaunching, so a
     /// crash during the rest of launch is caught too.
     func start(_ config: CraftConfig) {
-        guard !enabled, let settings = config.crashReporting, !settings.key.isEmpty else { return }
+        guard !enabled, let settings = config.crashReporting,
+              CraftCrashReporterSessionDelegate.isValidKey(settings.key),
+              CraftCrashReporterSessionDelegate.validatedEndpointURL(host: settings.host, endpoint: "errors") != nil else { return }
         self.settings = settings
         enabled = true
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -881,8 +923,8 @@ final class CraftCrashReporter: NSObject, MXMetricManagerSubscriber {
             return
         }
         body["key"] = settings.key
-        let host = (settings.host?.isEmpty == false ? settings.host! : "https://bughq.org").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard let url = URL(string: "\(host)/\(endpoint == "sessions" ? "sessions" : "errors")"),
+        guard CraftCrashReporterSessionDelegate.isValidKey(settings.key),
+              let url = CraftCrashReporterSessionDelegate.validatedEndpointURL(host: settings.host, endpoint: endpoint),
               let payload = try? JSONSerialization.data(withJSONObject: body) else {
             try? FileManager.default.removeItem(at: fileURL)
             return

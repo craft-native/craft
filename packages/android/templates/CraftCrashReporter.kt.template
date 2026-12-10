@@ -85,10 +85,12 @@ object CraftCrashReporter {
         }.getOrNull() ?: return
         val settings = config.optJSONObject("crashReporting") ?: return
         val projectKey = settings.optString("key")
-        if (projectKey.isBlank()) return
+        val configuredHost = settings.optString("host").ifBlank { "https://bughq.org" }.trim().trimEnd('/')
+        if (!CraftCrashReporterHttp.isValidKey(projectKey) ||
+            CraftCrashReporterHttp.validatedEndpointUrl(configuredHost, "errors") == null) return
         this.context = context.applicationContext
         key = projectKey
-        host = settings.optString("host").ifBlank { "https://bughq.org" }.trimEnd('/')
+        host = configuredHost
         environment = settings.optString("environment").ifBlank { "production" }
         releaseOverride = settings.optString("release").ifBlank { null }
         sendSessions = !(settings.has("sessions") && !settings.optBoolean("sessions", true))
@@ -468,19 +470,14 @@ object CraftCrashReporter {
             return flush()
         }
         body.put("key", key)
+        val endpointUrl = CraftCrashReporterHttp.validatedEndpointUrl(host, endpoint)
+        if (endpointUrl == null || !CraftCrashReporterHttp.isValidKey(key)) {
+            next.delete()
+            return flush()
+        }
         flushing = true
         val status = runCatching {
-            val connection = URL("$host/${if (endpoint == "sessions") "sessions" else "errors"}").openConnection() as HttpURLConnection
-            connection.requestMethod = "POST"
-            connection.connectTimeout = 15_000
-            connection.readTimeout = 20_000
-            connection.doOutput = true
-            connection.setRequestProperty("Content-Type", "application/json")
-            connection.setRequestProperty("X-BugHQ-Key", key)
-            connection.outputStream.use { it.write(body.toString().toByteArray()) }
-            val code = connection.responseCode
-            connection.disconnect()
-            code
+            CraftCrashReporterHttp.post(endpointUrl, key, body.toString().toByteArray(Charsets.UTF_8))
         }.getOrDefault(0)
         flushing = false
         if (status in 200..299 || (status in 400..499 && status != 408 && status != 429)) {
@@ -522,6 +519,51 @@ object CraftCrashReporter {
                 else -> throw IllegalStateException("Craft crash reporter test crash")
             }
         }, 4_000)
+    }
+}
+
+/**
+ * Validated, redirect-free HTTP transport for `CraftCrashReporter`.
+ * Crash POSTs carry `X-BugHQ-Key` and diagnostic payloads, so redirects are
+ * disabled and connections are always disconnected in `finally`.
+ */
+internal object CraftCrashReporterHttp {
+    fun isValidKey(key: String): Boolean =
+        key.isNotBlank() && key.none { it == '\r' || it == '\n' || it == '\u0000' }
+
+    fun validatedEndpointUrl(rawHost: String?, endpoint: String): URL? {
+        val base = (rawHost?.trim()?.takeIf { it.isNotEmpty() } ?: "https://bughq.org").trimEnd('/')
+        val path = if (endpoint == "sessions") "sessions" else "errors"
+        val url = runCatching { URL("$base/$path") }.getOrNull() ?: return null
+        val scheme = url.protocol.lowercase(Locale.ROOT)
+        val host = url.host?.lowercase(Locale.ROOT).orEmpty()
+        if (host.isBlank() || url.userInfo != null) return null
+        if (scheme == "https") return url
+        if (scheme == "http" && host in setOf("127.0.0.1", "localhost", "::1", "[::1]", "10.0.2.2")) return url
+        return null
+    }
+
+    fun post(
+        url: URL,
+        key: String,
+        payload: ByteArray,
+        open: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection },
+    ): Int {
+        val connection = open(url)
+        try {
+            connection.requestMethod = "POST"
+            connection.connectTimeout = 15_000
+            connection.readTimeout = 20_000
+            connection.instanceFollowRedirects = false
+            connection.useCaches = false
+            connection.doOutput = true
+            connection.setRequestProperty("Content-Type", "application/json")
+            connection.setRequestProperty("X-BugHQ-Key", key)
+            connection.outputStream.use { it.write(payload) }
+            return connection.responseCode
+        } finally {
+            connection.disconnect()
+        }
     }
 }
 
