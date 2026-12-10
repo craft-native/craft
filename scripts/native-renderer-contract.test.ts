@@ -2011,6 +2011,7 @@ describe('native renderer component contract', () => {
     expect(ios).toContain('"SegmentedControl", "DatePicker", "Modal"')
     expect(ios).toContain('if view is UITextView || view is UISwitch || view is UIDatePicker { return }')
     expect(iosNativeUnitTests).toContain('testDatePickerAccessibilityPreservesWheelsCompactAndInlineAcrossUpdates')
+    expect(iosNativeScreenUITests).toContain('testCountdownDatePickerExposesAdjustableHourAndMinuteWheelsAndPreservesGroupLabel')
     expect(iosNativeUnitTests).toContain('XCTAssertTrue(picker.isAccessibilityElement)')
     expect(iosNativeUnitTests).toContain('XCTAssertTrue(picker.accessibilityTraits.contains(.button))')
     expect(iosNativeUnitTests).toContain('testSwitchReceivesNativeTouchesWhenMountedInAFlowView')

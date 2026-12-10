@@ -16,6 +16,8 @@
   let solidMode = false
   let formMode = false
   let sheetMode = false
+  let countdownMode = false
+  let countdownDuration = 1800
   let sheetOuter = false
   let sheetInner = false
   let formSport = ''
@@ -202,6 +204,44 @@
     }
     if (checkpointMode) { renderCheckpoint(); return }
     if (pagerMode) { renderPager(); return }
+    if (countdownMode) {
+      globalThis.craftNativePostMessage(JSON.stringify({
+        id: `render-${++nextMessage}`, type: 'RENDER',
+        payload: { document: { type: 'View', style: { flex: 1, padding: 16, gap: 12 }, children: [
+          { id: 'countdown-status', type: 'Text', props: { key: 'countdown-status', testID: 'countdown-status' }, children: [`Duration: ${countdownDuration}`] },
+          {
+            id: 'goal-duration',
+            type: 'DatePicker',
+            props: {
+              key: 'goal-duration',
+              testID: 'goal-duration',
+              mode: 'countdown',
+              display: 'wheels',
+              minuteInterval: 1,
+              locale: 'en',
+              value: countdownDuration,
+              accessibilityLabel: 'Time Goal',
+            },
+            style: { height: 216, width: 320 },
+            events: { onChange: 'changeCountdown' },
+          },
+          {
+            id: 'compact-date',
+            type: 'DatePicker',
+            props: {
+              key: 'compact-date',
+              testID: 'compact-date',
+              mode: 'date',
+              display: 'compact',
+              locale: 'en',
+              value: '2026-10-12',
+              accessibilityLabel: 'Start Date',
+            },
+          },
+        ] } },
+      }))
+      return
+    }
     if (sheetMode) {
       // stx's overlays fixture: a dialog that closes on a tap outside it,
       // and a second one opened from inside it, both page sheets (#561).
@@ -258,6 +298,7 @@
           // Off the home menu: one more control there and XCUITest read an empty tree
           // once the keyboard was up (testMultilineTextInputTakesTyping).
           { type: 'Button', props: { key: 'open-sheets' }, events: { onPress: 'openSheets' }, children: ['Nested sheets'] },
+          { type: 'Button', props: { key: 'open-countdown' }, events: { onPress: 'openCountdown' }, children: ['Countdown'] },
         ] } },
       }))
       return
@@ -356,6 +397,18 @@
     }
     if (message.type !== 'EVENT') return
     if (message.payload.handlerName === 'openChart') { chartMode = true; render(); return }
+    if (message.payload.handlerName === 'openCountdown') {
+      solidMode = false
+      countdownMode = true
+      countdownDuration = 1800
+      render()
+      return
+    }
+    if (message.payload.handlerName === 'changeCountdown') {
+      countdownDuration = Math.round(Number(message.payload.nativeEvent.timestamp ?? 0) / 1000)
+      render()
+      return
+    }
     if (message.payload.handlerName === 'openOverflow') { overflowMode = true; render(); return }
     if (message.payload.handlerName === 'resumeOverflow') {
       mutate([{ op: 'updateNode', id: 'overflow-result', patch: { children: ['Resumed once'] } }])

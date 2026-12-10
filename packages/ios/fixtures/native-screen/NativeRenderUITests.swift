@@ -972,4 +972,53 @@ final class NativeRenderUITests: XCTestCase {
         app.buttons["scroll-button-3"].tap()
         XCTAssertEqual(app.staticTexts["scroll-presses"].label, "Scroll presses: 1")
     }
+
+    /// #647: a countdown DatePicker must expose UIKit's independently adjustable
+    /// hour and minute picker wheels with live values and keep its group label
+    /// across reactive `@change` updates, rather than flattening into a no-op slider.
+    func testCountdownDatePickerExposesAdjustableHourAndMinuteWheelsAndPreservesGroupLabel() throws {
+        let app = XCUIApplication()
+        app.launch()
+        let openSolid = app.buttons["open-solid"]
+        XCTAssertTrue(openSolid.waitForExistence(timeout: 15))
+        openSolid.tap()
+        let open = app.buttons["open-countdown"]
+        XCTAssertTrue(open.waitForExistence(timeout: 5))
+        open.tap()
+
+        let status = app.staticTexts["countdown-status"]
+        XCTAssertTrue(status.waitForExistence(timeout: 5))
+        XCTAssertEqual(status.label, "Duration: 1800")
+
+        let picker = app.datePickers["goal-duration"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 5), "countdown DatePicker did not appear in accessibility tree")
+        XCTAssertEqual(picker.label, "Time Goal")
+
+        let wheels = picker.pickerWheels
+        XCTAssertEqual(wheels.count, 2, "Expected independent hour and minute wheels, got \(picker.debugDescription)")
+        let hourWheel = wheels.element(boundBy: 0)
+        let minuteWheel = wheels.element(boundBy: 1)
+        XCTAssertTrue((hourWheel.value as? String ?? "").contains("0"), "Unexpected initial hour wheel: \(String(describing: hourWheel.value))")
+        XCTAssertTrue((minuteWheel.value as? String ?? "").contains("30"), "Unexpected initial minute wheel: \(String(describing: minuteWheel.value))")
+
+        // Adjust minute wheel via UIKit accessibility: 30 min -> 31 min (1860s).
+        minuteWheel.adjust(toPickerWheelValue: "31")
+        waitForLabel(status, "Duration: 1860")
+        XCTAssertEqual(picker.label, "Time Goal")
+        XCTAssertEqual(picker.pickerWheels.count, 2)
+
+        // Adjust hour wheel via UIKit accessibility: 0h 31m -> 1h 31m (5460s).
+        hourWheel.adjust(toPickerWheelValue: "1")
+        waitForLabel(status, "Duration: 5460")
+        XCTAssertEqual(picker.label, "Time Goal")
+        XCTAssertEqual(picker.pickerWheels.count, 2)
+        XCTAssertTrue((picker.pickerWheels.element(boundBy: 0).value as? String ?? "").contains("1"))
+        XCTAssertTrue((picker.pickerWheels.element(boundBy: 1).value as? String ?? "").contains("31"))
+
+        // Compact DatePicker stays a container exposing its native date button instead of a slider.
+        let compact = app.datePickers["compact-date"]
+        XCTAssertTrue(compact.waitForExistence(timeout: 5))
+        XCTAssertEqual(compact.label, "Start Date")
+        XCTAssertGreaterThanOrEqual(compact.buttons.count, 1, "Compact DatePicker should expose its interactive date button")
+    }
 }
