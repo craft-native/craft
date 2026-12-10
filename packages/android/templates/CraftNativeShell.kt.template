@@ -2657,23 +2657,23 @@ internal class CraftResumableDownload(
         val have = if (part.isFile) part.length() else 0L
         var currentUrl = java.net.URL(address)
         var activeHeaders = headers.toMap()
-        var connection: java.net.HttpURLConnection? = null
+        var activeConnection: java.net.HttpURLConnection? = null
         var status = 0
         try {
             for (hop in 0..MAX_REDIRECTS) {
                 if (stopped()) return Fetched.Stopped
-                val hopConnection = open(currentUrl.toString())
-                hopConnection.connectTimeout = 30_000
-                hopConnection.readTimeout = 60_000
-                hopConnection.instanceFollowRedirects = false
-                activeHeaders.forEach { (name, value) -> hopConnection.setRequestProperty(name, value) }
-                if (have > 0) hopConnection.setRequestProperty("Range", "bytes=$have-")
-                connection = hopConnection
-                val code = hopConnection.responseCode
+                val connection = open(currentUrl.toString())
+                connection.connectTimeout = 30_000
+                connection.readTimeout = 60_000
+                connection.instanceFollowRedirects = false
+                activeHeaders.forEach { (name, value) -> connection.setRequestProperty(name, value) }
+                if (have > 0) connection.setRequestProperty("Range", "bytes=$have-")
+                activeConnection = connection
+                val code = connection.responseCode
                 if (code in setOf(301, 302, 303, 307, 308)) {
-                    val location = hopConnection.getHeaderField("Location")?.trim()
-                    hopConnection.disconnect()
-                    connection = null
+                    val location = connection.getHeaderField("Location")?.trim()
+                    connection.disconnect()
+                    activeConnection = null
                     if (hop == MAX_REDIRECTS) throw java.io.IOException("Too many redirects")
                     val nextUrl = location?.takeIf { it.isNotEmpty() }?.let { runCatching { java.net.URL(currentUrl, it) }.getOrNull() }
                         ?: throw java.io.IOException("Blocked or invalid redirect target")
@@ -2691,7 +2691,7 @@ internal class CraftResumableDownload(
                 status = code
                 break
             }
-            val active = connection ?: throw java.io.IOException("Too many redirects")
+            val active = activeConnection ?: throw java.io.IOException("Too many redirects")
             val resumed = status == 206 && have > 0 && rangeStart(active.getHeaderField("Content-Range")) == have
             if (status == 416 || (status == 206 && !resumed)) {
                 part.delete()
@@ -2724,7 +2724,7 @@ internal class CraftResumableDownload(
             }
             return Fetched.Complete(size)
         } finally {
-            connection?.disconnect()
+            activeConnection?.disconnect()
         }
     }
 
