@@ -405,7 +405,10 @@ private class CraftNativeMapView(context: Context) : FrameLayout(context), OnMap
                                 post { reportError("TILE_LOAD_FAILED", "The tile host answered $status", next) }
                                 return@runCatching null
                             }
-                            com.google.android.gms.maps.model.Tile(256, 256, connection.inputStream.use { it.readBytes() })
+                            if (connection.contentLengthLong > 8L * 1024 * 1024) {
+                                throw java.io.IOException("Tile exceeds 8 MiB")
+                            }
+                            com.google.android.gms.maps.model.Tile(256, 256, connection.inputStream.use { readBoundedTile(it) })
                         } finally { connection.disconnect() }
                     }.getOrElse { error ->
                         post { reportError("TILE_LOAD_FAILED", "A tile did not load: ${error.message ?: error.javaClass.simpleName}", next) }
@@ -418,6 +421,17 @@ private class CraftNativeMapView(context: Context) : FrameLayout(context), OnMap
         if (next != null) map.mapType = GoogleMap.MAP_TYPE_NONE
         tileAttribution.text = credit
         tileAttribution.visibility = if (next == null) View.GONE else View.VISIBLE
+    }
+
+    private fun readBoundedTile(input: java.io.InputStream, maxBytes: Int = 8 * 1024 * 1024): ByteArray {
+        val output = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(16 * 1024)
+        while (true) {
+            val count = input.read(buffer)
+            if (count < 0) return output.toByteArray()
+            if (output.size() + count > maxBytes) throw java.io.IOException("Tile exceeds 8 MiB")
+            output.write(buffer, 0, count)
+        }
     }
 
     private fun applyMapPadding() {

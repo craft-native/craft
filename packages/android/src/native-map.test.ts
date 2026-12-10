@@ -77,8 +77,38 @@ fun main() {
     // #621: Google draws raster tiles only; a vector source is refused with the way forward.
     expect(source).toContain('reportError("UNSUPPORTED_SOURCE", "Google Maps cannot draw a vector style or vector tiles.')
     expect(source).toContain('sent.forEach { (name, value) -> connection.setRequestProperty(name, value) }')
+    expect(source).toContain('connection.instanceFollowRedirects = false')
+    expect(source).toContain('if (connection.contentLengthLong > 8L * 1024 * 1024)')
+    expect(source).toContain('private fun readBoundedTile(')
     expect(gradle).not.toContain('okhttp')
   })
+
+  it('bounds Google map tile reads on JVM without buffering oversized responses', async () => {
+    const template = readFileSync(join(import.meta.dir, '../templates/CraftNativeMapGoogle.kt.template'), 'utf8')
+    const reader = template.match(/    private fun readBoundedTile\([\s\S]*?\n    \}/)?.[0]
+    if (!reader) throw new Error('readBoundedTile is missing from CraftNativeMapGoogle.kt.template')
+    await runKotlinFixture(`
+import java.io.ByteArrayInputStream
+import java.io.IOException
+
+${reader.replace('private fun readBoundedTile', 'fun readBoundedTile')}
+
+fun main() {
+    val small = ByteArray(1024) { 0x2A }
+    check(readBoundedTile(ByteArrayInputStream(small), maxBytes = 1024).contentEquals(small))
+
+    val huge = ByteArray(2048) { 0x3B }
+    var threw = false
+    try {
+        readBoundedTile(ByteArrayInputStream(huge), maxBytes = 1024)
+    } catch (error: IOException) {
+        threw = error.message == "Tile exceeds 8 MiB"
+    }
+    check(threw) { "Expected IOException for oversized tile" }
+    println("PASS readBoundedTile")
+}
+`)
+  }, 180_000)
 
   it('does not emit an unused Google map key for a MapLibre app', async () => {
     const output = createTempDir('craft-maplibre-manifest-')

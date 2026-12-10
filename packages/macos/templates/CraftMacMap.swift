@@ -18,15 +18,154 @@ final class CraftMacMarkerAnnotationView: MKAnnotationView {
     override func prepareForReuse() { super.prepareForReuse(); onActivate = nil; frameCenterRotation = 0 }
 }
 
+/// Bounded, redirect-safe delegate for `CraftMacCachedTileOverlay` (craft#621):
+/// keeps `requestHeaders` on the tile template's own origin, rejects non-HTTPS
+/// or credentialed redirects, caps redirect hops, and aborts oversized tiles mid-stream.
+final class CraftMacTileOverlayDelegate: NSObject, URLSessionDataDelegate {
+    static let maxTileBytes = 8 * 1024 * 1024
+    static let maxRedirects = 5
+
+    private final class TaskState {
+        let maxBytes: Int
+        let sentHeaderNames: Set<String>
+        var buffer = Data()
+        var response: URLResponse?
+        var tooLarge = false
+        var redirectBlocked = false
+        let completion: (Data?, URLResponse?, Error?, Bool, Bool) -> Void
+
+        init(
+            maxBytes: Int,
+            sentHeaderNames: Set<String>,
+            completion: @escaping (Data?, URLResponse?, Error?, Bool, Bool) -> Void
+        ) {
+            self.maxBytes = maxBytes
+            self.sentHeaderNames = sentHeaderNames
+            self.completion = completion
+        }
+    }
+
+    private let lock = NSLock()
+    private var states = [Int: TaskState]()
+    private var redirectCounts = [Int: Int]()
+
+    static func sameOrigin(_ a: URL?, _ b: URL?) -> Bool {
+        guard let a, let b,
+              let schemeA = a.scheme?.lowercased(), let schemeB = b.scheme?.lowercased(),
+              let hostA = a.host?.lowercased(), let hostB = b.host?.lowercased() else { return false }
+        let portA = a.port ?? (schemeA == "https" ? 443 : 80)
+        let portB = b.port ?? (schemeB == "https" ? 443 : 80)
+        return schemeA == schemeB && hostA == hostB && portA == portB
+    }
+
+    func register(
+        task: URLSessionDataTask,
+        maxBytes: Int = maxTileBytes,
+        sentHeaderNames: Set<String> = [],
+        completion: @escaping (Data?, URLResponse?, Error?, Bool, Bool) -> Void
+    ) {
+        lock.lock()
+        states[task.taskIdentifier] = TaskState(maxBytes: maxBytes, sentHeaderNames: sentHeaderNames, completion: completion)
+        lock.unlock()
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        lock.lock()
+        let count = (redirectCounts[task.taskIdentifier] ?? 0) + 1
+        redirectCounts[task.taskIdentifier] = count
+        let state = states[task.taskIdentifier]
+        lock.unlock()
+
+        if count > Self.maxRedirects {
+            state?.redirectBlocked = true
+            task.cancel()
+            completionHandler(nil)
+            return
+        }
+        guard let targetURL = request.url,
+              targetURL.scheme?.lowercased() == "https",
+              targetURL.host?.isEmpty == false,
+              targetURL.user == nil, targetURL.password == nil else {
+            state?.redirectBlocked = true
+            task.cancel()
+            completionHandler(nil)
+            return
+        }
+        let sourceURL = response.url ?? task.currentRequest?.url ?? task.originalRequest?.url
+        var forwarded = request
+        if !Self.sameOrigin(sourceURL, targetURL), let fields = forwarded.allHTTPHeaderFields {
+            let stripNames = state?.sentHeaderNames ?? []
+            for key in fields.keys {
+                let lower = key.lowercased()
+                if lower == "authorization" || lower == "cookie" || lower == "proxy-authorization" || stripNames.contains(lower) {
+                    forwarded.setValue(nil, forHTTPHeaderField: key)
+                }
+            }
+        }
+        completionHandler(forwarded)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        lock.lock()
+        let state = states[dataTask.taskIdentifier]
+        lock.unlock()
+        guard let state else {
+            completionHandler(.allow)
+            return
+        }
+        state.response = response
+        if response.expectedContentLength > Int64(state.maxBytes) {
+            state.tooLarge = true
+            completionHandler(.cancel)
+            return
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        lock.lock()
+        let state = states[dataTask.taskIdentifier]
+        lock.unlock()
+        guard let state else { return }
+        if state.buffer.count + data.count > state.maxBytes {
+            state.tooLarge = true
+            dataTask.cancel()
+            return
+        }
+        state.buffer.append(data)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        lock.lock()
+        let state = states.removeValue(forKey: task.taskIdentifier)
+        redirectCounts.removeValue(forKey: task.taskIdentifier)
+        lock.unlock()
+        guard let state else { return }
+        state.completion(state.buffer, state.response ?? task.response, error, state.tooLarge, state.redirectBlocked)
+    }
+}
+
 /// Tiles kept on disk (Caches/craft-map-tiles): ground seen before draws at once and offline.
 final class CraftMacCachedTileOverlay: MKTileOverlay {
+    private static let tileDelegate = CraftMacTileOverlayDelegate()
     static let session: URLSession = {
         let configuration = URLSessionConfiguration.default
         let directory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?.appendingPathComponent("craft-map-tiles", isDirectory: true)
         configuration.urlCache = URLCache(memoryCapacity: 48 << 20, diskCapacity: 512 << 20, directory: directory)
         configuration.requestCachePolicy = .returnCacheDataElseLoad
         configuration.httpMaximumConnectionsPerHost = 8
-        return URLSession(configuration: configuration)
+        return URLSession(configuration: configuration, delegate: tileDelegate, delegateQueue: nil)
     }()
     /// The map's `requestHeaders`, sent to this template's own host only (craft#621).
     var headers: [String: String] = [:]
@@ -35,9 +174,24 @@ final class CraftMacCachedTileOverlay: MKTileOverlay {
 
     override func loadTile(at path: MKTileOverlayPath, result: @escaping (Data?, Error?) -> Void) {
         var request = URLRequest(url: url(forTilePath: path), cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 20)
-        for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
+        var sentNames = Set<String>()
+        for (name, value) in headers {
+            request.setValue(value, forHTTPHeaderField: name)
+            sentNames.insert(name.lowercased())
+        }
         let failed = onFailure
-        Self.session.dataTask(with: request) { data, response, error in
+        let task = Self.session.dataTask(with: request)
+        Self.tileDelegate.register(task: task, maxBytes: CraftMacTileOverlayDelegate.maxTileBytes, sentHeaderNames: sentNames) { data, response, error, tooLarge, redirectBlocked in
+            if tooLarge {
+                DispatchQueue.main.async { failed?("A tile exceeded the 8 MiB limit") }
+                result(nil, URLError(.dataLengthExceedsMaximum))
+                return
+            }
+            if redirectBlocked {
+                DispatchQueue.main.async { failed?("A tile redirect was blocked") }
+                result(nil, URLError(.noPermissionsToReadFile))
+                return
+            }
             if let status = (response as? HTTPURLResponse)?.statusCode, !(200..<300).contains(status) {
                 // A missing tile is the edge of the tileset, not a failure.
                 if status != 404 && status != 204 { DispatchQueue.main.async { failed?("The tile host answered \(status)") } }
@@ -46,7 +200,8 @@ final class CraftMacCachedTileOverlay: MKTileOverlay {
             }
             if let error, (error as? URLError)?.code != .cancelled { DispatchQueue.main.async { failed?("A tile did not load: \(error.localizedDescription)") } }
             result(data, error)
-        }.resume()
+        }
+        task.resume()
     }
 }
 
