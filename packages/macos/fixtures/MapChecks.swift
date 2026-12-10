@@ -142,9 +142,11 @@ final class CraftMacRuntime {
         runtime.events.removeAll()
         _ = call("flyTo", ["nodeId": "map", "center": [2.3522, 48.8566], "zoom": 11, "duration": 400], renderer)
         require(map.isMoving, "An animated flyTo was not under way")
-        settle(0.15)
-        let midway = map.centerCoordinate
-        require(!near(midway.latitude, 48.8566, 0.01) && !near(midway.latitude, 40.7128, 0.01), "An animated flyTo did not pass between its ends: \(midway)")
+        let showedIntermediateFrame = wait(3) {
+            let latitude = map.centerCoordinate.latitude
+            return map.isMoving && latitude > 40.7128 + 0.01 && latitude < 48.8566 - 0.01
+        }
+        require(showedIntermediateFrame, "An animated flyTo did not pass between its ends: \(map.centerCoordinate)")
         require(runtime.events.filter { $0.0 == "region-done" }.isEmpty, "flyTo reported its end before it ended")
         require(wait(3) { !map.isMoving }, "An animated flyTo never ended")
         require(near(map.centerCoordinate.latitude, 48.8566, 0.01) && near(map.centerCoordinate.longitude, 2.3522, 0.01), "An animated flyTo ended elsewhere: \(map.centerCoordinate)")
