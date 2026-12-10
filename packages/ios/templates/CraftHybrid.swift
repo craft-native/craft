@@ -1600,12 +1600,11 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
     }
 
     private func systemTabImage(_ tab: CraftChrome.Tab, selected: Bool) -> UIImage? {
-        if let address = tab.image, let url = URL(string: address), url.scheme == "https" {
+        if let address = tab.image, let url = URL(string: address), url.scheme?.lowercased() == "https", url.user == nil, url.password == nil {
             if let image = Self.tabPictures.object(forKey: url as NSURL) { return image }
             if requestedTabPictures.insert(url).inserted {
-                URLSession.shared.dataTask(with: url) { [weak self] data, response, _ in
-                    guard let data, let response = response as? HTTPURLResponse,
-                          (200..<300).contains(response.statusCode), let image = UIImage(data: data) else { return }
+                CraftTabPictureSessionDelegate.fetch(url) { [weak self] data in
+                    guard let data, let image = UIImage(data: data) else { return }
                     DispatchQueue.main.async { [weak self] in
                         let fitted = UIGraphicsImageRenderer(size: CGSize(width: 26, height: 26)).image { _ in
                             UIBezierPath(ovalIn: CGRect(x: 0, y: 0, width: 26, height: 26)).addClip()
@@ -1618,7 +1617,7 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
                         guard let self, self.hybrid.controller === self else { return }
                         self.synchronizeSystemTabs()
                     }
-                }.resume()
+                }
             }
         } else if let text = tab.iconText {
             let attributes: [NSAttributedString.Key: Any] = [

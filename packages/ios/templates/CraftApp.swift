@@ -1772,6 +1772,209 @@ private struct CraftTabBarContent: View {
     }
 }
 
+/// Bounded, redirect-safe image loader for tab bar pictures (shared by
+/// `CraftTabPicture` and `CraftHybrid.swift` system tab images).
+final class CraftTabPictureSessionDelegate: NSObject, URLSessionDataDelegate {
+    static let maxBytes = 2 * 1024 * 1024
+    static let maxRedirects = 5
+    static let shared = CraftTabPictureSessionDelegate()
+
+    private static let sharedSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 15
+        config.timeoutIntervalForResource = 15
+        return URLSession(configuration: config, delegate: shared, delegateQueue: nil)
+    }()
+
+    private final class TaskState {
+        let maxBytes: Int
+        var buffer = Data()
+        var response: URLResponse?
+        var tooLarge = false
+        var redirectBlocked = false
+        let completion: (Data?, URLResponse?, Error?, Bool, Bool) -> Void
+
+        init(maxBytes: Int, completion: @escaping (Data?, URLResponse?, Error?, Bool, Bool) -> Void) {
+            self.maxBytes = maxBytes
+            self.completion = completion
+        }
+    }
+
+    private final class TaskBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var task: URLSessionDataTask?
+        private var cancelled = false
+
+        func set(_ task: URLSessionDataTask?) {
+            lock.lock()
+            let shouldCancel = cancelled
+            self.task = task
+            lock.unlock()
+            if shouldCancel { task?.cancel() }
+        }
+
+        func cancel() {
+            lock.lock()
+            cancelled = true
+            let current = task
+            lock.unlock()
+            current?.cancel()
+        }
+    }
+
+    private let lock = NSLock()
+    private var states = [Int: TaskState]()
+    private var redirectCounts = [Int: Int]()
+
+    static func sameOrigin(_ a: URL?, _ b: URL?) -> Bool {
+        guard let a, let b,
+              let schemeA = a.scheme?.lowercased(), let schemeB = b.scheme?.lowercased(),
+              let hostA = a.host?.lowercased(), let hostB = b.host?.lowercased() else { return false }
+        let portA = a.port ?? (schemeA == "https" ? 443 : 80)
+        let portB = b.port ?? (schemeB == "https" ? 443 : 80)
+        return schemeA == schemeB && hostA == hostB && portA == portB
+    }
+
+    func register(
+        task: URLSessionDataTask,
+        maxBytes: Int = maxBytes,
+        completion: @escaping (Data?, URLResponse?, Error?, Bool, Bool) -> Void
+    ) {
+        lock.lock()
+        states[task.taskIdentifier] = TaskState(maxBytes: maxBytes, completion: completion)
+        lock.unlock()
+    }
+
+    @discardableResult
+    static func fetch(_ url: URL, done: @escaping (Data?) -> Void) -> URLSessionDataTask? {
+        guard let scheme = url.scheme?.lowercased(), (scheme == "https" || scheme == "http"),
+              url.host?.isEmpty == false, url.user == nil, url.password == nil else {
+            done(nil)
+            return nil
+        }
+        var request = URLRequest(url: url, timeoutInterval: 15)
+        request.httpMethod = "GET"
+        let task = sharedSession.dataTask(with: request)
+        shared.register(task: task, maxBytes: maxBytes) { data, response, error, tooLarge, redirectBlocked in
+            guard error == nil, !tooLarge, !redirectBlocked,
+                  let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                  let data, data.count <= maxBytes else {
+                done(nil)
+                return
+            }
+            done(data)
+        }
+        task.resume()
+        return task
+    }
+
+    static func fetch(_ url: URL) async -> Data? {
+        let box = TaskBox()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let task = fetch(url) { data in
+                    continuation.resume(returning: data)
+                }
+                box.set(task)
+            }
+        } onCancel: {
+            box.cancel()
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        lock.lock()
+        let count = (redirectCounts[task.taskIdentifier] ?? 0) + 1
+        redirectCounts[task.taskIdentifier] = count
+        let state = states[task.taskIdentifier]
+        lock.unlock()
+
+        if count > Self.maxRedirects {
+            state?.redirectBlocked = true
+            task.cancel()
+            completionHandler(nil)
+            return
+        }
+        guard let targetURL = request.url,
+              let targetScheme = targetURL.scheme?.lowercased(),
+              (targetScheme == "http" || targetScheme == "https"),
+              targetURL.host?.isEmpty == false,
+              targetURL.user == nil, targetURL.password == nil else {
+            state?.redirectBlocked = true
+            task.cancel()
+            completionHandler(nil)
+            return
+        }
+        let sourceURL = response.url ?? task.currentRequest?.url ?? task.originalRequest?.url
+        if sourceURL?.scheme?.lowercased() == "https", targetScheme == "http" {
+            state?.redirectBlocked = true
+            task.cancel()
+            completionHandler(nil)
+            return
+        }
+        var forwarded = request
+        if !Self.sameOrigin(sourceURL, targetURL), let fields = forwarded.allHTTPHeaderFields {
+            for key in fields.keys {
+                let lower = key.lowercased()
+                if lower == "authorization" || lower == "cookie" || lower == "proxy-authorization" {
+                    forwarded.setValue(nil, forHTTPHeaderField: key)
+                }
+            }
+        }
+        completionHandler(forwarded)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        lock.lock()
+        let state = states[dataTask.taskIdentifier]
+        lock.unlock()
+        guard let state else {
+            completionHandler(.allow)
+            return
+        }
+        state.response = response
+        if response.expectedContentLength > Int64(state.maxBytes) {
+            state.tooLarge = true
+            completionHandler(.cancel)
+            return
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        lock.lock()
+        let state = states[dataTask.taskIdentifier]
+        lock.unlock()
+        guard let state else { return }
+        if state.buffer.count + data.count > state.maxBytes {
+            state.tooLarge = true
+            dataTask.cancel()
+            return
+        }
+        state.buffer.append(data)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        lock.lock()
+        let state = states.removeValue(forKey: task.taskIdentifier)
+        redirectCounts.removeValue(forKey: task.taskIdentifier)
+        lock.unlock()
+        guard let state else { return }
+        state.completion(state.buffer, state.response ?? task.response, error, state.tooLarge, state.redirectBlocked)
+    }
+}
+
 /// A tab's picture (HQ's Me: the account's photo). It is kept once loaded,
 /// so a tab item drawn again (its screen mounting, the bar coming back) shows
 /// it at once: AsyncImage keeps nothing, so the photo went back to the
@@ -1803,8 +2006,7 @@ private struct CraftTabPicture: View {
                 image = cached
                 return
             }
-            guard let (data, response) = try? await URLSession.shared.data(from: url),
-                  (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true,
+            guard let data = await CraftTabPictureSessionDelegate.fetch(url),
                   let loaded = UIImage(data: data) else { return }
             Self.cache.setObject(loaded, forKey: url as NSURL)
             image = loaded

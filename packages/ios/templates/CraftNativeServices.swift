@@ -1044,17 +1044,153 @@ final class CraftShareLink: NSObject, UIActivityItemSource {
     }
 }
 
+/// Bounded data delegate for `craft.share` remote image fetches. Enforces the
+/// 16 MB limit incrementally mid-stream, caps redirects, blocks non-HTTP(S) and
+/// HTTPS->HTTP downgrades, and strips Authorization/Cookie headers cross-origin.
+final class CraftNativeShareImageDelegate: NSObject, URLSessionDataDelegate {
+    static let maxRedirects = 10
+
+    private final class TaskState {
+        let maxBytes: Int
+        var buffer = Data()
+        var response: URLResponse?
+        var tooLarge = false
+        var redirectBlocked = false
+        let completion: (Data?, URLResponse?, Error?, Bool, Bool) -> Void
+
+        init(maxBytes: Int, completion: @escaping (Data?, URLResponse?, Error?, Bool, Bool) -> Void) {
+            self.maxBytes = maxBytes
+            self.completion = completion
+        }
+    }
+
+    private let lock = NSLock()
+    private var states = [Int: TaskState]()
+    private var redirectCounts = [Int: Int]()
+
+    static func sameOrigin(_ a: URL?, _ b: URL?) -> Bool {
+        guard let a, let b,
+              let schemeA = a.scheme?.lowercased(), let schemeB = b.scheme?.lowercased(),
+              let hostA = a.host?.lowercased(), let hostB = b.host?.lowercased() else { return false }
+        let portA = a.port ?? (schemeA == "https" ? 443 : 80)
+        let portB = b.port ?? (schemeB == "https" ? 443 : 80)
+        return schemeA == schemeB && hostA == hostB && portA == portB
+    }
+
+    func register(
+        task: URLSessionDataTask,
+        maxBytes: Int,
+        completion: @escaping (Data?, URLResponse?, Error?, Bool, Bool) -> Void
+    ) {
+        lock.lock()
+        states[task.taskIdentifier] = TaskState(maxBytes: maxBytes, completion: completion)
+        lock.unlock()
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        lock.lock()
+        let count = (redirectCounts[task.taskIdentifier] ?? 0) + 1
+        redirectCounts[task.taskIdentifier] = count
+        let state = states[task.taskIdentifier]
+        lock.unlock()
+
+        if count > Self.maxRedirects {
+            state?.redirectBlocked = true
+            task.cancel()
+            completionHandler(nil)
+            return
+        }
+        guard let targetURL = request.url,
+              let targetScheme = targetURL.scheme?.lowercased(),
+              (targetScheme == "http" || targetScheme == "https"),
+              targetURL.host?.isEmpty == false else {
+            state?.redirectBlocked = true
+            task.cancel()
+            completionHandler(nil)
+            return
+        }
+        let sourceURL = response.url ?? task.currentRequest?.url ?? task.originalRequest?.url
+        if sourceURL?.scheme?.lowercased() == "https", targetScheme == "http" {
+            state?.redirectBlocked = true
+            task.cancel()
+            completionHandler(nil)
+            return
+        }
+        var forwarded = request
+        if !Self.sameOrigin(sourceURL, targetURL), let fields = forwarded.allHTTPHeaderFields {
+            for key in fields.keys {
+                let lower = key.lowercased()
+                if lower == "authorization" || lower == "cookie" || lower == "proxy-authorization" {
+                    forwarded.setValue(nil, forHTTPHeaderField: key)
+                }
+            }
+        }
+        completionHandler(forwarded)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        lock.lock()
+        let state = states[dataTask.taskIdentifier]
+        lock.unlock()
+        guard let state else {
+            completionHandler(.allow)
+            return
+        }
+        state.response = response
+        if response.expectedContentLength > Int64(state.maxBytes) {
+            state.tooLarge = true
+            completionHandler(.cancel)
+            return
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        lock.lock()
+        let state = states[dataTask.taskIdentifier]
+        lock.unlock()
+        guard let state else { return }
+        if state.buffer.count + data.count > state.maxBytes {
+            state.tooLarge = true
+            dataTask.cancel()
+            return
+        }
+        state.buffer.append(data)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        lock.lock()
+        let state = states.removeValue(forKey: task.taskIdentifier)
+        redirectCounts.removeValue(forKey: task.taskIdentifier)
+        lock.unlock()
+        guard let state else { return }
+        state.completion(state.buffer, state.response ?? task.response, error, state.tooLarge, state.redirectBlocked)
+    }
+}
+
 /// `craft.share` on a native screen: the system share sheet with the page's
 /// options (`title`, `text`, `url`, `files`), plus `image`, a picture by URL
 /// that is shared as the picture rather than as its address. Answers true
 /// once something was shared, false when the sheet was dismissed.
 enum CraftNativeShare {
     private static let maxImageBytes = 16 * 1024 * 1024
+    private static let imageDelegate = CraftNativeShareImageDelegate()
     private static let imageSession: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 15
         config.timeoutIntervalForResource = 15
-        return URLSession(configuration: config)
+        return URLSession(configuration: config, delegate: imageDelegate, delegateQueue: nil)
     }()
 
     /// Only files owned by CraftNativeFiles or explicitly staged inside Caches/tmp share directories may be shared.
@@ -1162,8 +1298,9 @@ enum CraftNativeShare {
             }
             var request = URLRequest(url: url, timeoutInterval: 15)
             request.httpMethod = "GET"
-            imageSession.dataTask(with: request) { data, response, error in
-                guard error == nil,
+            let task = imageSession.dataTask(with: request)
+            imageDelegate.register(task: task, maxBytes: maxImageBytes) { data, response, error, tooLarge, redirectBlocked in
+                guard error == nil, !tooLarge, !redirectBlocked,
                       let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
                       http.expectedContentLength <= Int64(maxImageBytes),
                       let data, data.count <= maxImageBytes else {
@@ -1171,7 +1308,8 @@ enum CraftNativeShare {
                     return
                 }
                 load(data)
-            }.resume()
+            }
+            task.resume()
         }
     }
 }
