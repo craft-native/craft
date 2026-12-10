@@ -15385,7 +15385,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
             // Clearing an authored value lets UIKit expose the field's live
             // value again (particularly important for TextInput).
             view.accessibilityValue = nil
-        } else if type != "TextInput" {
+        } else if type != "TextInput" && type != "DatePicker" {
             view.accessibilityValue = nil
         }
         let hasLinkTarget = ["href", "to"].contains { !(props[$0] as? String ?? "").isEmpty }
@@ -15412,18 +15412,21 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         let group = role == "group"
             || (role == nil && ["View", "SafeAreaView", "KeyboardAvoidingView"].contains(type)
                 && view.accessibilityLabel != nil && !pressed && holdsControls(view))
-        let container = ["ScrollView", "FlatList", "SectionList", "SegmentedControl", "Modal", "Drawer"].contains(type)
+        // DatePicker (wheels/countdown, compact, and inline) is a composite
+        // UIKit control whose internal wheels, date/time buttons, or calendar
+        // cells own their own accessibility values and actions (#647).
+        let container = ["ScrollView", "FlatList", "SectionList", "SegmentedControl", "DatePicker", "Modal", "Drawer"].contains(type)
             || ["tablist", "radiogroup", "list", "menu", "menubar", "toolbar"].contains(role ?? "")
             || controlledVideo || group
-        view.isAccessibilityElement = !view.craftAccessibilityHidden && !container && role != "none" && (view.accessibilityLabel != nil || role != nil || ["Text", "Button", "Link", "Checkbox", "Image", "ImageBackground", "Video", "TextInput", "Picker", "DatePicker", "Switch", "Slider"].contains(type))
+        view.isAccessibilityElement = !view.craftAccessibilityHidden && !container && role != "none" && (view.accessibilityLabel != nil || role != nil || ["Text", "Button", "Link", "Checkbox", "Image", "ImageBackground", "Video", "TextInput", "Picker", "Switch", "Slider"].contains(type))
         view.accessibilityContainerType = container && (view.accessibilityLabel != nil || controlledVideo) ? .semanticGroup : .none
         // Keep the interaction trait native controls expose. Rebuilding this
-        // set from the STX role alone otherwise turns a Slider, Picker,
-        // DatePicker, or Switch into a static VoiceOver item whenever the
-        // screen omits redundant accessibility metadata.
+        // set from the STX role alone otherwise turns a Slider, Picker, or
+        // Switch into a static VoiceOver item whenever the screen omits
+        // redundant accessibility metadata.
         var traits: UIAccessibilityTraits = []
         switch type {
-        case "Slider", "DatePicker": traits.insert(.adjustable)
+        case "Slider": traits.insert(.adjustable)
         case "Picker": traits.insert(.button)
         default: break
         }
@@ -15484,7 +15487,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         if let toggle = view as? UISwitch, !authoredAccessibilityValues.contains(id) {
             view.accessibilityValue = toggle.isOn ? "1" : "0"
         }
-        if view is UITextView || view is UISwitch { return }
+        if view is UITextView || view is UISwitch || view is UIDatePicker { return }
         if let toggle = view as? CraftNativeSolidSwitch { toggle.refreshAccessibility(); return }
         view.accessibilityTraits = traits
     }

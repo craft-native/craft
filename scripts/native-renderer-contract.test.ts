@@ -2007,7 +2007,10 @@ describe('native renderer component contract', () => {
   })
 
   it('preserves UIKit interaction traits for native controls without authored roles', () => {
-    expect(ios).toContain('case "Slider", "DatePicker": traits.insert(.adjustable)')
+    expect(ios).toContain('case "Slider": traits.insert(.adjustable)')
+    expect(ios).toContain('"SegmentedControl", "DatePicker", "Modal"')
+    expect(ios).toContain('if view is UITextView || view is UISwitch || view is UIDatePicker { return }')
+    expect(iosNativeUnitTests).toContain('testDatePickerAccessibilityPreservesWheelsCompactAndInlineAcrossUpdates')
     expect(iosNativeUnitTests).toContain('XCTAssertTrue(picker.isAccessibilityElement)')
     expect(iosNativeUnitTests).toContain('XCTAssertTrue(picker.accessibilityTraits.contains(.button))')
     expect(iosNativeUnitTests).toContain('testSwitchReceivesNativeTouchesWhenMountedInAFlowView')
@@ -2028,7 +2031,8 @@ describe('native renderer component contract', () => {
   it('keeps DatePicker values and change events aligned across hosts', () => {
     expect(ios).toContain('case "DatePicker":')
     expect(ios).toContain('UIDatePicker.Mode')
-    expect(ios).toContain('"Picker", "DatePicker", "Switch"')
+    expect(ios).toContain('"SegmentedControl", "DatePicker", "Modal"')
+    expect(ios).toContain('"Picker", "Switch", "Slider"')
     expect(ios).toContain('"timestamp": (date.timeIntervalSince1970 * 1000).rounded()')
     expect(android).toContain('private class CraftNativeDatePickerView(context: Context) : FrameLayout(context)')
     expect(android).toContain('private var defaultDateBounds: Pair<Long, Long>? = null')
@@ -4171,7 +4175,7 @@ describe('native renderer component contract', () => {
   })
 
   it('resets removed accessibility metadata on both hosts', () => {
-    expect(ios).toContain('} else if type != "TextInput" {\n            view.accessibilityValue = nil')
+    expect(ios).toContain('} else if type != "TextInput" && type != "DatePicker" {\n            view.accessibilityValue = nil')
     expect(android).toContain('view.contentDescription = when {')
     expect(android).toContain('else -> null')
     expect(android).toContain('view.tooltipText = craftNativeOptionalString(props.opt("accessibilityHint"))')

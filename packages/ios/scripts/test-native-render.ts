@@ -61,14 +61,14 @@ try {
     copyFileSync(join(fixture, source), join(output, 'Sources', source))
   const appSourcePath = join(output, 'Sources', 'NativeRenderApp.swift')
   const appSource = readFileSync(appSourcePath, 'utf8')
-  const sceneAnchor = 'WindowGroup {\n            Group {\n'
+  const sceneAnchor = '    private var rootContent: some View {\n'
   if (!appSource.includes(sceneAnchor)) throw new Error('Native renderer test app scene anchor changed')
-  writeFileSync(appSourcePath, appSource.replace(sceneAnchor, `${sceneAnchor}                let _ = SwitchInputLoad.installIfRequested()
-                if ProcessInfo.processInfo.arguments.contains("--checkpoint-interruption") {
-                    CheckpointInterruption()
-                } else if ProcessInfo.processInfo.arguments.contains("--reference-switch") {
-                    SwitchReference()
-                } else
+  writeFileSync(appSourcePath, appSource.replace(sceneAnchor, `${sceneAnchor}        let _ = SwitchInputLoad.installIfRequested()
+        if ProcessInfo.processInfo.arguments.contains("--checkpoint-interruption") {
+            CheckpointInterruption()
+        } else if ProcessInfo.processInfo.arguments.contains("--reference-switch") {
+            SwitchReference()
+        } else
 `))
   copyFileSync(join(fixture, 'NativeRenderUnitTests.swift'), join(output, 'UnitTests', 'NativeRenderUnitTests.swift'))
   // Compile the extension's production worker into the unit-test module too;

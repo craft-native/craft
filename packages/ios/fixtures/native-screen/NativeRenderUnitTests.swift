@@ -6424,7 +6424,124 @@ final class NativeRenderUnitTests: XCTestCase {
         XCTAssertTrue(picker.accessibilityTraits.contains(.button))
         XCTAssertEqual(picker.accessibilityValue, "One")
         XCTAssertEqual(picker.accessibilityContainerType, .none)
-        XCTAssertTrue(date.accessibilityTraits.contains(.adjustable))
+        XCTAssertFalse(date.isAccessibilityElement)
+        XCTAssertFalse(date.accessibilityTraits.contains(.adjustable))
+    }
+
+    /// #647: UIDatePicker is a composite UIKit control across wheels/countdown,
+    /// compact, and inline styles. Flattening the outer picker into an
+    /// `.adjustable` leaf hid UIKit's independently adjustable hour/minute
+    /// wheels and exposed a no-op Increment action.
+    func testDatePickerAccessibilityPreservesWheelsCompactAndInlineAcrossUpdates() throws {
+        let window = try hostWindow()
+        let controller = CraftNativeScreenController(config: CraftConfig())
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        func renderPickers(duration: Int, countdownLabel: String? = "Time Goal") {
+            var countdownProps: [String: Any] = [
+                "key": "countdown",
+                "testID": "goal-duration",
+                "mode": "countdown",
+                "display": "wheels",
+                "minuteInterval": 1,
+                "locale": "en",
+                "value": duration,
+            ]
+            if let countdownLabel { countdownProps["accessibilityLabel"] = countdownLabel }
+            controller.render(document([
+                ["type": "DatePicker", "props": countdownProps, "style": ["height": 216, "width": 320], "events": ["onChange": "picked"]],
+                ["type": "DatePicker", "props": [
+                    "key": "compact",
+                    "testID": "compact-date",
+                    "mode": "date",
+                    "display": "compact",
+                    "locale": "en",
+                    "value": "2026-10-12",
+                    "accessibilityLabel": "Start Date",
+                ]],
+                ["type": "DatePicker", "props": [
+                    "key": "inline",
+                    "testID": "inline-date",
+                    "mode": "date",
+                    "display": "inline",
+                    "locale": "en",
+                    "value": "2026-10-12",
+                    "accessibilityLabel": "Calendar",
+                ]],
+            ]))
+            controller.view.layoutIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        }
+
+        func findPickerView(in view: UIView) -> UIPickerView? {
+            if let pickerView = view as? UIPickerView { return pickerView }
+            for subview in view.subviews {
+                if let found = findPickerView(in: subview) { return found }
+            }
+            return nil
+        }
+
+        renderPickers(duration: 1800)
+
+        let countdown = try XCTUnwrap(find(UIDatePicker.self, key: "goal-duration", below: controller.view))
+        let compact = try XCTUnwrap(find(UIDatePicker.self, key: "compact-date", below: controller.view))
+        let inline = try XCTUnwrap(find(UIDatePicker.self, key: "inline-date", below: controller.view))
+
+        // Outer countdown picker stays a semantic group, never an adjustable leaf.
+        XCTAssertFalse(countdown.isAccessibilityElement)
+        XCTAssertEqual(countdown.accessibilityContainerType, .semanticGroup)
+        XCTAssertEqual(countdown.accessibilityLabel, "Time Goal")
+        XCTAssertEqual(countdown.accessibilityIdentifier, "goal-duration")
+        XCTAssertFalse(countdown.accessibilityTraits.contains(.adjustable))
+
+        // Compact and inline date pickers also remain semantic containers so UIKit's
+        // date/time buttons and calendar grid remain reachable.
+        XCTAssertFalse(compact.isAccessibilityElement)
+        XCTAssertEqual(compact.accessibilityContainerType, .semanticGroup)
+        XCTAssertEqual(compact.accessibilityLabel, "Start Date")
+        XCTAssertFalse(compact.accessibilityTraits.contains(.adjustable))
+        XCTAssertFalse(compact.subviews.isEmpty)
+
+        XCTAssertFalse(inline.isAccessibilityElement)
+        XCTAssertEqual(inline.accessibilityContainerType, .semanticGroup)
+        XCTAssertEqual(inline.accessibilityLabel, "Calendar")
+        XCTAssertFalse(inline.accessibilityTraits.contains(.adjustable))
+        XCTAssertFalse(inline.subviews.isEmpty)
+
+        // Countdown picker exposes UIKit's internal 2-wheel UIPickerView (hours + minutes).
+        let pickerView = try XCTUnwrap(findPickerView(in: countdown))
+        XCTAssertEqual(pickerView.numberOfComponents, 2)
+        XCTAssertEqual(pickerView.selectedRow(inComponent: 0), 0)
+        XCTAssertEqual(pickerView.selectedRow(inComponent: 1) % 60, 30)
+
+        // Independent minute wheel change (30 -> 31 min) + reactive re-render preserves
+        // semanticGroup, label, and non-leaf accessibility.
+        renderPickers(duration: 1860)
+        XCTAssertFalse(countdown.isAccessibilityElement)
+        XCTAssertEqual(countdown.accessibilityContainerType, .semanticGroup)
+        XCTAssertEqual(countdown.accessibilityLabel, "Time Goal")
+        XCTAssertFalse(countdown.accessibilityTraits.contains(.adjustable))
+        XCTAssertEqual(pickerView.selectedRow(inComponent: 0), 0)
+        XCTAssertEqual(pickerView.selectedRow(inComponent: 1) % 60, 31)
+
+        // Independent hour wheel change (0h 31m -> 1h 31m) + reactive re-render preserves
+        // semanticGroup, label, and updated wheel selections.
+        renderPickers(duration: 5460)
+        XCTAssertFalse(countdown.isAccessibilityElement)
+        XCTAssertEqual(countdown.accessibilityContainerType, .semanticGroup)
+        XCTAssertEqual(countdown.accessibilityLabel, "Time Goal")
+        XCTAssertFalse(countdown.accessibilityTraits.contains(.adjustable))
+        XCTAssertEqual(pickerView.selectedRow(inComponent: 0), 1)
+        XCTAssertEqual(pickerView.selectedRow(inComponent: 1) % 60, 31)
+
+        // Removing the label clears semanticGroup while keeping children accessible.
+        renderPickers(duration: 5460, countdownLabel: nil)
+        XCTAssertFalse(countdown.isAccessibilityElement)
+        XCTAssertEqual(countdown.accessibilityContainerType, .none)
+        XCTAssertNil(countdown.accessibilityLabel)
+        XCTAssertEqual(pickerView.numberOfComponents, 2)
     }
 
     func testTouchableAccessibilityInfersDestinationsAndPreservesAuthoredRoles() throws {
