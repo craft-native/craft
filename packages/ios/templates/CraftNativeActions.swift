@@ -2043,7 +2043,8 @@ enum CraftNativeActions {
         args: [Any],
         completion: @escaping (Result<Any, CraftNativeActionError>) -> Void
     ) {
-        guard let source = args.first as? String,
+        guard let rawSource = args.first as? String,
+              case let source = rawSource.trimmingCharacters(in: .whitespacesAndNewlines),
               let url = URL(string: source),
               let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
               url.host?.isEmpty == false else {
@@ -2062,6 +2063,10 @@ enum CraftNativeActions {
             for (name, value) in headers {
                 guard let value = value as? String else {
                     complete(requestToken, failure("INVALID_ARGUMENT", "media.keep header values must be strings"), completion)
+                    return
+                }
+                if let problem = validateHTTPHeader(name: name, value: value) {
+                    complete(requestToken, failure("INVALID_ARGUMENT", problem), completion)
                     return
                 }
                 request.setValue(value, forHTTPHeaderField: name)

@@ -2319,10 +2319,23 @@ internal object CraftNativeMedia {
     private fun workName(address: String, wifiOnly: Boolean) = "$TAG:${digest(address)}:${if (wifiOnly) "wifi" else "any"}"
 
     fun keep(context: Context, source: String, headers: JSONObject, cellular: Boolean, cacheKey: String? = null, done: (CraftNativeCapabilityResult) -> Unit) {
-        val address = identity(source, JSONObject().put("cacheKey", cacheKey))
-        val uri = runCatching { Uri.parse(source) }.getOrNull()
+        val trimmedSource = source.trim()
+        val address = identity(trimmedSource, JSONObject().put("cacheKey", cacheKey))
+        val uri = runCatching { Uri.parse(trimmedSource) }.getOrNull()
         if (uri == null || uri.scheme?.lowercase() !in setOf("http", "https") || uri.host.isNullOrBlank()) {
             return done(CraftNativeCapabilityResult(code = "INVALID_ARGUMENT", message = "media.keep needs an absolute http or https URL"))
+        }
+        for (name in headers.keys()) {
+            val value = headers.opt(name)
+            if (value !is String) {
+                return done(CraftNativeCapabilityResult(code = "INVALID_ARGUMENT", message = "media.keep header values must be strings"))
+            }
+            if (name.isBlank() || name.any { it.code <= 0x20 || it.code >= 0x7f || it == ':' }) {
+                return done(CraftNativeCapabilityResult(code = "INVALID_ARGUMENT", message = "Invalid HTTP header name"))
+            }
+            if (value.any { it == '\r' || it == '\n' || it == '\u0000' }) {
+                return done(CraftNativeCapabilityResult(code = "INVALID_ARGUMENT", message = "Invalid HTTP header value"))
+            }
         }
         val app = context.applicationContext
         var sourceChanged = false
@@ -2333,7 +2346,7 @@ internal object CraftNativeMedia {
             local(app, address)?.let { return done(CraftNativeCapabilityResult(data = describe(address, it))) }
             if (cacheKey != null) {
                 val sourceKey = "source:${digest(address)}"
-                val authorization = digest(source + "\n" + headers.keys().asSequence().sorted().joinToString("\n") { "$it:${headers.optString(it)}" })
+                val authorization = digest(trimmedSource + "\n" + headers.keys().asSequence().sorted().joinToString("\n") { "$it:${headers.optString(it)}" })
                 sourceChanged = prefs(app).getString(sourceKey, null) != authorization
                 if (!prefs(app).edit().putString(sourceKey, authorization).commit()) return done(CraftNativeCapabilityResult(code = "IO_ERROR", message = "Could not persist media authorization"))
             }
@@ -2346,7 +2359,7 @@ internal object CraftNativeMedia {
         work.cancelUniqueWork(workName(address, !wifiOnly))
         val request = androidx.work.OneTimeWorkRequestBuilder<CraftNativeMediaWorker>()
             .setConstraints(androidx.work.Constraints.Builder().setRequiredNetworkType(if (wifiOnly) androidx.work.NetworkType.UNMETERED else androidx.work.NetworkType.CONNECTED).build())
-            .setInputData(androidx.work.workDataOf("address" to address, "source" to source, "headers" to headers.toString(), "generation" to started, "revision" to ownerRevision))
+            .setInputData(androidx.work.workDataOf("address" to address, "source" to trimmedSource, "headers" to headers.toString(), "generation" to started, "revision" to ownerRevision))
             .setBackoffCriteria(androidx.work.BackoffPolicy.EXPONENTIAL, 30, java.util.concurrent.TimeUnit.SECONDS)
             .addTag(TAG)
             .addTag("$TAG:generation:$started")
@@ -2466,6 +2479,13 @@ internal object CraftNativeMedia {
                 }
                 if (!current(context, address, started, ownerRevision)) { staging.delete(); return Outcome.DONE }
                 if (stopped()) return Outcome.RETRY
+                val redirectPolicyError = error is java.io.IOException &&
+                    (error.message == "Too many redirects" || error.message == "Blocked or invalid redirect target")
+                if (redirectPolicyError) {
+                    staging.delete()
+                    answer(CraftNativeCapabilityResult(code = "NETWORK_ERROR", message = error.message ?: "media.keep failed"))
+                    return Outcome.DONE
+                }
                 // Lost the connection part way: the part waits for the next attempt.
                 answer(if (!online(context)) queued(address, "offline") else CraftNativeCapabilityResult(code = if (error is java.net.SocketTimeoutException) "TIMEOUT" else "NETWORK_ERROR", message = error.message ?: "media.keep failed"))
                 return if (attempt < 8) Outcome.RETRY else Outcome.DONE.also { staging.delete() }
@@ -2635,14 +2655,44 @@ internal class CraftResumableDownload(
 
     fun fetch(address: String, headers: Map<String, String>, part: File, stopped: () -> Boolean): Fetched {
         val have = if (part.isFile) part.length() else 0L
-        val connection = open(address)
-        connection.connectTimeout = 30_000
-        connection.readTimeout = 60_000
-        headers.forEach { (name, value) -> connection.setRequestProperty(name, value) }
-        if (have > 0) connection.setRequestProperty("Range", "bytes=$have-")
+        var currentUrl = java.net.URL(address)
+        var activeHeaders = headers.toMap()
+        var connection: java.net.HttpURLConnection? = null
+        var status = 0
         try {
-            val status = connection.responseCode
-            val resumed = status == 206 && have > 0 && rangeStart(connection.getHeaderField("Content-Range")) == have
+            for (hop in 0..MAX_REDIRECTS) {
+                if (stopped()) return Fetched.Stopped
+                val hopConnection = open(currentUrl.toString())
+                hopConnection.connectTimeout = 30_000
+                hopConnection.readTimeout = 60_000
+                hopConnection.instanceFollowRedirects = false
+                activeHeaders.forEach { (name, value) -> hopConnection.setRequestProperty(name, value) }
+                if (have > 0) hopConnection.setRequestProperty("Range", "bytes=$have-")
+                connection = hopConnection
+                val code = hopConnection.responseCode
+                if (code in setOf(301, 302, 303, 307, 308)) {
+                    val location = hopConnection.getHeaderField("Location")?.trim()
+                    hopConnection.disconnect()
+                    connection = null
+                    if (hop == MAX_REDIRECTS) throw java.io.IOException("Too many redirects")
+                    val nextUrl = location?.takeIf { it.isNotEmpty() }?.let { runCatching { java.net.URL(currentUrl, it) }.getOrNull() }
+                        ?: throw java.io.IOException("Blocked or invalid redirect target")
+                    val scheme = nextUrl.protocol.lowercase()
+                    if (scheme !in setOf("http", "https") || nextUrl.host.isNullOrBlank()
+                        || (currentUrl.protocol.equals("https", ignoreCase = true) && scheme == "http")) {
+                        throw java.io.IOException("Blocked or invalid redirect target")
+                    }
+                    if (!sameOrigin(currentUrl, nextUrl)) {
+                        activeHeaders = activeHeaders.filterKeys { !isSensitiveRedirectHeader(it) }
+                    }
+                    currentUrl = nextUrl
+                    continue
+                }
+                status = code
+                break
+            }
+            val active = connection ?: throw java.io.IOException("Too many redirects")
+            val resumed = status == 206 && have > 0 && rangeStart(active.getHeaderField("Content-Range")) == have
             if (status == 416 || (status == 206 && !resumed)) {
                 part.delete()
                 return if (have > 0) Fetched.Restart else Fetched.Refused(status)
@@ -2651,9 +2701,9 @@ internal class CraftResumableDownload(
                 part.delete()
                 return Fetched.Refused(status)
             }
-            val total = if (resumed) rangeTotal(connection.getHeaderField("Content-Range")) else connection.contentLengthLong
+            val total = if (resumed) rangeTotal(active.getHeaderField("Content-Range")) else active.contentLengthLong
             part.parentFile?.mkdirs()
-            connection.inputStream.use { input ->
+            active.inputStream.use { input ->
                 java.io.FileOutputStream(part, resumed).use { output ->
                     val buffer = ByteArray(64 * 1024)
                     while (true) {
@@ -2666,7 +2716,7 @@ internal class CraftResumableDownload(
             }
             val size = part.length()
             // HttpURLConnection inflates gzip itself; a Content-Length is then the compressed size.
-            val encoded = connection.getHeaderField("Content-Encoding") != null
+            val encoded = active.getHeaderField("Content-Encoding") != null
             if (size <= 0 || (!encoded && total >= 0 && size != total)) {
                 // Empty or longer than the file says: nothing useful to resume.
                 if (size <= 0 || total in 0 until size) part.delete()
@@ -2674,11 +2724,26 @@ internal class CraftResumableDownload(
             }
             return Fetched.Complete(size)
         } finally {
-            connection.disconnect()
+            connection?.disconnect()
         }
     }
 
     companion object {
+        const val MAX_REDIRECTS = 10
+
+        fun sameOrigin(a: java.net.URL, b: java.net.URL): Boolean {
+            val portA = if (a.port != -1) a.port else a.defaultPort
+            val portB = if (b.port != -1) b.port else b.defaultPort
+            return a.protocol.equals(b.protocol, ignoreCase = true)
+                && a.host.equals(b.host, ignoreCase = true)
+                && portA == portB
+        }
+
+        fun isSensitiveRedirectHeader(name: String): Boolean =
+            name.equals("Authorization", ignoreCase = true)
+                || name.equals("Cookie", ignoreCase = true)
+                || name.equals("Proxy-Authorization", ignoreCase = true)
+
         /** `bytes 100-199/1000` → 100; -1 when it does not say. */
         fun rangeStart(header: String?): Long = Regex("^bytes (\\d+)-\\d+/(\\d+|\\*)$").find(header?.trim().orEmpty())?.groupValues?.get(1)?.toLongOrNull() ?: -1L
 

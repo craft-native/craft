@@ -1741,7 +1741,17 @@ enum CraftNativeMedia {
 /// its own, and the next `keep` of that address answers from the copy.
 final class CraftNativeMediaTransfers: NSObject, URLSessionDownloadDelegate {
     static let shared = CraftNativeMediaTransfers()
+    static let maxRedirects = 10
     static var identifier: String { "\(Bundle.main.bundleIdentifier ?? "dev.craft.app").craft-media" }
+
+    static func sameOrigin(_ a: URL?, _ b: URL?) -> Bool {
+        guard let a, let b,
+              let schemeA = a.scheme?.lowercased(), let schemeB = b.scheme?.lowercased(),
+              let hostA = a.host?.lowercased(), let hostB = b.host?.lowercased() else { return false }
+        let portA = a.port ?? (schemeA == "https" ? 443 : 80)
+        let portB = b.port ?? (schemeB == "https" ? 443 : 80)
+        return schemeA == schemeB && hostA == hostB && portA == portB
+    }
 
     /// iOS's handler from relaunching the app for this session's events.
     var backgroundCompletion: (() -> Void)?
@@ -1777,6 +1787,8 @@ final class CraftNativeMediaTransfers: NSObject, URLSessionDownloadDelegate {
     private var transfers: [Int: Transfer] = [:]
     /// What each finished download came to, until its task completes.
     private var finished: [Int: Result<Any, CraftNativeActionError>] = [:]
+    private var redirectCounts: [Int: Int] = [:]
+    private var redirectErrors: [Int: String] = [:]
     /// Transfers left running by an earlier launch, by address.
     private var restored: [String: URLSessionDownloadTask] = [:]
     private var generation = 0
@@ -1896,6 +1908,54 @@ final class CraftNativeMediaTransfers: NSObject, URLSessionDownloadDelegate {
         }
     }
 
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        lock.lock()
+        let count = (redirectCounts[task.taskIdentifier] ?? 0) + 1
+        redirectCounts[task.taskIdentifier] = count
+        if count > Self.maxRedirects {
+            redirectErrors[task.taskIdentifier] = "Too many redirects"
+            lock.unlock()
+            task.cancel()
+            completionHandler(nil)
+            return
+        }
+        guard let targetURL = request.url,
+              let targetScheme = targetURL.scheme?.lowercased(),
+              (targetScheme == "http" || targetScheme == "https"),
+              targetURL.host?.isEmpty == false else {
+            redirectErrors[task.taskIdentifier] = "Blocked or invalid redirect target"
+            lock.unlock()
+            task.cancel()
+            completionHandler(nil)
+            return
+        }
+        let sourceURL = response.url ?? task.currentRequest?.url ?? task.originalRequest?.url
+        if sourceURL?.scheme?.lowercased() == "https", targetScheme == "http" {
+            redirectErrors[task.taskIdentifier] = "Blocked or invalid redirect target"
+            lock.unlock()
+            task.cancel()
+            completionHandler(nil)
+            return
+        }
+        lock.unlock()
+        var forwarded = request
+        if !Self.sameOrigin(sourceURL, targetURL), let fields = forwarded.allHTTPHeaderFields {
+            for key in fields.keys {
+                let lower = key.lowercased()
+                if lower == "authorization" || lower == "cookie" || lower == "proxy-authorization" {
+                    forwarded.setValue(nil, forHTTPHeaderField: key)
+                }
+            }
+        }
+        completionHandler(forwarded)
+    }
+
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         lock.lock()
         let transfer = transfers[downloadTask.taskIdentifier]
@@ -1938,9 +1998,15 @@ final class CraftNativeMediaTransfers: NSObject, URLSessionDownloadDelegate {
         lock.lock()
         let transfer = transfers.removeValue(forKey: task.taskIdentifier)
         let result = finished.removeValue(forKey: task.taskIdentifier)
+        let redirectError = redirectErrors.removeValue(forKey: task.taskIdentifier)
+        redirectCounts.removeValue(forKey: task.taskIdentifier)
         if let address = Self.description(task)?.address, restored[address] === task { restored.removeValue(forKey: address) }
         lock.unlock()
         guard let transfer, let flight = transfer.flight else { return }
+        if let redirectError {
+            CraftNativeMedia.finish(transfer.address, flight: flight, .failure(CraftNativeActionError(code: "NETWORK_ERROR", message: redirectError)))
+            return
+        }
         if let error {
             let urlError = error as? URLError
             if urlError?.code == .cancelled {
