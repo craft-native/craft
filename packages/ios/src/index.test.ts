@@ -3059,7 +3059,8 @@ writeFileSync(join(dir, 'ios-permissions.json'), JSON.stringify({ version: 1, ma
     for (const picker of ['pickImage(options, cameraEnabled: config.enableCamera, requestToken: requestToken, isCancelled: { isCancelled(requestToken) })', 'pickVideo(options, requestToken: requestToken, isCancelled: { isCancelled(requestToken) })', 'pickFile(options, requestToken: requestToken, isCancelled: { isCancelled(requestToken) })'])
       expect(actions).toContain(`CraftNativeFiles.${picker} { completeFile(requestToken, $0, completion) }`)
     expect(actions).toContain('completeFile(requestToken, CraftNativeFiles.write(name: name, data: data, options: options), completion)')
-    expect(actions).toContain('completeFile(requestToken, CraftNativeFiles.keepDownload(at: location, response: http, name: name), completion)')
+    expect(actions).toContain('CraftNativeFiles.keepDownload(at: location, response: http, name: state.name, maxBytes: maxBytes)')
+    expect(actions).toContain('completeFile(requestToken, result, completion)')
     expect(actions).toContain('if cancelled { onCancel?() }')
     expect(actions).toContain('CraftNativeFiles.cancelPicker(requestToken: requestToken)')
     expect(actions).toContain('if let path = file["path"] as? String { CraftNativeFiles.remove(path) }')
@@ -3111,8 +3112,9 @@ writeFileSync(join(dir, 'ios-permissions.json'), JSON.stringify({ version: 1, ma
     expect(files).toContain('CraftUploadBackgroundTime(name: "craft.exportVideo")')
     expect(files).toContain('guard let url = owned(path) else {')
     expect(files).toContain('Content-Disposition: form-data; name=\\"\\(quoted(name))\\"; filename=\\"\\(quoted(filename))\\"')
-    // A download goes to disk; a refused one keeps no file and says why.
-    expect(actions).toContain('let task = fetchSession.downloadTask(with: request) { location, response, error in')
+    // A download goes to disk through the bounded delegate; a refused one keeps no file and says why.
+    expect(actions).toContain('let task = fetchSession.downloadTask(with: request)')
+    expect(actions).toContain('fetchDelegate.registerDownload(task: task, maxBytes: maxBytes, name: name)')
     expect(files).toContain('return ["ok": false, "status": response.statusCode, "body": text]')
     expect(files).toContain('response.suggestedFilename')
     // What the screen made itself (a CSV export) as text, or bytes as base64.

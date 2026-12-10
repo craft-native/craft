@@ -110,10 +110,11 @@ struct CraftNativeActionError: Error {
     let message: String
 }
 
-/// Incremental bounded data delegate for native `fetch`, `upload`, and `Wallet.add`.
-/// Cancels oversized responses before OOMing, enforces max redirects, blocks non-HTTP
-/// or HTTPS->HTTP downgrades, and strips Authorization/Cookie headers cross-origin.
-private final class CraftNativeFetchDelegate: NSObject, URLSessionDataDelegate {
+/// Incremental bounded data/download delegate for native `fetch`, `upload`, `files.download`,
+/// and `Wallet.add`. Cancels oversized responses before OOMing or filling disk, enforces max
+/// redirects, blocks non-HTTP or HTTPS->HTTP downgrades, and strips Authorization/Cookie headers
+/// cross-origin.
+private final class CraftNativeFetchDelegate: NSObject, URLSessionDataDelegate, URLSessionDownloadDelegate {
     private final class TaskState {
         let maxBytes: Int
         var buffer = Data()
@@ -129,9 +130,30 @@ private final class CraftNativeFetchDelegate: NSObject, URLSessionDataDelegate {
         }
     }
 
+    private final class DownloadState {
+        let maxBytes: Int64
+        let name: String?
+        var tooLarge = false
+        var redirectBlocked = false
+        var tooManyRedirects = false
+        var result: Result<Any, CraftNativeActionError>?
+        let completion: (Result<Any, CraftNativeActionError>?, URLResponse?, Error?, Bool, Bool, Bool) -> Void
+
+        init(
+            maxBytes: Int64,
+            name: String?,
+            completion: @escaping (Result<Any, CraftNativeActionError>?, URLResponse?, Error?, Bool, Bool, Bool) -> Void
+        ) {
+            self.maxBytes = maxBytes
+            self.name = name
+            self.completion = completion
+        }
+    }
+
     private static let maxRedirects = 5
     private let lock = NSLock()
     private var states = [Int: TaskState]()
+    private var downloadStates = [Int: DownloadState]()
     private var redirectCounts = [Int: Int]()
 
     func register(
@@ -147,6 +169,24 @@ private final class CraftNativeFetchDelegate: NSObject, URLSessionDataDelegate {
     func unregister(task: URLSessionTask) {
         lock.lock()
         states.removeValue(forKey: task.taskIdentifier)
+        redirectCounts.removeValue(forKey: task.taskIdentifier)
+        lock.unlock()
+    }
+
+    func registerDownload(
+        task: URLSessionDownloadTask,
+        maxBytes: Int64,
+        name: String?,
+        completion: @escaping (Result<Any, CraftNativeActionError>?, URLResponse?, Error?, Bool, Bool, Bool) -> Void
+    ) {
+        lock.lock()
+        downloadStates[task.taskIdentifier] = DownloadState(maxBytes: maxBytes, name: name, completion: completion)
+        lock.unlock()
+    }
+
+    func unregisterDownload(task: URLSessionDownloadTask) {
+        lock.lock()
+        downloadStates.removeValue(forKey: task.taskIdentifier)
         redirectCounts.removeValue(forKey: task.taskIdentifier)
         lock.unlock()
     }
@@ -171,10 +211,12 @@ private final class CraftNativeFetchDelegate: NSObject, URLSessionDataDelegate {
         let count = (redirectCounts[task.taskIdentifier] ?? 0) + 1
         redirectCounts[task.taskIdentifier] = count
         let state = states[task.taskIdentifier]
+        let downloadState = downloadStates[task.taskIdentifier]
         lock.unlock()
 
         if count > Self.maxRedirects {
             state?.tooManyRedirects = true
+            downloadState?.tooManyRedirects = true
             task.cancel()
             completionHandler(nil)
             return
@@ -185,6 +227,7 @@ private final class CraftNativeFetchDelegate: NSObject, URLSessionDataDelegate {
               (targetScheme == "http" || targetScheme == "https"),
               targetURL.host?.isEmpty == false else {
             state?.redirectBlocked = true
+            downloadState?.redirectBlocked = true
             task.cancel()
             completionHandler(nil)
             return
@@ -193,6 +236,7 @@ private final class CraftNativeFetchDelegate: NSObject, URLSessionDataDelegate {
         let sourceURL = response.url ?? task.currentRequest?.url ?? task.originalRequest?.url
         if sourceURL?.scheme?.lowercased() == "https", targetScheme == "http" {
             state?.redirectBlocked = true
+            downloadState?.redirectBlocked = true
             task.cancel()
             completionHandler(nil)
             return
@@ -208,6 +252,51 @@ private final class CraftNativeFetchDelegate: NSObject, URLSessionDataDelegate {
             }
         }
         completionHandler(forwarded)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didWriteData bytesWritten: Int64,
+        totalBytesWritten: Int64,
+        totalBytesExpectedToWrite: Int64
+    ) {
+        lock.lock()
+        let state = downloadStates[downloadTask.taskIdentifier]
+        lock.unlock()
+        guard let state else { return }
+        if let http = downloadTask.response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            return
+        }
+        if totalBytesWritten > state.maxBytes || (totalBytesExpectedToWrite > 0 && totalBytesExpectedToWrite > state.maxBytes) {
+            state.tooLarge = true
+            downloadTask.cancel()
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didFinishDownloadingTo location: URL
+    ) {
+        lock.lock()
+        let state = downloadStates[downloadTask.taskIdentifier]
+        lock.unlock()
+        guard let state else { return }
+        guard let http = downloadTask.response as? HTTPURLResponse else {
+            state.result = .failure(CraftNativeActionError(code: "NETWORK_ERROR", message: "files.download received a response that is not HTTP"))
+            return
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            state.result = .success(CraftNativeFiles.refusedDownload(at: location, response: http))
+            return
+        }
+        let maxBytes = state.maxBytes
+        if CraftNativeFiles.downloadExceedsLimit(at: location, response: http, maxBytes: maxBytes) {
+            state.tooLarge = true
+            return
+        }
+        state.result = CraftNativeFiles.keepDownload(at: location, response: http, name: state.name, maxBytes: maxBytes)
     }
 
     func urlSession(
@@ -252,10 +341,16 @@ private final class CraftNativeFetchDelegate: NSObject, URLSessionDataDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         lock.lock()
         let state = states.removeValue(forKey: task.taskIdentifier)
+        let downloadState = downloadStates.removeValue(forKey: task.taskIdentifier)
         redirectCounts.removeValue(forKey: task.taskIdentifier)
         lock.unlock()
-        guard let state else { return }
-        state.completion(state.buffer, state.response ?? task.response, error, state.tooLarge, state.redirectBlocked, state.tooManyRedirects)
+        if let state {
+            state.completion(state.buffer, state.response ?? task.response, error, state.tooLarge, state.redirectBlocked, state.tooManyRedirects)
+            return
+        }
+        if let downloadState {
+            downloadState.completion(downloadState.result, task.response, error, downloadState.tooLarge, downloadState.redirectBlocked, downloadState.tooManyRedirects)
+        }
     }
 }
 
@@ -1956,8 +2051,8 @@ enum CraftNativeActions {
         args: [Any],
         completion: @escaping (Result<Any, CraftNativeActionError>) -> Void
     ) {
-        guard let address = args.first as? String,
-              let url = URL(string: address),
+        guard let rawAddress = args.first as? String,
+              let url = URL(string: rawAddress.trimmingCharacters(in: .whitespacesAndNewlines)),
               let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
               url.host?.isEmpty == false else {
             complete(requestToken, failure("INVALID_ARGUMENT", "files.download needs an absolute http or https URL"), completion)
@@ -1992,36 +2087,48 @@ enum CraftNativeActions {
             }
         }
         let name = options["name"] as? String
-        let task = fetchSession.downloadTask(with: request) { location, response, error in
+        let task = fetchSession.downloadTask(with: request)
+        fetchDelegate.registerDownload(task: task, maxBytes: maxBytes, name: name) { result, response, error, tooLarge, redirectBlocked, tooManyRedirects in
             cancellationLock.lock()
             fetchTasks.removeValue(forKey: requestToken)
             cancellationLock.unlock()
+            if tooLarge {
+                complete(requestToken, failure("RESPONSE_TOO_LARGE", "File downloads are limited to \(maxBytes) bytes"), completion)
+                return
+            }
+            if tooManyRedirects {
+                complete(requestToken, failure("NETWORK_ERROR", "Too many redirects"), completion)
+                return
+            }
+            if redirectBlocked {
+                complete(requestToken, failure("NETWORK_ERROR", "Blocked or invalid redirect target"), completion)
+                return
+            }
             if let error = error {
                 let code = (error as? URLError)?.code == .timedOut ? "TIMEOUT" : "NETWORK_ERROR"
                 complete(requestToken, failure(code, error.localizedDescription), completion)
+                return
+            }
+            if let result {
+                completeFile(requestToken, result, completion)
                 return
             }
             guard let http = response as? HTTPURLResponse else {
                 complete(requestToken, failure("NETWORK_ERROR", "files.download received a response that is not HTTP"), completion)
                 return
             }
-            // The system deletes `location` once this returns: keep or read it now.
-            guard (200..<300).contains(http.statusCode), let location else {
-                complete(requestToken, .success(CraftNativeFiles.refusedDownload(at: location, response: http)), completion)
-                return
-            }
-            if CraftNativeFiles.downloadExceedsLimit(at: location, response: http, maxBytes: maxBytes) {
-                complete(requestToken, failure("RESPONSE_TOO_LARGE", "File downloads are limited to \(maxBytes) bytes"), completion)
-                return
-            }
-            completeFile(requestToken, CraftNativeFiles.keepDownload(at: location, response: http, name: name), completion)
+            complete(requestToken, .success(CraftNativeFiles.refusedDownload(at: nil, response: http)), completion)
         }
         cancellationLock.lock()
         let alreadyCancelled = cancelledRequests.contains(requestToken)
         if !alreadyCancelled { fetchTasks[requestToken] = task }
         cancellationLock.unlock()
-        if !alreadyCancelled { task.resume() }
-        else { complete(requestToken, failure("CANCELLED", "Download cancelled"), completion) }
+        if !alreadyCancelled {
+            task.resume()
+        } else {
+            fetchDelegate.unregisterDownload(task: task)
+            complete(requestToken, failure("CANCELLED", "Download cancelled"), completion)
+        }
     }
 
     /// `craft.media.keep`: the file at an address kept on the phone for

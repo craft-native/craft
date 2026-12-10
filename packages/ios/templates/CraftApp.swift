@@ -9401,6 +9401,72 @@ struct CraftWebView: UIViewRepresentable {
         }
 
         // MARK: - File Download
+        private final class CraftDownloadSessionDelegate: NSObject, URLSessionTaskDelegate {
+            static let maxRedirects = 10
+            private let isAllowed: (URL) -> Bool
+            private let lock = NSLock()
+            private var redirectCount = 0
+            private(set) var redirectError: String?
+
+            init(isAllowed: @escaping (URL) -> Bool) {
+                self.isAllowed = isAllowed
+            }
+
+            static func sameOrigin(_ a: URL?, _ b: URL?) -> Bool {
+                guard let a, let b,
+                      let schemeA = a.scheme?.lowercased(), let schemeB = b.scheme?.lowercased(),
+                      let hostA = a.host?.lowercased(), let hostB = b.host?.lowercased() else { return false }
+                let portA = a.port ?? (schemeA == "https" ? 443 : 80)
+                let portB = b.port ?? (schemeB == "https" ? 443 : 80)
+                return schemeA == schemeB && hostA == hostB && portA == portB
+            }
+
+            func urlSession(
+                _ session: URLSession,
+                task: URLSessionTask,
+                willPerformHTTPRedirection response: HTTPURLResponse,
+                newRequest request: URLRequest,
+                completionHandler: @escaping (URLRequest?) -> Void
+            ) {
+                lock.lock()
+                redirectCount += 1
+                let count = redirectCount
+                if count > Self.maxRedirects {
+                    redirectError = "Too many redirects"
+                    lock.unlock()
+                    task.cancel()
+                    completionHandler(nil)
+                    return
+                }
+                guard let targetURL = request.url, isAllowed(targetURL) else {
+                    redirectError = "Blocked or invalid redirect target"
+                    lock.unlock()
+                    task.cancel()
+                    completionHandler(nil)
+                    return
+                }
+                let sourceURL = response.url ?? task.currentRequest?.url ?? task.originalRequest?.url
+                if sourceURL?.scheme?.lowercased() == "https", targetURL.scheme?.lowercased() == "http" {
+                    redirectError = "Blocked or invalid redirect target"
+                    lock.unlock()
+                    task.cancel()
+                    completionHandler(nil)
+                    return
+                }
+                lock.unlock()
+                var forwarded = request
+                if !Self.sameOrigin(sourceURL, targetURL), let fields = forwarded.allHTTPHeaderFields {
+                    for key in fields.keys {
+                        let lower = key.lowercased()
+                        if lower == "authorization" || lower == "cookie" || lower == "proxy-authorization" {
+                            forwarded.setValue(nil, forHTTPHeaderField: key)
+                        }
+                    }
+                }
+                completionHandler(forwarded)
+            }
+        }
+
         private func isAllowedDownloadURL(_ url: URL) -> Bool {
             guard let scheme = url.scheme?.lowercased() else { return false }
             if scheme == "https" { return url.host?.isEmpty == false }
@@ -9430,7 +9496,7 @@ struct CraftWebView: UIViewRepresentable {
         }
 
         private func downloadFile(url: String, filename: String, callbackId: String?) {
-            guard let downloadURL = URL(string: url), isAllowedDownloadURL(downloadURL) else {
+            guard let downloadURL = URL(string: url.trimmingCharacters(in: .whitespacesAndNewlines)), isAllowedDownloadURL(downloadURL) else {
                 rejectCallback(callbackId, error: "Unsupported download URL scheme", code: "INVALID_URL")
                 return
             }
@@ -9441,9 +9507,22 @@ struct CraftWebView: UIViewRepresentable {
                 return
             }
 
-            let task = URLSession.shared.downloadTask(with: downloadURL) { [weak self] localURL, response, error in
+            let delegate = CraftDownloadSessionDelegate(isAllowed: { [weak self] candidate in
+                self?.isAllowedDownloadURL(candidate) ?? false
+            })
+            let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
+            let task = session.downloadTask(with: downloadURL) { [weak self] localURL, response, error in
+                if let redirectError = delegate.redirectError {
+                    self?.rejectCallback(callbackId, error: redirectError, code: "NETWORK_ERROR")
+                    return
+                }
                 if let error = error {
                     self?.rejectCallback(callbackId, error: error.localizedDescription)
+                    return
+                }
+                guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                    let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                    self?.rejectCallback(callbackId, error: "Download failed with HTTP status \(status)", code: "NETWORK_ERROR")
                     return
                 }
 
@@ -9463,6 +9542,7 @@ struct CraftWebView: UIViewRepresentable {
                 }
             }
             task.resume()
+            session.finishTasksAndInvalidate()
         }
 
         private func saveFile(data: String, filename: String, callbackId: String?) {
