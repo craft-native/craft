@@ -10079,37 +10079,26 @@ class MainActivity : AppCompatActivity() {
                         imageCache.remove(requestUri)
                     }
                 }
-                val connection = (URL(requestUri).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 10_000
-                    readTimeout = 10_000
-                    // This loader owns its bounded public cache. Do not let
-                    // an application's global ResponseCache retain requests.
-                    useCaches = false
-                    headers.forEach { (name, value) -> setRequestProperty(name, value) }
+                val fetched = CraftNativeImageHttp.fetch(requestUri, headers) ?: return@runCatching null
+                val statusCode = fetched.statusCode
+                if (statusCode !in 200..299) {
+                    if (publicRequest) imageCache.remove(requestUri)
+                    return@runCatching null
                 }
-                try {
-                    val statusCode = connection.responseCode
-                    if (statusCode !in 200..299) {
-                        if (publicRequest) imageCache.remove(requestUri)
-                        return@runCatching null
-                    }
-                    val rawBytes = connection.inputStream.use { it.readBytes() }
-                    val downloaded = decodeSampledBitmap(rawBytes, targetWidth, targetHeight)
-                    if (publicRequest) {
-                        val responseHeaders = connection.headerFields.entries.filter { it.key != null }
-                            .associate { it.key!! to it.value.orEmpty() }
-                        val policy = if (statusCode == HttpURLConnection.HTTP_OK)
-                            craftNativeImagePolicy(headers, responseHeaders, System.currentTimeMillis()) else null
-                        if (downloaded != null && policy != null) {
-                            // Store the validated encoded bytes rather than re-encoding as 100% PNG.
-                            imageCache.write(requestUri, policy) { it.write(rawBytes); true }
-                        } else imageCache.remove(requestUri)
-                    }
-                    if (downloaded != null && publicMemoryKey != null) {
-                        decodedImages.put(publicMemoryKey, downloaded)
-                    }
-                    downloaded
-                } finally { connection.disconnect() }
+                val rawBytes = fetched.bytes
+                val downloaded = decodeSampledBitmap(rawBytes, targetWidth, targetHeight)
+                if (publicRequest) {
+                    val policy = if (statusCode == HttpURLConnection.HTTP_OK)
+                        craftNativeImagePolicy(headers, fetched.responseHeaders, System.currentTimeMillis()) else null
+                    if (downloaded != null && policy != null) {
+                        // Store the validated encoded bytes rather than re-encoding as 100% PNG.
+                        imageCache.write(requestUri, policy) { it.write(rawBytes); true }
+                    } else imageCache.remove(requestUri)
+                }
+                if (downloaded != null && publicMemoryKey != null) {
+                    decodedImages.put(publicMemoryKey, downloaded)
+                }
+                downloaded
             }.getOrNull()
             runOnUiThread {
                 if (imageSources[view] != requestKey) return@runOnUiThread
@@ -11483,5 +11472,117 @@ class MainActivity : AppCompatActivity() {
         private const val TAG = "CraftNativeAndroid"
         private const val WARM_ISOLATE_POOL_SIZE = 2
         private const val SPLASH_FAILSAFE_TIMEOUT_MS = 2_000L
+    }
+}
+
+/**
+ * Bounded, redirect-safe HTTP image fetcher for native `<Image>` views.
+ * Enforces header validation, 10-hop redirect limit, HTTPS->HTTP downgrade
+ * blocking, cross-origin credential stripping, and streaming byte caps.
+ */
+internal object CraftNativeImageHttp {
+    const val MAX_REDIRECTS = 10
+    const val DEFAULT_MAX_BYTES = 32 * 1024 * 1024
+
+    data class FetchResult(
+        val statusCode: Int,
+        val bytes: ByteArray,
+        val responseHeaders: Map<String, List<String>>,
+    )
+
+    fun isValidHeader(name: String, value: String): Boolean {
+        if (name.isBlank() || name.any { it.code <= 0x20 || it.code >= 0x7f || it == ':' }) return false
+        return value.none { it == '\r' || it == '\n' || it == '\u0000' }
+    }
+
+    fun sameOrigin(a: java.net.URL, b: java.net.URL): Boolean {
+        val portA = if (a.port != -1) a.port else a.defaultPort
+        val portB = if (b.port != -1) b.port else b.defaultPort
+        return a.protocol.equals(b.protocol, ignoreCase = true)
+            && a.host.equals(b.host, ignoreCase = true)
+            && portA == portB
+    }
+
+    fun isSensitiveRedirectHeader(name: String): Boolean =
+        name.equals("Authorization", ignoreCase = true)
+            || name.equals("Cookie", ignoreCase = true)
+            || name.equals("Proxy-Authorization", ignoreCase = true)
+
+    fun fetch(
+        requestUri: String,
+        headers: Map<String, String>,
+        maxBytes: Int = DEFAULT_MAX_BYTES,
+        open: (String) -> java.net.HttpURLConnection = { java.net.URL(it).openConnection() as java.net.HttpURLConnection },
+    ): FetchResult? {
+        val initialUrl = runCatching { java.net.URL(requestUri.trim()) }.getOrNull() ?: return null
+        val initialScheme = initialUrl.protocol.lowercase()
+        if (initialScheme !in setOf("http", "https") || initialUrl.host.isNullOrBlank()) return null
+        for ((name, value) in headers) {
+            if (!isValidHeader(name, value)) return null
+        }
+        var currentUrl = initialUrl
+        var activeHeaders = headers.toMap()
+        var connection: java.net.HttpURLConnection? = null
+        var statusCode = 0
+        try {
+            for (hop in 0..MAX_REDIRECTS) {
+                val hopConnection = open(currentUrl.toString()).apply {
+                    connectTimeout = 10_000
+                    readTimeout = 10_000
+                    instanceFollowRedirects = false
+                    // This loader owns its bounded public cache. Do not let
+                    // an application's global ResponseCache retain requests.
+                    useCaches = false
+                    activeHeaders.forEach { (name, value) -> setRequestProperty(name, value) }
+                }
+                connection = hopConnection
+                val code = hopConnection.responseCode
+                if (code in setOf(301, 302, 303, 307, 308)) {
+                    val location = hopConnection.getHeaderField("Location")?.trim()
+                    hopConnection.disconnect()
+                    connection = null
+                    if (hop == MAX_REDIRECTS) return null
+                    val nextUrl = location?.takeIf { it.isNotEmpty() }
+                        ?.let { runCatching { java.net.URL(currentUrl, it) }.getOrNull() }
+                        ?: return null
+                    val nextScheme = nextUrl.protocol.lowercase()
+                    if (nextScheme !in setOf("http", "https") || nextUrl.host.isNullOrBlank()
+                        || (currentUrl.protocol.equals("https", ignoreCase = true) && nextScheme == "http")) {
+                        return null
+                    }
+                    if (!sameOrigin(currentUrl, nextUrl)) {
+                        activeHeaders = activeHeaders.filterKeys { !isSensitiveRedirectHeader(it) }
+                    }
+                    currentUrl = nextUrl
+                    continue
+                }
+                statusCode = code
+                break
+            }
+            val active = connection ?: return null
+            if (statusCode !in 200..299) {
+                return FetchResult(statusCode, ByteArray(0), emptyMap())
+            }
+            val declared = active.contentLengthLong
+            if (declared > maxBytes.toLong()) return null
+            val out = java.io.ByteArrayOutputStream()
+            active.inputStream.use { input ->
+                val buffer = ByteArray(16 * 1024)
+                var total = 0
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    if (total + count > maxBytes) return null
+                    out.write(buffer, 0, count)
+                    total += count
+                }
+            }
+            val responseHeaders = active.headerFields.entries
+                .filter { it.key != null }
+                .associate { it.key!! to it.value.orEmpty() }
+            return FetchResult(statusCode, out.toByteArray(), responseHeaders)
+        } finally {
+            connection?.disconnect()
+        }
     }
 }

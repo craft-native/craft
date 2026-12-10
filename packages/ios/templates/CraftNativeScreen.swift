@@ -8595,6 +8595,156 @@ enum CraftRemovalGuard {
     }
 }
 
+/// Bounded data delegate for native `<Image>` and navigation bar image fetches.
+/// Enforces response size bounds incrementally, caps redirects, blocks non-HTTP(S)
+/// and HTTPS->HTTP downgrades, and strips Authorization/Cookie headers cross-origin.
+final class CraftNativeImageTransferDelegate: NSObject, URLSessionDataDelegate {
+    static let maxRedirects = 10
+    static let defaultMaxBytes = 32 * 1024 * 1024
+
+    private final class TaskState {
+        let maxBytes: Int
+        var buffer = Data()
+        var response: URLResponse?
+        var tooLarge = false
+        var redirectBlocked = false
+        let completion: (Data?, URLResponse?, Error?, Bool, Bool) -> Void
+
+        init(maxBytes: Int, completion: @escaping (Data?, URLResponse?, Error?, Bool, Bool) -> Void) {
+            self.maxBytes = maxBytes
+            self.completion = completion
+        }
+    }
+
+    private let lock = NSLock()
+    private var states = [Int: TaskState]()
+    private var redirectCounts = [Int: Int]()
+
+    static func isValidHTTPHeader(name: String, value: String) -> Bool {
+        if name.isEmpty || name.utf8.contains(where: { $0 <= 0x20 || $0 >= 0x7f || $0 == 0x3a }) {
+            return false
+        }
+        return !value.utf8.contains(where: { $0 == 0x0d || $0 == 0x0a || $0 == 0x00 })
+    }
+
+    static func sameOrigin(_ a: URL?, _ b: URL?) -> Bool {
+        guard let a, let b,
+              let schemeA = a.scheme?.lowercased(), let schemeB = b.scheme?.lowercased(),
+              let hostA = a.host?.lowercased(), let hostB = b.host?.lowercased() else { return false }
+        let portA = a.port ?? (schemeA == "https" ? 443 : 80)
+        let portB = b.port ?? (schemeB == "https" ? 443 : 80)
+        return schemeA == schemeB && hostA == hostB && portA == portB
+    }
+
+    func register(
+        task: URLSessionDataTask,
+        maxBytes: Int = defaultMaxBytes,
+        completion: @escaping (Data?, URLResponse?, Error?, Bool, Bool) -> Void
+    ) {
+        lock.lock()
+        states[task.taskIdentifier] = TaskState(maxBytes: maxBytes, completion: completion)
+        lock.unlock()
+    }
+
+    func unregister(task: URLSessionDataTask) {
+        lock.lock()
+        states.removeValue(forKey: task.taskIdentifier)
+        redirectCounts.removeValue(forKey: task.taskIdentifier)
+        lock.unlock()
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        lock.lock()
+        let count = (redirectCounts[task.taskIdentifier] ?? 0) + 1
+        redirectCounts[task.taskIdentifier] = count
+        let state = states[task.taskIdentifier]
+        lock.unlock()
+
+        if count > Self.maxRedirects {
+            state?.redirectBlocked = true
+            task.cancel()
+            completionHandler(nil)
+            return
+        }
+        guard let targetURL = request.url,
+              let targetScheme = targetURL.scheme?.lowercased(),
+              (targetScheme == "http" || targetScheme == "https"),
+              targetURL.host?.isEmpty == false else {
+            state?.redirectBlocked = true
+            task.cancel()
+            completionHandler(nil)
+            return
+        }
+        let sourceURL = response.url ?? task.currentRequest?.url ?? task.originalRequest?.url
+        if sourceURL?.scheme?.lowercased() == "https", targetScheme == "http" {
+            state?.redirectBlocked = true
+            task.cancel()
+            completionHandler(nil)
+            return
+        }
+        var forwarded = request
+        if !Self.sameOrigin(sourceURL, targetURL), let fields = forwarded.allHTTPHeaderFields {
+            for key in fields.keys {
+                let lower = key.lowercased()
+                if lower == "authorization" || lower == "cookie" || lower == "proxy-authorization" {
+                    forwarded.setValue(nil, forHTTPHeaderField: key)
+                }
+            }
+        }
+        completionHandler(forwarded)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        lock.lock()
+        let state = states[dataTask.taskIdentifier]
+        lock.unlock()
+        guard let state else {
+            completionHandler(.allow)
+            return
+        }
+        state.response = response
+        if response.expectedContentLength > Int64(state.maxBytes) {
+            state.tooLarge = true
+            completionHandler(.cancel)
+            return
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        lock.lock()
+        let state = states[dataTask.taskIdentifier]
+        lock.unlock()
+        guard let state else { return }
+        if state.buffer.count + data.count > state.maxBytes {
+            state.tooLarge = true
+            dataTask.cancel()
+            return
+        }
+        state.buffer.append(data)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        lock.lock()
+        let state = states.removeValue(forKey: task.taskIdentifier)
+        redirectCounts.removeValue(forKey: task.taskIdentifier)
+        lock.unlock()
+        guard let state else { return }
+        state.completion(state.buffer, state.response ?? task.response, error, state.tooLarge, state.redirectBlocked)
+    }
+}
+
 final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate, UITextFieldDelegate, UITextViewDelegate {
     private final class RenderedNode {
         /// A recycled list row's root takes the identity of the row it shows next.
@@ -10849,11 +10999,19 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         return cache
     }()
     private static let barImageMaxBytes = 4 * 1024 * 1024
+    private static let barImageDelegate = CraftNativeImageTransferDelegate()
     private static let barImageSession: URLSession = {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 15
         config.timeoutIntervalForResource = 15
-        return URLSession(configuration: config)
+        return URLSession(configuration: config, delegate: barImageDelegate, delegateQueue: nil)
+    }()
+    private static let imageDelegate = CraftNativeImageTransferDelegate()
+    private static let imageSession: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 15
+        config.timeoutIntervalForResource = 60
+        return URLSession(configuration: config, delegate: imageDelegate, delegateQueue: nil)
     }()
 
     private func loadBarImage(_ url: URL, _ done: @escaping (UIImage?) -> Void) {
@@ -10864,8 +11022,9 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         if let cached = Self.barImages.object(forKey: url as NSURL) { done(cached); return }
         var request = URLRequest(url: url, timeoutInterval: 15)
         request.httpMethod = "GET"
-        Self.barImageSession.dataTask(with: request) { data, response, error in
-            guard error == nil,
+        let task = Self.barImageSession.dataTask(with: request)
+        Self.barImageDelegate.register(task: task, maxBytes: Self.barImageMaxBytes) { data, response, error, tooLarge, redirectBlocked in
+            guard error == nil, !tooLarge, !redirectBlocked,
                   let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
                   http.expectedContentLength <= Int64(Self.barImageMaxBytes),
                   let data, data.count <= Self.barImageMaxBytes else {
@@ -10878,7 +11037,8 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
                 Self.barImages.setObject(image, forKey: url as NSURL, cost: max(1, cost))
             }
             DispatchQueue.main.async { done(image) }
-        }.resume()
+        }
+        task.resume()
     }
 
     /// The first vertical scroll view of the screen drives the bar: a large
@@ -14943,13 +15103,20 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
             }
             let cacheKey = pixels.map { "\(requestKey)@\(Int($0.size.width))x\(Int($0.size.height))\(fill ? "f" : "")" } ?? requestKey
             var request = URLRequest(url: url)
-            for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
-            let task = URLSession.shared.dataTask(with: request) { [weak self, weak view] data, response, error in
-                let statusOk = (response as? HTTPURLResponse).map { (200..<300).contains($0.statusCode) } ?? true
+            for (name, value) in headers {
+                guard CraftNativeImageTransferDelegate.isValidHTTPHeader(name: name, value: value) else {
+                    imageFailure(view, uri: uri, message: "Image download failed")
+                    return
+                }
+                request.setValue(value, forHTTPHeaderField: name)
+            }
+            let task = Self.imageSession.dataTask(with: request)
+            Self.imageDelegate.register(task: task, maxBytes: CraftNativeImageTransferDelegate.defaultMaxBytes) { [weak self, weak view] data, response, error, tooLarge, redirectBlocked in
+                let statusOk = (response as? HTTPURLResponse).map { (200..<300).contains($0.statusCode) } ?? false
                 // Decoded here, off the main thread. A UIImage made from data
                 // is only decoded when it first draws, on the main thread, in
                 // the frame it scrolls into view: Apple's "prepare" hitch.
-                let decoded = (error == nil && statusOk) ? data.flatMap { Self.decodeImage($0, fitting: pixels, fill: fill) } : nil
+                let decoded = (error == nil && !tooLarge && !redirectBlocked && statusOk) ? data.flatMap { Self.decodeImage($0, fitting: pixels, fill: fill) } : nil
                 if let decoded {
                     let bytes = decoded.size.width * decoded.scale * decoded.size.height * decoded.scale * 4
                     Self.decodedImages.setObject(decoded, forKey: cacheKey as NSString, cost: Int(bytes))
