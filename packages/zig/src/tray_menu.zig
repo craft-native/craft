@@ -90,13 +90,33 @@ fn createNSString(str: []const u8) if (builtin.target.os.tag == .macos) objc.id 
 pub const MenuItemConfig = struct {
     id: ?[]const u8 = null,
     label: ?[]const u8 = null,
-    type: []const u8 = "normal", // "normal", "separator", "checkbox", "radio"
+    type: []const u8 = "normal", // "normal", "separator", "checkbox", "radio", "submenu"
+    type_owned: bool = false,
     checked: bool = false,
     enabled: bool = true,
+    icon: ?[]const u8 = null,
     action: ?[]const u8 = null,
     shortcut: ?[]const u8 = null,
-    submenu: ?[]const MenuItemConfig = null,
+    submenu: ?[]MenuItemConfig = null,
 };
+
+/// Free a parsed menu item tree returned by `parseMenuJSON`.
+pub fn freeMenuItems(allocator: std.mem.Allocator, items: []MenuItemConfig) void {
+    for (items) |item| {
+        freeMenuItemFields(allocator, item);
+    }
+    allocator.free(items);
+}
+
+fn freeMenuItemFields(allocator: std.mem.Allocator, item: MenuItemConfig) void {
+    if (item.id) |s| allocator.free(s);
+    if (item.label) |s| allocator.free(s);
+    if (item.type_owned) allocator.free(item.type);
+    if (item.icon) |s| allocator.free(s);
+    if (item.action) |s| allocator.free(s);
+    if (item.shortcut) |s| allocator.free(s);
+    if (item.submenu) |sub| freeMenuItems(allocator, sub);
+}
 
 /// Parse menu JSON from JavaScript
 pub fn parseMenuJSON(allocator: std.mem.Allocator, json_str: []const u8) ![]MenuItemConfig {
@@ -116,10 +136,24 @@ pub fn parseMenuJSON(allocator: std.mem.Allocator, json_str: []const u8) ![]Menu
         return error.InvalidMenuJSON;
     }
 
-    const items_array = root.array.items;
+    return parseMenuArray(allocator, root.array.items);
+}
+
+pub const ParseMenuError = error{
+    InvalidMenuJSON,
+    InvalidMenuItem,
+    OutOfMemory,
+};
+
+fn parseMenuArray(allocator: std.mem.Allocator, items_array: []const std.json.Value) ParseMenuError![]MenuItemConfig {
     log.debug("parseMenuJSON: array has {} items", .{items_array.len});
 
     var items = try allocator.alloc(MenuItemConfig, items_array.len);
+    var initialized: usize = 0;
+    errdefer {
+        for (items[0..initialized]) |item| freeMenuItemFields(allocator, item);
+        allocator.free(items);
+    }
 
     for (items_array, 0..) |item_value, i| {
         log.debug("parseMenuJSON: parsing item {}", .{i});
@@ -127,17 +161,19 @@ pub fn parseMenuJSON(allocator: std.mem.Allocator, json_str: []const u8) ![]Menu
             log.debug("parseMenuJSON: item {} parse error: {}", .{ i, err });
             return err;
         };
+        initialized += 1;
     }
 
     log.debug("parseMenuJSON: all items parsed successfully", .{});
     return items;
 }
 
-fn parseMenuItem(allocator: std.mem.Allocator, value: std.json.Value) !MenuItemConfig {
+fn parseMenuItem(allocator: std.mem.Allocator, value: std.json.Value) ParseMenuError!MenuItemConfig {
     if (value != .object) return error.InvalidMenuItem;
 
     const obj = value.object;
     var item = MenuItemConfig{};
+    errdefer freeMenuItemFields(allocator, item);
 
     if (obj.get("id")) |id_val| {
         if (id_val == .string) {
@@ -154,6 +190,7 @@ fn parseMenuItem(allocator: std.mem.Allocator, value: std.json.Value) !MenuItemC
     if (obj.get("type")) |type_val| {
         if (type_val == .string) {
             item.type = try allocator.dupe(u8, type_val.string);
+            item.type_owned = true;
         }
     }
 
@@ -169,6 +206,12 @@ fn parseMenuItem(allocator: std.mem.Allocator, value: std.json.Value) !MenuItemC
         }
     }
 
+    if (obj.get("icon")) |icon_val| {
+        if (icon_val == .string and icon_val.string.len > 0) {
+            item.icon = try allocator.dupe(u8, icon_val.string);
+        }
+    }
+
     if (obj.get("action")) |action_val| {
         if (action_val == .string) {
             item.action = try allocator.dupe(u8, action_val.string);
@@ -178,6 +221,12 @@ fn parseMenuItem(allocator: std.mem.Allocator, value: std.json.Value) !MenuItemC
     if (obj.get("shortcut")) |shortcut_val| {
         if (shortcut_val == .string) {
             item.shortcut = try allocator.dupe(u8, shortcut_val.string);
+        }
+    }
+
+    if (obj.get("submenu")) |sub_val| {
+        if (sub_val == .array) {
+            item.submenu = try parseMenuArray(allocator, sub_val.array.items);
         }
     }
 
@@ -434,13 +483,103 @@ pub fn createNSMenu(allocator: std.mem.Allocator, items: []const MenuItemConfig)
     msgSendVoid1(menu, "setAutoenablesItems:", @as(c_int, 0));
 
     for (items) |item| {
-        try addMenuItem(menu, item);
+        addMenuItem(menu, item);
     }
 
     return @ptrFromInt(@as(usize, @intCast(@intFromPtr(menu))));
 }
 
-fn addMenuItem(menu: objc.id, item: MenuItemConfig) !void {
+const NSEventModifierFlagShift: c_ulong = 1 << 17;
+const NSEventModifierFlagControl: c_ulong = 1 << 18;
+const NSEventModifierFlagOption: c_ulong = 1 << 19;
+const NSEventModifierFlagCommand: c_ulong = 1 << 20;
+
+pub const ShortcutSpec = struct {
+    key_buf: [8]u8 = undefined,
+    key_len: usize = 0,
+    modifier_mask: c_ulong = 0,
+
+    pub fn key(self: *const ShortcutSpec) []const u8 {
+        return self.key_buf[0..self.key_len];
+    }
+};
+
+/// Parse a human-readable accelerator like `"Cmd+Shift+C"`, `"Cmd+,"`, or `"⌘⇧B"`
+/// into an AppKit keyEquivalent + NSEventModifierFlags mask.
+pub fn parseShortcut(shortcut: []const u8) ShortcutSpec {
+    var spec = ShortcutSpec{};
+    const trimmed = std.mem.trim(u8, shortcut, " \t");
+    if (trimmed.len == 0) return spec;
+
+    var key_part: []const u8 = "";
+    var parts = std.mem.splitScalar(u8, trimmed, '+');
+    while (parts.next()) |raw_part| {
+        const part = std.mem.trim(u8, raw_part, " \t");
+        if (part.len == 0) continue;
+
+        if (std.ascii.eqlIgnoreCase(part, "cmd") or
+            std.ascii.eqlIgnoreCase(part, "command") or
+            std.ascii.eqlIgnoreCase(part, "meta") or
+            std.ascii.eqlIgnoreCase(part, "super") or
+            std.ascii.eqlIgnoreCase(part, "cmdorctrl") or
+            std.mem.eql(u8, part, "⌘"))
+        {
+            spec.modifier_mask |= NSEventModifierFlagCommand;
+        } else if (std.ascii.eqlIgnoreCase(part, "shift") or std.mem.eql(u8, part, "⇧")) {
+            spec.modifier_mask |= NSEventModifierFlagShift;
+        } else if (std.ascii.eqlIgnoreCase(part, "alt") or
+            std.ascii.eqlIgnoreCase(part, "opt") or
+            std.ascii.eqlIgnoreCase(part, "option") or
+            std.mem.eql(u8, part, "⌥"))
+        {
+            spec.modifier_mask |= NSEventModifierFlagOption;
+        } else if (std.ascii.eqlIgnoreCase(part, "ctrl") or
+            std.ascii.eqlIgnoreCase(part, "control") or
+            std.mem.eql(u8, part, "⌃"))
+        {
+            spec.modifier_mask |= NSEventModifierFlagControl;
+        } else {
+            key_part = part;
+        }
+    }
+
+    if (key_part.len == 0) return spec;
+
+    if (std.ascii.eqlIgnoreCase(key_part, "space")) {
+        spec.key_buf[0] = ' ';
+        spec.key_len = 1;
+    } else if (std.ascii.eqlIgnoreCase(key_part, "enter") or std.ascii.eqlIgnoreCase(key_part, "return")) {
+        spec.key_buf[0] = '\r';
+        spec.key_len = 1;
+    } else if (std.ascii.eqlIgnoreCase(key_part, "tab")) {
+        spec.key_buf[0] = '\t';
+        spec.key_len = 1;
+    } else if (std.ascii.eqlIgnoreCase(key_part, "escape") or std.ascii.eqlIgnoreCase(key_part, "esc")) {
+        spec.key_buf[0] = 0x1b;
+        spec.key_len = 1;
+    } else if (std.ascii.eqlIgnoreCase(key_part, "backspace")) {
+        spec.key_buf[0] = 0x08;
+        spec.key_len = 1;
+    } else if (std.ascii.eqlIgnoreCase(key_part, "comma")) {
+        spec.key_buf[0] = ',';
+        spec.key_len = 1;
+    } else if (std.ascii.eqlIgnoreCase(key_part, "plus")) {
+        spec.key_buf[0] = '+';
+        spec.key_len = 1;
+    } else if (key_part.len == 1) {
+        spec.key_buf[0] = std.ascii.toLower(key_part[0]);
+        spec.key_len = 1;
+    } else if (key_part.len <= spec.key_buf.len) {
+        for (key_part, 0..) |ch, idx| {
+            spec.key_buf[idx] = std.ascii.toLower(ch);
+        }
+        spec.key_len = key_part.len;
+    }
+
+    return spec;
+}
+
+fn addMenuItem(menu: objc.id, item: MenuItemConfig) void {
     if (builtin.target.os.tag != .macos) return;
 
     // Handle separator
@@ -454,6 +593,7 @@ fn addMenuItem(menu: objc.id, item: MenuItemConfig) !void {
     // Create regular menu item
     const NSMenuItem = getClass("NSMenuItem");
     const menu_item = msgSend0(msgSend0(NSMenuItem, "alloc"), "init");
+    defer _ = msgSend0(menu_item, "release");
 
     // Set title
     if (item.label) |label| {
@@ -465,15 +605,47 @@ fn addMenuItem(menu: objc.id, item: MenuItemConfig) !void {
     const enabled_val: c_int = if (item.enabled) 1 else 0;
     msgSendVoid1(menu_item, "setEnabled:", enabled_val);
 
-    // Set action if provided
-    if (item.action) |action_str| {
+    // Set checked state (NSControlStateValueOn = 1, NSControlStateValueOff = 0)
+    const state_val: c_long = if (item.checked) 1 else 0;
+    msgSendVoid1(menu_item, "setState:", state_val);
+
+    // Set SF Symbol icon if provided
+    if (item.icon) |icon_name| {
+        const icons = @import("icons.zig");
+        const resolved = if (icons.getIconByName(icon_name)) |ic| blk: {
+            const platform_ic = icons.getPlatformIcon(ic);
+            if (platform_ic.kind == .sf_symbol and platform_ic.value.len > 0) {
+                break :blk platform_ic.value;
+            }
+            break :blk icon_name;
+        } else icon_name;
+
+        const NSImage = getClass("NSImage");
+        const ns_icon_name = createNSString(resolved);
+        const image = msgSend2(NSImage, "imageWithSystemSymbolName:accessibilityDescription:", ns_icon_name, null);
+        if (image != null) {
+            msgSendVoid1(image, "setTemplate:", @as(c_int, 1));
+            msgSendVoid1(menu_item, "setImage:", image);
+        }
+    }
+
+    // Handle submenu items recursively
+    if (item.submenu) |sub_items| {
+        const NSMenu = getClass("NSMenu");
+        const sub_menu = msgSend0(msgSend0(NSMenu, "alloc"), "init");
+        defer _ = msgSend0(sub_menu, "release");
+        msgSendVoid1(sub_menu, "setAutoenablesItems:", @as(c_int, 0));
+        for (sub_items) |sub_item| {
+            addMenuItem(sub_menu, sub_item);
+        }
+        msgSendVoid1(menu_item, "setSubmenu:", sub_menu);
+    } else if (item.action) |action_str| {
         // Set target and action
         if (global_menu_target) |target| {
             msgSendVoid1(menu_item, "setTarget:", target);
         }
 
         // Register our C function as a method on NSObject
-        // This is a bit of a hack - we're adding a method at runtime
         const NSObject = getClass("NSObject");
         const method_sel = objc.sel_registerName("menuAction:");
         const method_imp: objc.IMP = @ptrCast(@constCast(&menuActionCallback));
@@ -496,8 +668,14 @@ fn addMenuItem(menu: objc.id, item: MenuItemConfig) !void {
 
     // Set keyboard shortcut if provided
     if (item.shortcut) |shortcut| {
-        const shortcut_str = createNSString(shortcut);
-        msgSendVoid1(menu_item, "setKeyEquivalent:", shortcut_str);
+        const spec = parseShortcut(shortcut);
+        if (spec.key().len > 0) {
+            const shortcut_str = createNSString(spec.key());
+            msgSendVoid1(menu_item, "setKeyEquivalent:", shortcut_str);
+            if (spec.modifier_mask != 0) {
+                msgSendVoid1(menu_item, "setKeyEquivalentModifierMask:", spec.modifier_mask);
+            }
+        }
     }
 
     // Add to menu
@@ -510,4 +688,35 @@ pub fn destroyNSMenu(menu: *anyopaque) void {
 
     const ns_menu: objc.id = @ptrFromInt(@intFromPtr(menu));
     _ = msgSend0(ns_menu, "release");
+}
+
+test "parseShortcut splits modifiers and lowercases key equivalents" {
+    const c = parseShortcut("Cmd+Shift+C");
+    try std.testing.expectEqualStrings("c", c.key());
+    try std.testing.expectEqual(NSEventModifierFlagCommand | NSEventModifierFlagShift, c.modifier_mask);
+
+    const prefs = parseShortcut("Cmd+,");
+    try std.testing.expectEqualStrings(",", prefs.key());
+    try std.testing.expectEqual(NSEventModifierFlagCommand, prefs.modifier_mask);
+
+    const opt = parseShortcut("Option+Ctrl+K");
+    try std.testing.expectEqualStrings("k", opt.key());
+    try std.testing.expectEqual(NSEventModifierFlagOption | NSEventModifierFlagControl, opt.modifier_mask);
+}
+
+test "parseMenuJSON preserves checked, icon, shortcut, and nested submenus without leaks" {
+    const json =
+        \\[{"label":"1 hour","action":"duration:60","type":"radio","checked":true,"icon":"clock","shortcut":"Cmd+Shift+C"},
+        \\ {"label":"More durations","type":"submenu","submenu":[{"label":"5 minutes","action":"duration:5","checked":false}]}]
+    ;
+    const items = try parseMenuJSON(std.testing.allocator, json);
+    defer freeMenuItems(std.testing.allocator, items);
+
+    try std.testing.expectEqual(@as(usize, 2), items.len);
+    try std.testing.expect(items[0].checked);
+    try std.testing.expectEqualStrings("clock", items[0].icon.?);
+    try std.testing.expectEqualStrings("Cmd+Shift+C", items[0].shortcut.?);
+    try std.testing.expect(items[1].submenu != null);
+    try std.testing.expectEqual(@as(usize, 1), items[1].submenu.?.len);
+    try std.testing.expectEqualStrings("5 minutes", items[1].submenu.?[0].label.?);
 }

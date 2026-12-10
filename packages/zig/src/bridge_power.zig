@@ -6,6 +6,124 @@ const logging = @import("logging.zig");
 const BridgeError = bridge_error.BridgeError;
 const log = logging.power;
 
+const BatterySnapshot = struct {
+    has_battery: bool = false,
+    level: i32 = -1,
+    charging: bool = false,
+    plugged_in: bool = true,
+    time_remaining: i32 = -1,
+    state: []const u8 = "noBattery",
+};
+
+const IOKitPower = if (builtin.os.tag == .macos) struct {
+    const CopyInfoFn = *const fn () callconv(.c) ?*anyopaque;
+    const CopyListFn = *const fn (?*anyopaque) callconv(.c) ?*anyopaque;
+    const GetDescFn = *const fn (?*anyopaque, ?*anyopaque) callconv(.c) ?*anyopaque;
+    const CFReleaseFn = *const fn (?*anyopaque) callconv(.c) void;
+
+    var loaded: bool = false;
+    var copy_info: ?CopyInfoFn = null;
+    var copy_list: ?CopyListFn = null;
+    var get_desc: ?GetDescFn = null;
+    var cf_release: ?CFReleaseFn = null;
+
+    fn ensureLoaded() bool {
+        if (!loaded) {
+            loaded = true;
+            const iokit = std.c.dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", .{ .LAZY = true });
+            const cf = std.c.dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", .{ .LAZY = true });
+            if (iokit != null and cf != null) {
+                if (std.c.dlsym(iokit, "IOPSCopyPowerSourcesInfo")) |sym| copy_info = @ptrCast(@alignCast(sym));
+                if (std.c.dlsym(iokit, "IOPSCopyPowerSourcesList")) |sym| copy_list = @ptrCast(@alignCast(sym));
+                if (std.c.dlsym(iokit, "IOPSGetPowerSourceDescription")) |sym| get_desc = @ptrCast(@alignCast(sym));
+                if (std.c.dlsym(cf, "CFRelease")) |sym| cf_release = @ptrCast(@alignCast(sym));
+            }
+        }
+        return copy_info != null and copy_list != null and get_desc != null and cf_release != null;
+    }
+
+    fn dictInt(dict: ?*anyopaque, key: []const u8) ?i32 {
+        const macos = @import("macos.zig");
+        const val = macos.msgSend1(dict, "objectForKey:", macos.createNSString(key));
+        if (val == null) return null;
+        const msg = @as(*const fn (macos.objc.id, macos.objc.SEL) callconv(.c) c_int, @ptrCast(&macos.objc.objc_msgSend));
+        return @intCast(msg(val, macos.sel("intValue")));
+    }
+
+    fn dictBool(dict: ?*anyopaque, key: []const u8) ?bool {
+        const macos = @import("macos.zig");
+        const val = macos.msgSend1(dict, "objectForKey:", macos.createNSString(key));
+        if (val == null) return null;
+        return macos.msgSendBool(val, "boolValue");
+    }
+
+    fn dictString(dict: ?*anyopaque, key: []const u8) ?[]const u8 {
+        const macos = @import("macos.zig");
+        const val = macos.msgSend1(dict, "objectForKey:", macos.createNSString(key));
+        if (val == null) return null;
+        const utf8 = macos.msgSend0(val, "UTF8String") orelse return null;
+        return std.mem.span(@as([*:0]const u8, @ptrCast(utf8)));
+    }
+
+    pub fn query() BatterySnapshot {
+        var snap = BatterySnapshot{};
+        if (!ensureLoaded()) return snap;
+
+        const macos = @import("macos.zig");
+        const info = copy_info.?() orelse return snap;
+        defer cf_release.?(info);
+
+        const list = copy_list.?(info) orelse return snap;
+        defer cf_release.?(list);
+
+        const count = macos.msgSend0Ulong(list, "count");
+        var i: c_ulong = 0;
+        while (i < count) : (i += 1) {
+            const ps = macos.msgSend1(list, "objectAtIndex:", i);
+            if (ps == null) continue;
+            const desc = get_desc.?(info, ps) orelse continue;
+
+            const current = dictInt(desc, "Current Capacity") orelse continue;
+            const max_cap = dictInt(desc, "Max Capacity") orelse 100;
+            if (max_cap <= 0) continue;
+
+            const pct = @min(@as(i32, 100), @max(@as(i32, 0), @divTrunc(current * 100, max_cap)));
+            const is_charging = dictBool(desc, "Is Charging") orelse false;
+            const is_charged = dictBool(desc, "Is Charged") orelse false;
+            const power_state = dictString(desc, "Power Source State") orelse "";
+            const on_ac = std.mem.eql(u8, power_state, "AC Power");
+
+            const time_rem = if (is_charging)
+                (dictInt(desc, "Time to Full Charge") orelse -1)
+            else if (!on_ac)
+                (dictInt(desc, "Time to Empty") orelse -1)
+            else
+                -1;
+
+            snap.has_battery = true;
+            snap.level = pct;
+            snap.charging = is_charging;
+            snap.plugged_in = on_ac;
+            snap.time_remaining = if (time_rem >= 0) time_rem else -1;
+            snap.state = if (is_charging)
+                "charging"
+            else if (on_ac and (is_charged or pct >= 99))
+                "charged"
+            else if (on_ac)
+                "charging"
+            else
+                "unplugged";
+            return snap;
+        }
+
+        return snap;
+    }
+} else struct {
+    pub fn query() BatterySnapshot {
+        return .{};
+    }
+};
+
 /// Power management bridge for sleep/wake events, battery status
 pub const PowerBridge = struct {
     allocator: std.mem.Allocator,
@@ -95,21 +213,9 @@ pub const PowerBridge = struct {
         log.debug("getBatteryLevel", .{});
 
         if (builtin.os.tag == .macos) {
-            const macos = @import("macos.zig");
-
-            // Use IOKit to get battery info via NSProcessInfo for simplicity
-            const NSProcessInfo = macos.getClass("NSProcessInfo");
-            const process_info = macos.msgSend0(NSProcessInfo, "processInfo");
-
-            // Check if running on battery (lowPowerModeEnabled gives us some info)
-            // For actual battery level, we'd need IOKit - return -1 for desktop Macs
-            _ = process_info;
-
-            // Simplified: return -1 for devices without battery
-            // In a full implementation, use IOPSCopyPowerSourcesInfo
-            const level: i32 = -1;
+            const snap = IOKitPower.query();
             var val_buf: [32]u8 = undefined;
-            const val = std.fmt.bufPrint(&val_buf, "{d}", .{level}) catch return;
+            const val = std.fmt.bufPrint(&val_buf, "{d}", .{snap.level}) catch return;
             self.sendPowerCallback(callback_id, "getBatteryLevel", val);
         }
     }
@@ -129,8 +235,8 @@ pub const PowerBridge = struct {
         log.debug("isCharging", .{});
 
         if (builtin.os.tag == .macos) {
-            const charging = false;
-            self.sendPowerCallback(callback_id, "isCharging", if (charging) "true" else "false");
+            const snap = IOKitPower.query();
+            self.sendPowerCallback(callback_id, "isCharging", if (snap.charging) "true" else "false");
         }
     }
 
@@ -149,8 +255,8 @@ pub const PowerBridge = struct {
         log.debug("isPluggedIn", .{});
 
         if (builtin.os.tag == .macos) {
-            const plugged_in = true;
-            self.sendPowerCallback(callback_id, "isPluggedIn", if (plugged_in) "true" else "false");
+            const snap = IOKitPower.query();
+            self.sendPowerCallback(callback_id, "isPluggedIn", if (snap.plugged_in) "true" else "false");
         }
     }
 
@@ -169,7 +275,10 @@ pub const PowerBridge = struct {
         log.debug("getBatteryState", .{});
 
         if (builtin.os.tag == .macos) {
-            self.sendPowerCallback(callback_id, "getBatteryState", "'noBattery'");
+            const snap = IOKitPower.query();
+            var state_buf: [32]u8 = undefined;
+            const quoted = std.fmt.bufPrint(&state_buf, "'{s}'", .{snap.state}) catch "'unknown'";
+            self.sendPowerCallback(callback_id, "getBatteryState", quoted);
         }
     }
 
@@ -188,7 +297,10 @@ pub const PowerBridge = struct {
         log.debug("getTimeRemaining", .{});
 
         if (builtin.os.tag == .macos) {
-            self.sendPowerCallback(callback_id, "getTimeRemaining", "-1");
+            const snap = IOKitPower.query();
+            var val_buf: [32]u8 = undefined;
+            const val = std.fmt.bufPrint(&val_buf, "{d}", .{snap.time_remaining}) catch "-1";
+            self.sendPowerCallback(callback_id, "getTimeRemaining", val);
         }
     }
 
@@ -363,4 +475,15 @@ test "native power deinit ends its activity" {
     power.deinit();
     try std.testing.expect(power.activity_token == null);
     try std.testing.expect(!power.sleep_disabled);
+}
+
+test "native IOKit battery query returns valid bounds" {
+    if (builtin.os.tag != .macos) return;
+    const snap = IOKitPower.query();
+    if (snap.has_battery) {
+        try std.testing.expect(snap.level >= 0 and snap.level <= 100);
+    } else {
+        try std.testing.expectEqual(@as(i32, -1), snap.level);
+        try std.testing.expectEqualStrings("noBattery", snap.state);
+    }
 }

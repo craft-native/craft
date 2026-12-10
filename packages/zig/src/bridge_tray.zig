@@ -22,6 +22,8 @@ pub const A = struct {
     pub const hide = "hide";
     pub const show = "show";
     pub const set_icon = "setIcon";
+    pub const set_icon_animation = "setIconAnimation";
+    pub const stop_icon_animation = "stopIconAnimation";
     pub const set_badge = "setBadge";
 };
 
@@ -35,6 +37,8 @@ pub const capability_actions = [_]capabilities.ActionDecl{
     .{ .name = A.hide, .reply = .none },
     .{ .name = A.show, .reply = .none },
     .{ .name = A.set_icon, .reply = .none },
+    .{ .name = A.set_icon_animation, .reply = .none },
+    .{ .name = A.stop_icon_animation, .reply = .none },
     .{ .name = A.set_badge, .reply = .none },
     // Reachable from JS, dispatched nowhere. `_send` resolves the moment the
     // message is posted, so an app calling this gets a resolved promise and a
@@ -132,12 +136,96 @@ fn decodeUnicodeEscapes(allocator: std.mem.Allocator, input: []const u8) ![]u8 {
 /// height: a glyph sized to the item fills it edge to edge and reads as
 /// oversized next to the system's icons, which carry padding.
 const MENU_BAR_ICON_POINT_SIZE: f64 = 16.0;
+const MIN_ANIMATION_INTERVAL_MS: u32 = 50;
+const MAX_ANIMATION_INTERVAL_MS: u32 = 10_000;
+const DEFAULT_ANIMATION_INTERVAL_MS: u32 = 250;
+const MAX_ANIMATION_FRAMES: usize = 60;
+
+var active_animation_bridge: ?*TrayBridge = null;
+var animation_timer_target: ?*anyopaque = null;
+
+fn onTrayAnimationTick(_: ?*anyopaque, _: ?*anyopaque, _: ?*anyopaque) callconv(.c) void {
+    if (comptime builtin.os.tag != .macos) return;
+    const bridge = active_animation_bridge orelse return;
+    bridge.advanceAnimationFrame();
+}
+
+pub const AnimationSpec = struct {
+    frames: [][]const u8,
+    interval_ms: u32,
+    respect_reduce_motion: bool,
+
+    pub fn deinit(self: *AnimationSpec, allocator: std.mem.Allocator) void {
+        for (self.frames) |frame| allocator.free(frame);
+        allocator.free(self.frames);
+    }
+};
+
+pub fn parseAnimationSpec(allocator: std.mem.Allocator, data: []const u8) !AnimationSpec {
+    const parsed = std.json.parseFromSlice(std.json.Value, allocator, data, .{}) catch {
+        return BridgeError.InvalidJSON;
+    };
+    defer parsed.deinit();
+
+    if (parsed.value != .object) return BridgeError.InvalidJSON;
+    const obj = parsed.value.object;
+
+    const frames_val = obj.get("frames") orelse return BridgeError.InvalidJSON;
+    if (frames_val != .array) return BridgeError.InvalidJSON;
+    const items = frames_val.array.items;
+    if (items.len == 0 or items.len > MAX_ANIMATION_FRAMES) return BridgeError.InvalidJSON;
+
+    var frames = try allocator.alloc([]const u8, items.len);
+    var count: usize = 0;
+    errdefer {
+        for (frames[0..count]) |f| allocator.free(f);
+        allocator.free(frames);
+    }
+
+    for (items, 0..) |item, i| {
+        if (item != .string or item.string.len == 0) return BridgeError.InvalidJSON;
+        frames[i] = try allocator.dupe(u8, item.string);
+        count += 1;
+    }
+
+    var interval_ms: u32 = DEFAULT_ANIMATION_INTERVAL_MS;
+    if (obj.get("intervalMs")) |iv| {
+        switch (iv) {
+            .integer => |n| {
+                const clamped: i64 = @min(@as(i64, MAX_ANIMATION_INTERVAL_MS), @max(@as(i64, MIN_ANIMATION_INTERVAL_MS), n));
+                interval_ms = @intCast(clamped);
+            },
+            .float => |f| {
+                if (std.math.isFinite(f)) {
+                    const clamped = @min(@as(f64, MAX_ANIMATION_INTERVAL_MS), @max(@as(f64, MIN_ANIMATION_INTERVAL_MS), f));
+                    interval_ms = @intFromFloat(clamped);
+                }
+            },
+            else => return BridgeError.InvalidJSON,
+        }
+    }
+
+    var respect_reduce_motion = true;
+    if (obj.get("respectReduceMotion")) |rm| {
+        if (rm != .bool) return BridgeError.InvalidJSON;
+        respect_reduce_motion = rm.bool;
+    }
+
+    return .{
+        .frames = frames,
+        .interval_ms = interval_ms,
+        .respect_reduce_motion = respect_reduce_motion,
+    };
+}
 
 /// Bridge handler for system tray messages from JavaScript
 pub const TrayBridge = struct {
     allocator: std.mem.Allocator,
     tray_handle: ?*anyopaque = null,
     current_menu: ?*anyopaque = null,
+    animation_frames: std.ArrayListUnmanaged(*anyopaque) = .empty,
+    animation_timer: ?*anyopaque = null,
+    animation_index: usize = 0,
 
     const Self = @This();
 
@@ -175,6 +263,10 @@ pub const TrayBridge = struct {
             try self.showTray();
         } else if (std.mem.eql(u8, action, A.set_icon)) {
             try self.setIcon(data);
+        } else if (std.mem.eql(u8, action, A.set_icon_animation)) {
+            try self.setIconAnimation(data);
+        } else if (std.mem.eql(u8, action, A.stop_icon_animation)) {
+            try self.stopIconAnimation();
         } else if (std.mem.eql(u8, action, A.set_badge)) {
             try self.setBadge(data);
         } else {
@@ -269,6 +361,8 @@ pub const TrayBridge = struct {
             .imageWidth = size.width,
             .imageHeight = size.height,
             .imagePosition = macos.msgSend0Ulong(button, "imagePosition"),
+            .animating = self.animation_timer != null,
+            .frameCount = self.animation_frames.items.len,
         }, .{});
         defer self.allocator.free(json);
         bridge_error.sendResultToJS(self.allocator, A.get_state, json);
@@ -298,7 +392,7 @@ pub const TrayBridge = struct {
         // Parse the menu JSON directly - the outer JSON parsing already unescaped it
         log.debug("setMenu: parsing JSON...", .{});
         const menu_items = try tray_menu.parseMenuJSON(self.allocator, menu_json);
-        defer self.allocator.free(menu_items);
+        defer tray_menu.freeMenuItems(self.allocator, menu_items);
         log.debug("setMenu: parsed {} items", .{menu_items.len});
 
         // Create NSMenu (macOS)
@@ -396,6 +490,200 @@ pub const TrayBridge = struct {
         return allocator.dupe(u8, icon.string) catch null;
     }
 
+    /// Load a tray icon (data URL, file path, or SF Symbol) as a retained (+1)
+    /// template NSImage sized for the macOS menu bar. Caller must release.
+    fn loadTrayImage(self: *Self, icon_name: []const u8) !?*anyopaque {
+        if (comptime builtin.os.tag != .macos) return null;
+
+        // First try to resolve icon through cross-platform icons module
+        const resolved_name = if (icons.getIconByName(icon_name)) |icon| blk: {
+            const platform_icon = icons.getPlatformIcon(icon);
+            if (platform_icon.kind == .sf_symbol and platform_icon.value.len > 0) {
+                break :blk platform_icon.value;
+            }
+            break :blk icon_name;
+        } else icon_name;
+
+        const macos = @import("macos.zig");
+        const NSImage = macos.getClass("NSImage");
+        const NSString = macos.getClass("NSString");
+        const ns_name = macos.createNSString(resolved_name);
+
+        const from_data = std.mem.startsWith(u8, resolved_name, "data:");
+        const from_file = !from_data and std.mem.indexOfScalar(u8, resolved_name, '/') != null;
+        if (from_file) {
+            const desktop_capabilities = @import("desktop_capabilities.zig");
+            desktop_capabilities.checkFsPathAllowed(self.allocator, resolved_name) catch {
+                return BridgeError.PermissionDenied;
+            };
+        }
+
+        const image = if (from_data) blk: {
+            const marker = std.mem.indexOf(u8, resolved_name, ";base64,") orelse return BridgeError.InvalidJSON;
+            const encoded = try @import("memory.zig").dupeZ(self.allocator, u8, resolved_name[marker + 8 ..]);
+            defer self.allocator.free(encoded);
+            const encoded_string = macos.msgSend1(NSString, "stringWithUTF8String:", encoded.ptr);
+            const bytes = macos.msgSend2(macos.msgSend0(macos.getClass("NSData"), "alloc"), "initWithBase64EncodedString:options:", encoded_string, @as(usize, 0));
+            if (bytes == null) return BridgeError.InvalidJSON;
+            defer _ = macos.msgSend0(bytes, "release");
+            break :blk macos.msgSend1(macos.msgSend0(NSImage, "alloc"), "initWithData:", bytes);
+        } else if (from_file)
+            macos.msgSend1(macos.msgSend0(NSImage, "alloc"), "initWithContentsOfFile:", ns_name)
+        else
+            macos.msgSend2(NSImage, "imageWithSystemSymbolName:accessibilityDescription:", ns_name, @as(?*anyopaque, null));
+
+        if (image == null) return null;
+
+        if (from_file or from_data) {
+            _ = macos.msgSend1(image, "setTemplate:", @as(c_int, 1));
+            macos.msgSendVoid1Size(image, "setSize:", .{
+                .width = MENU_BAR_ICON_POINT_SIZE,
+                .height = MENU_BAR_ICON_POINT_SIZE,
+            });
+            return image;
+        }
+
+        const NSImageSymbolConfiguration = macos.getClass("NSImageSymbolConfiguration");
+        const NSImageSymbolScaleMedium: c_long = 2;
+        const NSFontWeightRegular: f64 = 0.0;
+        const configuration = macos.msgSendSymbolConfiguration(
+            NSImageSymbolConfiguration,
+            "configurationWithPointSize:weight:scale:",
+            MENU_BAR_ICON_POINT_SIZE,
+            NSFontWeightRegular,
+            NSImageSymbolScaleMedium,
+        );
+
+        const configured = if (configuration != null)
+            macos.msgSend1(image, "imageWithSymbolConfiguration:", configuration)
+        else
+            image;
+        const final_image = if (configured != null) configured else image;
+        _ = macos.msgSend1(final_image, "setTemplate:", @as(c_int, 1));
+        _ = macos.msgSend0(final_image, "retain");
+        return final_image;
+    }
+
+    fn stopAnimationInternal(self: *Self) void {
+        if (comptime builtin.os.tag == .macos) {
+            const macos = @import("macos.zig");
+            if (self.animation_timer) |timer| {
+                _ = macos.msgSend0(timer, "invalidate");
+                _ = macos.msgSend0(timer, "release");
+                self.animation_timer = null;
+            }
+            for (self.animation_frames.items) |frame| {
+                _ = macos.msgSend0(frame, "release");
+            }
+        }
+        self.animation_frames.clearAndFree(self.allocator);
+        self.animation_index = 0;
+        if (active_animation_bridge == self) {
+            active_animation_bridge = null;
+        }
+    }
+
+    fn advanceAnimationFrame(self: *Self) void {
+        if (comptime builtin.os.tag != .macos) return;
+        if (self.animation_frames.items.len == 0) return;
+        const handle = self.tray_handle orelse return;
+        const macos = @import("macos.zig");
+        const button = macos.msgSend0(handle, "button");
+        if (button == null) return;
+
+        self.animation_index = (self.animation_index + 1) % self.animation_frames.items.len;
+        const frame = self.animation_frames.items[self.animation_index];
+        _ = macos.msgSend1(button, "setImage:", frame);
+    }
+
+    fn setIconAnimation(self: *Self, data: []const u8) !void {
+        const handle = try self.requireTrayHandle();
+        var spec = try parseAnimationSpec(self.allocator, data);
+        defer spec.deinit(self.allocator);
+
+        if (comptime builtin.os.tag != .macos) return;
+
+        const macos = @import("macos.zig");
+        const button = macos.msgSend0(handle, "button");
+        if (button == null) return;
+
+        // Decode all frames before stopping the previous animation so a bad
+        // payload leaves the current icon intact.
+        var decoded: std.ArrayListUnmanaged(*anyopaque) = .empty;
+        errdefer {
+            for (decoded.items) |frame| _ = macos.msgSend0(frame, "release");
+            decoded.deinit(self.allocator);
+        }
+
+        for (spec.frames) |frame_src| {
+            if (try self.loadTrayImage(frame_src)) |img| {
+                try decoded.append(self.allocator, img);
+            }
+        }
+        if (decoded.items.len == 0) return BridgeError.InvalidJSON;
+
+        self.stopAnimationInternal();
+
+        // Paint the first frame immediately.
+        _ = macos.msgSend1(button, "setImage:", decoded.items[0]);
+        syncImagePosition(button);
+
+        const reduce_motion = blk: {
+            if (!spec.respect_reduce_motion) break :blk false;
+            const workspace = macos.msgSend0(macos.getClass("NSWorkspace"), "sharedWorkspace");
+            if (workspace == null) break :blk false;
+            break :blk macos.msgSendBool(workspace, "accessibilityDisplayShouldReduceMotion");
+        };
+
+        if (decoded.items.len == 1 or reduce_motion) {
+            for (decoded.items) |frame| _ = macos.msgSend0(frame, "release");
+            decoded.deinit(self.allocator);
+            log.debug("setIconAnimation: showing static first frame (reduce_motion={})", .{reduce_motion});
+            return;
+        }
+
+        if (animation_timer_target == null) {
+            var cls = macos.objc.objc_getClass("CraftTrayIconAnimator");
+            if (cls == null) {
+                cls = macos.objc.objc_allocateClassPair(macos.getClass("NSObject"), "CraftTrayIconAnimator", 0);
+                if (cls == null) return BridgeError.NativeCallFailed;
+                _ = macos.objc.class_addMethod(cls, macos.sel("onFrame:"), @ptrCast(@constCast(&onTrayAnimationTick)), "v@:@");
+                macos.objc.objc_registerClassPair(cls);
+            }
+            animation_timer_target = macos.msgSend0(macos.msgSend0(cls, "alloc"), "init");
+            if (animation_timer_target == null) return BridgeError.NativeCallFailed;
+        }
+
+        const CreateTimer = *const fn (macos.objc.id, macos.objc.SEL, f64, macos.objc.id, macos.objc.SEL, macos.objc.id, bool) callconv(.c) macos.objc.id;
+        const create_timer: CreateTimer = @ptrCast(&macos.objc.objc_msgSend);
+        const interval_sec = @as(f64, @floatFromInt(spec.interval_ms)) / 1000.0;
+        const timer = create_timer(
+            macos.getClass("NSTimer"),
+            macos.sel("timerWithTimeInterval:target:selector:userInfo:repeats:"),
+            interval_sec,
+            animation_timer_target,
+            macos.sel("onFrame:"),
+            null,
+            true,
+        );
+        if (timer == null) return BridgeError.NativeCallFailed;
+        _ = macos.msgSend0(timer, "retain");
+
+        self.animation_frames = decoded;
+        self.animation_index = 0;
+        self.animation_timer = timer;
+        active_animation_bridge = self;
+
+        const run_loop = macos.msgSend0(macos.getClass("NSRunLoop"), "mainRunLoop");
+        _ = macos.msgSend2(run_loop, "addTimer:forMode:", timer, macos.createNSString("kCFRunLoopCommonModes"));
+        log.debug("setIconAnimation: started {} frames at {}ms", .{ self.animation_frames.items.len, spec.interval_ms });
+    }
+
+    fn stopIconAnimation(self: *Self) !void {
+        _ = try self.requireTrayHandle();
+        self.stopAnimationInternal();
+    }
+
     fn setIcon(self: *Self, data: []const u8) !void {
         const handle = try self.requireTrayHandle();
 
@@ -408,104 +696,21 @@ pub const TrayBridge = struct {
         };
         defer if (owns_name) self.allocator.free(icon_name);
 
-        // First try to resolve icon through cross-platform icons module
-        const resolved_name = if (icons.getIconByName(icon_name)) |icon| blk: {
-            const platform_icon = icons.getPlatformIcon(icon);
-            if (platform_icon.kind == .sf_symbol and platform_icon.value.len > 0) {
-                break :blk platform_icon.value;
-            }
-            break :blk icon_name;
-        } else icon_name;
-
-        if (builtin.os.tag == .macos) {
+        if (comptime builtin.os.tag == .macos) {
             const macos = @import("macos.zig");
-
-            // Get NSStatusItem button
             const button = macos.msgSend0(handle, "button");
             if (button == null) return;
 
-            // Try to load SF Symbol
-            const NSImage = macos.getClass("NSImage");
-            const NSString = macos.getClass("NSString");
-            const ns_name = macos.createNSString(resolved_name);
+            self.stopAnimationInternal();
 
-            // A path loads that file as the icon; anything else is an SF Symbol
-            // name. Apps whose mark is not in the system set — a particular cup,
-            // a logo — ship a PDF or PNG and point at it, and still get the
-            // template tinting the symbols get.
-            const from_data = std.mem.startsWith(u8, resolved_name, "data:");
-            const from_file = !from_data and std.mem.indexOfScalar(u8, resolved_name, '/') != null;
-            if (from_file) {
-                const desktop_capabilities = @import("desktop_capabilities.zig");
-                desktop_capabilities.checkFsPathAllowed(self.allocator, resolved_name) catch {
-                    return BridgeError.PermissionDenied;
-                };
-            }
-            const image = if (from_data) blk: {
-                const marker = std.mem.indexOf(u8, resolved_name, ";base64,") orelse return BridgeError.InvalidJSON;
-                const encoded = try @import("memory.zig").dupeZ(self.allocator, u8, resolved_name[marker + 8 ..]);
-                defer self.allocator.free(encoded);
-                const encoded_string = macos.msgSend1(NSString, "stringWithUTF8String:", encoded.ptr);
-                const bytes = macos.msgSend2(macos.msgSend0(macos.getClass("NSData"), "alloc"), "initWithBase64EncodedString:options:", encoded_string, @as(usize, 0));
-                if (bytes == null) return BridgeError.InvalidJSON;
-                defer _ = macos.msgSend0(bytes, "release");
-                break :blk macos.msgSend1(macos.msgSend0(NSImage, "alloc"), "initWithData:", bytes);
-            } else if (from_file)
-                macos.msgSend1(macos.msgSend0(NSImage, "alloc"), "initWithContentsOfFile:", ns_name)
-            else
-                macos.msgSend2(NSImage, "imageWithSystemSymbolName:accessibilityDescription:", ns_name, @as(?*anyopaque, null));
-
-            defer if ((from_file or from_data) and image != null) {
-                _ = macos.msgSend0(image, "release");
-            };
-
-            if (image != null and (from_file or from_data)) {
-                // A file-backed image carries its own artwork, so it only needs
-                // sizing and template tinting.
-                _ = macos.msgSend1(image, "setTemplate:", @as(c_int, 1));
-                macos.msgSendVoid1Size(image, "setSize:", .{
-                    .width = MENU_BAR_ICON_POINT_SIZE,
-                    .height = MENU_BAR_ICON_POINT_SIZE,
-                });
-                _ = macos.msgSend1(button, "setImage:", image);
+            const image = try self.loadTrayImage(icon_name);
+            if (image) |img| {
+                defer _ = macos.msgSend0(img, "release");
+                _ = macos.msgSend1(button, "setImage:", img);
                 syncImagePosition(button);
-                log.debug("Set template icon from image data or file", .{});
-            } else if (image != null) {
-                // An SF Symbol with no configuration inherits a point size from
-                // the control's font, which in a status item button renders as a
-                // few-pixel speck. Ask for the menu bar's own metrics — 16pt at
-                // the large scale — so the glyph matches what AppKit and other
-                // menu bar apps draw.
-                const NSImageSymbolConfiguration = macos.getClass("NSImageSymbolConfiguration");
-                const NSImageSymbolScaleMedium: c_long = 2;
-                const NSFontWeightRegular: f64 = 0.0;
-                const configuration = macos.msgSendSymbolConfiguration(
-                    NSImageSymbolConfiguration,
-                    "configurationWithPointSize:weight:scale:",
-                    MENU_BAR_ICON_POINT_SIZE,
-                    NSFontWeightRegular,
-                    NSImageSymbolScaleMedium,
-                );
-
-                const configured = if (configuration != null)
-                    macos.msgSend1(image, "imageWithSymbolConfiguration:", configuration)
-                else
-                    image;
-                const final_image = if (configured != null) configured else image;
-
-                // Template rendering lets macOS tint the glyph for light mode,
-                // dark mode and the highlighted menu bar.
-                _ = macos.msgSend1(final_image, "setTemplate:", @as(c_int, 1));
-                _ = macos.msgSend1(button, "setImage:", final_image);
-
-                // An NSButton whose imagePosition is NSNoImage — the default for
-                // a status item button created with a title — draws no image at
-                // all, so the assignment above was invisible.
-                syncImagePosition(button);
-
-                log.debug("Set SF Symbol icon: {s}", .{resolved_name});
+                log.debug("Set tray icon", .{});
             } else {
-                log.debug("SF Symbol not found: {s}", .{resolved_name});
+                log.debug("Tray icon not found: {s}", .{icon_name});
             }
         }
     }
@@ -534,8 +739,25 @@ pub const TrayBridge = struct {
     }
 
     pub fn deinit(self: *Self) void {
+        self.stopAnimationInternal();
         if (self.current_menu) |menu| {
             tray_menu.destroyNSMenu(menu);
         }
     }
 };
+
+test "parseAnimationSpec validates frames, clamps interval, and defaults reduce motion" {
+    var spec = try parseAnimationSpec(std.testing.allocator, "{\"frames\":[\"cup.and.saucer\",\"cup.and.saucer.fill\"],\"intervalMs\":220}");
+    defer spec.deinit(std.testing.allocator);
+
+    try std.testing.expectEqual(@as(usize, 2), spec.frames.len);
+    try std.testing.expectEqual(@as(u32, 220), spec.interval_ms);
+    try std.testing.expect(spec.respect_reduce_motion);
+
+    var clamped = try parseAnimationSpec(std.testing.allocator, "{\"frames\":[\"a\"],\"intervalMs\":5,\"respectReduceMotion\":false}");
+    defer clamped.deinit(std.testing.allocator);
+    try std.testing.expectEqual(MIN_ANIMATION_INTERVAL_MS, clamped.interval_ms);
+    try std.testing.expect(!clamped.respect_reduce_motion);
+
+    try std.testing.expectError(BridgeError.InvalidJSON, parseAnimationSpec(std.testing.allocator, "{\"frames\":[]}"));
+}

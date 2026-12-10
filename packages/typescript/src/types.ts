@@ -685,10 +685,18 @@ export interface AppConfig {
  */
 export interface CraftTrayAPI {
     /** Read the rendered macOS status item, including its decoded image. */
-    getState(): Promise<{ title: string, tooltip: string, visible: boolean, hasIcon: boolean, template: boolean, imageWidth: number, imageHeight: number, imagePosition: number }>
+    getState(): Promise<{ title: string, tooltip: string, visible: boolean, hasIcon: boolean, template: boolean, imageWidth: number, imageHeight: number, imagePosition: number, animating?: boolean, frameCount?: number }>
 
     /** SF Symbol name, image path, or base64 image data URL. */
     setIcon(icon: string): Promise<void>
+    /**
+     * Animate the tray icon natively using pre-decoded template image frames.
+     * Runs on the native main run loop so animation stays smooth even while the
+     * webview window is hidden. Calling `setIcon` or `stopIconAnimation` stops it.
+     */
+    setIconAnimation?(frames: string[], intervalMs?: number, options?: { respectReduceMotion?: boolean }): Promise<void>
+    /** Stop any active native tray icon animation. */
+    stopIconAnimation?(): Promise<void>
     /**
      * Update the system tray title/text
      * Updates in real-time (60fps max)

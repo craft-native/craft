@@ -1850,6 +1850,11 @@
     },
     setTooltip: function (t)        { return _send('tray', 'setTooltip', String(t == null ? '' : t)) },
     setIcon:    function (icon)     { return _send('tray', 'setIcon', _stringify({ icon: String(icon) })) },
+    setIconAnimation: function (frames, intervalMs, options) {
+      const opts = options || {}
+      return _send('tray', 'setIconAnimation', _stringify({ frames: Array.isArray(frames) ? frames.map(String) : [], intervalMs: typeof intervalMs === 'number' ? intervalMs : 250, respectReduceMotion: opts.respectReduceMotion !== false }))
+    },
+    stopIconAnimation: function ()  { return _send('tray', 'stopIconAnimation') },
     setMenu:    function (items)    { return _send('tray', 'setMenu', _stringify(items || [])) },
     destroy:    function ()         { return _send('tray', 'destroy') },
     onClick:    function (cb) {
