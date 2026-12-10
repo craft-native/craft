@@ -1,5 +1,21 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.589...v0.0.590)
+
+## 🚀 Features
+
+- **tray,power**: add native tray icon animation, full tray menus, and IOKit battery info ([5d4d4cc](https://github.com/craft-native/craft/commit/5d4d4cc)) _(by Chris Breuer)_
+
+## 🐛 Bug Fixes
+
+- **ios**: validate simulator scroll gesture coordinates ([a9cd7d8](https://github.com/craft-native/craft/commit/a9cd7d8)) _(by Chris)_
+- **cli**: honor desktop window and capability settings ([5f7b428](https://github.com/craft-native/craft/commit/5f7b428)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris_
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.588...v0.0.589)
 
 ## 🚀 Features

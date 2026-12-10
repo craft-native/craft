@@ -1,6 +1,6 @@
 {
   "name": "@craft-native/ts-maps",
-  "version": "0.0.589",
+  "version": "0.0.590",
   "private": false,
   "type": "module",
   "sideEffects": false,
