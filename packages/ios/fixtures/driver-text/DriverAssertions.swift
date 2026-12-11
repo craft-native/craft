@@ -211,4 +211,48 @@ extension DriverTests {
         XCTAssertFalse(rejectedEvents.contains { $0["event"] as? String == "editingChanged" })
         XCTAssertEqual(identified("delayed-field").value as? String ?? "", "")
     }
+
+    /// #649: both automatic and manual SFSafariViewController dismissal must
+    /// settle without raising snapshot errors on disappearing remote elements
+    /// and still resolve the native confirmation screen underneath.
+    func testSafariSheetAutomaticAndManualDismissalResolveNativeConfirmation() {
+        bundledJourney = true
+        app.launchArguments = ["safari-dismissal"]
+        defer { app.terminate(); app.launchArguments = [] }
+        app.launch()
+        XCTAssertTrue(identified("open-auto-safari").waitForExistence(timeout: 10))
+
+        // 1. Automatic dismissal: read scrollViewport() across the transition,
+        // then verify native tracking text and scrolling underneath.
+        run("tapid open-auto-safari")
+        _ = app.otherElements["TopBrowserBar"].waitForExistence(timeout: 5)
+        let autoDeadline = Date().addingTimeInterval(1.5)
+        while Date() < autoDeadline {
+            let viewport = scrollViewport()
+            XCTAssertFalse(viewport.isEmpty)
+            if identified("order-status").isHittable { break }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        run("expectexact €13.03 | 10")
+        run("expectexact Your order was updated. | 10")
+        run("scrollto Confirm order")
+
+        // 2. Manual Close: tap Safari's Close button, immediately query
+        // presentedScopes() across detachment, then verify native confirmation.
+        run("scrollto Open manual-close Safari")
+        run("tapid open-manual-safari")
+        run("expectexact Close | 10")
+        run("tapexact Close")
+        let manualDeadline = Date().addingTimeInterval(1.2)
+        while Date() < manualDeadline {
+            let scopes = presentedScopes()
+            XCTAssertFalse(scopes.isEmpty)
+            if identified("order-status").isHittable { break }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        run("expectexact Your order was updated. | 10")
+        run("scrollto Confirm order")
+        run("tapexact Confirm order")
+        run("labelid confirm-count Confirmed: 1")
+    }
 }

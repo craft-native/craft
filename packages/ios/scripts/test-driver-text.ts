@@ -86,7 +86,7 @@ ${renderer.slice(solidStart, solidEnd)}`)
   if (summary.exitCode !== 0) throw new Error(summary.stderr.toString())
   const counts = JSON.parse(summary.stdout.toString())
   // xcresult counts the negative test in expectedFailures, not passedTests.
-  if (counts.result !== 'Passed' || counts.totalTestCount !== 7 || counts.passedTests !== 4 || counts.expectedFailures !== 3 || counts.failedTests !== 0 || counts.skippedTests !== 0)
+  if (counts.result !== 'Passed' || counts.totalTestCount !== 8 || counts.passedTests !== 5 || counts.expectedFailures !== 3 || counts.failedTests !== 0 || counts.skippedTests !== 0)
     throw new Error(`Driver text acceptance failed: ${JSON.stringify(counts)}`)
   console.log('Native driver scrolled controls above native tab bars, dismissed delayed dialogs without touching matching body controls, verified toggles, rejected unresponsive controls and refused focus, edited Unicode text, and observed delayed/native WebKit input focus.')
 }

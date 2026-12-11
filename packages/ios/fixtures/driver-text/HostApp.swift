@@ -1,6 +1,8 @@
 import UIKit
 import WebKit
 import AVFAudio
+import SafariServices
+import Network
 
 @main
 final class DriverTextHost: UIResponder, UIApplicationDelegate {
@@ -34,6 +36,8 @@ final class DriverTextScene: UIResponder, UIWindowSceneDelegate {
             window.rootViewController = DriverDismissController()
         } else if ProcessInfo.processInfo.arguments.contains("browser-focus") {
             window.rootViewController = DriverBrowserFocusController()
+        } else if ProcessInfo.processInfo.arguments.contains("safari-dismissal") {
+            window.rootViewController = DriverSafariDismissalController()
         } else if ProcessInfo.processInfo.arguments.contains("invalid-toggle-evidence") {
             window.rootViewController = DriverToggleEvidenceController()
         } else {
@@ -438,5 +442,133 @@ final class DriverDismissController: UIViewController {
             stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
             stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
         ])
+    }
+}
+
+/// Presents a real SFSafariViewController over a scrollable native confirmation
+/// screen so #649 exercises both automatic dismissal and manual Close.
+final class DriverSafariDismissalController: UIViewController {
+    private var listener: NWListener?
+    private var localURL: URL?
+    private var confirmTaps = 0
+    private let confirmCount = UILabel()
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .systemBackground
+        startLoopbackServer()
+
+        let scroll = UIScrollView()
+        let content = UIView()
+        for item in [scroll, content] { item.translatesAutoresizingMaskIntoConstraints = false }
+        view.addSubview(scroll)
+        scroll.addSubview(content)
+
+        let total = UILabel()
+        total.text = "€13.03"
+        total.accessibilityIdentifier = "order-total"
+        let status = UILabel()
+        status.text = "Your order was updated."
+        status.accessibilityIdentifier = "order-status"
+        confirmCount.text = "Confirmed: 0"
+        confirmCount.accessibilityIdentifier = "confirm-count"
+
+        let openAuto = UIButton(type: .system)
+        openAuto.setTitle("Open auto-close Safari", for: .normal)
+        openAuto.accessibilityIdentifier = "open-auto-safari"
+        openAuto.addAction(UIAction { [weak self] _ in
+            self?.presentSafari(autoDismissAfter: 0.7)
+        }, for: .touchUpInside)
+
+        let openManual = UIButton(type: .system)
+        openManual.setTitle("Open manual-close Safari", for: .normal)
+        openManual.accessibilityIdentifier = "open-manual-safari"
+        openManual.addAction(UIAction { [weak self] _ in
+            self?.presentSafari(autoDismissAfter: nil)
+        }, for: .touchUpInside)
+
+        let confirm = UIButton(type: .system)
+        confirm.setTitle("Confirm order", for: .normal)
+        confirm.accessibilityIdentifier = "confirm-order"
+        confirm.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.confirmTaps += 1
+            self.confirmCount.text = "Confirmed: \(self.confirmTaps)"
+        }, for: .touchUpInside)
+
+        for item in [total, status, confirmCount, openAuto, openManual, confirm] {
+            item.translatesAutoresizingMaskIntoConstraints = false
+            content.addSubview(item)
+        }
+        NSLayoutConstraint.activate([
+            scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            content.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+            content.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
+            content.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+            content.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+            content.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
+            content.heightAnchor.constraint(equalToConstant: 1400),
+            total.topAnchor.constraint(equalTo: content.topAnchor, constant: 24),
+            total.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
+            status.topAnchor.constraint(equalTo: total.bottomAnchor, constant: 12),
+            status.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
+            confirmCount.topAnchor.constraint(equalTo: status.bottomAnchor, constant: 12),
+            confirmCount.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
+            openAuto.topAnchor.constraint(equalTo: confirmCount.bottomAnchor, constant: 20),
+            openAuto.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
+            openAuto.heightAnchor.constraint(equalToConstant: 44),
+            openManual.topAnchor.constraint(equalTo: openAuto.bottomAnchor, constant: 12),
+            openManual.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
+            openManual.heightAnchor.constraint(equalToConstant: 44),
+            confirm.topAnchor.constraint(equalTo: content.topAnchor, constant: 1050),
+            confirm.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
+            confirm.heightAnchor.constraint(equalToConstant: 44),
+        ])
+    }
+
+    private func startLoopbackServer() {
+        let params = NWParameters.tcp
+        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
+        guard let listener = try? NWListener(using: params) else { return }
+        listener.stateUpdateHandler = { [weak self, weak listener] state in
+            if case .ready = state, let port = listener?.port?.rawValue {
+                DispatchQueue.main.async {
+                    self?.localURL = URL(string: "http://127.0.0.1:\(port)/")
+                }
+            }
+        }
+        listener.newConnectionHandler = { connection in
+            connection.start(queue: .global(qos: .userInitiated))
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { _, _, _, _ in
+                let body = "<!doctype html><html><head><title>Sandbox</title></head><body><h1>Stripe Sandbox</h1><p>Pending tip</p></body></html>"
+                let response = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
+                connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in
+                    connection.cancel()
+                })
+            }
+        }
+        listener.start(queue: .global(qos: .userInitiated))
+        self.listener = listener
+    }
+
+    private func presentSafari(autoDismissAfter delay: TimeInterval?) {
+        let url = localURL ?? URL(string: "https://example.com")!
+        let safari = SFSafariViewController(url: url)
+        safari.dismissButtonStyle = .close
+        safari.modalPresentationStyle = .pageSheet
+        present(safari, animated: true) { [weak self, weak safari] in
+            guard let delay else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                guard let self, self.presentedViewController === safari else { return }
+                self.dismiss(animated: true)
+            }
+        }
+    }
+
+    deinit {
+        listener?.cancel()
     }
 }

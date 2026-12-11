@@ -47,6 +47,11 @@ precondition(visibleScrollFrame(CGRect(x: 24, y: 700, width: 354, height: 44), i
 precondition(browserContentFrame(app, topBar: CGRect(x: 0, y: 59, width: 402, height: 44), bottomBar: nativeBar).minY == 103)
 precondition(browserContentFrame(app, topBar: nil, bottomBar: .zero) == app)
 precondition(browserContentFrame(app, topBar: nil, bottomBar: CGRect(x: 0, y: 900, width: 402, height: 83)) == app)
+// #649: atomic snapshot viewport falls back to native chrome when Safari detaches or slides off-screen.
+precondition(resolvedScrollViewport(appFrame: web, webView: web, topBrowserBar: topBar, bottomBrowserBar: bottomBar, navigationBar: nil, tabBar: nil) == content)
+precondition(resolvedScrollViewport(appFrame: app, webView: app, topBrowserBar: CGRect(x: 0, y: 900, width: 402, height: 70), bottomBrowserBar: nil, navigationBar: CGRect(x: 0, y: 59, width: 402, height: 44), tabBar: nativeBar) == CGRect(x: 0, y: 103, width: 402, height: 688))
+precondition(resolvedScrollViewport(appFrame: app, webView: nil, topBrowserBar: nil, bottomBrowserBar: nil, navigationBar: nil, tabBar: nativeBar) == nativeContent)
+precondition(resolvedScrollViewport(appFrame: app, webView: CGRect(x: 0, y: 900, width: 402, height: 600), topBrowserBar: topBar, bottomBrowserBar: nil, navigationBar: nil, tabBar: nativeBar) == nativeContent)
 print("browser scroll viewport passed")
 `)
     const child = Bun.spawn(['swift', source], { stdout: 'pipe', stderr: 'pipe' })

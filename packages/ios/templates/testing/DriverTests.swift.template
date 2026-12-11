@@ -137,19 +137,47 @@ final class DriverTests: XCTestCase {
         app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@", id)).firstMatch
     }
 
+    /// Reads an element's frame via throwing `snapshot()` so a remote Safari
+    /// element that vanishes after `.exists` never fails the test mid-dismissal (#649).
+    private func safeFrame(of element: XCUIElement) -> CGRect? {
+        guard element.exists, let frame = try? element.snapshot().frame, !frame.isEmpty else { return nil }
+        return frame
+    }
+
+    private func safePresentedElements(in query: XCUIElementQuery) -> [XCUIElement] {
+        let first = query.firstMatch
+        guard first.exists, (try? first.snapshot()) != nil else { return [] }
+        var found = [first]
+        for index in 1..<4 {
+            let next = query.element(boundBy: index)
+            guard next.exists, (try? next.snapshot()) != nil else { break }
+            found.append(next)
+        }
+        return found
+    }
+
+    private func firstHittableMatch(in query: XCUIElementQuery) -> XCUIElement? {
+        let first = query.firstMatch
+        guard first.exists else { return nil }
+        if (try? first.snapshot()) != nil, first.isHittable { return first }
+        for index in 1..<8 {
+            let candidate = query.element(boundBy: index)
+            guard candidate.exists else { break }
+            if (try? candidate.snapshot()) != nil, candidate.isHittable { return candidate }
+        }
+        return nil
+    }
+
     func element(containing text: String, in target: XCUIApplication? = nil) -> XCUIElement? {
         let root = target ?? app
         let predicate = NSPredicate(format: "label CONTAINS[c] %@ OR value CONTAINS[c] %@ OR identifier == %@", text, text, text)
         for query in [root.buttons, root.links, root.staticTexts, root.otherElements, root.cells, root.textFields] {
-            let matches = query.matching(predicate)
-            let count = min(matches.count, 25)
-            for index in 0..<count {
-                let candidate = matches.element(boundBy: index)
-                if candidate.exists && candidate.isHittable { return candidate }
+            if let candidate = firstHittableMatch(in: query.matching(predicate)) {
+                return candidate
             }
         }
         let any = root.descendants(matching: .any).matching(predicate).firstMatch
-        return any.exists ? any : nil
+        return any.exists && (try? any.snapshot()) != nil ? any : nil
     }
 
     func passwordPromptDismissalAllowed(label: String, title: String, pending: Bool) -> Bool {
@@ -192,8 +220,10 @@ final class DriverTests: XCTestCase {
     }
 
     func presentedScopes() -> [XCUIElement] {
-        let alerts = app.alerts.allElementsBoundByIndex.filter { $0.exists }
-        let sheets = app.sheets.allElementsBoundByIndex.filter { $0.exists }
+        // Avoid `allElementsBoundByIndex`, which resolves disappearing remote
+        // Safari sheet elements during dismissal and fails XCTest (#649).
+        let alerts = safePresentedElements(in: app.alerts)
+        let sheets = safePresentedElements(in: app.sheets)
         return searchScopes(alerts: alerts, sheets: sheets, app: app as XCUIElement)
     }
 
@@ -201,10 +231,8 @@ final class DriverTests: XCTestCase {
         let predicate = NSPredicate(format: "label == %@", label)
         for scope in presentedScopes() {
             for query in [scope.buttons, scope.links, scope.staticTexts, scope.textFields, scope.textViews] {
-                let matches = query.matching(predicate)
-                for index in 0..<min(matches.count, 25) {
-                    let candidate = matches.element(boundBy: index)
-                    if candidate.exists && candidate.isHittable { return candidate }
+                if let candidate = firstHittableMatch(in: query.matching(predicate)) {
+                    return candidate
                 }
             }
         }
@@ -234,20 +262,46 @@ final class DriverTests: XCTestCase {
         return CGRect(x: frame.minX, y: top, width: frame.width, height: max(0, bottom - top))
     }
 
-    func scrollViewport() -> CGRect {
-        let webView = app.webViews.firstMatch
-        let topBar = app.otherElements["TopBrowserBar"]
-        let bottomBar = app.toolbars["BottomBrowserToolbar"]
-        if webView.exists, topBar.exists || bottomBar.exists {
-            return browserContentFrame(webView.frame.intersection(app.frame),
-                topBar: topBar.exists ? topBar.frame : nil,
-                bottomBar: bottomBar.exists ? bottomBar.frame : nil)
+    /// Resolves browser vs native chrome from one atomic frame set so a
+    /// dismissing remote Safari sheet cannot vanish between existence and frame reads (#649).
+    func resolvedScrollViewport(
+        appFrame: CGRect,
+        webView: CGRect?,
+        topBrowserBar: CGRect?,
+        bottomBrowserBar: CGRect?,
+        navigationBar: CGRect?,
+        tabBar: CGRect?
+    ) -> CGRect {
+        let visibleTopBrowser = topBrowserBar.flatMap { !$0.isEmpty && $0.intersects(appFrame) ? $0 : nil }
+        let visibleBottomBrowser = bottomBrowserBar.flatMap { !$0.isEmpty && $0.intersects(appFrame) ? $0 : nil }
+        if let webView, !webView.isEmpty, visibleTopBrowser != nil || visibleBottomBrowser != nil {
+            let clipped = webView.intersection(appFrame)
+            if !clipped.isEmpty {
+                return browserContentFrame(clipped, topBar: visibleTopBrowser, bottomBar: visibleBottomBrowser)
+            }
         }
+        return browserContentFrame(
+            appFrame,
+            topBar: navigationBar.flatMap { !$0.isEmpty ? $0 : nil },
+            bottomBar: tabBar.flatMap { !$0.isEmpty ? $0 : nil }
+        )
+    }
+
+    func scrollViewport() -> CGRect {
+        let appFrame = (try? app.snapshot().frame) ?? .zero
+        let webView = safeFrame(of: app.webViews.firstMatch)
+        let topBar = safeFrame(of: app.otherElements["TopBrowserBar"])
+        let bottomBar = safeFrame(of: app.toolbars["BottomBrowserToolbar"])
         let navigationBar = app.navigationBars.firstMatch
         let tabBar = app.tabBars.firstMatch
-        return browserContentFrame(app.frame,
-            topBar: navigationBar.exists ? navigationBar.frame : nil,
-            bottomBar: tabBar.exists ? tabBar.frame : nil)
+        return resolvedScrollViewport(
+            appFrame: appFrame,
+            webView: webView,
+            topBrowserBar: topBar,
+            bottomBrowserBar: bottomBar,
+            navigationBar: safeFrame(of: navigationBar),
+            tabBar: safeFrame(of: tabBar)
+        )
     }
 
     /// A short target fits entirely; an oversized target fills the viewport.
@@ -265,19 +319,21 @@ final class DriverTests: XCTestCase {
     }
 
     func scrollTargetVisible(_ target: XCUIElement?, in viewport: CGRect) -> Bool {
-        guard let target, target.exists, target.isHittable else { return false }
-        let frame = target.frame
+        guard let target, target.exists, let snapshot = try? target.snapshot(), target.isHittable else { return false }
+        let frame = snapshot.frame
         guard visibleScrollFrame(frame, in: viewport) else { return false }
         // Hittable alone accepts controls clipped by the scroll view's edge.
         // Only an ancestor scroll view clips this target, not its siblings.
-        // One that does not overlap the target is not its ancestor, whatever
-        // the descendants query says: with a keyboard up, the query matched
-        // a form's Send button inside the keyboard's suggestion strip, and
-        // Send, in full view above the keys, could never be scrolled to.
-        let identity = NSPredicate(format: "identifier == %@ AND label == %@", target.identifier, target.label)
-        for scroll in app.scrollViews.allElementsBoundByIndex where scroll.frame.intersects(frame) {
+        // Probe bounded indices via throwing `snapshot()` instead of
+        // `allElementsBoundByIndex` so vanishing remote scroll views do not fail (#649).
+        let identity = NSPredicate(format: "identifier == %@ AND label == %@", snapshot.identifier, snapshot.label)
+        let scrolls = app.scrollViews
+        for index in 0..<8 {
+            let scroll = scrolls.element(boundBy: index)
+            guard scroll.exists else { break }
+            guard let scrollFrame = try? scroll.snapshot().frame, scrollFrame.intersects(frame) else { continue }
             if scroll.descendants(matching: .any).matching(identity).firstMatch.exists,
-               !visibleScrollFrame(frame, in: scroll.frame.intersection(viewport)) { return false }
+               !visibleScrollFrame(frame, in: scrollFrame.intersection(viewport)) { return false }
         }
         return true
     }
@@ -294,12 +350,21 @@ final class DriverTests: XCTestCase {
     /// below the screen while drawing it over the lower half - and it stops
     /// short of a keyboard whose frame is known.
     func scrollPage(towardTop: Bool, in frame: CGRect) {
+        guard !frame.isEmpty, frame.minX.isFinite, frame.minY.isFinite, frame.width.isFinite, frame.height.isFinite else {
+            Thread.sleep(forTimeInterval: 0.25)
+            return
+        }
         var lower = frame.minY + frame.height * 0.55
-        let keyboard = app.keyboards.firstMatch
-        if keyboard.exists, !keyboard.frame.isEmpty, keyboard.frame.minY < frame.maxY {
+        let keyboardElement = app.keyboards.firstMatch
+        if keyboardElement.exists, let keyboard = try? keyboardElement.snapshot(),
+           !keyboard.frame.isEmpty, keyboard.frame.minY < frame.maxY {
             lower = min(lower, keyboard.frame.minY - 24)
         }
         let upper = max(frame.minY + frame.height * 0.15, lower - frame.height * 0.4)
+        guard upper.isFinite, lower.isFinite, upper < lower else {
+            Thread.sleep(forTimeInterval: 0.25)
+            return
+        }
         let point = { (y: CGFloat) in self.app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: frame.midX, dy: y)) }
         let (from, to) = towardTop ? (point(upper), point(lower)) : (point(lower), point(upper))
         from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .default, thenHoldForDuration: 0.2)
@@ -465,11 +530,11 @@ final class DriverTests: XCTestCase {
     ///
     /// Waiting before the one gesture is not a second gesture.
     func settledFrame(_ target: XCUIElement, within seconds: TimeInterval = 1.0) -> CGRect {
-        var frame = target.frame
+        var frame = (try? target.snapshot().frame) ?? .zero
         let deadline = Date().addingTimeInterval(seconds)
         while Date() < deadline {
             Thread.sleep(forTimeInterval: 0.1)
-            let next = target.frame
+            guard let next = try? target.snapshot().frame else { return frame }
             if next.equalTo(frame) { return frame }
             frame = next
         }
@@ -927,7 +992,8 @@ final class DriverTests: XCTestCase {
                     return
                 }
                 guard attempt < 12 else { break }
-                let towardTop = found.map { !$0.frame.isEmpty && $0.frame.midY < viewport.midY } ?? false
+                let targetFrame = found.flatMap { try? $0.snapshot().frame } ?? .zero
+                let towardTop = !targetFrame.isEmpty && targetFrame.midY < viewport.midY
                 scrollPage(towardTop: towardTop, in: viewport)
             }
             check(false, "scrollto \(arg)")
