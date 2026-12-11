@@ -653,6 +653,8 @@ final class ScriptThreadUnitTests: XCTestCase {
                 XCTAssertFalse(record.summary.contains(forbidden), "leaked \(forbidden) in \(record.summary)")
             }
 
+            // The script thread retains the timeout before it enqueues the file write.
+            CraftNativeScriptThread.queue.sync {}
             CraftFramePacing.shared.flush()
             let trace = try String(contentsOf: traceLog, encoding: .utf8)
             XCTAssertTrue(trace.contains("capability Network.fetch /api/directory Home timeout="), trace)
