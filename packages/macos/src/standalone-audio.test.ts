@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from 'bun:test'
+import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -156,17 +156,23 @@ function infoPlist(): string {
 `
 }
 
-test.skipIf(process.platform !== 'darwin')('standalone menu-bar app runs without apiUrl, plays bundled audio, posts across __app, and quits cleanly', async () => {
-  const bundlePath = join(scratch, 'native-screen.js')
-  writeFileSync(bundlePath, bundleSource)
-  const built = await buildMacOSNative({
-    outdir: join(scratch, 'build'),
-    nativeBundle: bundlePath,
-    audio: true,
-    testDriver: true,
-    minimumSystemVersion: '13.0',
-  })
+let built: Awaited<ReturnType<typeof buildMacOSNative>>
+if (process.platform === 'darwin') {
+  // Cold runners provision the pinned compiler and engine before running the app.
+  beforeAll(async () => {
+    const bundlePath = join(scratch, 'native-screen.js')
+    writeFileSync(bundlePath, bundleSource)
+    built = await buildMacOSNative({
+      outdir: join(scratch, 'build'),
+      nativeBundle: bundlePath,
+      audio: true,
+      testDriver: true,
+      minimumSystemVersion: '13.0',
+    })
+  }, 360_000)
+}
 
+test.skipIf(process.platform !== 'darwin')('standalone menu-bar app runs without apiUrl, plays bundled audio, posts across __app, and quits cleanly', async () => {
   const app = join(scratch, 'StandaloneAudio.app')
   const macosDir = join(app, 'Contents/MacOS')
   const resDir = join(app, 'Contents/Resources')
