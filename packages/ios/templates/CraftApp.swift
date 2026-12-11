@@ -2452,6 +2452,7 @@ struct CraftConfig: Codable {
     var enableOrientationLock: Bool = false
     var enableDeepLinks: Bool = false
     var enableQRScanner: Bool = false
+    var enableCardScanner: Bool = false
     var enableFilePicker: Bool = false
     var enableFileDownload: Bool = false
     var enableSocialAuth: Bool = false

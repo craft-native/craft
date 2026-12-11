@@ -48,7 +48,7 @@ export function iosFeatures(config: Partial<CraftConfig>): IOSFeature[] {
     auth: config.enableSocialAuth || config.enablePasskeys,
     background_tasks: config.enableBackgroundTasks || Boolean(config.backgroundRefresh?.enabled),
     ar: config.enableAR,
-    ml: config.enableMLKit || config.enableQRScanner,
+    ml: config.enableMLKit || config.enableQRScanner || config.enableCardScanner,
     widgets: config.enableWidgets || config.enableLiveActivities,
     intents: Boolean(config.appShortcuts?.length),
     watch: config.enableWatchApp,
@@ -71,7 +71,7 @@ export function iosPermissions(config: Partial<CraftConfig>): IOSPermission[] {
   const enabled: Record<IOSPermission, boolean | undefined> = {
     speech: config.enableSpeechRecognition,
     microphone: config.enableSpeechRecognition || config.enableAudioRecording || config.enableVideoRecording,
-    camera: config.enableCamera || config.enableVideoRecording || config.enableQRScanner || config.enableAR,
+    camera: config.enableCamera || config.enableVideoRecording || config.enableQRScanner || config.enableCardScanner || config.enableAR,
     photos: config.enableCamera || config.enableVideoRecording,
     location: config.enableGeolocation || config.enableBackgroundLocation,
     contacts: config.enableContacts,

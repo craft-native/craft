@@ -1,6 +1,9 @@
 import Foundation
 #if CRAFT_PERMISSION_CAMERA
 import AVFoundation
+#if CRAFT_FEATURE_ML
+import Vision
+#endif
 #endif
 #if CRAFT_PERMISSION_MOTION
 import CoreMotion
@@ -963,6 +966,7 @@ enum CraftNativeActions {
         values.append("media-remove")
         if config.enableCamera { values.append("camera") }
         if config.enableQRScanner { values.append("qrScanner") }
+        if config.enableCardScanner { values.append("cardScanner") }
         if config.enableAudioRecording { values.append("audioRecording") }
         // craft.crashReporter: the app's crash and error reporter (bughq).
         if config.crashReporting?.key.isEmpty == false { values.append("crashReporter") }
@@ -1263,6 +1267,42 @@ enum CraftNativeActions {
             }
             #else
             complete(requestToken, failure("CAPABILITY_DISABLED", "QR scanner requires camera permission"), completion)
+            #endif
+            return
+        case ("CardScanner", "isSupported"):
+            guard config.enableCardScanner else {
+                sync = .success([
+                    "supported": false,
+                    "fields": [String](),
+                    "supportsBackSideCvc": false,
+                    "reason": "CAPABILITY_DISABLED",
+                ])
+                break
+            }
+            #if CRAFT_PERMISSION_CAMERA && CRAFT_FEATURE_ML
+            sync = .success(CraftNativeCardScanner.supportStatus())
+            #else
+            sync = .success([
+                "supported": false,
+                "fields": [String](),
+                "supportsBackSideCvc": false,
+                "reason": "CAPABILITY_DISABLED",
+            ])
+            #endif
+        case ("CardScanner", "scan"):
+            guard config.enableCardScanner else {
+                complete(requestToken, failure("CAPABILITY_DISABLED", "Card scanner is disabled"), completion)
+                return
+            }
+            #if CRAFT_PERMISSION_CAMERA && CRAFT_FEATURE_ML
+            let options = args.first as? [String: Any] ?? [:]
+            DispatchQueue.main.async {
+                CraftNativeCardScanner.scan(options: options, requestToken: requestToken, isCancelled: { isCancelled(requestToken) }) { result in
+                    complete(requestToken, result, completion)
+                }
+            }
+            #else
+            complete(requestToken, failure("CAPABILITY_DISABLED", "Card scanner requires camera and Vision support"), completion)
             #endif
             return
         case ("Media", "keep"):
@@ -1790,6 +1830,9 @@ enum CraftNativeActions {
         CraftNativeFiles.cancelPicker(requestToken: requestToken)
         #if CRAFT_PERMISSION_CAMERA
         CraftNativeQRScanner.cancel(requestToken: requestToken)
+        #if CRAFT_FEATURE_ML
+        CraftNativeCardScanner.cancel(requestToken: requestToken)
+        #endif
         #endif
         CraftNativePasskeys.shared.cancel(requestToken: requestToken)
         CraftNativeFetchDiagnostics.shared.discard(requestToken: requestToken)
@@ -4331,6 +4374,622 @@ private final class CraftNativeQRScannerViewController: UIViewController, AVCapt
 
     private func finish(_ result: Result<Any, CraftNativeActionError>) {
         guard !settled else { return }
+        stopSession()
+        if presentingViewController != nil {
+            dismiss(animated: true) { [weak self] in
+                self?.settle(result)
+            }
+        } else {
+            settle(result)
+        }
+    }
+
+    private func settle(_ result: Result<Any, CraftNativeActionError>) {
+        guard !settled else { return }
+        settled = true
+        completion(result)
+    }
+}
+#endif
+
+/// On-device payment-card text parser (#662).
+/// Validates PANs via Luhn, prefers explicit EXP/THRU dates over VALID FROM,
+/// and only extracts printed CVC from deliberate back-side capture text.
+/// Never logs or persists card data.
+enum CraftCardTextParser {
+    static func isValidLuhn(_ digits: String) -> Bool {
+        let count = digits.count
+        guard count >= 13 && count <= 19, digits.allSatisfy({ $0.isASCII && $0.isNumber }) else { return false }
+        var sum = 0
+        var doubleDigit = false
+        for byte in digits.utf8.reversed() {
+            var digit = Int(byte - 48)
+            if doubleDigit {
+                digit *= 2
+                if digit > 9 { digit -= 9 }
+            }
+            sum += digit
+            doubleDigit.toggle()
+        }
+        return sum % 10 == 0
+    }
+
+    static func expectedCvcLength(for cardNumber: String?) -> Int {
+        guard let cardNumber else { return 3 }
+        let digits = cardNumber.filter { $0.isASCII && $0.isNumber }
+        return (digits.hasPrefix("34") || digits.hasPrefix("37")) ? 4 : 3
+    }
+
+    static func extractCardNumber(from lines: [String]) -> String? {
+        var candidates: [String] = []
+        let regex = try? NSRegularExpression(pattern: "(?:\\d[\\s-]?){13,19}")
+        for raw in lines {
+            let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty else { continue }
+            if let regex {
+                let range = NSRange(line.startIndex..., in: line)
+                for match in regex.matches(in: line, range: range) {
+                    guard let swiftRange = Range(match.range, in: line) else { continue }
+                    let digits = line[swiftRange].filter { $0.isASCII && $0.isNumber }
+                    if digits.count >= 13 && digits.count <= 19 {
+                        candidates.append(String(digits))
+                    }
+                }
+            }
+        }
+        let fourDigitRows = lines
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { $0.count == 4 && $0.allSatisfy { $0.isASCII && $0.isNumber } }
+        if fourDigitRows.count == 4 {
+            candidates.append(fourDigitRows.joined())
+        }
+        for candidate in candidates where isValidLuhn(candidate) {
+            return candidate
+        }
+        return nil
+    }
+
+    static func extractCardExpiry(
+        from lines: [String],
+        referenceYear: Int = Calendar(identifier: .gregorian).component(.year, from: Date())
+    ) -> (month: Int, year: Int)? {
+        let minYear = referenceYear - 1
+        let maxYear = referenceYear + 25
+        guard let dateRegex = try? NSRegularExpression(pattern: "\\b(0?[1-9]|1[0-2])\\s*[/\\-]\\s*(\\d{2}|\\d{4})\\b"),
+              let validFromRegex = try? NSRegularExpression(pattern: "\\b(?:VALID\\s+FROM|MEMBER\\s+SINCE|SINCE|ISSUED)\\b"),
+              let explicitRegex = try? NSRegularExpression(pattern: "\\b(?:EXP|EXPIRES|GOOD\\s+THRU|VALID\\s+THRU|THRU|UNTIL)\\b") else {
+            return nil
+        }
+        var found: [(month: Int, year: Int, priority: Int)] = []
+        for raw in lines {
+            let upper = raw.uppercased()
+            let upperRange = NSRange(upper.startIndex..., in: upper)
+            let isExplicit = explicitRegex.firstMatch(in: upper, range: upperRange) != nil
+            let isValidFrom = !isExplicit && validFromRegex.firstMatch(in: upper, range: upperRange) != nil
+            let priority = isExplicit ? 3 : (isValidFrom ? 1 : 2)
+            let range = NSRange(raw.startIndex..., in: raw)
+            for match in dateRegex.matches(in: raw, range: range) {
+                guard match.numberOfRanges >= 3,
+                      let monthRange = Range(match.range(at: 1), in: raw),
+                      let yearRange = Range(match.range(at: 2), in: raw),
+                      let month = Int(raw[monthRange]),
+                      let rawYearInt = Int(raw[yearRange]) else { continue }
+                let year = raw[yearRange].count == 2 ? (2000 + rawYearInt) : rawYearInt
+                guard month >= 1 && month <= 12 && year >= minYear && year <= maxYear else { continue }
+                found.append((month, year, priority))
+            }
+        }
+        found.sort { lhs, rhs in
+            if lhs.priority != rhs.priority { return lhs.priority > rhs.priority }
+            if lhs.year != rhs.year { return lhs.year > rhs.year }
+            return lhs.month > rhs.month
+        }
+        guard let best = found.first else { return nil }
+        return (best.month, best.year)
+    }
+
+    static func extractBackSideCvc(from backSideLines: [String], cardNumber: String? = nil) -> String? {
+        let wantLength = expectedCvcLength(for: cardNumber)
+        let cleanPan = cardNumber?.filter { $0.isASCII && $0.isNumber } ?? ""
+        let labelled = try? NSRegularExpression(
+            pattern: "\\b(?:CVC|CVV|CID|CSC|SECURITY\\s*CODE)\\b[^\\d]{0,8}(\\d{\(wantLength)})\\b",
+            options: [.caseInsensitive]
+        )
+        for raw in backSideLines {
+            let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty else { continue }
+            if let match = labelled?.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
+               match.numberOfRanges >= 2,
+               let codeRange = Range(match.range(at: 1), in: line) {
+                return String(line[codeRange])
+            }
+        }
+        let dateOrPhone = try? NSRegularExpression(pattern: "(?:[/-]\\d{2,4}|\\d{3}[.-]\\d{3}[.-]\\d{4})")
+        let trailing = try? NSRegularExpression(pattern: "(?:^|\\s)(\\d{\(wantLength)})$")
+        for raw in backSideLines {
+            let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty else { continue }
+            let range = NSRange(line.startIndex..., in: line)
+            if dateOrPhone?.firstMatch(in: line, range: range) != nil { continue }
+            if line.count == wantLength && line.allSatisfy({ $0.isASCII && $0.isNumber }) {
+                if cleanPan.isEmpty || !cleanPan.hasSuffix(line) { return line }
+            }
+            if cleanPan.count >= 4 && line.hasPrefix(String(cleanPan.suffix(4))),
+               let match = trailing?.firstMatch(in: line, range: range),
+               match.numberOfRanges >= 2,
+               let codeRange = Range(match.range(at: 1), in: line) {
+                return String(line[codeRange])
+            }
+        }
+        return nil
+    }
+
+    static func buildResult(
+        number: String?,
+        expiryMonth: Int?,
+        expiryYear: Int?,
+        cvc: String?,
+        captureCvc: Bool,
+        cancelled: Bool = false,
+        manualFallback: Bool = false
+    ) -> [String: Any] {
+        if cancelled {
+            var payload: [String: Any] = [
+                "cancelled": true,
+                "capturedFields": [String](),
+                "partial": false,
+            ]
+            if manualFallback { payload["manualFallback"] = true }
+            return payload
+        }
+        let cleanNumber = number.map { $0.filter { $0.isASCII && $0.isNumber } }
+        let validNumber = cleanNumber.flatMap { isValidLuhn($0) ? $0 : nil }
+        let validMonth = expiryMonth.flatMap { (1...12).contains($0) ? $0 : nil }
+        let validYear = expiryYear.flatMap { (2000...2100).contains($0) ? $0 : nil }
+        let hasExpiry = validMonth != nil && validYear != nil
+        let wantCvc = expectedCvcLength(for: validNumber)
+        let cleanCvc = cvc.map { $0.filter { $0.isASCII && $0.isNumber } }
+        let validCvc = captureCvc ? cleanCvc.flatMap { $0.count == wantCvc ? $0 : nil } : nil
+
+        var fields: [String] = []
+        if validNumber != nil { fields.append("number") }
+        if hasExpiry { fields.append("expiry") }
+        if validCvc != nil { fields.append("cvc") }
+
+        var payload: [String: Any] = [
+            "cancelled": false,
+            "capturedFields": fields,
+            "partial": fields.count < (captureCvc ? 3 : 2),
+        ]
+        if let validNumber { payload["number"] = validNumber }
+        if hasExpiry, let validMonth, let validYear {
+            payload["expiryMonth"] = validMonth
+            payload["expiryYear"] = validYear
+        }
+        if let validCvc { payload["cvc"] = validCvc }
+        return payload
+    }
+}
+
+#if CRAFT_PERMISSION_CAMERA && CRAFT_FEATURE_ML
+/// Native camera payment-card scanner for `craft.cardScanner` (#662).
+/// Runs Vision OCR strictly on device over transient camera frames, supports a
+/// deliberate second-side CVC capture step, and releases all transient state on
+/// completion, cancellation, or backgrounding without logging or caching secrets.
+private final class CraftNativeCardScanner: NSObject {
+    private static weak var activeController: CraftNativeCardScannerViewController?
+    private static var activeToken: String?
+
+    static func supportStatus() -> [String: Any] {
+        guard AVCaptureDevice.default(for: .video) != nil else {
+            return [
+                "supported": false,
+                "fields": [String](),
+                "supportsBackSideCvc": false,
+                "reason": "CAMERA_UNAVAILABLE",
+            ]
+        }
+        return [
+            "supported": true,
+            "fields": ["number", "expiry", "cvc"],
+            "supportsBackSideCvc": true,
+        ]
+    }
+
+    static func scan(
+        options: [String: Any],
+        requestToken: String,
+        isCancelled: @escaping () -> Bool,
+        completion: @escaping (Result<Any, CraftNativeActionError>) -> Void
+    ) {
+        if isCancelled() {
+            completion(.failure(CraftNativeActionError(code: "CANCELLED", message: "Card scan cancelled")))
+            return
+        }
+        let captureCvc = (options["captureCvc"] as? Bool) ?? false
+        let allowManualFallback = (options["allowManualFallback"] as? Bool) ?? true
+        let title = (options["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let backSidePrompt = (options["backSidePrompt"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let status = AVCaptureDevice.authorizationStatus(for: .video)
+        let proceed: (Bool) -> Void = { granted in
+            DispatchQueue.main.async {
+                if isCancelled() {
+                    completion(.failure(CraftNativeActionError(code: "CANCELLED", message: "Card scan cancelled")))
+                    return
+                }
+                guard granted else {
+                    completion(.failure(CraftNativeActionError(code: "PERMISSION_DENIED", message: "Camera permission is required to scan a payment card")))
+                    return
+                }
+                guard AVCaptureDevice.default(for: .video) != nil else {
+                    completion(.failure(CraftNativeActionError(code: "UNAVAILABLE", message: "Camera is unavailable on this device")))
+                    return
+                }
+                guard let presenter = CraftPresenter.topViewController() else {
+                    completion(.failure(CraftNativeActionError(code: "PRESENTATION_FAILED", message: "No active view controller to present card scanner")))
+                    return
+                }
+                let scanner = CraftNativeCardScannerViewController(
+                    captureCvc: captureCvc,
+                    allowManualFallback: allowManualFallback,
+                    scannerTitle: (title?.isEmpty == false ? title! : "Scan Card"),
+                    backSidePrompt: (backSidePrompt?.isEmpty == false ? backSidePrompt! : "Flip card to scan printed CVC, or skip to enter manually")
+                ) { result in
+                    if activeToken == requestToken {
+                        activeToken = nil
+                        activeController = nil
+                    }
+                    completion(result)
+                }
+                activeToken = requestToken
+                activeController = scanner
+                let nav = UINavigationController(rootViewController: scanner)
+                nav.modalPresentationStyle = .fullScreen
+                presenter.present(nav, animated: true)
+            }
+        }
+        switch status {
+        case .authorized:
+            proceed(true)
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: .video, completionHandler: proceed)
+        default:
+            proceed(false)
+        }
+    }
+
+    static func cancel(requestToken: String) {
+        DispatchQueue.main.async {
+            guard activeToken == requestToken else { return }
+            let controller = activeController
+            activeToken = nil
+            activeController = nil
+            controller?.cancelExternally()
+        }
+    }
+}
+
+private final class CraftNativeCardScannerViewController: UIViewController, AVCaptureVideoDataOutputSampleBufferDelegate {
+    private enum Stage { case front, awaitingBackConfirmation, back }
+
+    private let captureCvc: Bool
+    private let allowManualFallback: Bool
+    private let scannerTitle: String
+    private let backSidePrompt: String
+    private let completion: (Result<Any, CraftNativeActionError>) -> Void
+
+    private let processingQueue = DispatchQueue(label: "dev.craft.card-scanner.ocr", qos: .userInitiated)
+    private var captureSession: AVCaptureSession?
+    private var previewLayer: AVCaptureVideoPreviewLayer?
+    private var lifecycleObservers: [NSObjectProtocol] = []
+    private var isProcessingFrame = false
+    private var settled = false
+    private var stage: Stage = .front
+
+    // Transient in-memory OCR candidates; wiped on finish/cancel/background/deinit.
+    private var pendingPan: String?
+    private var panConfirmations = 0
+    private var capturedNumber: String?
+    private var capturedExpiry: (month: Int, year: Int)?
+    private var pendingCvc: String?
+    private var cvcConfirmations = 0
+    private var capturedCvc: String?
+
+    private let instructionLabel = UILabel()
+    private let primaryActionButton = UIButton(type: .system)
+    private let secondaryActionButton = UIButton(type: .system)
+
+    init(
+        captureCvc: Bool,
+        allowManualFallback: Bool,
+        scannerTitle: String,
+        backSidePrompt: String,
+        completion: @escaping (Result<Any, CraftNativeActionError>) -> Void
+    ) {
+        self.captureCvc = captureCvc
+        self.allowManualFallback = allowManualFallback
+        self.scannerTitle = scannerTitle
+        self.backSidePrompt = backSidePrompt
+        self.completion = completion
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    deinit {
+        clearSensitiveState()
+        for observer in lifecycleObservers { NotificationCenter.default.removeObserver(observer) }
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .black
+        title = scannerTitle
+        navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .cancel, target: self, action: #selector(cancelTapped))
+        if allowManualFallback {
+            navigationItem.rightBarButtonItem = UIBarButtonItem(title: "Enter Manually", style: .plain, target: self, action: #selector(manualEntryTapped))
+        }
+
+        for name in [UIApplication.willResignActiveNotification, UIApplication.didEnterBackgroundNotification] {
+            lifecycleObservers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                self?.handleBackgroundInterruption()
+            })
+        }
+
+        let session = AVCaptureSession()
+        session.sessionPreset = .high
+        guard let device = AVCaptureDevice.default(for: .video),
+              let input = try? AVCaptureDeviceInput(device: device),
+              session.canAddInput(input) else {
+            finish(.failure(CraftNativeActionError(code: "UNAVAILABLE", message: "Camera is unavailable on this device")))
+            return
+        }
+        session.addInput(input)
+
+        let output = AVCaptureVideoDataOutput()
+        output.alwaysDiscardsLateVideoFrames = true
+        output.setSampleBufferDelegate(self, queue: processingQueue)
+        guard session.canAddOutput(output) else {
+            finish(.failure(CraftNativeActionError(code: "UNAVAILABLE", message: "Could not configure camera video output")))
+            return
+        }
+        session.addOutput(output)
+
+        let preview = AVCaptureVideoPreviewLayer(session: session)
+        preview.frame = view.layer.bounds
+        preview.videoGravity = .resizeAspectFill
+        view.layer.addSublayer(preview)
+        previewLayer = preview
+        captureSession = session
+
+        configureOverlay()
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            session.startRunning()
+        }
+    }
+
+    private func configureOverlay() {
+        instructionLabel.text = "Position front of card in frame"
+        instructionLabel.textColor = .white
+        instructionLabel.font = .preferredFont(forTextStyle: .headline)
+        instructionLabel.numberOfLines = 0
+        instructionLabel.textAlignment = .center
+        instructionLabel.backgroundColor = UIColor.black.withAlphaComponent(0.6)
+        instructionLabel.layer.cornerRadius = 10
+        instructionLabel.clipsToBounds = true
+        instructionLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        var primaryConfig = UIButton.Configuration.filled()
+        primaryConfig.title = "Use Scanned Details"
+        primaryActionButton.configuration = primaryConfig
+        primaryActionButton.isHidden = true
+        primaryActionButton.translatesAutoresizingMaskIntoConstraints = false
+        primaryActionButton.addTarget(self, action: #selector(primaryActionTapped), for: .touchUpInside)
+
+        var secondaryConfig = UIButton.Configuration.tinted()
+        secondaryConfig.title = "Skip CVC"
+        secondaryActionButton.configuration = secondaryConfig
+        secondaryActionButton.isHidden = true
+        secondaryActionButton.translatesAutoresizingMaskIntoConstraints = false
+        secondaryActionButton.addTarget(self, action: #selector(secondaryActionTapped), for: .touchUpInside)
+
+        let controls = UIStackView(arrangedSubviews: [instructionLabel, primaryActionButton, secondaryActionButton])
+        controls.axis = .vertical
+        controls.spacing = 12
+        controls.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(controls)
+        NSLayoutConstraint.activate([
+            controls.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 20),
+            controls.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -20),
+            controls.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -24),
+        ])
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        previewLayer?.frame = view.bounds
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        stopSession()
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        if !settled && isBeingDismissed {
+            settle(.success(CraftCardTextParser.buildResult(
+                number: nil, expiryMonth: nil, expiryYear: nil, cvc: nil,
+                captureCvc: captureCvc, cancelled: true
+            )))
+        }
+    }
+
+    @objc private func cancelTapped() {
+        finish(.success(CraftCardTextParser.buildResult(
+            number: nil, expiryMonth: nil, expiryYear: nil, cvc: nil,
+            captureCvc: captureCvc, cancelled: true
+        )))
+    }
+
+    @objc private func manualEntryTapped() {
+        finish(.success(CraftCardTextParser.buildResult(
+            number: nil, expiryMonth: nil, expiryYear: nil, cvc: nil,
+            captureCvc: captureCvc, cancelled: true, manualFallback: true
+        )))
+    }
+
+    @objc private func primaryActionTapped() {
+        switch stage {
+        case .front:
+            completeWithCurrentFields()
+        case .awaitingBackConfirmation:
+            stage = .back
+            pendingCvc = nil
+            cvcConfirmations = 0
+            instructionLabel.text = "Position back of card to read printed CVC"
+            primaryActionButton.isHidden = true
+            secondaryActionButton.isHidden = false
+            secondaryActionButton.configuration?.title = "Skip CVC & Review"
+        case .back:
+            completeWithCurrentFields()
+        }
+    }
+
+    @objc private func secondaryActionTapped() {
+        completeWithCurrentFields()
+    }
+
+    private func handleBackgroundInterruption() {
+        clearSensitiveState()
+        finish(.failure(CraftNativeActionError(code: "CANCELLED", message: "Card scan interrupted by background transition")))
+    }
+
+    func cancelExternally() {
+        clearSensitiveState()
+        finish(.failure(CraftNativeActionError(code: "CANCELLED", message: "Card scan cancelled")))
+    }
+
+    func captureOutput(
+        _ output: AVCaptureOutput,
+        didOutput sampleBuffer: CMSampleBuffer,
+        from connection: AVCaptureConnection
+    ) {
+        guard !settled, !isProcessingFrame, stage != .awaitingBackConfirmation,
+              let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        isProcessingFrame = true
+        let activeStage = stage
+        let activeNumber = capturedNumber
+
+        let request = VNRecognizeTextRequest { [weak self] request, _ in
+            defer { self?.isProcessingFrame = false }
+            guard let self, !self.settled,
+                  let observations = request.results as? [VNRecognizedTextObservation] else { return }
+            let lines = observations.compactMap { $0.topCandidates(1).first?.string }
+            guard !lines.isEmpty else { return }
+            DispatchQueue.main.async {
+                self.handleRecognizedLines(lines, for: activeStage, existingNumber: activeNumber)
+            }
+        }
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = false
+        request.minimumTextHeight = 0.02
+
+        let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .right, options: [:])
+        do {
+            try handler.perform([request])
+        } catch {
+            isProcessingFrame = false
+        }
+    }
+
+    private func handleRecognizedLines(_ lines: [String], for activeStage: Stage, existingNumber: String?) {
+        guard !settled, stage == activeStage else { return }
+        switch activeStage {
+        case .front:
+            if capturedNumber == nil, let pan = CraftCardTextParser.extractCardNumber(from: lines) {
+                if pan == pendingPan {
+                    panConfirmations += 1
+                } else {
+                    pendingPan = pan
+                    panConfirmations = 1
+                }
+                if panConfirmations >= 2 {
+                    capturedNumber = pan
+                    primaryActionButton.isHidden = false
+                }
+            }
+            if capturedExpiry == nil, let expiry = CraftCardTextParser.extractCardExpiry(from: lines) {
+                capturedExpiry = expiry
+            }
+            if capturedNumber != nil && capturedExpiry != nil {
+                if captureCvc {
+                    stage = .awaitingBackConfirmation
+                    instructionLabel.text = backSidePrompt
+                    primaryActionButton.configuration?.title = "Scan Back for CVC"
+                    primaryActionButton.isHidden = false
+                    secondaryActionButton.configuration?.title = "Skip CVC & Review"
+                    secondaryActionButton.isHidden = false
+                } else {
+                    completeWithCurrentFields()
+                }
+            } else if capturedNumber != nil {
+                instructionLabel.text = "Card number captured. Hold steady for expiry or tap Use Scanned Details."
+            }
+        case .awaitingBackConfirmation:
+            break
+        case .back:
+            if let cvc = CraftCardTextParser.extractBackSideCvc(from: lines, cardNumber: existingNumber ?? capturedNumber) {
+                if cvc == pendingCvc {
+                    cvcConfirmations += 1
+                } else {
+                    pendingCvc = cvc
+                    cvcConfirmations = 1
+                }
+                if cvcConfirmations >= 2 {
+                    capturedCvc = cvc
+                    completeWithCurrentFields()
+                }
+            }
+        }
+    }
+
+    private func completeWithCurrentFields() {
+        let payload = CraftCardTextParser.buildResult(
+            number: capturedNumber,
+            expiryMonth: capturedExpiry?.month,
+            expiryYear: capturedExpiry?.year,
+            cvc: capturedCvc,
+            captureCvc: captureCvc
+        )
+        clearSensitiveState()
+        finish(.success(payload))
+    }
+
+    private func clearSensitiveState() {
+        pendingPan = nil
+        panConfirmations = 0
+        capturedNumber = nil
+        capturedExpiry = nil
+        pendingCvc = nil
+        cvcConfirmations = 0
+        capturedCvc = nil
+    }
+
+    private func stopSession() {
+        if let session = captureSession, session.isRunning {
+            DispatchQueue.global(qos: .userInitiated).async {
+                session.stopRunning()
+            }
+        }
+    }
+
+    private func finish(_ result: Result<Any, CraftNativeActionError>) {
+        guard !settled else { return }
+        clearSensitiveState()
         stopSession()
         if presentingViewController != nil {
             dismiss(animated: true) { [weak self] in

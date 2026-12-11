@@ -10212,6 +10212,22 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
                             }
                         });
                     }
+                    if (Array.isArray(bridge.capabilities) && bridge.capabilities.indexOf('cardScanner') >= 0) {
+                        var cardScanner = {
+                            isSupported: function() { return request('CardScanner', 'isSupported', []); },
+                            scan: function(options) { return request('CardScanner', 'scan', [options || {}], true); }
+                        };
+                        Object.defineProperty(craft, 'cardScanner', {
+                            configurable: true, enumerable: true,
+                            get: function() { return cardScanner; },
+                            set: function(value) {
+                                if (!value || typeof value !== 'object') return;
+                                value.isSupported = cardScanner.isSupported;
+                                value.scan = cardScanner.scan;
+                                cardScanner = value;
+                            }
+                        });
+                    }
                     if (Array.isArray(bridge.capabilities) && bridge.capabilities.indexOf('shortcuts') >= 0) {
                         var shortcuts = {
                             set: function(items) { return request('Shortcuts', 'set', [items]); },

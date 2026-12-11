@@ -179,6 +179,8 @@ export interface CraftConfig {
   enableOrientationLock?: boolean
   enableDeepLinks?: boolean
   enableQRScanner?: boolean
+  /** On-device camera payment-card scanner (`craft.cardScanner`); includes camera usage description. */
+  enableCardScanner?: boolean
   /** Reach devices on the local network (a Mac on the same Wi-Fi); iOS asks first. */
   enableLocalNetwork?: boolean
   enableFilePicker?: boolean
@@ -807,6 +809,7 @@ const DEFAULT_CONFIG: Omit<CraftConfig, 'appName' | 'bundleId'> = {
   enableOrientationLock: false,
   enableDeepLinks: false,
   enableQRScanner: false,
+  enableCardScanner: false,
   enableLocalNetwork: false,
   enableFilePicker: false,
   enableFileDownload: false,
@@ -891,7 +894,7 @@ export function renderUsageDescriptions(config: CraftConfig): string {
   const entries: Array<[boolean | undefined, string, string]> = [
     [config.enableSpeechRecognition, 'NSSpeechRecognitionUsageDescription', `${config.appName} uses speech recognition for voice input.`],
     [config.enableSpeechRecognition || config.enableAudioRecording || config.enableVideoRecording, 'NSMicrophoneUsageDescription', `${config.appName} uses the microphone to record audio.`],
-    [config.enableCamera || config.enableVideoRecording || config.enableQRScanner || config.enableAR, 'NSCameraUsageDescription', `${config.appName} uses the camera for photos, video, scanning, and augmented reality.`],
+    [config.enableCamera || config.enableVideoRecording || config.enableQRScanner || config.enableCardScanner || config.enableAR, 'NSCameraUsageDescription', `${config.appName} uses the camera for photos, video, scanning, and augmented reality.`],
     [config.enableCamera || config.enableVideoRecording, 'NSPhotoLibraryUsageDescription', `${config.appName} lets you choose photos and videos from your library.`],
     [config.enableGeolocation || config.enableBackgroundLocation, 'NSLocationWhenInUseUsageDescription', `${config.appName} uses your location while you record an activity.`],
     [config.enableBackgroundLocation, 'NSLocationAlwaysAndWhenInUseUsageDescription', `${config.appName} continues recording your route when the screen is locked or the app is in the background.`],
