@@ -5,12 +5,16 @@ import { createTempDir, removeTempDir } from '../../typescript/src/temp-dir'
 
 test.skipIf(process.platform !== 'darwin')('keeps Safari page gestures and controls outside its browser bars', async () => {
   const template = readFileSync(join(import.meta.dir, '../templates/testing/DriverTests.swift.template'), 'utf8')
-  const contentStart = template.indexOf('    func browserContentFrame(')
+  const contentStart = template.indexOf('    func isFiniteRect(')
   const contentEnd = template.indexOf('    func scrollViewport(', contentStart)
   const visibleStart = template.indexOf('    func visibleScrollFrame(')
   const visibleEnd = template.indexOf('    func scrollTargetVisible(', visibleStart)
+  const dragStart = template.indexOf('    func scrollDragEndpoints(')
+  const dragEnd = template.indexOf('    func scrollPage(', dragStart)
   expect(contentStart).toBeGreaterThan(0)
   expect(contentEnd).toBeGreaterThan(contentStart)
+  expect(dragStart).toBeGreaterThan(0)
+  expect(dragEnd).toBeGreaterThan(dragStart)
   const dir = createTempDir('craft-browser-scroll-')
   try {
     const source = join(dir, 'main.swift')
@@ -18,6 +22,7 @@ test.skipIf(process.platform !== 'darwin')('keeps Safari page gestures and contr
 import CoreGraphics
 ${template.slice(contentStart, contentEnd)}
 ${template.slice(visibleStart, visibleEnd)}
+${template.slice(dragStart, dragEnd)}
 // Recorded from an actual SFSafariViewController on a 375x667 phone.
 let web = CGRect(x: 0, y: 40, width: 375, height: 627)
 let topBar = CGRect(x: 0, y: 40, width: 375, height: 70)
@@ -52,6 +57,21 @@ precondition(resolvedScrollViewport(appFrame: web, webView: web, topBrowserBar: 
 precondition(resolvedScrollViewport(appFrame: app, webView: app, topBrowserBar: CGRect(x: 0, y: 900, width: 402, height: 70), bottomBrowserBar: nil, navigationBar: CGRect(x: 0, y: 59, width: 402, height: 44), tabBar: nativeBar) == CGRect(x: 0, y: 103, width: 402, height: 688))
 precondition(resolvedScrollViewport(appFrame: app, webView: nil, topBrowserBar: nil, bottomBrowserBar: nil, navigationBar: nil, tabBar: nativeBar) == nativeContent)
 precondition(resolvedScrollViewport(appFrame: app, webView: CGRect(x: 0, y: 900, width: 402, height: 600), topBrowserBar: topBar, bottomBrowserBar: nil, navigationBar: nil, tabBar: nativeBar) == nativeContent)
+// #650: reject null, infinite, NaN, and overflowing scroll frames after app reactivation.
+precondition(browserContentFrame(.null, topBar: nil, bottomBar: nil) == .zero)
+precondition(browserContentFrame(.infinite, topBar: nil, bottomBar: nil) == .zero)
+precondition(scrollDragEndpoints(towardTop: false, in: .null) == nil)
+precondition(scrollDragEndpoints(towardTop: false, in: .infinite) == nil)
+precondition(scrollDragEndpoints(towardTop: false, in: CGRect(x: CGFloat.greatestFiniteMagnitude, y: 0, width: CGFloat.greatestFiniteMagnitude, height: 800)) == nil)
+precondition(scrollDragEndpoints(towardTop: false, in: CGRect(x: 0, y: CGFloat.nan, width: 400, height: 800)) == nil)
+// Non-finite keyboard frame must not corrupt a valid viewport drag.
+let safeDrag = scrollDragEndpoints(towardTop: false, in: nativeContent, keyboard: .infinite)
+precondition(safeDrag != nil && safeDrag!.from.dx.isFinite && safeDrag!.from.dy.isFinite && safeDrag!.to.dy.isFinite && safeDrag!.from.dy > safeDrag!.to.dy)
+let upDrag = scrollDragEndpoints(towardTop: true, in: nativeContent, keyboard: nil)
+precondition(upDrag != nil && upDrag!.from.dy < upDrag!.to.dy)
+// Non-finite target or viewport never counts as visible.
+precondition(!visibleScrollFrame(.infinite, in: nativeContent))
+precondition(!visibleScrollFrame(CGRect(x: 24, y: 200, width: 354, height: 44), in: .infinite))
 print("browser scroll viewport passed")
 `)
     const child = Bun.spawn(['swift', source], { stdout: 'pipe', stderr: 'pipe' })

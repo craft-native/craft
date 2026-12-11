@@ -138,9 +138,10 @@ final class DriverTests: XCTestCase {
     }
 
     /// Reads an element's frame via throwing `snapshot()` so a remote Safari
-    /// element that vanishes after `.exists` never fails the test mid-dismissal (#649).
+    /// element that vanishes after `.exists` never fails the test mid-dismissal (#649),
+    /// and rejects null/infinite/non-finite frames after app reactivation (#650).
     private func safeFrame(of element: XCUIElement) -> CGRect? {
-        guard element.exists, let frame = try? element.snapshot().frame, !frame.isEmpty else { return nil }
+        guard element.exists, let frame = try? element.snapshot().frame, isFiniteRect(frame), !frame.isEmpty else { return nil }
         return frame
     }
 
@@ -248,15 +249,26 @@ final class DriverTests: XCTestCase {
         return nil
     }
 
+    /// Rejects `.null`, `.infinite`, `NaN`, or huge frames whose `midX`/`maxY`
+    /// overflow to infinity before passing coordinates to XCTest (#650).
+    func isFiniteRect(_ rect: CGRect) -> Bool {
+        !rect.isNull && !rect.isInfinite
+            && rect.minX.isFinite && rect.minY.isFinite
+            && rect.width.isFinite && rect.height.isFinite
+            && rect.maxX.isFinite && rect.maxY.isFinite
+            && rect.midX.isFinite && rect.midY.isFinite
+    }
+
     /// Content can extend behind browser or native bars. Those regions accept
     /// touches for the bars, not for the controls reported underneath them.
     func browserContentFrame(_ frame: CGRect, topBar: CGRect?, bottomBar: CGRect?) -> CGRect {
+        guard isFiniteRect(frame), !frame.isEmpty else { return .zero }
         var top = frame.minY
         var bottom = frame.maxY
-        if let bar = topBar, bar.contains(CGPoint(x: frame.midX, y: bar.midY)), bar.intersects(frame) {
+        if let bar = topBar, isFiniteRect(bar), bar.contains(CGPoint(x: frame.midX, y: bar.midY)), bar.intersects(frame) {
             top = max(top, bar.maxY)
         }
-        if let bar = bottomBar, bar.contains(CGPoint(x: frame.midX, y: bar.midY)), bar.intersects(frame) {
+        if let bar = bottomBar, isFiniteRect(bar), bar.contains(CGPoint(x: frame.midX, y: bar.midY)), bar.intersects(frame) {
             bottom = min(bottom, bar.minY)
         }
         return CGRect(x: frame.minX, y: top, width: frame.width, height: max(0, bottom - top))
@@ -288,7 +300,8 @@ final class DriverTests: XCTestCase {
     }
 
     func scrollViewport() -> CGRect {
-        let appFrame = (try? app.snapshot().frame) ?? .zero
+        let rawAppFrame = (try? app.snapshot().frame) ?? .zero
+        let appFrame = isFiniteRect(rawAppFrame) ? rawAppFrame : .zero
         let webView = safeFrame(of: app.webViews.firstMatch)
         let topBar = safeFrame(of: app.otherElements["TopBrowserBar"])
         let bottomBar = safeFrame(of: app.toolbars["BottomBrowserToolbar"])
@@ -306,7 +319,12 @@ final class DriverTests: XCTestCase {
 
     /// A short target fits entirely; an oversized target fills the viewport.
     func visibleScrollFrame(_ target: CGRect, in viewport: CGRect) -> Bool {
-        guard !target.isEmpty, !viewport.isEmpty else { return false }
+        guard !target.isNull, !target.isInfinite, !viewport.isNull, !viewport.isInfinite,
+              !target.isEmpty, !viewport.isEmpty,
+              target.minX.isFinite, target.minY.isFinite, target.maxX.isFinite, target.maxY.isFinite,
+              viewport.minX.isFinite, viewport.minY.isFinite, viewport.maxX.isFinite, viewport.maxY.isFinite else {
+            return false
+        }
         // Compare edges directly: subtracting fractional coordinates can make a fully
         // visible row appear shorter. Allow one representable step at a shared edge.
         func covers(_ lower: CGFloat, _ upper: CGFloat, _ otherLower: CGFloat, _ otherUpper: CGFloat) -> Bool {
@@ -349,24 +367,32 @@ final class DriverTests: XCTestCase {
     /// a keyboard is up - an iOS 27 simulator reports its keyboard's frame
     /// below the screen while drawing it over the lower half - and it stops
     /// short of a keyboard whose frame is known.
-    func scrollPage(towardTop: Bool, in frame: CGRect) {
-        guard !frame.isEmpty, frame.minX.isFinite, frame.minY.isFinite, frame.width.isFinite, frame.height.isFinite else {
-            Thread.sleep(forTimeInterval: 0.25)
-            return
-        }
+    /// Computes validated finite drag endpoints for `scrollPage`, returning nil
+    /// when the viewport or keyboard geometry is null, empty, infinite, or degenerate (#650).
+    func scrollDragEndpoints(towardTop: Bool, in frame: CGRect, keyboard: CGRect? = nil) -> (from: CGVector, to: CGVector)? {
+        guard isFiniteRect(frame), !frame.isEmpty else { return nil }
         var lower = frame.minY + frame.height * 0.55
-        let keyboardElement = app.keyboards.firstMatch
-        if keyboardElement.exists, let keyboard = try? keyboardElement.snapshot(),
-           !keyboard.frame.isEmpty, keyboard.frame.minY < frame.maxY {
-            lower = min(lower, keyboard.frame.minY - 24)
+        if let keyboard, isFiniteRect(keyboard), !keyboard.isEmpty, keyboard.minY < frame.maxY {
+            lower = min(lower, keyboard.minY - 24)
         }
         let upper = max(frame.minY + frame.height * 0.15, lower - frame.height * 0.4)
-        guard upper.isFinite, lower.isFinite, upper < lower else {
+        let midX = frame.midX
+        guard midX.isFinite, upper.isFinite, lower.isFinite, upper < lower else { return nil }
+        let start = CGVector(dx: midX, dy: towardTop ? upper : lower)
+        let end = CGVector(dx: midX, dy: towardTop ? lower : upper)
+        return (start, end)
+    }
+
+    func scrollPage(towardTop: Bool, in frame: CGRect) {
+        let keyboardElement = app.keyboards.firstMatch
+        let keyboardFrame = keyboardElement.exists ? (try? keyboardElement.snapshot().frame) : nil
+        guard let endpoints = scrollDragEndpoints(towardTop: towardTop, in: frame, keyboard: keyboardFrame) else {
             Thread.sleep(forTimeInterval: 0.25)
             return
         }
-        let point = { (y: CGFloat) in self.app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: frame.midX, dy: y)) }
-        let (from, to) = towardTop ? (point(upper), point(lower)) : (point(lower), point(upper))
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let from = origin.withOffset(endpoints.from)
+        let to = origin.withOffset(endpoints.to)
         from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .default, thenHoldForDuration: 0.2)
     }
 
@@ -993,7 +1019,7 @@ final class DriverTests: XCTestCase {
                 }
                 guard attempt < 12 else { break }
                 let targetFrame = found.flatMap { try? $0.snapshot().frame } ?? .zero
-                let towardTop = !targetFrame.isEmpty && targetFrame.midY < viewport.midY
+                let towardTop = isFiniteRect(targetFrame) && !targetFrame.isEmpty && isFiniteRect(viewport) && targetFrame.midY < viewport.midY
                 scrollPage(towardTop: towardTop, in: viewport)
             }
             check(false, "scrollto \(arg)")

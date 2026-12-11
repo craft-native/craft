@@ -653,6 +653,10 @@ final class ScriptThreadUnitTests: XCTestCase {
                 XCTAssertFalse(record.summary.contains(forbidden), "leaked \(forbidden) in \(record.summary)")
             }
 
+            // Drain the background script producer before flushing the frame-pacing
+            // file queue: `recordTimeout` publishes its in-memory entry and unlocks
+            // before enqueueing the pacing line (#656).
+            CraftNativeScriptThread.queue.sync {}
             CraftFramePacing.shared.flush()
             let trace = try String(contentsOf: traceLog, encoding: .utf8)
             XCTAssertTrue(trace.contains("capability Network.fetch /api/directory Home timeout="), trace)
@@ -778,6 +782,10 @@ final class ScriptThreadUnitTests: XCTestCase {
             XCTAssertTrue(urlTimeoutMessage.contains("trigger=url_session_timeout"), urlTimeoutMessage)
             XCTAssertTrue(urlTimeoutMessage.contains("urlError=\(URLError.timedOut.rawValue)"), urlTimeoutMessage)
 
+            // Drain the background script producer before flushing the frame-pacing
+            // file queue: `recordTimeout` publishes its in-memory entry and unlocks
+            // before enqueueing the pacing line (#656).
+            CraftNativeScriptThread.queue.sync {}
             CraftFramePacing.shared.flush()
             let trace = try String(contentsOf: traceLog, encoding: .utf8)
             let stallLines = trace.split(separator: "\n").filter { $0.contains("capability Network.fetch /api/stall Home") }
@@ -891,6 +899,10 @@ final class ScriptThreadUnitTests: XCTestCase {
             XCTAssertNotNil(scriptStall.scriptDeliveryDelayMs)
             XCTAssertEqual(CraftNativeFetchDiagnostics.shared.activeCount, 0)
 
+            // Drain the background script producer before flushing the frame-pacing
+            // file queue: `recordTimeout` publishes its in-memory entry and unlocks
+            // before enqueueing the pacing line (#656).
+            CraftNativeScriptThread.queue.sync {}
             CraftFramePacing.shared.flush()
             let trace = try String(contentsOf: traceLog, encoding: .utf8)
             XCTAssertTrue(trace.contains("stage=url_session_completed"), trace)
