@@ -9029,7 +9029,7 @@ class MainActivity : AppCompatActivity() {
                     // A touchable dims or shows its underlay; it has no highlight.
                     applyPressHighlight(control, style, false)
                 } else {
-                    if (pressInHandler != null || pressOutHandler != null) {
+                    if (useNativeRipple || pressInHandler != null || pressOutHandler != null) {
                         control.setOnTouchListener { view, event ->
                             when (event.actionMasked) {
                                 android.view.MotionEvent.ACTION_DOWN -> screen.pressInHandlers[view]?.let { current ->
@@ -9037,6 +9037,17 @@ class MainActivity : AppCompatActivity() {
                                 }
                                 android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> screen.pressOutHandlers[view]?.let { current ->
                                     send(screen, "EVENT", JSONObject().put("handlerName", current).put("nativeEvent", JSONObject()))
+                                }
+                            }
+                            if (useNativeRipple && event.actionMasked == MotionEvent.ACTION_UP) {
+                                val slop = android.view.ViewConfiguration.get(view.context).scaledTouchSlop
+                                if (event.x < -slop || event.x >= view.width + slop || event.y < -slop || event.y >= view.height + slop) {
+                                    // View rejects outside MOVE events but can click on an outside UP
+                                    // when the touch stream omitted the intermediate points.
+                                    val cancel = MotionEvent.obtain(event)
+                                    cancel.action = MotionEvent.ACTION_CANCEL
+                                    try { view.onTouchEvent(cancel) } finally { cancel.recycle() }
+                                    return@setOnTouchListener true
                                 }
                             }
                             false

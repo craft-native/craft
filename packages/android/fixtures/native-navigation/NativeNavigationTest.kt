@@ -4151,12 +4151,12 @@ class NativeNavigationTest {
                 return deliveredAt
             }
             /** A finger down in the middle, kept there for `held` ms, then lifted. */
-            fun press(held: Long, drift: Float = 0f) {
+            fun press(held: Long, drift: Float = 0f, deliverMove: Boolean = true) {
                 val x = control.width / 2f
                 val y = control.height / 2f
                 val requestedDown = SystemClock.uptimeMillis()
                 val down = touch(MotionEvent.ACTION_DOWN, x, y)
-                if (drift != 0f) touch(MotionEvent.ACTION_MOVE, x + drift, y, down)
+                if (drift != 0f && deliverMove) touch(MotionEvent.ACTION_MOVE, x + drift, y, down)
                 SystemClock.sleep(held)
                 val requestedUp = SystemClock.uptimeMillis()
                 val up = touch(MotionEvent.ACTION_UP, x + drift, y, down)
@@ -4221,6 +4221,9 @@ class NativeNavigationTest {
                 // and lifted off the control it is not a press either.
                 press(held = timeout + 300, drift = 400f)
                 expectEvents("held,pressed", "a finger that moved away neither held nor pressed")
+                // The first point outside the control can be the release itself.
+                press(held = 40, drift = control.width.toFloat(), deliverMove = false)
+                expectEvents("held,pressed", "a release outside the control without an intermediate move is not a press")
                 // Lifted just before the time: a press, and no long press after.
                 press(held = timeout / 3)
                 SystemClock.sleep(timeout)
