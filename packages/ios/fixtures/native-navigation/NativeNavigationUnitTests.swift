@@ -358,7 +358,10 @@ final class NativeNavigationUnitTests: XCTestCase {
         XCTAssertTrue(fade.isHidden || fade.alpha == 0, "not there at rest")
         XCTAssertFalse(fade.isUserInteractionEnabled)
         XCTAssertEqual(fade.frame.minY, 0)
-        XCTAssertEqual(fade.frame.maxY, home.view.safeAreaInsets.top + 12, accuracy: 0.5, "12 points below the bar's buttons")
+        XCTAssertEqual(fade.frame.maxY, home.view.safeAreaInsets.top + CraftTopEdgeFadeView.fadeTail, accuracy: 0.5, "fades below the bar's buttons")
+        let fadeView = try XCTUnwrap(fade as? CraftTopEdgeFadeView)
+        XCTAssertGreaterThanOrEqual(fadeView.protectedHeight, home.view.safeAreaInsets.top - 0.5)
+        XCTAssertGreaterThanOrEqual(fadeView.fadeStartLocation, (home.view.safeAreaInsets.top / fade.bounds.height) - 0.01)
         func alpha(at under: CGFloat) -> CGFloat {
             scroll.contentOffset.y = under - scroll.adjustedContentInset.top
             let actual = scroll.contentOffset.y + scroll.adjustedContentInset.top
@@ -377,6 +380,176 @@ final class NativeNavigationUnitTests: XCTestCase {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) { XCTAssertFalse(scroll.topEdgeEffect.isHidden) }
         #endif
+    }
+
+    /// #660: `topEdge: 'fade'` with `navigationBarSolid: false` and small title
+    /// must stay clear at rest, shield the full status/navigation-control band
+    /// when scrolled so coloured icons and high-contrast cards behind the bar do
+    /// not bleed through in light or dark mode, and survive push/pop and resize.
+    func testTopEdgeFadeProtectsNavigationControlsInLightAndDarkAppearancesAndAcrossTransitions() async throws {
+        let nav = try XCTUnwrap(stack("/"))
+        let home = try XCTUnwrap(nav.topViewController as? CraftNativeScreenController)
+        let cards: [[String: Any]] = (0..<20).map { index in
+            [
+                "id": "card-\(index)",
+                "type": "View",
+                "style": [
+                    "height": 72,
+                    "marginBottom": 12,
+                    "paddingHorizontal": 16,
+                    "flexDirection": "row",
+                    "alignItems": "center",
+                    "gap": 12,
+                ],
+                "children": [
+                    [
+                        "id": "card-icon-\(index)",
+                        "type": "View",
+                        "props": ["testID": "card-icon-\(index)"],
+                        "style": ["width": 44, "height": 44, "backgroundColor": "#FF3B30"],
+                    ],
+                    [
+                        "id": "card-title-\(index)",
+                        "type": "Text",
+                        "style": ["fontSize": 18, "fontWeight": "700"],
+                        "children": ["High Contrast Card \(index)"],
+                    ],
+                ],
+            ]
+        }
+        home.render([
+            "id": "fade-pixel-root",
+            "type": "ScrollView",
+            "props": ["testID": "fade-pixel-root"],
+            "style": ["flex": 1],
+            "children": cards,
+        ])
+        home.evaluateScript("""
+            craft.navigation.setOptions({
+                title: '',
+                largeTitle: false,
+                navigationBarSolid: false,
+                topEdge: 'fade',
+                leftButtons: [{ id: 'cal', title: 'Calendar', icon: 'calendar' }],
+                rightButtons: [{ id: 'more', title: 'More', icon: 'ellipsis' }]
+            })
+        """)
+        func fadeBand() -> CraftTopEdgeFadeView? {
+            func find(_ view: UIView) -> CraftTopEdgeFadeView? {
+                if let match = view as? CraftTopEdgeFadeView { return match }
+                return view.subviews.lazy.compactMap(find).first
+            }
+            return find(home.view)
+        }
+        await displayWait("fade band installed for small-title clear bar") { fadeBand() != nil }
+        let fade = try XCTUnwrap(fadeBand())
+        let scroll = try XCTUnwrap(home.contentScrollView(for: .top))
+
+        func sampleRGB(in view: UIView, at point: CGPoint) -> (r: CGFloat, g: CGFloat, b: CGFloat) {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            format.preferredRange = .standard
+            let image = UIGraphicsImageRenderer(size: view.bounds.size, format: format).image { _ in
+                view.drawHierarchy(in: view.bounds, afterScreenUpdates: true)
+            }
+            guard let cg = image.cgImage else {
+                XCTFail("Could not read rendered bitmap")
+                return (0, 0, 0)
+            }
+            var rgba = [UInt8](repeating: 0, count: 4)
+            guard let ctx = CGContext(
+                data: &rgba,
+                width: 1,
+                height: 1,
+                bitsPerComponent: 8,
+                bytesPerRow: 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else {
+                XCTFail("Could not create 8-bit RGB context")
+                return (0, 0, 0)
+            }
+            let x = max(0, min(cg.width - 1, Int(point.x.rounded())))
+            let y = max(0, min(cg.height - 1, Int(point.y.rounded())))
+            ctx.draw(cg, in: CGRect(x: -CGFloat(x), y: -(CGFloat(cg.height - 1 - y)), width: CGFloat(cg.width), height: CGFloat(cg.height)))
+            return (CGFloat(rgba[0]) / 255, CGFloat(rgba[1]) / 255, CGFloat(rgba[2]) / 255)
+        }
+
+        let originalStyle = shell.overrideUserInterfaceStyle
+        defer { shell.overrideUserInterfaceStyle = originalStyle }
+
+        for style in [UIUserInterfaceStyle.light, UIUserInterfaceStyle.dark] {
+            shell.overrideUserInterfaceStyle = style
+            shell.view.layoutIfNeeded()
+            home.view.layoutIfNeeded()
+
+            // At rest: fade stays hidden so the top remains clear.
+            scroll.contentOffset.y = -scroll.adjustedContentInset.top
+            home.view.layoutIfNeeded()
+            XCTAssertTrue(fade.isHidden || fade.alpha == 0, "topEdge fade must stay clear at rest in \(style)")
+
+            // Scroll so card-2's vivid #FF3B30 icon sits directly behind the navigation bar buttons.
+            let navBarInHome = nav.navigationBar.convert(nav.navigationBar.bounds, to: home.view)
+            let navMidY = navBarInHome.midY
+            let targetOffset = (2 * 84.0) - navMidY + 36
+            scroll.contentOffset.y = max(targetOffset, 60 - scroll.adjustedContentInset.top)
+            home.view.layoutIfNeeded()
+            try? await Task.sleep(nanoseconds: 50_000_000)
+
+            XCTAssertFalse(fade.isHidden, "fade must appear when scrolled in \(style)")
+            XCTAssertEqual(fade.alpha, 1, accuracy: 0.01)
+            XCTAssertGreaterThanOrEqual(fade.protectedHeight, navBarInHome.maxY - 0.5, "protected region must cover navigation bar bottom in \(style)")
+            XCTAssertGreaterThanOrEqual(fade.frame.maxY, navBarInHome.maxY + CraftTopEdgeFadeView.fadeTail - 0.5)
+            XCTAssertGreaterThanOrEqual(fade.fadeStartLocation, (navBarInHome.maxY / fade.bounds.height) - 0.01, "fade must start below navigation controls, not through their centres")
+
+            // Find an icon sitting directly behind the navigation bar and one clearly below the fade.
+            func findByIdentifier(_ identifier: String, in root: UIView) -> UIView? {
+                if root.accessibilityIdentifier == identifier { return root }
+                for child in root.subviews {
+                    if let hit = findByIdentifier(identifier, in: child) { return hit }
+                }
+                return nil
+            }
+            let icons: [CGRect] = (0..<20).compactMap { index in
+                guard let icon = findByIdentifier("card-icon-\(index)", in: home.view) else { return nil }
+                return icon.convert(icon.bounds, to: home.view)
+            }
+            let barTop: CGFloat = navBarInHome.minY + 4
+            let barBottom: CGFloat = navBarInHome.maxY - 4
+            let behindBarRect = icons.first { rect in rect.midY >= barTop && rect.midY <= barBottom }
+            let behindBar = try XCTUnwrap(behindBarRect, "expected a scrolled vivid icon behind the navigation bar")
+            let fadeBottom: CGFloat = fade.frame.maxY + 12
+            let lowerLimit: CGFloat = home.view.bounds.height - 120
+            let belowFadeRect = icons.first { rect in rect.minY > fadeBottom && rect.maxY < lowerLimit }
+            let belowFade = try XCTUnwrap(belowFadeRect, "expected a visible vivid icon below the fade")
+
+            let shieldedPixel = sampleRGB(in: home.view, at: CGPoint(x: behindBar.midX, y: behindBar.midY))
+            let visiblePixel = sampleRGB(in: home.view, at: CGPoint(x: belowFade.midX, y: belowFade.midY))
+            XCTAssertLessThan(abs(shieldedPixel.r - shieldedPixel.b), 0.08,
+                              "vivid icon behind nav controls bled through topEdge fade in \(style): \(shieldedPixel)")
+            XCTAssertGreaterThan(visiblePixel.r - visiblePixel.b, 0.55,
+                                 "control icon below fade should remain vivid in \(style): \(visiblePixel)")
+        }
+
+        // Push/pop transition preserves topEdge fade protection when returning to the scrolled screen.
+        let pushed = UIViewController()
+        pushed.view.backgroundColor = .systemBackground
+        nav.pushViewController(pushed, animated: false)
+        nav.popViewController(animated: false)
+        home.view.layoutIfNeeded()
+        XCTAssertFalse(fade.isHidden, "fade must stay active after pop while scrolled")
+        XCTAssertGreaterThanOrEqual(fade.protectedHeight, home.view.safeAreaInsets.top - 0.5)
+
+        // Large-title mode adjusts protectedHeight to the expanded navigation bar.
+        home.evaluateScript("craft.navigation.setOptions({title:'Today',largeTitle:true,navigationBarSolid:false,topEdge:'fade'})")
+        home.view.layoutIfNeeded()
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        let largeBarInHome = nav.navigationBar.convert(nav.navigationBar.bounds, to: home.view)
+        XCTAssertGreaterThanOrEqual(fade.protectedHeight, largeBarInHome.maxY - 0.5)
+        XCTAssertGreaterThanOrEqual(fade.frame.maxY, largeBarInHome.maxY + CraftTopEdgeFadeView.fadeTail - 0.5)
+
+        // Reset to system default for subsequent tests.
+        home.evaluateScript("craft.navigation.setOptions({title:'Home',largeTitle:false,topEdge:'system',leftButtons:[],rightButtons:[]})")
     }
 
     /// lastsoulultra#38, option A: the primary action as one round button

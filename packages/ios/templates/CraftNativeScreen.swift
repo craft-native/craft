@@ -9498,6 +9498,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         appliedTraitDefaults = traits
         view.backgroundColor = screenBackgroundColor ?? config.resolvedBackgroundColor
         applyNavigationBarAppearance()
+        refreshTopEdgeFade()
         if let document = mutationDocument.document {
             renderCommitted(document)
         } else {
@@ -10709,6 +10710,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
     private var underBarObservation: NSKeyValueObservation?
     private var reportedBarInset: Int?
     private let topEdgeFade = CraftTopEdgeFadeView()
+    private var topEdgeFadeHeightConstraint: NSLayoutConstraint?
     private var topEdgeFadeObservation: NSKeyValueObservation?
     private weak var topEdgeFadeScroll: UIScrollView?
     /// Empty SafeAreaViews above the leading scroll view, which owns their top inset.
@@ -11384,9 +11386,21 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         #endif
     }
 
-    /// `topEdge: "fade"`: a blur band behind the clock and the bar's buttons,
-    /// reaching 12 points below them and fading out downward. Not there at
-    /// rest; it comes in as content scrolls under it, fully by 24 points.
+    /// Bottom of the status-bar and navigation-control region in `view`
+    /// coordinates, so `topEdge: "fade"` shields the full control band before
+    /// fading below it (#660).
+    private func topEdgeProtectedBottom() -> CGFloat {
+        var top = view.safeAreaInsets.top
+        if let nav = navigationController, !nav.isNavigationBarHidden, nav.navigationBar.window != nil {
+            let bar = nav.navigationBar.convert(nav.navigationBar.bounds, to: view)
+            if bar.intersects(view.bounds) { top = max(top, bar.maxY) }
+        }
+        return top
+    }
+
+    /// `topEdge: "fade"`: protects the full status-bar and navigation-control
+    /// region while scrolled and fades smoothly below the controls. Absent at
+    /// rest; comes in as content scrolls under the bar, fully by 24 points.
     private func updateTopEdgeFade(_ scroll: UIScrollView?) {
         if scroll !== topEdgeFadeScroll {
             topEdgeFadeObservation = nil
@@ -11398,22 +11412,30 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         if scroll != nil, topEdgeFade.superview == nil {
             topEdgeFade.translatesAutoresizingMaskIntoConstraints = false
             view.insertSubview(topEdgeFade, aboveSubview: rootStack)
+            let height = topEdgeFade.heightAnchor.constraint(equalToConstant: topEdgeProtectedBottom() + CraftTopEdgeFadeView.fadeTail)
+            topEdgeFadeHeightConstraint = height
             NSLayoutConstraint.activate([
                 topEdgeFade.topAnchor.constraint(equalTo: view.topAnchor),
                 topEdgeFade.leadingAnchor.constraint(equalTo: view.leadingAnchor),
                 topEdgeFade.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-                topEdgeFade.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 12),
+                height,
             ])
         }
         refreshTopEdgeFade()
     }
 
     private func refreshTopEdgeFade() {
-        guard let scroll = topEdgeFadeScroll, view.safeAreaInsets.top > 0 else {
+        let protectedBottom = topEdgeProtectedBottom()
+        guard let scroll = topEdgeFadeScroll, protectedBottom > 0 else {
             topEdgeFade.alpha = 0
             topEdgeFade.isHidden = true
             return
         }
+        let targetHeight = protectedBottom + CraftTopEdgeFadeView.fadeTail
+        if let constraint = topEdgeFadeHeightConstraint, abs(constraint.constant - targetHeight) > 0.25 {
+            constraint.constant = targetHeight
+        }
+        topEdgeFade.configure(protectedHeight: protectedBottom, backdropColor: colourBehind(scroll))
         let under = scroll.contentOffset.y + scroll.adjustedContentInset.top
         let alpha = min(1, max(0, (under - 8) / 16))
         topEdgeFade.alpha = alpha
@@ -16613,12 +16635,18 @@ final class CraftNativeRowSwipe: UIPanGestureRecognizer, UIGestureRecognizerDele
     }
 }
 
-/// The `topEdge: "fade"` band: the system's thin material (dark in dark mode,
-/// a light tint in light mode), opaque for its top half and fading to nothing
-/// at its bottom edge. It draws only; touches and VoiceOver pass through.
+/// The `topEdge: "fade"` band: protects the full status-bar and navigation
+/// control region (`0 .. protectedHeight`) with an opaque page-matching veil
+/// over system material while scrolled, then eases smoothly to clear across
+/// `fadeTail` points strictly below the controls (#660). Draws only; touches
+/// and VoiceOver pass through.
 final class CraftTopEdgeFadeView: UIView {
-    private let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterial))
-    private let fade = CAGradientLayer()
+    static let fadeTail: CGFloat = 24
+    private let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
+    private let blurMask = CAGradientLayer()
+    private let scrim = CAGradientLayer()
+    private(set) var protectedHeight: CGFloat = 0
+    private var backdropColor: UIColor = .systemBackground
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -16628,16 +16656,64 @@ final class CraftTopEdgeFadeView: UIView {
         blur.frame = bounds
         blur.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         addSubview(blur)
-        fade.colors = [UIColor.black.cgColor, UIColor.black.cgColor, UIColor.clear.cgColor]
-        fade.locations = [0, 0.5, 1]
-        layer.mask = fade
+        blurMask.colors = [
+            UIColor.black.cgColor,
+            UIColor.black.cgColor,
+            UIColor.black.withAlphaComponent(0.55).cgColor,
+            UIColor.clear.cgColor,
+        ]
+        blur.layer.mask = blurMask
+        layer.addSublayer(scrim)
+        updateGradient()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    func configure(protectedHeight: CGFloat, backdropColor: UIColor) {
+        let clamped = max(0, protectedHeight)
+        let colorChanged = backdropColor.resolvedColor(with: traitCollection) != self.backdropColor.resolvedColor(with: traitCollection)
+        guard abs(clamped - self.protectedHeight) > 0.25 || colorChanged else { return }
+        self.protectedHeight = clamped
+        self.backdropColor = backdropColor
+        updateGradient()
+    }
+
+    var fadeStartLocation: CGFloat {
+        guard bounds.height > 0 else { return 1 }
+        return min(1, max(0, protectedHeight / bounds.height))
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
-        fade.frame = bounds
+        updateGradient()
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.hasDifferentColorAppearance(comparedTo: traitCollection) == true {
+            updateGradient()
+        }
+    }
+
+    private func updateGradient() {
+        let height = bounds.height
+        let solidStop = height > 0 ? min(1, max(0, protectedHeight / height)) : 1
+        let midStop = solidStop + (1 - solidStop) * 0.45
+        let locations: [NSNumber] = [0, NSNumber(value: Double(solidStop)), NSNumber(value: Double(midStop)), 1]
+        let base = backdropColor.resolvedColor(with: traitCollection)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        blurMask.frame = bounds
+        blurMask.locations = locations
+        scrim.frame = bounds
+        scrim.colors = [
+            base.withAlphaComponent(1).cgColor,
+            base.withAlphaComponent(1).cgColor,
+            base.withAlphaComponent(0.55).cgColor,
+            base.withAlphaComponent(0).cgColor,
+        ]
+        scrim.locations = locations
+        CATransaction.commit()
     }
 }
 
