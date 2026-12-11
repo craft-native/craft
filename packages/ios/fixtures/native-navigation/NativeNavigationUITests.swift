@@ -507,6 +507,25 @@ final class NativeNavigationUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Home"].isSelected)
     }
 
+    func testNativeTabReceivesLinkParametersBeforeAppearance() throws {
+        let app = XCUIApplication()
+        app.launch()
+        XCTAssertTrue(app.staticTexts["home-title"].waitForExistence(timeout: 10))
+
+        let open = app.buttons["navigation-open-parameterized-tab"]
+        XCTAssertTrue(open.waitForExistence(timeout: 10))
+        open.tap()
+        let appearances = app.staticTexts["summary-appearances"]
+        XCTAssertTrue(appearances.waitForExistence(timeout: 10))
+        XCTAssertEqual(appearances.label, "First")
+
+        app.buttons["Home"].tap()
+        XCTAssertTrue(app.staticTexts["home-title"].waitForExistence(timeout: 10))
+        open.tap()
+        XCTAssertTrue(appearances.waitForExistence(timeout: 10))
+        XCTAssertEqual(appearances.label, "First, Second")
+    }
+
     func testTabBarAccessibilityChromeStaysWithinStandardSizeWhileBodyScales() throws {
         let app = XCUIApplication()
         let tabs = [("/", "Home"), ("/details", "Details"), ("/third", "Third"), ("/fourth", "Fourth"), ("/fifth", "Fifth")]
