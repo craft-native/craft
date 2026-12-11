@@ -3015,8 +3015,8 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
     /// `hidden`: a stack prepared off screen. It is hidden before it joins
     /// the view hierarchy, so its screen never takes the shell's chrome (the
     /// bar, the tab accessory) from the one on screen.
-    private func makeStack(tab: String, rootPath: String, hidden: Bool = false) -> UINavigationController {
-        let root = entry(for: rootPath, isTabRoot: true, depth: nil)
+    private func makeStack(tab: String, rootPath: String, props: [String: Any] = [:], hidden: Bool = false) -> UINavigationController {
+        let root = entry(for: rootPath, isTabRoot: true, depth: nil, props: props)
         // Constructing the navigation controller can load the root's view and
         // mount its script immediately. Set its initial focus before that.
         if hidden { (root as? CraftNativeScreenController)?.screenVisibilityChanged(false) }
@@ -3316,23 +3316,44 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
             if replace, let current = visibleStack, current.viewControllers.count > 1 {
                 current.setViewControllers(Array(current.viewControllers.dropLast()), animated: false)
             }
+            let routeParams = params(for: raw, match)
+            var preparedColdStack = false
+            var replacedForeignRoot = false
+            if let nav = stacks[tab] {
+                // A stack that started on another screen (the sign-in a gate
+                // started on, a cold link's screen) has that screen at its root:
+                // popping to it left the person there, with no tab bar and no
+                // Back. The tab's own screen takes the stack over, prepared with
+                // the requested route before the tab appears.
+                if let root = nav.viewControllers.first, !(root is CraftHybridWebSlot),
+                   nativePaths[ObjectIdentifier(root)] != match.path {
+                    let replacement = entry(for: raw, isTabRoot: true, depth: nil, props: props)
+                    if tab != currentTab {
+                        (replacement as? CraftNativeScreenController)?.screenVisibilityChanged(false)
+                    }
+                    nav.setViewControllers([replacement], animated: false)
+                    replacedForeignRoot = true
+                } else {
+                    // Deliver `/m/store?coach=5` and structured props BEFORE
+                    // revealing the tab or popping to its root, so on-appear /
+                    // SCREEN_FOCUS handlers never observe the stale previous route (#657).
+                    (nav.viewControllers.first as? CraftNativeScreenController)?.receiveRouteParams(routeParams, props: props)
+                    if tab != currentTab, nav.viewControllers.count > 1 {
+                        nav.popToRootViewController(animated: false)
+                    }
+                }
+            } else {
+                // Cold tab: mount its stack with the requested route and props BEFORE
+                // selecting it so its first appearance never mounts with the bare base path (#657).
+                _ = makeStack(tab: tab, rootPath: raw, props: props, hidden: tab != currentTab)
+                preparedColdStack = true
+            }
             if tab != currentTab {
                 selectTabAsIfTapped(tab)
             }
-            // A stack that started on another screen (the sign-in a gate
-            // started on, a cold link's screen) has that screen at its root:
-            // popping to it left the person there, with no tab bar and no
-            // Back. The tab's own screen takes the stack over.
-            if let nav = stacks[tab], let root = nav.viewControllers.first, !(root is CraftHybridWebSlot),
-               nativePaths[ObjectIdentifier(root)] != match.path {
-                nav.setViewControllers([entry(for: raw, isTabRoot: true, depth: nil, props: props)], animated: false)
-                return
-            }
-            if let nav = stacks[tab], nav.viewControllers.count > 1 {
+            if !preparedColdStack && !replacedForeignRoot, let nav = stacks[tab], nav.viewControllers.count > 1 {
                 nav.popToRootViewController(animated: !fromLink)
             }
-            // `/m/store?coach=5`: the tab's own screen, with the query.
-            (stacks[tab]?.viewControllers.first as? CraftNativeScreenController)?.receiveRouteParams(params(for: raw, match), props: props)
             return
         }
         if fromLink, coverStack == nil, let owner = CraftHybridRoutes.tab(owning: match.path, among: tabs), owner != currentTab {
@@ -3347,10 +3368,10 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
         }
         guard let nav = frontStack ?? stacks.values.first else { return }
         if let existing = nav.viewControllers.last(where: { nativePaths[ObjectIdentifier($0)] == match.path }) {
-            if existing !== nav.topViewController { nav.popToViewController(existing, animated: true) }
             // Opened again, perhaps with another query (`?person=8`): the
-            // screen hears the params it was opened with this time.
+            // screen hears the params it was opened with before popping back (#657).
             (existing as? CraftNativeScreenController)?.receiveRouteParams(params(for: raw, match), props: props)
+            if existing !== nav.topViewController { nav.popToViewController(existing, animated: true) }
             return
         }
         let screen = entry(for: raw, isTabRoot: false, depth: nil, props: props)
@@ -3505,8 +3526,8 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
             // a full load, or Back past the entry a native screen opened.
             guard top is CraftHybridWebSlot else { return }
             if let existing = nav.viewControllers.last(where: { nativePaths[ObjectIdentifier($0)] == match.path }) {
-                nav.popToViewController(existing, animated: direction != "pop")
                 (existing as? CraftNativeScreenController)?.receiveRouteParams(params(for: path, match))
+                nav.popToViewController(existing, animated: direction != "pop")
             } else if !((top as? CraftHybridWebSlot)?.isTabRoot ?? false) {
                 nav.pushViewController(entry(for: path, isTabRoot: false, depth: nil), animated: true)
             }

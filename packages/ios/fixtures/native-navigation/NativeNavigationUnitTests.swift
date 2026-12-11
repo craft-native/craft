@@ -2610,6 +2610,77 @@ final class NativeNavigationUnitTests: XCTestCase {
         XCTAssertFalse(made.view.isHidden)
     }
 
+    /// #657: Opening a native tab with route parameters or structured props must
+    /// deliver them BEFORE the tab mounts or appears so focus/appear handlers
+    /// never fetch or render the previous (or default) route first.
+    func testNativeTabReceivesLinkParametersBeforeAppearance() async throws {
+        // 1. Cold tab (/third has not mounted yet): mounts directly with the
+        // requested query params and structured props rather than the bare path.
+        guard stack("/third") == nil else { throw XCTSkip("the shell prepared /third already") }
+        shell.open("/third?region=wuppertal", props: ["source": "home"])
+        await renderFrames()
+        let thirdStack = try XCTUnwrap(stack("/third?region=wuppertal"))
+        let thirdScreen = try XCTUnwrap(thirdStack.viewControllers.first as? CraftNativeScreenController)
+        XCTAssertEqual(CraftChrome.shared.selected, "/third")
+        XCTAssertFalse(thirdStack.view.isHidden)
+        XCTAssertEqual(thirdScreen.routeParams["path"] as? String, "/third?region=wuppertal")
+        XCTAssertEqual(thirdScreen.routeParams["region"] as? String, "wuppertal")
+        XCTAssertEqual(thirdScreen.routeProps["source"] as? String, "home")
+        await displayWait("cold tab script sees requested params and props") {
+            thirdScreen.evaluateScript("craft.route.params.region")?.toString() == "wuppertal"
+                && thirdScreen.evaluateScript("globalThis.__stxNativeProps && globalThis.__stxNativeProps.source")?.toString() == "home"
+        }
+
+        // Return to Home and prepare /details off-screen so it starts with the
+        // bare base path, matching a retained/prepared tab before first focus.
+        shell.open("/")
+        await renderFrames()
+        if stack("/details") == nil {
+            shell.mountTabBeforeSelecting("/details")
+        }
+        let detailsStack = try XCTUnwrap(stack("/details"))
+        let detailsScreen = try XCTUnwrap(detailsStack.viewControllers.first as? CraftNativeScreenController)
+        await displayWait("prepared /details script mounted") {
+            detailsScreen.evaluateScript("typeof craft === 'object' && typeof craft.navigation === 'object' && typeof craft.navigation.onAppear === 'function'")?.toBool() == true
+        }
+        detailsScreen.evaluateScript("""
+            globalThis.__seenOnAppear = [];
+            craft.navigation.onAppear(function() {
+                var r = (craft.route && craft.route.params && craft.route.params.region) || 'default';
+                var s = (globalThis.__stxNativeProps && globalThis.__stxNativeProps.source) || 'none';
+                globalThis.__seenOnAppear.push(r + ':' + s);
+            });
+        """)
+
+        // 2. First appearance of the prepared tab with link params + structured props.
+        shell.open("/details?region=wuppertal", props: ["source": "dock"])
+        await displayWait("prepared tab appear records First params") {
+            detailsScreen.evaluateScript("globalThis.__seenOnAppear.length")?.toInt32() == 1
+        }
+        XCTAssertEqual(detailsScreen.evaluateScript("globalThis.__seenOnAppear.join(',')")?.toString(), "wuppertal:dock")
+
+        // 3. Retained tab revisited with new params + props must never fire appear with the old route.
+        shell.open("/")
+        await renderFrames()
+        shell.open("/details?region=berlin", props: ["source": "banner"])
+        await displayWait("retained tab appear records Second params") {
+            detailsScreen.evaluateScript("globalThis.__seenOnAppear.length")?.toInt32() == 2
+        }
+        XCTAssertEqual(detailsScreen.evaluateScript("globalThis.__seenOnAppear.join(',')")?.toString(), "wuppertal:dock,berlin:banner")
+
+        // 4. Retained tab with a pushed child pops back to its root with the new params before focusing it.
+        shell.open("/linked-details")
+        await displayWait("pushed child on /details") { detailsStack.transitionCoordinator == nil && detailsStack.viewControllers.count == 2 }
+        shell.open("/")
+        await renderFrames()
+        shell.open("/details?region=hamburg", props: ["source": "push"])
+        await displayWait("popped retained tab appear records Third params") {
+            detailsStack.viewControllers.count == 1
+                && detailsScreen.evaluateScript("globalThis.__seenOnAppear.length")?.toInt32() == 3
+        }
+        XCTAssertEqual(detailsScreen.evaluateScript("globalThis.__seenOnAppear.join(',')")?.toString(), "wuppertal:dock,berlin:banner,hamburg:push")
+    }
+
     func testDeferredPageSelectionCannotOverrideANewerNativeTabTap() async throws {
         mountDetails()
         // A page reports its tab while a native stack owns the screen. The

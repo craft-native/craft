@@ -2785,7 +2785,7 @@ writeFileSync(join(dir, 'ios-permissions.json'), JSON.stringify({ version: 1, ma
     expect(app).toContain('func setHiddenByScreen(_ hidden: Bool) {')
     expect(screen).toContain('case "NAVIGATE_POP_TO_ROOT":')
     expect(screen).toContain('navigationController?.popToRootViewController(animated: true)')
-    expect(hybrid).toContain('(stacks[tab]?.viewControllers.first as? CraftNativeScreenController)?.receiveRouteParams(params(for: raw, match), props: props)')
+    expect(hybrid).toContain('(nav.viewControllers.first as? CraftNativeScreenController)?.receiveRouteParams(routeParams, props: props)')
     expect(hybrid).toContain('(existing as? CraftNativeScreenController)?.receiveRouteParams(params(for: raw, match), props: props)')
     expect(hybrid).toContain('(nav.topViewController as? CraftNativeScreenController)?.screenVisibilityChanged(true)')
   })
@@ -4102,4 +4102,30 @@ print("OK")
     expect(runProbe.exitCode, runProbe.stderr.toString()).toBe(0)
     expect(runProbe.stdout.toString().trim()).toBe('OK')
   }, 180_000)
+
+  it('delivers native tab route params and structured props before mounting or revealing the destination tab (#657)', () => {
+    const hybrid = readFileSync(join(import.meta.dir, '../templates/CraftHybrid.swift'), 'utf8')
+    const showNativeStart = hybrid.indexOf('func showNative(path raw: String,')
+    const showNativeEnd = hybrid.indexOf('private func presentCover(', showNativeStart)
+    expect(showNativeStart).toBeGreaterThan(0)
+    expect(showNativeEnd).toBeGreaterThan(showNativeStart)
+    const showNative = hybrid.slice(showNativeStart, showNativeEnd)
+
+    // Tab branch prepares cold stacks with raw/props and delivers params to
+    // retained roots strictly BEFORE selecting the tab.
+    const tabBranchEnd = showNative.indexOf('if fromLink, coverStack == nil')
+    const tabBranch = showNative.slice(0, tabBranchEnd)
+    const deliverIdx = tabBranch.indexOf('receiveRouteParams(routeParams, props: props)')
+    const coldMountIdx = tabBranch.indexOf('makeStack(tab: tab, rootPath: raw, props: props, hidden: tab != currentTab)')
+    const selectIdx = tabBranch.indexOf('selectTabAsIfTapped(tab)')
+    expect(deliverIdx).toBeGreaterThan(0)
+    expect(coldMountIdx).toBeGreaterThan(0)
+    expect(selectIdx).toBeGreaterThan(deliverIdx)
+    expect(selectIdx).toBeGreaterThan(coldMountIdx)
+
+    // Non-tab existing screen branch delivers params before popping back to it.
+    const existingStart = showNative.indexOf('if let existing = nav.viewControllers.last(')
+    const existingBlock = showNative.slice(existingStart, showNative.indexOf('let screen = entry(', existingStart))
+    expect(existingBlock.indexOf('receiveRouteParams(')).toBeLessThan(existingBlock.indexOf('popToViewController(existing'))
+  })
 })
