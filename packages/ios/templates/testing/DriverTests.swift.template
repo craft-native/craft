@@ -285,18 +285,21 @@ final class DriverTests: XCTestCase {
         return true
     }
 
-    /// Use a held drag of fixed length. A flick travels an unpredictable
-    /// distance on a busy simulator, and the keyboard can overlap its start.
-    func scrollDrag(in viewport: CGRect, window: CGRect, keyboard: CGRect?, column: CGFloat = 0.5) -> (upper: CGVector, lower: CGVector)? {
+    /// A held drag has predictable travel on a busy simulator. Use more of
+    /// the viewport for a distant target and stay clear of the keyboard.
+    func scrollDrag(in viewport: CGRect, window: CGRect, keyboard: CGRect?, column: CGFloat = 0.5, target: CGRect = .null) -> (upper: CGVector, lower: CGVector)? {
         let frame = viewport.intersection(window)
         guard !frame.isEmpty, !frame.isInfinite, !window.isEmpty, !window.isInfinite,
               [window.minX, window.minY, window.width, window.height,
                frame.minX, frame.maxX, frame.minY, frame.maxY].allSatisfy({ $0.isFinite }) else { return nil }
-        var lower = frame.minY + frame.height * 0.55
+        let distance = max(frame.minY - target.minY, target.maxY - frame.maxY)
+        let travel: CGFloat = !target.isEmpty && distance > frame.height ? 0.7 : 0.4
+        let topInset: CGFloat = 0.15
+        var lower = frame.minY + frame.height * (topInset + travel)
         if let keyboard, !keyboard.isEmpty, keyboard.intersects(frame) {
             lower = min(lower, keyboard.minY - 24)
         }
-        let upper = max(frame.minY + frame.height * 0.15, lower - frame.height * 0.4)
+        let upper = max(frame.minY + frame.height * topInset, lower - frame.height * travel)
         guard upper < lower else { return nil }
         let x = (frame.minX + frame.width * column - window.minX) / window.width
         return (CGVector(dx: x, dy: (upper - window.minY) / window.height),
@@ -942,7 +945,7 @@ final class DriverTests: XCTestCase {
                     columnIndex = (columnIndex + 1) % columns.count
                 }
                 let keyboard = app.keyboards.firstMatch
-                guard let drag = scrollDrag(in: viewport, window: windowFrame, keyboard: keyboard.exists ? keyboard.frame : nil, column: columns[columnIndex]) else {
+                guard let drag = scrollDrag(in: viewport, window: windowFrame, keyboard: keyboard.exists ? keyboard.frame : nil, column: columns[columnIndex], target: targetFrame) else {
                     Thread.sleep(forTimeInterval: 0.25)
                     continue
                 }

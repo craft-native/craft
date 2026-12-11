@@ -60,6 +60,15 @@ let offsetWindow = app.offsetBy(dx: 60, dy: 30)
 let drag = scrollDrag(in: nativeContent.offsetBy(dx: 60, dy: 30), window: offsetWindow, keyboard: nil)!
 precondition(drag.upper.dx == 0.5 && drag.lower.dx == 0.5)
 precondition(0 < drag.upper.dy && drag.upper.dy < drag.lower.dy && drag.lower.dy < 1)
+let distant = CGRect(x: 16, y: -3400, width: 180, height: 44)
+let long = scrollDrag(in: nativeContent, window: app, keyboard: nil, target: distant)!
+let short = scrollDrag(in: nativeContent, window: app, keyboard: nil)!
+precondition(abs(long.upper.dy - short.upper.dy) < 0.001)
+precondition(long.lower.dy - long.upper.dy > short.lower.dy - short.upper.dy)
+precondition(long.lower.dy * app.height < nativeBar.minY)
+let keyboard = CGRect(x: 0, y: 510, width: 402, height: 364)
+let aboveKeyboard = scrollDrag(in: nativeContent, window: app, keyboard: keyboard, target: distant)!
+precondition(aboveKeyboard.lower.dy * app.height <= keyboard.minY - 24)
 print("browser scroll viewport passed")
 `)
     const child = Bun.spawn(['swift', source], { stdout: 'pipe', stderr: 'pipe' })
