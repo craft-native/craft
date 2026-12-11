@@ -632,9 +632,29 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         self.toolTip = tooltip
         control?.toolTip = tooltip
         let fontSize = number(style["fontSize"]) ?? 13
-        let weightValue = number(style["fontWeight"]) ?? CGFloat(Double(style["fontWeight"] as? String ?? "") ?? 0)
-        let weight: NSFont.Weight = (style["fontWeight"] as? String == "bold" || weightValue >= 600) ? .semibold : .regular
-        let font = NSFont.systemFont(ofSize: fontSize, weight: weight)
+        let weightString = (style["fontWeight"] as? String)?.lowercased() ?? ""
+        let weightValue = number(style["fontWeight"]) ?? CGFloat(Double(weightString) ?? 0)
+        let weight: NSFont.Weight
+        if weightString == "bold" || weightValue >= 700 { weight = .bold }
+        else if weightString == "semibold" || weightValue >= 600 { weight = .semibold }
+        else if weightString == "medium" || weightValue >= 500 { weight = .medium }
+        else if weightString == "light" || (weightValue > 0 && weightValue <= 300) { weight = .light }
+        else { weight = .regular }
+        let family = (style["fontFamily"] as? String)?.lowercased() ?? ""
+        let fontVariant = (style["fontVariant"] as? [String]) ?? []
+        var font: NSFont
+        if family.contains("mono") {
+            font = NSFont.monospacedSystemFont(ofSize: fontSize, weight: weight)
+        } else if fontVariant.contains("tabular-nums") {
+            font = NSFont.monospacedDigitSystemFont(ofSize: fontSize, weight: weight)
+        } else if family == "rounded", let rounded = NSFont.systemFont(ofSize: fontSize, weight: weight).fontDescriptor.withDesign(.rounded) {
+            font = NSFont(descriptor: rounded, size: fontSize) ?? NSFont.systemFont(ofSize: fontSize, weight: weight)
+        } else {
+            font = NSFont.systemFont(ofSize: fontSize, weight: weight)
+        }
+        if (style["fontStyle"] as? String)?.lowercased() == "italic" {
+            font = NSFont(descriptor: font.fontDescriptor.withSymbolicTraits(.italic), size: fontSize) ?? font
+        }
         if let text = control as? NSTextField, kind == "Text" {
             text.stringValue = props["text"] as? String ?? nativeText(node)
             text.font = font; text.textColor = CraftMacColor.parse(style["color"])
@@ -841,6 +861,35 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         if let cached = CraftMacImageCache.shared.object(forKey: cacheKey) {
             applyImageContent(image, decoded: cached)
             fire("onLoad")
+            return
+        }
+        if source.hasPrefix("bundle://") {
+            let relative = String(source.dropFirst("bundle://".count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            guard !relative.isEmpty, !relative.contains(".."), !relative.contains("\\") else { fire("onError"); return }
+            let loaded: NSImage? = {
+                if relative == "AppIcon" { return NSImage(named: NSImage.Name("AppIcon")) ?? NSApp.applicationIconImage }
+                if let resourceRoot = Bundle.main.resourceURL?.standardizedFileURL {
+                    let prefix = resourceRoot.path.hasSuffix("/") ? resourceRoot.path : resourceRoot.path + "/"
+                    let direct = resourceRoot.appendingPathComponent(relative).standardizedFileURL
+                    if direct.path.hasPrefix(prefix), FileManager.default.fileExists(atPath: direct.path) {
+                        return NSImage(contentsOf: direct)
+                    }
+                }
+                let base = URL(fileURLWithPath: relative)
+                let ext = base.pathExtension
+                let name = ext.isEmpty ? base.lastPathComponent : base.deletingPathExtension().lastPathComponent
+                if let url = Bundle.main.url(forResource: name, withExtension: ext.isEmpty ? nil : ext) {
+                    return NSImage(contentsOf: url)
+                }
+                return NSImage(named: NSImage.Name(relative))
+            }()
+            if let loaded {
+                CraftMacImageCache.shared.setObject(loaded, forKey: cacheKey, cost: 1)
+                applyImageContent(image, decoded: loaded)
+                fire("onLoad")
+            } else {
+                fire("onError")
+            }
             return
         }
         if source.hasPrefix("data:") {
@@ -1261,6 +1310,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         let minimum = number(props["minimumValue"]).map(Double.init).flatMap { $0.isFinite ? $0 : nil } ?? 0
         let maximum = number(props["maximumValue"]).map(Double.init).flatMap { $0.isFinite ? $0 : nil } ?? 1
         slider.minValue = minimum; slider.maxValue = max(minimum + .ulpOfOne, maximum)
+        slider.isContinuous = true
         sliderStep = number(props["step"]).map(Double.init).flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
         // Discrete steps tick the track and stop on them, as a stepped UISlider snaps.
         if let step = sliderStep, (slider.maxValue - slider.minValue) / step <= 100 {

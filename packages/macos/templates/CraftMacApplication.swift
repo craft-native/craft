@@ -9,6 +9,7 @@ import UserNotifications
 #endif
 import UniformTypeIdentifiers
 import Carbon.HIToolbox
+import ServiceManagement
 
 /// A window that tells its screen when Escape reaches it unhandled: the screen hears it as the desktop
 /// command `escape` (close the open item, dismiss a sheet).
@@ -87,7 +88,10 @@ final class CraftMacScene: NSObject, NSWindowDelegate {
         let lights = options["trafficLights"] as? [Any] ?? (name == "main" ? application.trafficLights : nil)
         trafficLights = lights.flatMap { values in values.count == 2 ? number(values[0]).flatMap { x in number(values[1]).map { CGPoint(x: x, y: $0) } } : nil }
         isPanel = options["panel"] as? Bool == true
-        let style: NSWindow.StyleMask = isPanel ? [.borderless] : transparent ? [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView] : [.titled, .closable, .resizable, .miniaturizable]
+        let resizable = options["resizable"] as? Bool != false
+        var style: NSWindow.StyleMask = isPanel ? [.borderless] : [.titled, .closable, .miniaturizable]
+        if !isPanel && resizable { style.insert(.resizable) }
+        if !isPanel && transparent { style.insert(.fullSizeContentView) }
         let panel = CraftMacWindow(contentRect: CGRect(x: 0, y: 0, width: width, height: height), styleMask: style, backing: .buffered, defer: true)
         panel.runtime = runtime
         panel.isPanel = isPanel
@@ -100,7 +104,16 @@ final class CraftMacScene: NSObject, NSWindowDelegate {
             window.titlebarAppearsTransparent = true
             window.titleVisibility = .hidden
         }
-        window.minSize = isPanel ? CGSize(width: 1, height: 1) : CGSize(width: number(options["minWidth"]) ?? 640, height: number(options["minHeight"]) ?? 400)
+        if isPanel {
+            window.minSize = CGSize(width: 1, height: 1)
+        } else if !resizable {
+            window.minSize = CGSize(width: width, height: height)
+            window.maxSize = CGSize(width: width, height: height)
+        } else {
+            let defaultMinW = min(width, 640)
+            let defaultMinH = min(height, 400)
+            window.minSize = CGSize(width: number(options["minWidth"]) ?? defaultMinW, height: number(options["minHeight"]) ?? defaultMinH)
+        }
         // A small window that stays above others (a link opened from another app, a quick look).
         if options["floating"] as? Bool == true { window.level = .floating; window.collectionBehavior.insert(.fullScreenAuxiliary) }
         window.isReleasedWhenClosed = false
@@ -269,8 +282,8 @@ final class CraftMacScene: NSObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         runtime.dispose()
         CraftMacApplication.shared.scenes.removeValue(forKey: name)
-        // The app's other windows learn it is gone (its tabs closed with it), so none waits on it.
-        for other in CraftMacApplication.shared.scenes.values { other.runtime.send("CRAFT_EVENT", ["event": "craftDesktopWindowClosed", "detail": ["name": name]]) }
+        // The app's other windows and __app runtime learn it is gone (its tabs closed with it), so none waits on it.
+        for other in CraftMacApplication.shared.allRuntimes where other !== runtime { other.send("CRAFT_EVENT", ["event": "craftDesktopWindowClosed", "detail": ["name": name]]) }
         CraftMacApplication.shared.quitReady(scene: name)
     }
     func windowDidBecomeKey(_ notification: Notification) { runtime.send("SCREEN_FOCUS", ["focused": true]) }
@@ -673,8 +686,11 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
         let target = scenes.values.first { $0.window === NSApp.keyWindow } ?? scenes["main"]
         guard let target else { broadcast(id); return }
         target.runtime.send("CRAFT_EVENT", ["event": "craftDesktopCommand", "detail": ["id": id]])
+        if let appRuntime, appRuntime !== target.runtime {
+            appRuntime.send("CRAFT_EVENT", ["event": "craftDesktopCommand", "detail": ["id": id]])
+        }
     }
-    func broadcast(_ id: String) { for scene in scenes.values { scene.runtime.send("CRAFT_EVENT", ["event": "craftDesktopCommand", "detail": ["id": id]]) } }
+    func broadcast(_ id: String) { broadcastEvent("craftDesktopCommand", ["id": id]) }
     func appearanceChanged() {
         CATransaction.begin(); CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
@@ -831,7 +847,7 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
         }
     }
 
-    func perform(_ method: String, args: [Any], scene: CraftMacScene?, reply: @escaping (Any) -> Void) {
+    func perform(_ method: String, args: [Any], scene: CraftMacScene?, sender: CraftMacRuntime? = nil, reply: @escaping (Any) -> Void) {
         let options = args.first as? [String: Any] ?? [:]
         switch method {
         case "openWindow":
@@ -886,10 +902,22 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
             guard let image = filter.outputImage?.transformed(by: CGAffineTransform(scaleX: 8, y: 8)), let cg = Self.qrContext.createCGImage(image, from: image.extent), let data = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:]) else { reply(NSNull()); return }
             reply("data:image/png;base64," + data.base64EncodedString())
         case "post":
-            // A message for the app's other windows (a tab handed from a small window to the main one).
+            // A message for the app's other windows and background __app runtime.
             let message = args.first ?? NSNull()
-            for other in scenes.values where other !== scene { other.runtime.send("CRAFT_EVENT", ["event": "craftDesktopMessage", "detail": ["from": scene?.name ?? "", "message": message]]) }
+            let origin = sender ?? scene?.runtime
+            let from = scene?.name ?? (origin === appRuntime ? "__app" : "")
+            for other in allRuntimes where other !== origin {
+                other.send("CRAFT_EVENT", ["event": "craftDesktopMessage", "detail": ["from": from, "message": message]])
+            }
             reply(true)
+        case "quit":
+            reply(true)
+            NSApp.perform(#selector(NSApplication.terminate(_:)), with: nil, afterDelay: 0)
+        case "getLaunchAtLogin":
+            reply(launchAtLoginState())
+        case "setLaunchAtLogin":
+            let enabled = args.first as? Bool ?? (options["enabled"] as? Bool ?? false)
+            reply(setLaunchAtLogin(enabled))
         case "takeOpenedURLs": reply(openedURLs); openedURLs.removeAll()
         case "isDefaultBrowser": reply(isDefaultBrowser)
         case "setDefaultBrowser":
@@ -905,6 +933,35 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
         case "quitReady": if let scene { quitReady(scene: scene.name, token: args.first as? String) }; reply(true)
         default: reply(["error": "Unsupported desktop operation: \(method)"])
         }
+    }
+    private func launchAtLoginState() -> [String: Any] {
+        if #available(macOS 13.0, *) {
+            let status = SMAppService.mainApp.status
+            let name: String
+            switch status {
+            case .enabled: name = "enabled"
+            case .requiresApproval: name = "requiresApproval"
+            case .notRegistered: name = "notRegistered"
+            case .notFound: name = "notFound"
+            @unknown default: name = "unknown"
+            }
+            return ["enabled": status == .enabled, "status": name, "supported": true]
+        }
+        return ["enabled": false, "status": "unsupported", "supported": false]
+    }
+    private func setLaunchAtLogin(_ enabled: Bool) -> [String: Any] {
+        if #available(macOS 13.0, *) {
+            do {
+                if enabled { try SMAppService.mainApp.register() }
+                else { try SMAppService.mainApp.unregister() }
+                return launchAtLoginState()
+            } catch {
+                var state = launchAtLoginState()
+                state["error"] = error.localizedDescription
+                return state
+            }
+        }
+        return ["enabled": false, "status": "unsupported", "supported": false, "error": "Launch at login requires macOS 13 or later."]
     }
     private func upload(_ files: [[String: String]], endpoint: String, reply: @escaping (Any) -> Void) {
         var results: [Any] = []
@@ -1015,10 +1072,24 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
     private func testAction(_ action: [String: Any]) -> [String: Any] {
         let kind = action["action"] as? String ?? ""
         if kind == "command", let id = action["id"] as? String {
-            // Like a menu: to the named window, else the key one, else the main one.
+            // Like a menu: to the named window (or __app), else the key one, else the main one / __app.
+            if action["window"] as? String == "__app" {
+                appRuntime?.send("CRAFT_EVENT", ["event": "craftDesktopCommand", "detail": ["id": id]])
+                return ["ok": appRuntime != nil]
+            }
             let target = (action["window"] as? String).flatMap { scenes[$0] } ?? scenes.values.first { $0.window === NSApp.keyWindow } ?? scenes["main"]
-            target?.runtime.send("CRAFT_EVENT", ["event": "craftDesktopCommand", "detail": ["id": id]])
-            return ["ok": target != nil]
+            if let target {
+                target.runtime.send("CRAFT_EVENT", ["event": "craftDesktopCommand", "detail": ["id": id]])
+                if action["window"] == nil, let appRuntime, appRuntime !== target.runtime {
+                    appRuntime.send("CRAFT_EVENT", ["event": "craftDesktopCommand", "detail": ["id": id]])
+                }
+                return ["ok": true]
+            }
+            if action["window"] == nil, let appRuntime {
+                appRuntime.send("CRAFT_EVENT", ["event": "craftDesktopCommand", "detail": ["id": id]])
+                return ["ok": true]
+            }
+            return ["ok": false]
         }
         // After this result is written, from the run loop rather than a main-queue block (see applicationShouldTerminate).
         if kind == "quit" { NSApp.perform(#selector(NSApplication.terminate(_:)), with: nil, afterDelay: 0); return ["ok": true] }
@@ -1338,7 +1409,14 @@ final class CraftMacStatusItem: NSObject {
         guard let button = item.button else { return }
         let title = options["title"] as? String ?? ""
         let tooltip = options["tooltip"] as? String
-        button.title = title
+        if options["monospacedDigits"] as? Bool == true, !title.isEmpty {
+            button.attributedTitle = NSAttributedString(
+                string: title,
+                attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)]
+            )
+        } else {
+            button.title = title
+        }
         if let symbol = options["icon"] as? String, let image = CraftMacSymbols.image(symbol, description: tooltip ?? (title.isEmpty ? id : title)) {
             // Template: drawn in the menu bar's own colour, light, dark or tinted.
             image.isTemplate = options["template"] as? Bool != false
@@ -1468,7 +1546,16 @@ final class CraftMacStatusItem: NSObject {
         }
         let application = CraftMacApplication.shared
         if CommandLine.arguments.contains("--version") { print("craft native macOS renderer 0.0.172 (zig-js)"); return }
-        guard let api = URL(string: argument("--api-url", key: "apiUrl", allowFlag: allowCliOverrides)), ["http", "https"].contains(api.scheme?.lowercased() ?? ""), api.host != nil else { throw NSError(domain: "Craft", code: 1, userInfo: [NSLocalizedDescriptionKey: "--api-url must name the application's HTTP agent"] ) }
+        let noSessionFlag = allowCliOverrides && CommandLine.arguments.contains("--no-session")
+        application.requiresSession = !noSessionFlag && packaged["session"] as? Bool != false
+        let rawApiUrl = argument("--api-url", key: "apiUrl", allowFlag: allowCliOverrides)
+        let api: URL
+        if rawApiUrl.isEmpty, !application.requiresSession {
+            api = URL(string: "https://localhost")!
+        } else {
+            guard let parsed = URL(string: rawApiUrl), ["http", "https"].contains(parsed.scheme?.lowercased() ?? ""), parsed.host != nil else { throw NSError(domain: "Craft", code: 1, userInfo: [NSLocalizedDescriptionKey: "--api-url must name the application's HTTP agent"] ) }
+            api = parsed
+        }
         let bundledScreens = Bundle.main.path(forResource: "native-screen", ofType: "js") ?? ""
         let bundlePath = argument("--native-bundle", fallback: bundledScreens, allowFlag: allowCliOverrides)
         guard !bundlePath.isEmpty else { throw NSError(domain: "Craft", code: 2, userInfo: [NSLocalizedDescriptionKey: "--native-bundle must name a compiled STX bundle"] ) }
@@ -1500,8 +1587,6 @@ final class CraftMacStatusItem: NSObject {
         application.declaredShortcuts = packaged["globalShortcuts"] as? [[String: Any]] ?? []
         let lights = argument("--traffic-lights", key: "trafficLights").split(separator: ",").compactMap { Double($0.trimmingCharacters(in: CharacterSet(charactersIn: " []"))) }
         if lights.count == 2 { application.trafficLights = lights }
-        let noSessionFlag = allowCliOverrides && CommandLine.arguments.contains("--no-session")
-        application.requiresSession = !noSessionFlag && packaged["session"] as? Bool != false
         for (flag, key) in [("--width", "width"), ("--height", "height"), ("--min-width", "minWidth"), ("--min-height", "minHeight")] {
             if let value = Double(argument(flag, key: key)), value.isFinite, value > 0 { application.mainWindowOptions[key] = value }
         }

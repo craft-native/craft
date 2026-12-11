@@ -237,6 +237,9 @@ final class CraftMacRuntime {
     /// What this host offers a screen. `web` (tabs in a `<WebView>`) only in a build made with `webkit: true`.
     static var capabilities: [String] {
         var list = ["desktop", "statusItem", "globalShortcuts", "navigation", "browser", "share", "fetch", "eventStream", "storage", "secureStorage", "secureStorageSetIfAbsent", "snapshots", "crypto", "clipboard", "dialog", "linking", "haptics"]
+        #if CRAFT_AUDIO
+        list.append("audio")
+        #endif
         #if CRAFT_NOTIFICATIONS
         list.append("notifications")
         #endif
@@ -530,6 +533,9 @@ final class CraftMacRuntime {
         disposed = true
         #if CRAFT_WEBKIT
         CraftMacWebTabs.shared.closeAll(owner: self)
+        #endif
+        #if CRAFT_AUDIO
+        DispatchQueue.main.async { CraftMacAudio.shared.stopAll(owner: self, fadeOut: 0) }
         #endif
         network.cancelStreams(owner: self)
         decoder.async { self.tasks.values.forEach { $0.cancel() }; self.tasks.removeAll() }
@@ -826,9 +832,12 @@ final class CraftMacRuntime {
         #if CRAFT_WEBKIT
         case "Web": CraftMacWebTabs.shared.perform(method, args, owner: self, answer: { [weak self] value in self?.answer(id, value) }, fail: { [weak self] code, message in self?.fail(id, code, message) })
         #endif
-        case "Desktop": CraftMacApplication.shared.perform(method, args: args, scene: scene, reply: { [weak self] value in self?.answer(id, value) })
+        case "Desktop": CraftMacApplication.shared.perform(method, args: args, scene: scene, sender: self, reply: { [weak self] value in self?.answer(id, value) })
         case "StatusItem": CraftMacApplication.shared.statusItem(method, args: args, answer: { [weak self] value in self?.answer(id, value) }, fail: { [weak self] code, message in self?.fail(id, code, message) })
         case "Shortcuts": CraftMacApplication.shared.shortcuts(method, args: args, answer: { [weak self] value in self?.answer(id, value) }, fail: { [weak self] code, message in self?.fail(id, code, message) })
+        #if CRAFT_AUDIO
+        case "Audio": CraftMacAudio.shared.perform(method, args: args, owner: self, answer: { [weak self] value in self?.answer(id, value) }, fail: { [weak self] code, message in self?.fail(id, code, message) })
+        #endif
         #if CRAFT_MAPS
         case "Map": CraftMacMapView.perform(method, options: options, renderer: scene?.renderer, answer: { [weak self] value in self?.answer(id, value) }, fail: { [weak self] code, message in self?.fail(id, code, message) })
         #endif
