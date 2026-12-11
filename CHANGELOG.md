@@ -1,5 +1,21 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.591...v0.0.592)
+
+## 🐛 Bug Fixes
+
+- **macos**: match 600s cold zig-js build budget in standalone-audio test ([2d96ca9](https://github.com/craft-native/craft/commit/2d96ca9)) _(by Chris Breuer)_
+- **ios**: scale held scroll gestures for distant targets ([cd9db06](https://github.com/craft-native/craft/commit/cd9db06)) _(by Chris Breuer)_
+- **ios**: change drag columns when scroll targets stall ([5d2d975](https://github.com/craft-native/craft/commit/5d2d975)) _(by Chris Breuer)_
+
+## 🧪 Tests
+
+- separate AppKit fixture build from audio acceptance ([3d5a8f2](https://github.com/craft-native/craft/commit/3d5a8f2)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.590...v0.0.591)
 
 ## 🚀 Features

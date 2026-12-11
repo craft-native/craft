@@ -1,6 +1,6 @@
 {
   "name": "craft-native",
-  "version": "0.0.591",
+  "version": "0.0.592",
   "type": "module",
   "sideEffects": false,
   "description": "Build desktop apps with web languages - TypeScript SDK for Craft",
