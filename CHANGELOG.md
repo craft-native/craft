@@ -1,5 +1,20 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.592...v0.0.593)
+
+## 🐛 Bug Fixes
+
+- **android**: cancel ripple presses released outside the control ([15a608e](https://github.com/craft-native/craft/commit/15a608e)) _(by Chris Breuer)_ ([#658](https://github.com/craft-native/craft/issues/658))
+- **ios**: apply native tab parameters before appearance ([0528295](https://github.com/craft-native/craft/commit/0528295)) _(by Chris Breuer)_ ([#657](https://github.com/craft-native/craft/issues/657))
+
+## 🧪 Tests
+
+- synchronize iOS fetch timeout trace output ([bfb67d9](https://github.com/craft-native/craft/commit/bfb67d9)) _(by Chris Breuer)_ ([#656](https://github.com/craft-native/craft/issues/656))
+
+## Contributors
+
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.591...v0.0.592)
 
 ## 🐛 Bug Fixes
