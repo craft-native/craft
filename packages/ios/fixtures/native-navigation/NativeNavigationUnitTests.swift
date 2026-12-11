@@ -740,6 +740,189 @@ final class NativeNavigationUnitTests: XCTestCase {
         }
     }
 
+    /// #661: UIKit relayouts (scroll, tab switching, push/pop with or without
+    /// hidden tab bar, modal dismissal, rotation, RTL, and Dynamic Type) must
+    /// never leave the full-width tab pill or the final tab underneath the
+    /// `layout: 'beside'` accessory circle.
+    func testBesideAccessoryNeverOverlapsLastTabAfterRelayoutScrollPushPopModalAndRotation() async throws {
+        let chrome = CraftChrome.shared
+        let home = try XCTUnwrap(stack("/"))
+        let root = try XCTUnwrap(home.topViewController as? CraftNativeScreenController)
+        let originalBounds = shell.view.bounds
+        let originalTabs = chrome.tabs
+
+        func findPlatter(in view: UIView, depth: Int = 0) -> UIView? {
+            if let direct = view.subviews.first(where: { !$0.isHidden && $0.alpha > 0 && String(describing: type(of: $0)).contains("Platter") }) {
+                return direct
+            }
+            guard depth < 3 else { return nil }
+            for child in view.subviews where !child.isHidden && child.alpha > 0 {
+                if let nested = findPlatter(in: child, depth: depth + 1) { return nested }
+            }
+            return nil
+        }
+
+        func visibleRow() -> CGRect {
+            if let platter = findPlatter(in: shell.tabBar), platter.bounds.height > 0 {
+                return platter.convert(platter.bounds, to: shell.view)
+            }
+            var row = shell.tabBar.frame
+            row.size.height = max(0, row.height - shell.view.safeAreaInsets.bottom)
+            return row
+        }
+
+        func tabItemFrames() -> [CGRect] {
+            var found: [CGRect] = []
+            func collect(_ view: UIView) {
+                let name = String(describing: type(of: view))
+                if !view.isHidden, view.alpha > 0, view.bounds.width > 12, view.bounds.height > 12,
+                   (view is UIControl || name.contains("TabButton") || name.contains("TabBarButton")) {
+                    found.append(view.convert(view.bounds, to: shell.view))
+                    return
+                }
+                for child in view.subviews { collect(child) }
+            }
+            collect(shell.tabBar)
+            return found
+        }
+
+        func assertNoOverlap(_ context: String, rtl: Bool = false) throws {
+            let button = try XCTUnwrap(accessoryButtons().first { $0.superview === shell.view && !$0.isHidden && $0.window != nil }, "\(context): beside button missing")
+            let circle = button.convert(button.bounds, to: shell.view)
+            let row = visibleRow()
+            XCTAssertGreaterThan(circle.width, 30, "\(context): accessory circle collapsed")
+            XCTAssertLessThanOrEqual(circle.maxX, shell.view.bounds.maxX + 1, "\(context): circle clipped off trailing edge")
+            XCTAssertGreaterThanOrEqual(circle.minX, shell.view.bounds.minX - 1, "\(context): circle clipped off leading edge")
+            XCTAssertFalse(circle.intersects(row), "\(context): accessory \(circle) overlapped tab bar row \(row)")
+            if rtl {
+                XCTAssertLessThanOrEqual(circle.maxX, row.minX - 6, "\(context): RTL circle must stay leading of narrowed pill")
+            } else {
+                XCTAssertGreaterThanOrEqual(circle.minX, row.maxX + 6, "\(context): LTR circle must stay trailing of narrowed pill")
+            }
+            for item in tabItemFrames() {
+                XCTAssertFalse(circle.intersects(item), "\(context): accessory \(circle) overlapped tab item \(item)")
+            }
+        }
+
+        // Configure four tabs matching HQ's layout, plus scrollable root content.
+        root.render(["id": "beside-scroll", "type": "ScrollView", "children": (0..<40).map { ["type": "Text", "style": ["height": 44], "children": ["Today row \($0)"]] }])
+        root.evaluateScript("craft.navigation.setOptions({tabAccessory:{path:'/capabilities',title:'Add',symbol:'plus',layout:'beside'}})")
+        defer {
+            root.evaluateScript("craft.navigation.setOptions({tabAccessory:null})")
+            chrome.updateTabAccessory(nil)
+            chrome.tabs = originalTabs
+            shell.view.semanticContentAttribute = .unspecified
+            shell.tabBar.semanticContentAttribute = .unspecified
+            if #available(iOS 17.0, *) { shell.traitOverrides.preferredContentSizeCategory = .unspecified }
+            shell.view.bounds = originalBounds
+            shell.view.setNeedsLayout()
+            shell.view.layoutIfNeeded()
+        }
+
+        await displayWait("beside accessory settled on root") {
+            chrome.tabAccessory?.accessoryLayout == "beside" && self.accessoryButtons().contains { !$0.isHidden && $0.alpha == 1 }
+        }
+        await besideSettled()
+        try assertNoOverlap("cold launch")
+
+        // 1. Direct UIKit relayout resetting tabBar.frame to full width WITHOUT
+        //    calling shell.viewDidLayoutSubviews() (#661 core failure).
+        shell.tabBar.frame = CGRect(x: 0, y: shell.tabBar.frame.minY, width: shell.view.bounds.width, height: shell.tabBar.frame.height)
+        shell.tabBar.layoutIfNeeded()
+        try assertNoOverlap("after direct UIKit full-width tabBar.frame reset")
+
+        // 2. Scroll the active screen so UIKit scroll-edge tracking updates.
+        let scroll = try XCTUnwrap(root.contentScrollView(for: .top))
+        scroll.contentOffset.y = 240
+        shell.view.layoutIfNeeded()
+        try assertNoOverlap("after scrolling root screen")
+
+        // 3. Push a detail screen with hidesBottomBarWhenPushed = true (workout) and pop back.
+        let workout = UIViewController()
+        workout.view.backgroundColor = .systemBackground
+        workout.hidesBottomBarWhenPushed = true
+        home.pushViewController(workout, animated: false)
+        shell.view.layoutIfNeeded()
+        home.popViewController(animated: false)
+        shell.view.layoutIfNeeded()
+        try? await Task.sleep(nanoseconds: 80_000_000)
+        await besideSettled()
+        try assertNoOverlap("after hidesBottomBarWhenPushed push and pop")
+
+        // 4. Present and dismiss a modal sheet over the tab shell.
+        let modal = UIViewController()
+        modal.view.backgroundColor = .systemBackground
+        shell.present(modal, animated: false)
+        shell.dismiss(animated: false)
+        shell.view.layoutIfNeeded()
+        try? await Task.sleep(nanoseconds: 80_000_000)
+        await besideSettled()
+        try assertNoOverlap("after modal dismissal")
+
+        // 5. Switch to another tab (which installs a shelf accessory) and back to Today.
+        let items = try XCTUnwrap(shell.viewControllers)
+        if items.count > 1 {
+            XCTAssertFalse(shell.tabBarController(shell, shouldSelect: items[1]))
+            await displayWait("switched to second tab") { self.shell.selectedViewController === items[1] }
+            XCTAssertFalse(shell.tabBarController(shell, shouldSelect: home))
+            await displayWait("returned to root with beside accessory") {
+                self.shell.selectedViewController === home
+                    && chrome.tabAccessory?.accessoryLayout == "beside"
+                    && self.accessoryButtons().contains { !$0.isHidden && $0.window != nil && $0.alpha == 1 }
+            }
+        }
+        await besideSettled()
+        try assertNoOverlap("after tab switch round-trip")
+
+        // 6. Accessory hide and show restores full width then re-narrows cleanly.
+        let fullWidth = shell.view.bounds.width
+        root.evaluateScript("craft.navigation.setOptions({tabAccessory:null})")
+        await displayWait("beside accessory hidden") { chrome.tabAccessory == nil }
+        await besideSettled()
+        XCTAssertEqual(shell.tabBar.frame.width, fullWidth, accuracy: 1, "hiding beside accessory must restore full bar width")
+        root.evaluateScript("craft.navigation.setOptions({tabAccessory:{path:'/capabilities',title:'Add',symbol:'plus',layout:'beside'}})")
+        await displayWait("beside accessory shown again") {
+            chrome.tabAccessory?.accessoryLayout == "beside"
+                && self.accessoryButtons().contains { !$0.isHidden && $0.window != nil && $0.alpha == 1 }
+        }
+        await besideSettled()
+        try assertNoOverlap("after accessory hide and show")
+
+        // 7. Width change (rotation-equivalent resize) and restore.
+        shell.view.bounds = CGRect(x: 0, y: 0, width: originalBounds.height, height: originalBounds.width)
+        shell.view.setNeedsLayout()
+        shell.view.layoutIfNeeded()
+        try assertNoOverlap("after landscape width resize")
+        shell.view.bounds = originalBounds
+        shell.view.setNeedsLayout()
+        shell.view.layoutIfNeeded()
+        try assertNoOverlap("after returning to portrait width")
+
+        // 8. RTL layout and direct full-width reset in RTL.
+        shell.view.semanticContentAttribute = .forceRightToLeft
+        shell.tabBar.semanticContentAttribute = .forceRightToLeft
+        shell.view.setNeedsLayout()
+        shell.view.layoutIfNeeded()
+        shell.tabBar.frame = CGRect(x: 0, y: shell.tabBar.frame.minY, width: shell.view.bounds.width, height: shell.tabBar.frame.height)
+        shell.tabBar.layoutIfNeeded()
+        try assertNoOverlap("RTL after full-width reset", rtl: true)
+        shell.view.semanticContentAttribute = .forceLeftToRight
+        shell.tabBar.semanticContentAttribute = .forceLeftToRight
+        shell.view.setNeedsLayout()
+        shell.view.layoutIfNeeded()
+
+        // 9. Larger Dynamic Type text size.
+        if #available(iOS 17.0, *) {
+            shell.traitOverrides.preferredContentSizeCategory = .accessibilityExtraExtraExtraLarge
+            shell.view.setNeedsLayout()
+            shell.view.layoutIfNeeded()
+            try assertNoOverlap("largest text size")
+            shell.traitOverrides.preferredContentSizeCategory = .unspecified
+            shell.view.setNeedsLayout()
+            shell.view.layoutIfNeeded()
+        }
+    }
+
     private func drag(_ distance: CGFloat, phase: UIGestureRecognizer.State = .changed, speed: CGFloat = 0) {
         pan.distance = distance
         pan.speed = speed

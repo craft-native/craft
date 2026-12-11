@@ -1427,6 +1427,13 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
     /// Set while the action is placed for an entrance, so it starts where it
     /// will stand rather than flying in from wherever it was last laid out.
     private var besideAppearing = false
+    /// Re-entrancy guard while narrowing/restoring `tabBar.frame` for `beside`.
+    private var isApplyingBesideTabBarFrame = false
+    /// Observes UIKit relayouts that restore `tabBar.frame` or its platter
+    /// without invoking `CraftHybridController.viewDidLayoutSubviews` (#661).
+    private var besideTabBarObservers: [NSKeyValueObservation] = []
+    private weak var observedTabBarPlatter: UIView?
+    private var besidePlatterObservers: [NSKeyValueObservation] = []
     /// The glass's own material: a fade dematerializes it to nil and back.
     private var accessoryRestingEffect: UIVisualEffect?
     private static let tabPictures = NSCache<NSURL, UIImage>()
@@ -1490,6 +1497,7 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
         if #available(iOS 26.0, *) { tabBarMinimizeBehavior = .never }
 #endif
         CraftChromeFonts.apply(to: tabBar, usesBrandTint: config.tintColor != nil)
+        observeBesideTabBarLayout()
         accessoryButton.accessibilityIdentifier = "craft-tab-accessory"
         accessoryButton.addTarget(self, action: #selector(openTabAccessory), for: .touchUpInside)
         shelfAccessoryButton.accessibilityIdentifier = "craft-tab-accessory"
@@ -1535,6 +1543,16 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         prepareAdjacentNativeTabs()
+        reapplyBesideLayoutIfNeeded()
+    }
+
+    override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        coordinator.animate(alongsideTransition: { [weak self] _ in
+            self?.reapplyBesideLayoutIfNeeded()
+        }, completion: { [weak self] _ in
+            self?.reapplyBesideLayoutIfNeeded()
+        })
     }
 
     /// UIKit owns the bar, selection indicator, badges and content safe area.
@@ -2236,34 +2254,134 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
         return view.convert(frame, to: view.window)
     }
 
+    private func observeBesideTabBarLayout() {
+        besideTabBarObservers = [
+            tabBar.observe(\.frame, options: [.new]) { [weak self] _, _ in
+                self?.reapplyBesideLayoutIfNeeded()
+            },
+            tabBar.observe(\.bounds, options: [.new]) { [weak self] _, _ in
+                self?.reapplyBesideLayoutIfNeeded()
+            },
+            tabBar.observe(\.center, options: [.new]) { [weak self] _, _ in
+                self?.reapplyBesideLayoutIfNeeded()
+            },
+            tabBar.observe(\.isHidden, options: [.new]) { [weak self] _, _ in
+                self?.reapplyBesideLayoutIfNeeded()
+            },
+        ]
+    }
+
+    private func observeTabBarPlatter(_ platter: UIView?) {
+        guard platter !== observedTabBarPlatter else { return }
+        observedTabBarPlatter = platter
+        besidePlatterObservers = []
+        guard let platter else { return }
+        besidePlatterObservers = [
+            platter.observe(\.frame, options: [.new]) { [weak self] _, _ in
+                self?.reapplyBesideLayoutIfNeeded()
+            },
+            platter.observe(\.bounds, options: [.new]) { [weak self] _, _ in
+                self?.reapplyBesideLayoutIfNeeded()
+            },
+        ]
+    }
+
+    private func fullBesideTabBarFrame() -> CGRect {
+        var full = tabBar.frame
+        if view.bounds.width > 0 {
+            full.origin.x = 0
+            full.size.width = view.bounds.width
+        }
+        return full
+    }
+
+    private func reapplyBesideLayoutIfNeeded() {
+        guard hybrid.controller === self,
+              !isApplyingBesideTabBarFrame,
+              accessoryModel?.accessoryLayout == "beside",
+              besidePhase != .leaving,
+              !tabBar.isHidden,
+              view.bounds.width > 0 else { return }
+        let rightToLeft = view.effectiveUserInterfaceLayoutDirection == .rightToLeft
+        let expected = besideTabBarFrames?.narrowed
+        let frameDrifted = expected.map {
+            abs(tabBar.frame.origin.x - $0.origin.x) > 0.5
+                || abs(tabBar.frame.width - $0.width) > 0.5
+                || abs(tabBar.frame.origin.y - $0.origin.y) > 0.5
+                || abs(tabBar.frame.height - $0.height) > 0.5
+        } ?? true
+        let platterDrifted: Bool = {
+            guard let expected, let platter = tabBarPlatter(), platter.bounds.height > 0 else { return false }
+            let rect = platter.convert(platter.bounds, to: view)
+            return rightToLeft ? rect.minX < expected.minX - 1 : rect.maxX > expected.maxX + 1
+        }()
+        guard frameDrifted || platterDrifted else { return }
+        let maxShift = (expected.map { view.bounds.width - $0.width } ?? 96) + 2
+        let onScreen = tabBar.frame.width > 0
+            && tabBar.frame.height > 0
+            && tabBar.frame.intersects(view.bounds)
+            && (rightToLeft ? abs(tabBar.frame.maxX - view.bounds.width) <= maxShift
+                            : abs(tabBar.frame.minX) <= maxShift)
+        guard onScreen else { return }
+        layoutAccessoryBeside()
+    }
+
     /// `layout: "beside"` (lastsoulultra#38): the primary action as a round
     /// button in the tab bar's own row, at its trailing end, as tall as the
     /// bar and of its material. The bar gives up the room: its frame is
-    /// narrowed on every pass, and on iOS 26 its glass platter narrows with
-    /// it, so the pair keeps the bar's side margins. The room comes off the
-    /// bar's full frame, never off one this already narrowed: not every
-    /// pass has UIKit put the full width back first, and cutting the room
-    /// again on each of those crushed the bar into a sliver.
+    /// narrowed against the full host width on every pass and whenever UIKit
+    /// resets the bar or platter internally (#661), so the last tab never
+    /// extends beneath the accessory circle and repeated passes never shrink
+    /// the bar twice.
     private func layoutAccessoryBeside() {
         guard !tabBar.isHidden else { restoreBesideTabBar(); return }
+        guard view.bounds.width > 0 else { return }
         let rightToLeft = view.effectiveUserInterfaceLayoutDirection == .rightToLeft
         let gap: CGFloat = 8
+        let initialPlatter = tabBarPlatter()
+        observeTabBarPlatter(initialPlatter)
         // Before iOS 26 the bar is the screen's width with no margin of its
         // own; leave the button the same 8 points from the screen's edge.
-        let edge: CGFloat = tabBarPlatter() == nil ? 8 : 0
+        let edge: CGFloat = initialPlatter == nil ? 8 : 0
         let diameter = tabBarRow().height
-        let full = besideTabBarFrames.map { tabBar.frame == $0.narrowed ? $0.full : tabBar.frame } ?? tabBar.frame
+        guard diameter > 0 else { return }
+        let full = fullBesideTabBarFrame()
         var frame = full
         let room = diameter + gap + edge
         frame.size.width = max(0, full.width - room)
         if rightToLeft { frame.origin.x = full.origin.x + room }
+        // Do not yank a bar that UIKit is sliding horizontally off-screen for
+        // a hidesBottomBarWhenPushed transition; KVO/didShow narrows it once it lands.
+        let onScreen = tabBar.frame.width > 0
+            && tabBar.frame.height > 0
+            && tabBar.frame.intersects(view.bounds)
+            && (rightToLeft ? abs(tabBar.frame.maxX - view.bounds.width) <= room + 2
+                            : abs(tabBar.frame.minX) <= room + 2)
+        guard onScreen else { return }
+        let frameChanged = abs(tabBar.frame.origin.x - frame.origin.x) > 0.25
+            || abs(tabBar.frame.origin.y - frame.origin.y) > 0.25
+            || abs(tabBar.frame.width - frame.width) > 0.25
+            || abs(tabBar.frame.height - frame.height) > 0.25
+        let platterOverflows: Bool = {
+            guard let platter = tabBarPlatter(), platter.bounds.height > 0 else { return false }
+            let rect = platter.convert(platter.bounds, to: view)
+            return rightToLeft ? rect.minX < frame.minX - 1 : rect.maxX > frame.maxX + 1
+        }()
         // Laid out only on a real change, so the items, the platter and the
         // selection lens move together, inside whatever animation is running.
-        if tabBar.frame != frame { tabBar.frame = frame; tabBar.layoutIfNeeded() }
-        besideTabBarFrames = (full, frame)
+        isApplyingBesideTabBarFrame = true
+        if frameChanged || platterOverflows {
+            if frameChanged { tabBar.frame = frame }
+            tabBar.setNeedsLayout()
+            tabBar.layoutIfNeeded()
+        }
+        isApplyingBesideTabBarFrame = false
+        besideTabBarFrames = (full, tabBar.frame)
+        observeTabBarPlatter(tabBarPlatter())
         let row = tabBarRow()
-        let x = rightToLeft ? row.minX - gap - diameter : row.maxX + gap
-        let circle = CGRect(x: x, y: row.midY - diameter / 2, width: diameter, height: diameter)
+        let finalDiameter = row.height > 0 ? row.height : diameter
+        let x = rightToLeft ? row.minX - gap - finalDiameter : row.maxX + gap
+        let circle = CGRect(x: x, y: row.midY - finalDiameter / 2, width: finalDiameter, height: finalDiameter)
         // By bounds and centre: `frame` is undefined while a fade scales them.
         let place = {
             for part in [self.accessoryGlass, self.accessoryButton] as [UIView] {
@@ -2279,7 +2397,7 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
 #if compiler(>=6.2)
         if #available(iOS 26.0, *) { accessoryGlass.cornerConfiguration = .capsule() }
 #endif
-        if accessoryGlass.clipsToBounds { accessoryGlass.layer.cornerRadius = diameter / 2 }
+        if accessoryGlass.clipsToBounds { accessoryGlass.layer.cornerRadius = finalDiameter / 2 }
     }
 
     /// Shows or takes away the round action beside the bar. The bar narrows
@@ -2381,13 +2499,33 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
     private func restoreBesideTabBar() {
         guard let frames = besideTabBarFrames else { return }
         besideTabBarFrames = nil
-        if tabBar.frame == frames.narrowed { tabBar.frame = frames.full; tabBar.layoutIfNeeded() }
+        let restored = fullBesideTabBarFrame()
+        let matchesNarrowed = abs(tabBar.frame.origin.x - frames.narrowed.origin.x) <= 0.5
+            && abs(tabBar.frame.width - frames.narrowed.width) <= 0.5
+        if matchesNarrowed,
+           abs(tabBar.frame.width - restored.width) > 0.25 || abs(tabBar.frame.origin.x - restored.origin.x) > 0.25 {
+            isApplyingBesideTabBarFrame = true
+            tabBar.frame = restored
+            tabBar.setNeedsLayout()
+            tabBar.layoutIfNeeded()
+            isApplyingBesideTabBarFrame = false
+        }
     }
 
     /// The tab bar's glass platter on iOS 26, measured rather than assumed:
     /// its height, margins and vertical place are the system's to choose.
     private func tabBarPlatter() -> UIView? {
-        tabBar.subviews.first { String(describing: type(of: $0)).contains("Platter") }
+        func find(in root: UIView, depth: Int) -> UIView? {
+            if let direct = root.subviews.first(where: { !$0.isHidden && $0.alpha > 0 && String(describing: type(of: $0)).contains("Platter") }) {
+                return direct
+            }
+            guard depth < 3 else { return nil }
+            for child in root.subviews where !child.isHidden && child.alpha > 0 {
+                if let nested = find(in: child, depth: depth + 1) { return nested }
+            }
+            return nil
+        }
+        return find(in: tabBar, depth: 0)
     }
 
     /// The visible row of the tab bar: its platter, or before iOS 26 the bar
@@ -3558,6 +3696,7 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
         CraftChrome.shared.visiblePath = nativePaths[ObjectIdentifier(viewController)]
         if let slot = viewController as? CraftHybridWebSlot { adoptWeb(into: slot) } else { parkWeb() }
         updateModalBlock()
+        reapplyBesideLayoutIfNeeded()
     }
 
     // MARK: UIGestureRecognizerDelegate
