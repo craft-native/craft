@@ -650,3 +650,23 @@ export {
 // Native routing helpers
 export { matchNativePath, normalizeNativePath } from './native-routing.js'
 export type { NativePathMatch, NativeParameterConstraint, NativeRouteConstraints } from './native-routing.js'
+
+// Native Camera Payment Card Entry (#662)
+export {
+  cardScanner,
+  isValidLuhn,
+  expectedCvcLength,
+  extractCardNumber,
+  extractCardExpiry,
+  extractBackSideCvc,
+  redactCardScanResult,
+  normalizeCardScanResult,
+} from './api/card-scanner.js'
+export type {
+  CardScannerField,
+  CardScannerErrorCode,
+  CardScannerSupport,
+  CardScanOptions,
+  CardScanResult,
+  CardScannerAPI,
+} from './api/card-scanner.js'

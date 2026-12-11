@@ -792,3 +792,23 @@ export type {
   ServiceMenuAPI,
   MenubarAPI,
 } from './native-hardware.js'
+
+// Native Camera Payment Card Entry (#662)
+export {
+  cardScanner,
+  isValidLuhn,
+  expectedCvcLength,
+  extractCardNumber,
+  extractCardExpiry,
+  extractBackSideCvc,
+  redactCardScanResult,
+  normalizeCardScanResult,
+} from './card-scanner.js'
+export type {
+  CardScannerField,
+  CardScannerErrorCode,
+  CardScannerSupport,
+  CardScanOptions,
+  CardScanResult,
+  CardScannerAPI,
+} from './card-scanner.js'
