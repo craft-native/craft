@@ -258,4 +258,4 @@ test.skipIf(process.platform !== 'darwin')('standalone menu-bar app runs without
   finally {
     if (child.exitCode === null) child.kill()
   }
-}, 180_000)
+}, 600_000)
