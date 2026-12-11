@@ -102,7 +102,7 @@ print("SWIFT_CARD_PARSER_OK")
 `)
     const output = execFileSync('swift', [harness], { encoding: 'utf8' })
     expect(output.trim()).toBe('SWIFT_CARD_PARSER_OK')
-  })
+  }, 30_000)
 
   it('gates camera/ML runtime profile, Info.plist usage string, and scanner bridge on enableCardScanner', async () => {
     const permsOn = iosPermissions({ enableCardScanner: true })

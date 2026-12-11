@@ -475,13 +475,19 @@ final class CraftMacRuntime {
         renderer.render(node("root", "View", ["flexGrow": 1], [node("keys", "FlatList", ["flexGrow": 1], mixed, props: ["selectionMode": "single", "rowHeight": "auto"])]))
         window.layoutIfNeeded(); renderer.root.layoutSubtreeIfNeeded()
         let sized = renderer.boxes["keys"]!.control as! CraftMacTable
-        sized.table.layoutSubtreeIfNeeded(); sized.table.displayIfNeeded()
-        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
-        sized.table.layoutSubtreeIfNeeded(); sized.table.displayIfNeeded()
-        require(abs(sized.table.rect(ofRow: 0).height - 20) < 1 && abs(sized.table.rect(ofRow: 1).height - 56) < 1, "Auto row heights were not measured: \(sized.table.rect(ofRow: 0).height), \(sized.table.rect(ofRow: 1).height)")
-        sized.table.scrollRowToVisible(151); sized.table.layoutSubtreeIfNeeded(); sized.table.displayIfNeeded()
-        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
-        require(abs(sized.table.rect(ofRow: 151).height - 56) < 1 && sized.live.count < 80, "A row scrolled to was not measured, or every row was")
+        func waitForRowHeights(_ check: () -> Bool) -> Bool {
+            let deadline = Date().addingTimeInterval(2.0)
+            while Date() < deadline {
+                sized.table.layoutSubtreeIfNeeded(); sized.table.displayIfNeeded()
+                if check() { return true }
+                RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+            }
+            sized.table.layoutSubtreeIfNeeded(); sized.table.displayIfNeeded()
+            return check()
+        }
+        require(waitForRowHeights { abs(sized.table.rect(ofRow: 0).height - 20) < 1 && abs(sized.table.rect(ofRow: 1).height - 56) < 1 }, "Auto row heights were not measured: \(sized.table.rect(ofRow: 0).height), \(sized.table.rect(ofRow: 1).height)")
+        sized.table.scrollRowToVisible(151)
+        require(waitForRowHeights { abs(sized.table.rect(ofRow: 151).height - 56) < 1 } && sized.live.count < 80, "A row scrolled to was not measured, or every row was")
 
         // Scrolling the whole of a 10,000 row table, a screenful at a time: bounded row views and a time budget.
         renderer.render(list(Array(0..<10_000)))

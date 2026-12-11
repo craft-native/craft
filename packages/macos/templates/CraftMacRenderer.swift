@@ -2125,6 +2125,7 @@ final class CraftMacTable: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         let made = renderer.reconcile(node, retained: &retained)
         made.removeFromSuperview()
         live[id] = made
+        if autoHeights { measure(row: row) }
         return made
     }
     func tableView(_ tableView: NSTableView, didRemove rowView: NSTableRowView, forRow row: Int) {
