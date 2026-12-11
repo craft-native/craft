@@ -1,5 +1,20 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.590...v0.0.591)
+
+## 🚀 Features
+
+- **macos**: add native audio, standalone mode, launch at login, and menubar polish ([c910104](https://github.com/craft-native/craft/commit/c910104)) _(by Chris Breuer)_
+
+## 🧪 Tests
+
+- **android**: measure touch holds at event delivery ([966f545](https://github.com/craft-native/craft/commit/966f545)) _(by Chris Breuer)_
+- **macos**: observe an intermediate map camera frame ([9200417](https://github.com/craft-native/craft/commit/9200417)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.589...v0.0.590)
 
 ## 🚀 Features
