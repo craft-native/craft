@@ -5654,3 +5654,33 @@ describe('streaming fetch redirect, header, and UTF-8 parity across native hosts
     expect(macNetwork).toContain('if !stream.carry.isEmpty { stream.owner?.send("NETWORK_STREAM", ["id": stream.id, "chunk": String(decoding: stream.carry, as: UTF8.self)]) }')
   })
 })
+
+describe('native camera payment card scanner parity across SDK, iOS, and Android (#662)', () => {
+  const sdkCardScanner = readFileSync(join(root, 'packages/typescript/src/api/card-scanner.ts'), 'utf8')
+  const iosActions = readFileSync(join(root, 'packages/ios/templates/CraftNativeActions.swift'), 'utf8')
+  const iosScreen = readFileSync(join(root, 'packages/ios/templates/CraftNativeScreen.swift'), 'utf8')
+
+  it('exposes craft.cardScanner.isSupported and scan with matching contract, deliberate back-side CVC, and transient state cleanup', () => {
+    // TypeScript SDK contract
+    expect(sdkCardScanner).toContain('export const cardScanner: CardScannerAPI')
+    expect(sdkCardScanner).toContain('export function isValidLuhn(')
+    expect(sdkCardScanner).toContain('export function extractBackSideCvc(')
+    expect(sdkCardScanner).toContain('export function redactCardScanResult(')
+
+    // iOS native host
+    expect(iosActions).toContain('if config.enableCardScanner { values.append("cardScanner") }')
+    expect(iosActions).toContain('case ("CardScanner", "isSupported"):')
+    expect(iosActions).toContain('case ("CardScanner", "scan"):')
+    expect(iosActions).toContain('enum CraftCardTextParser')
+    expect(iosActions).toContain('clearSensitiveState()')
+    expect(iosScreen).toContain("bridge.capabilities.indexOf('cardScanner') >= 0")
+
+    // Android native host
+    expect(androidCapabilities).toContain('if (config.optBoolean("enableCardScanner")) put("cardScanner")')
+    expect(androidCapabilities).toContain('"CardScanner" -> when (method)')
+    expect(androidCapabilities).toContain('internal object CraftCardTextParser')
+    expect(androidCapabilities).toContain('WindowManager.LayoutParams.FLAG_SECURE')
+    expect(androidCapabilities).toContain('clearSensitiveState()')
+    expect(androidShell).toContain("__stxNativeBridge.capabilities.indexOf('cardScanner') >= 0")
+  })
+})
