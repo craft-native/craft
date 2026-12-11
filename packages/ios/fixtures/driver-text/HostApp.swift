@@ -86,6 +86,10 @@ final class DriverOffscreenController: UIViewController {
         let button = UIButton(type: .system)
         button.setTitle("Hidden action", for: .normal)
         button.accessibilityIdentifier = "offscreen-action"
+        // The overlay intercepts a centered drag while leaving both sides of
+        // the scroll view available to touch, as a floating control can do.
+        let overlay = UIView()
+        overlay.translatesAutoresizingMaskIntoConstraints = false
         var taps = 0
         button.addAction(UIAction { [weak count] _ in
             taps += 1
@@ -93,6 +97,7 @@ final class DriverOffscreenController: UIViewController {
         }, for: .touchUpInside)
         for item in [scroll, content, count, button] { item.translatesAutoresizingMaskIntoConstraints = false }
         view.addSubview(scroll)
+        view.addSubview(overlay)
         scroll.addSubview(content)
         content.addSubview(count)
         content.addSubview(button)
@@ -101,6 +106,10 @@ final class DriverOffscreenController: UIViewController {
             scroll.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
             scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            overlay.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            overlay.topAnchor.constraint(equalTo: scroll.topAnchor),
+            overlay.bottomAnchor.constraint(equalTo: scroll.bottomAnchor),
+            overlay.widthAnchor.constraint(equalToConstant: 80),
             content.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
             content.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
             content.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),

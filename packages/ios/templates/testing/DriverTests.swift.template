@@ -287,7 +287,7 @@ final class DriverTests: XCTestCase {
 
     /// Use a held drag of fixed length. A flick travels an unpredictable
     /// distance on a busy simulator, and the keyboard can overlap its start.
-    func scrollDrag(in viewport: CGRect, window: CGRect, keyboard: CGRect?) -> (upper: CGVector, lower: CGVector)? {
+    func scrollDrag(in viewport: CGRect, window: CGRect, keyboard: CGRect?, column: CGFloat = 0.5) -> (upper: CGVector, lower: CGVector)? {
         let frame = viewport.intersection(window)
         guard !frame.isEmpty, !frame.isInfinite, !window.isEmpty, !window.isInfinite,
               [window.minX, window.minY, window.width, window.height,
@@ -298,7 +298,7 @@ final class DriverTests: XCTestCase {
         }
         let upper = max(frame.minY + frame.height * 0.15, lower - frame.height * 0.4)
         guard upper < lower else { return nil }
-        let x = (frame.midX - window.minX) / window.width
+        let x = (frame.minX + frame.width * column - window.minX) / window.width
         return (CGVector(dx: x, dy: (upper - window.minY) / window.height),
                 CGVector(dx: x, dy: (lower - window.minY) / window.height))
     }
@@ -917,6 +917,9 @@ final class DriverTests: XCTestCase {
             if let button = poll(10, { tabButton(arg) }) { button.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap(); note("tab \(arg): ok") }
             else { XCTFail("Element not found"); note("FAIL tab \(arg): NOT FOUND") }
         case "scrollto":
+            let columns: [CGFloat] = [0.5, 0.12, 0.88]
+            var columnIndex = 0
+            var previousY: CGFloat?
             for attempt in 0...12 {
                 let window = app.windows.firstMatch
                 guard window.exists else {
@@ -931,16 +934,24 @@ final class DriverTests: XCTestCase {
                     return
                 }
                 guard attempt < 12 else { break }
+                let targetFrame = found?.frame ?? .null
+                let targetY = targetFrame.midY
+                // A nested scroller or floating control can take the gesture.
+                // Change columns only when the last drag made no visible progress.
+                if let previousY, !targetY.isFinite || abs(targetY - previousY) < 1 {
+                    columnIndex = (columnIndex + 1) % columns.count
+                }
                 let keyboard = app.keyboards.firstMatch
-                guard let drag = scrollDrag(in: viewport, window: windowFrame, keyboard: keyboard.exists ? keyboard.frame : nil) else {
+                guard let drag = scrollDrag(in: viewport, window: windowFrame, keyboard: keyboard.exists ? keyboard.frame : nil, column: columns[columnIndex]) else {
                     Thread.sleep(forTimeInterval: 0.25)
                     continue
                 }
-                let towardTop = found.map { !$0.frame.isEmpty && $0.frame.midY < viewport.midY } ?? false
+                let towardTop = !targetFrame.isEmpty && targetY < viewport.midY
                 let upper = window.coordinate(withNormalizedOffset: drag.upper)
                 let lower = window.coordinate(withNormalizedOffset: drag.lower)
                 let (from, to) = towardTop ? (upper, lower) : (lower, upper)
                 from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .default, thenHoldForDuration: 0.2)
+                previousY = targetY
             }
             check(false, "scrollto \(arg)")
         case "swipe":

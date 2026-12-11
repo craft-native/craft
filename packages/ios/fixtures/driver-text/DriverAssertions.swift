@@ -13,7 +13,7 @@ extension DriverTests {
         let before = target.frame
         XCTAssertGreaterThan(before.maxY, bar.frame.minY)
         XCTAssertLessThan(before.midY, bar.frame.minY)
-        XCTAssertLessThanOrEqual(scrollViewport().maxY, bar.frame.minY)
+        XCTAssertLessThanOrEqual(scrollViewport(in: app.windows.firstMatch.frame).maxY, bar.frame.minY)
         run("scrollto native-language-de")
         XCTAssertLessThan(target.frame.minY, before.minY, "scrollto must deliver a drag for the covered control")
         XCTAssertLessThanOrEqual(target.frame.maxY, bar.frame.minY)
