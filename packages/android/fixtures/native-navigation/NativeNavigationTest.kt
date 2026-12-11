@@ -4211,6 +4211,17 @@ class NativeNavigationTest {
                 // and lifted off the control it is not a press either.
                 press(held = timeout + 300, drift = 400f)
                 expectEvents("held,pressed", "a finger that moved away neither held nor pressed")
+                // #658: A sparse gesture whose first outside sample is ACTION_UP
+                // (no intervening ACTION_MOVE) must not fire onPress, and must
+                // leave the control ready for the next normal tap.
+                run {
+                    val slop = android.view.ViewConfiguration.get(control.context).scaledTouchSlop.toFloat()
+                    val began = SystemClock.uptimeMillis()
+                    touch(MotionEvent.ACTION_DOWN, control.width / 2f, control.height / 2f, began)
+                    SystemClock.sleep(40)
+                    touch(MotionEvent.ACTION_UP, control.width / 2f, -slop - 20f, began)
+                    expectEvents("held,pressed", "a sparse outside ACTION_UP without ACTION_MOVE must not click")
+                }
                 // Lifted just before the time: a press, and no long press after.
                 press(held = timeout / 3)
                 SystemClock.sleep(timeout)

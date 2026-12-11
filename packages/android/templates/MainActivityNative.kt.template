@@ -531,6 +531,22 @@ private object CraftNativePressHolds {
     }
 }
 
+/**
+ * Matches Android's `View.pointInView(localX, localY, slop)` bounds check,
+ * rejecting zero-sized views and non-finite coordinates (#658).
+ */
+internal fun craftNativePointInView(
+    localX: Float,
+    localY: Float,
+    width: Int,
+    height: Int,
+    slop: Float,
+): Boolean {
+    if (width <= 0 || height <= 0 || !localX.isFinite() || !localY.isFinite() || !slop.isFinite()) return false
+    val margin = maxOf(0f, slop)
+    return localX >= -margin && localY >= -margin && localX < width + margin && localY < height + margin
+}
+
 private object CraftNativeSkewTransforms {
     private val values = WeakHashMap<View, Pair<Float, Float>>()
 
@@ -9027,20 +9043,36 @@ class MainActivity : AppCompatActivity() {
                     // A touchable dims or shows its underlay; it has no highlight.
                     applyPressHighlight(control, style, false)
                 } else {
-                    if (pressInHandler != null || pressOutHandler != null) {
-                        control.setOnTouchListener { view, event ->
-                            when (event.actionMasked) {
-                                android.view.MotionEvent.ACTION_DOWN -> screen.pressInHandlers[view]?.let { current ->
+                    control.setOnTouchListener { view, event ->
+                        when (event.actionMasked) {
+                            android.view.MotionEvent.ACTION_DOWN -> screen.pressInHandlers[view]?.let { current ->
+                                send(screen, "EVENT", JSONObject().put("handlerName", current).put("nativeEvent", JSONObject()))
+                            }
+                            android.view.MotionEvent.ACTION_UP -> {
+                                screen.pressOutHandlers[view]?.let { current ->
                                     send(screen, "EVENT", JSONObject().put("handlerName", current).put("nativeEvent", JSONObject()))
                                 }
-                                android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> screen.pressOutHandlers[view]?.let { current ->
-                                    send(screen, "EVENT", JSONObject().put("handlerName", current).put("nativeEvent", JSONObject()))
+                                // Android's View.onTouchEvent checks bounds on ACTION_MOVE, not
+                                // ACTION_UP: a sparse gesture whose first outside sample is the
+                                // terminal ACTION_UP still fires OnClickListener unless we cancel
+                                // the native press here (#658).
+                                val slop = android.view.ViewConfiguration.get(view.context).scaledTouchSlop.toFloat()
+                                if (!craftNativePointInView(event.x, event.y, view.width, view.height, slop)) {
+                                    val cancel = android.view.MotionEvent.obtain(event)
+                                    try {
+                                        cancel.action = android.view.MotionEvent.ACTION_CANCEL
+                                        view.onTouchEvent(cancel)
+                                    } finally {
+                                        cancel.recycle()
+                                    }
+                                    return@setOnTouchListener true
                                 }
                             }
-                            false
+                            android.view.MotionEvent.ACTION_CANCEL -> screen.pressOutHandlers[view]?.let { current ->
+                                send(screen, "EVENT", JSONObject().put("handlerName", current).put("nativeEvent", JSONObject()))
+                            }
                         }
-                    } else {
-                        control.setOnTouchListener(null)
+                        false
                     }
                     if (screen.pressBaseBackgrounds.containsKey(control)) control.background = screen.pressBaseBackgrounds[control]
                     control.setOnClickListener {

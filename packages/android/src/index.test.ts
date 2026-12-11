@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import { afterAll, describe, expect, it } from 'bun:test'
 import { androidSplashFiles, nativeSensorCapabilities, compressNativeSources, ANDROID_MIN_SDK, build, init, installRuntime, renderAndroidDeepLinks, renderAndroidPermissions, resolveRuntimeDir, runPostGenerateHook, syncAndroidWebAssets, syncNativeFonts } from './index'
+import { runKotlinFixture } from './testing'
 import { createTempDir, removeAllTempDirs } from '../../typescript/src/temp-dir'
 
 // Every scratch directory this file made goes when the file is done (#357).
@@ -3227,3 +3228,47 @@ it('native projects omit the WebView ML models while preserving JNI callback sig
   }
   finally { rmSync(root, { recursive: true, force: true }) }
 })
+
+it('cancels Android ripple Pressable clicks when a sparse touch ends outside bounds and touch slop (#658)', async () => {
+  const template = readFileSync(join(import.meta.dir, '../templates/MainActivityNative.kt.template'), 'utf8')
+  const start = template.indexOf('internal fun craftNativePointInView(')
+  const end = template.indexOf('\nprivate object CraftNativeSkewTransforms {', start)
+  expect(start).toBeGreaterThan(0)
+  expect(end).toBeGreaterThan(start)
+  const helper = template.slice(start, end)
+
+  await runKotlinFixture(`
+${helper}
+
+fun main() {
+    // Inside bounds
+    check(craftNativePointInView(50f, 30f, 200, 60, 24f))
+    // Just inside platform touch slop
+    check(craftNativePointInView(-24f, 0f, 200, 60, 24f))
+    check(craftNativePointInView(223.9f, 83.9f, 200, 60, 24f))
+    // Outside platform touch slop (sparse upward swipe ending above card)
+    check(!craftNativePointInView(100f, -24.1f, 200, 60, 24f))
+    check(!craftNativePointInView(224f, 30f, 200, 60, 24f))
+    check(!craftNativePointInView(100f, 84f, 200, 60, 24f))
+    // Zero-sized views and non-finite inputs rejected
+    check(!craftNativePointInView(0f, 0f, 0, 60, 24f))
+    check(!craftNativePointInView(0f, 0f, 200, 0, 24f))
+    check(!craftNativePointInView(Float.NaN, 10f, 200, 60, 24f))
+    check(!craftNativePointInView(10f, Float.POSITIVE_INFINITY, 200, 60, 24f))
+    check(!craftNativePointInView(10f, 10f, 200, 60, Float.NaN))
+}
+`)
+
+  const root = createTempDir('craft-android-ripple-outside-up-')
+  await init({ name: 'TouchGuard', packageName: 'dev.craft.touchguard', output: root, runtimeDir: null, config: { renderer: 'native' } })
+  const activity = readFileSync(join(root, 'app/src/main/java/dev/craft/touchguard/MainActivity.kt'), 'utf8')
+  const rippleBranchStart = activity.indexOf('val useNativeRipple = type == "Pressable"')
+  const rippleBranchEnd = activity.indexOf('applyPressHighlight(control, style, craftNativePressFeedback(props))', rippleBranchStart)
+  expect(rippleBranchStart).toBeGreaterThan(0)
+  expect(rippleBranchEnd).toBeGreaterThan(rippleBranchStart)
+  const rippleBranch = activity.slice(rippleBranchStart, rippleBranchEnd)
+  expect(rippleBranch).toContain('if (!craftNativePointInView(event.x, event.y, view.width, view.height, slop))')
+  expect(rippleBranch).toContain('cancel.action = android.view.MotionEvent.ACTION_CANCEL')
+  expect(rippleBranch).toContain('view.onTouchEvent(cancel)')
+  expect(rippleBranch).toContain('return@setOnTouchListener true')
+}, 30_000)
