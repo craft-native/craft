@@ -1007,6 +1007,12 @@ internal object CraftNativePrelude {
                 scan: function(options) { return nativeRequest('QRScanner', 'scan', [options || {}], true); },
               };
             }
+            if (Array.isArray(__stxNativeBridge.capabilities) && __stxNativeBridge.capabilities.indexOf('cardScanner') >= 0) {
+              craft.cardScanner = {
+                isSupported: function() { return nativeRequest('CardScanner', 'isSupported', [], false); },
+                scan: function(options) { return nativeRequest('CardScanner', 'scan', [options || {}], true); },
+              };
+            }
           }
           globalThis.__craftInstallNativeDialog = installNativeDialog;
           installNativeDialog();

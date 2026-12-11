@@ -27,6 +27,16 @@ import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ExperimentalGetImage
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageProxy
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import androidx.fragment.app.FragmentActivity
 import org.json.JSONArray
 import org.json.JSONObject
@@ -40,6 +50,7 @@ import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.URLConnection
 import java.net.URLDecoder
+import java.util.Calendar
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -61,6 +72,7 @@ private const val CRAFT_NATIVE_FILE_PICK_LAST = 0xffff
 private const val CRAFT_NATIVE_FILE_PICK_STATE = "craft.filePicker.nextCode"
 private const val CRAFT_NATIVE_NOTIFICATION_PERMISSION_REQUEST = 4102
 private const val CRAFT_NATIVE_PEDOMETER_PERMISSION_REQUEST = 4358
+private const val CRAFT_NATIVE_CARD_SCANNER_PERMISSION_REQUEST = 4359
 private const val CRAFT_NATIVE_FILE_DEFAULT_MAX_PIXELS = 2048
 private const val CRAFT_NATIVE_FILE_LARGEST_MAX_PIXELS = 8192
 private const val CRAFT_NATIVE_FILE_DEFAULT_QUALITY = 0.85
@@ -191,6 +203,15 @@ internal class CraftNativeCapabilities(
     // CRAFT_BIOMETRIC_FIELDS_START
     private val biometricPrompts = ConcurrentHashMap<String, BiometricPrompt>()
     // CRAFT_BIOMETRIC_FIELDS_END
+    // CRAFT_CARD_SCANNER_FIELDS_START
+    private data class PendingCardScan(
+        val requestToken: String,
+        val options: JSONObject,
+        val completion: (CraftNativeCapabilityResult) -> Unit,
+    )
+    private var pendingCardScannerPermission: PendingCardScan? = null
+    private var activeCardScanner: CraftNativeCardScannerSession? = null
+    // CRAFT_CARD_SCANNER_FIELDS_END
 
     /**
      * Hears each change to `Storage` and `SecureStorage` (store, key or null
@@ -260,6 +281,7 @@ internal class CraftNativeCapabilities(
         if (config.optBoolean("enableDeepLinks")) put("deepLinks")
         if (config.optBoolean("enableLocalNotifications")) put("notifications")
         if (config.optBoolean("enableQRScanner")) put("qrScanner")
+        if (config.optBoolean("enableCardScanner")) put("cardScanner")
     }
 
     // Keep completion as the last argument for callers using Kotlin's trailing lambda.
@@ -373,6 +395,11 @@ internal class CraftNativeCapabilities(
             } else {
                 complete(requestToken, failure("UNKNOWN_ACTION", "Unsupported QRScanner method"), completion)
             }
+            "CardScanner" -> when (method) {
+                "isSupported" -> complete(requestToken, success(cardScannerSupport()), completion)
+                "scan" -> scanCard(requestToken, args, completion)
+                else -> complete(requestToken, failure("UNKNOWN_ACTION", "Unsupported CardScanner method"), completion)
+            }
             else -> complete(requestToken, activity?.performImmediateCapability(module, method, args)
                 ?: failure("NEEDS_ACTIVITY", "$module.$method needs a screen"), completion)
         }
@@ -392,6 +419,18 @@ internal class CraftNativeCapabilities(
         // CRAFT_BIOMETRIC_CANCEL_START
         biometricPrompts.remove(requestToken)?.cancelAuthentication()
         // CRAFT_BIOMETRIC_CANCEL_END
+        // CRAFT_CARD_SCANNER_CANCEL_START
+        onMain {
+            if (pendingCardScannerPermission?.requestToken == requestToken) {
+                pendingCardScannerPermission = null
+            }
+            if (activeCardScanner?.requestToken == requestToken) {
+                val session = activeCardScanner
+                activeCardScanner = null
+                session?.cancelExternally()
+            }
+        }
+        // CRAFT_CARD_SCANNER_CANCEL_END
     }
 
     fun close() {
@@ -410,6 +449,14 @@ internal class CraftNativeCapabilities(
         biometricPrompts.values.forEach { it.cancelAuthentication() }
         biometricPrompts.clear()
         // CRAFT_BIOMETRIC_CLOSE_END
+        // CRAFT_CARD_SCANNER_CLOSE_START
+        onMain {
+            pendingCardScannerPermission = null
+            val session = activeCardScanner
+            activeCardScanner = null
+            session?.cancelExternally()
+        }
+        // CRAFT_CARD_SCANNER_CLOSE_END
     }
 
     /**
@@ -1683,6 +1730,122 @@ internal class CraftNativeCapabilities(
     }
     // CRAFT_QR_SCANNER_METHODS_END
 
+    // CRAFT_CARD_SCANNER_METHODS_START
+    private fun cardScannerSupport(): JSONObject {
+        if (!config.optBoolean("enableCardScanner")) {
+            return JSONObject()
+                .put("supported", false)
+                .put("fields", JSONArray())
+                .put("supportsBackSideCvc", false)
+                .put("reason", "CAPABILITY_DISABLED")
+        }
+        val hasCamera = context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
+        if (!hasCamera) {
+            return JSONObject()
+                .put("supported", false)
+                .put("fields", JSONArray())
+                .put("supportsBackSideCvc", false)
+                .put("reason", "CAMERA_UNAVAILABLE")
+        }
+        return JSONObject()
+            .put("supported", true)
+            .put("fields", JSONArray().put("number").put("expiry").put("cvc"))
+            .put("supportsBackSideCvc", true)
+    }
+
+    private fun scanCard(
+        requestToken: String,
+        args: JSONArray,
+        completion: (CraftNativeCapabilityResult) -> Unit,
+    ) {
+        if (!config.optBoolean("enableCardScanner")) {
+            complete(requestToken, failure("CAPABILITY_DISABLED", "Card scanner is disabled"), completion)
+            return
+        }
+        val options = args.optJSONObject(0) ?: JSONObject()
+        onMain {
+            if (cancelled.remove(requestToken) || closed.get()) return@onMain
+            val host = activity
+            if (host == null) {
+                complete(requestToken, failure("PRESENTATION_FAILED", "Card scanner needs an active screen"), completion)
+                return@onMain
+            }
+            if (!context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
+                complete(requestToken, failure("UNAVAILABLE", "Camera is unavailable on this device"), completion)
+                return@onMain
+            }
+            if (activeCardScanner != null || pendingCardScannerPermission != null) {
+                complete(requestToken, failure("PRESENTATION_FAILED", "A card scan is already in progress"), completion)
+                return@onMain
+            }
+            val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+            if (granted) {
+                launchCardScanner(host, requestToken, options, completion)
+            } else {
+                pendingCardScannerPermission = PendingCardScan(requestToken, options, completion)
+                try {
+                    ActivityCompat.requestPermissions(host, arrayOf(Manifest.permission.CAMERA), CRAFT_NATIVE_CARD_SCANNER_PERMISSION_REQUEST)
+                } catch (error: Exception) {
+                    pendingCardScannerPermission = null
+                    complete(requestToken, failure("PRESENTATION_FAILED", error.message ?: "Could not request camera permission"), completion)
+                }
+            }
+        }
+    }
+
+    fun onCardScannerPermissions(requestCode: Int) {
+        if (requestCode != CRAFT_NATIVE_CARD_SCANNER_PERMISSION_REQUEST) return
+        val pending = pendingCardScannerPermission ?: return
+        pendingCardScannerPermission = null
+        if (cancelled.remove(pending.requestToken) || closed.get()) return
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            complete(pending.requestToken, failure("PERMISSION_DENIED", "Camera permission is required to scan a payment card"), pending.completion)
+            return
+        }
+        val host = activity
+        if (host == null) {
+            complete(pending.requestToken, failure("PRESENTATION_FAILED", "Card scanner needs an active screen"), pending.completion)
+            return
+        }
+        launchCardScanner(host, pending.requestToken, pending.options, pending.completion)
+    }
+
+    fun onActivityBackgrounded() {
+        val session = activeCardScanner ?: return
+        activeCardScanner = null
+        session.interruptForBackground()
+    }
+
+    private fun launchCardScanner(
+        host: MainActivity,
+        requestToken: String,
+        options: JSONObject,
+        completion: (CraftNativeCapabilityResult) -> Unit,
+    ) {
+        val captureCvc = options.optBoolean("captureCvc", false)
+        val allowManualFallback = if (options.has("allowManualFallback")) options.optBoolean("allowManualFallback", true) else true
+        val title = options.optString("title", "").trim().ifEmpty { "Scan Card" }
+        val backSidePrompt = options.optString("backSidePrompt", "").trim()
+            .ifEmpty { "Flip card to scan printed CVC, or skip to enter manually" }
+        val session = CraftNativeCardScannerSession(
+            host = host,
+            requestToken = requestToken,
+            captureCvc = captureCvc,
+            allowManualFallback = allowManualFallback,
+            scannerTitle = title,
+            backSidePrompt = backSidePrompt,
+        ) { result ->
+            if (activeCardScanner?.requestToken == requestToken) {
+                activeCardScanner = null
+            }
+            complete(requestToken, result, completion)
+        }
+        activeCardScanner = session
+        session.start()
+    }
+    // CRAFT_CARD_SCANNER_METHODS_END
+
     /**
      * A screen has closed. A transaction it began and never finished is
      * rolled back.
@@ -2683,3 +2846,537 @@ internal class CraftNativeWebSockets {
         }
     }
 }
+
+/**
+ * Pure on-device OCR parser and result builder for `craft.cardScanner` (#662).
+ * Keeps PAN/expiry/CVC parsing deterministic and free of logging or persistence.
+ */
+internal object CraftCardTextParser {
+    private val panRegex = Regex("""(?:\d[\s-]?){13,19}""")
+    private val dateRegex = Regex("""\b(0?[1-9]|1[0-2])\s*[/\-]\s*(\d{2}|\d{4})\b""")
+    private val validFromRegex = Regex("""\b(?:VALID\s+FROM|MEMBER\s+SINCE|SINCE|ISSUED)\b""")
+    private val explicitExpiryRegex = Regex("""\b(?:EXP|EXPIRES|GOOD\s+THRU|VALID\s+THRU|THRU|UNTIL)\b""")
+    private val dateOrPhoneRegex = Regex("""(?:[/-]\d{2,4}|\d{3}[.-]\d{3}[.-]\d{4})""")
+
+    fun isValidLuhn(digits: String): Boolean {
+        if (digits.length !in 13..19) return false
+        for (ch in digits) {
+            if (ch !in '0'..'9') return false
+        }
+        var sum = 0
+        var doubleDigit = false
+        for (i in digits.length - 1 downTo 0) {
+            var digit = digits[i] - '0'
+            if (doubleDigit) {
+                digit *= 2
+                if (digit > 9) digit -= 9
+            }
+            sum += digit
+            doubleDigit = !doubleDigit
+        }
+        return sum % 10 == 0
+    }
+
+    fun expectedCvcLength(cardNumber: String?): Int {
+        if (cardNumber == null) return 3
+        val digits = cardNumber.filter { it in '0'..'9' }
+        return if (digits.startsWith("34") || digits.startsWith("37")) 4 else 3
+    }
+
+    fun extractCardNumber(lines: List<String>): String? {
+        val candidates = mutableListOf<String>()
+        for (raw in lines) {
+            val line = raw.trim()
+            if (line.isEmpty()) continue
+            for (match in panRegex.findAll(line)) {
+                val digits = match.value.filter { it in '0'..'9' }
+                if (digits.length in 13..19) {
+                    candidates.add(digits)
+                }
+            }
+        }
+        val fourDigitRows = lines
+            .map { it.trim() }
+            .filter { row -> row.length == 4 && row.all { it in '0'..'9' } }
+        if (fourDigitRows.size == 4) {
+            candidates.add(fourDigitRows.joinToString(""))
+        }
+        return candidates.firstOrNull { isValidLuhn(it) }
+    }
+
+    fun extractCardExpiry(
+        lines: List<String>,
+        referenceYear: Int = Calendar.getInstance().get(Calendar.YEAR),
+    ): Pair<Int, Int>? {
+        val minYear = referenceYear - 1
+        val maxYear = referenceYear + 25
+        data class Candidate(val month: Int, val year: Int, val priority: Int)
+        val found = mutableListOf<Candidate>()
+        for (raw in lines) {
+            val upper = raw.uppercase()
+            val isExplicit = explicitExpiryRegex.containsMatchIn(upper)
+            val isValidFrom = !isExplicit && validFromRegex.containsMatchIn(upper)
+            val priority = when {
+                isExplicit -> 3
+                isValidFrom -> 1
+                else -> 2
+            }
+            for (match in dateRegex.findAll(raw)) {
+                val month = match.groupValues[1].toIntOrNull() ?: continue
+                val rawYearText = match.groupValues[2]
+                val rawYear = rawYearText.toIntOrNull() ?: continue
+                val year = if (rawYearText.length == 2) 2000 + rawYear else rawYear
+                if (month in 1..12 && year in minYear..maxYear) {
+                    found.add(Candidate(month, year, priority))
+                }
+            }
+        }
+        val best = found.sortedWith(
+            compareByDescending<Candidate> { it.priority }
+                .thenByDescending { it.year }
+                .thenByDescending { it.month }
+        ).firstOrNull() ?: return null
+        return best.month to best.year
+    }
+
+    fun extractBackSideCvc(backSideLines: List<String>, cardNumber: String? = null): String? {
+        val wantLength = expectedCvcLength(cardNumber)
+        val cleanPan = cardNumber?.filter { it in '0'..'9' } ?: ""
+        val labelled = Regex(
+            """\b(?:CVC|CVV|CID|CSC|SECURITY\s*CODE)\b[^\d]{0,8}(\d{$wantLength})\b""",
+            RegexOption.IGNORE_CASE,
+        )
+        for (raw in backSideLines) {
+            val line = raw.trim()
+            if (line.isEmpty()) continue
+            val match = labelled.find(line)
+            if (match != null) return match.groupValues[1]
+        }
+        val trailing = Regex("""(?:^|\s)(\d{$wantLength})$""")
+        for (raw in backSideLines) {
+            val line = raw.trim()
+            if (line.isEmpty()) continue
+            if (dateOrPhoneRegex.containsMatchIn(line)) continue
+            if (line.length == wantLength && line.all { it in '0'..'9' }) {
+                if (cleanPan.isEmpty() || !cleanPan.endsWith(line)) return line
+            }
+            if (cleanPan.length >= 4 && line.startsWith(cleanPan.takeLast(4))) {
+                val match = trailing.find(line)
+                if (match != null) return match.groupValues[1]
+            }
+        }
+        return null
+    }
+
+    fun buildResult(
+        number: String?,
+        expiryMonth: Int?,
+        expiryYear: Int?,
+        cvc: String?,
+        captureCvc: Boolean,
+        cancelled: Boolean = false,
+        manualFallback: Boolean = false,
+    ): JSONObject {
+        if (cancelled) {
+            return JSONObject().apply {
+                put("cancelled", true)
+                put("capturedFields", JSONArray())
+                put("partial", false)
+                if (manualFallback) put("manualFallback", true)
+            }
+        }
+        val cleanNumber = number?.filter { it in '0'..'9' }
+        val validNumber = cleanNumber?.takeIf { isValidLuhn(it) }
+        val validMonth = expiryMonth?.takeIf { it in 1..12 }
+        val validYear = expiryYear?.takeIf { it in 2000..2100 }
+        val hasExpiry = validMonth != null && validYear != null
+        val wantCvc = expectedCvcLength(validNumber)
+        val cleanCvc = cvc?.filter { it in '0'..'9' }
+        val validCvc = if (captureCvc) cleanCvc?.takeIf { it.length == wantCvc } else null
+
+        val fields = JSONArray()
+        if (validNumber != null) fields.put("number")
+        if (hasExpiry) fields.put("expiry")
+        if (validCvc != null) fields.put("cvc")
+
+        return JSONObject().apply {
+            put("cancelled", false)
+            put("capturedFields", fields)
+            put("partial", fields.length() < if (captureCvc) 3 else 2)
+            if (validNumber != null) put("number", validNumber)
+            if (validMonth != null && validYear != null) {
+                put("expiryMonth", validMonth)
+                put("expiryYear", validYear)
+            }
+            if (validCvc != null) put("cvc", validCvc)
+        }
+    }
+}
+
+// CRAFT_CARD_SCANNER_CLASS_START
+/**
+ * On-device CameraX + ML Kit payment-card scanner dialog (#662).
+ * Marks its window FLAG_SECURE to prevent OS screenshots/recents snapshots,
+ * runs OCR strictly on transient frames, supports deliberate back-side CVC
+ * capture, and zeroes all transient state on finish, cancel, or backgrounding.
+ */
+internal class CraftNativeCardScannerSession(
+    private val host: MainActivity,
+    val requestToken: String,
+    private val captureCvc: Boolean,
+    private val allowManualFallback: Boolean,
+    private val scannerTitle: String,
+    private val backSidePrompt: String,
+    private val completion: (CraftNativeCapabilityResult) -> Unit,
+) {
+    private enum class Stage { FRONT, AWAITING_BACK_CONFIRMATION, BACK }
+
+    private var stage = Stage.FRONT
+    private val settled = AtomicBoolean(false)
+    private val analyzing = AtomicBoolean(false)
+    private val analysisExecutor = Executors.newSingleThreadExecutor()
+    private val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    private var cameraProvider: ProcessCameraProvider? = null
+    private var dialog: android.app.Dialog? = null
+
+    private var pendingPan: String? = null
+    private var panConfirmations = 0
+    private var capturedNumber: String? = null
+    private var capturedExpiry: Pair<Int, Int>? = null
+    private var pendingCvc: String? = null
+    private var cvcConfirmations = 0
+    private var capturedCvc: String? = null
+
+    private var instructionView: android.widget.TextView? = null
+    private var primaryButton: android.widget.Button? = null
+    private var secondaryButton: android.widget.Button? = null
+
+    fun start() {
+        val density = host.resources.displayMetrics.density
+        fun dp(value: Int): Int = (value * density).roundToInt()
+
+        val root = android.widget.FrameLayout(host).apply {
+            setBackgroundColor(android.graphics.Color.BLACK)
+        }
+        val previewView = PreviewView(host).apply {
+            layoutParams = android.widget.FrameLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+        }
+        root.addView(previewView)
+
+        val overlay = android.widget.LinearLayout(host).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            layoutParams = android.widget.FrameLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+            setPadding(dp(20), dp(44), dp(20), dp(28))
+        }
+
+        val header = android.widget.LinearLayout(host).apply {
+            orientation = android.widget.LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+        }
+        val cancelBtn = android.widget.Button(host).apply {
+            text = "Cancel"
+            setTextColor(android.graphics.Color.WHITE)
+            setBackgroundColor(android.graphics.Color.TRANSPARENT)
+            setOnClickListener {
+                finish(CraftNativeCapabilityResult(
+                    data = CraftCardTextParser.buildResult(
+                        number = null, expiryMonth = null, expiryYear = null, cvc = null,
+                        captureCvc = captureCvc, cancelled = true,
+                    ),
+                ))
+            }
+        }
+        val titleView = android.widget.TextView(host).apply {
+            text = scannerTitle
+            textSize = 18f
+            setTextColor(android.graphics.Color.WHITE)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            gravity = android.view.Gravity.CENTER
+            layoutParams = android.widget.LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val spacer = android.view.View(host).apply {
+            layoutParams = android.widget.LinearLayout.LayoutParams(dp(72), dp(1))
+        }
+        header.addView(cancelBtn)
+        header.addView(titleView)
+        header.addView(spacer)
+        overlay.addView(header)
+
+        val instruction = android.widget.TextView(host).apply {
+            text = "Position the front of your card inside the frame"
+            textSize = 15f
+            setTextColor(android.graphics.Color.WHITE)
+            gravity = android.view.Gravity.CENTER
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(android.graphics.Color.argb(160, 0, 0, 0))
+                cornerRadius = dp(10).toFloat()
+            }
+            layoutParams = android.widget.LinearLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(16) }
+        }
+        instructionView = instruction
+        overlay.addView(instruction)
+
+        val frameContainer = android.widget.FrameLayout(host).apply {
+            layoutParams = android.widget.LinearLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f,
+            )
+        }
+        val cardFrame = android.view.View(host).apply {
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(android.graphics.Color.TRANSPARENT)
+                setStroke(dp(3), android.graphics.Color.WHITE)
+                cornerRadius = dp(14).toFloat()
+            }
+            layoutParams = android.widget.FrameLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(210),
+                android.view.Gravity.CENTER,
+            )
+        }
+        frameContainer.addView(cardFrame)
+        overlay.addView(frameContainer)
+
+        val actions = android.widget.LinearLayout(host).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            layoutParams = android.widget.LinearLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+            )
+        }
+
+        val primary = android.widget.Button(host).apply {
+            text = "Use Scanned Details"
+            visibility = android.view.View.GONE
+            setOnClickListener { onPrimaryAction() }
+        }
+        primaryButton = primary
+        actions.addView(primary)
+
+        val secondary = android.widget.Button(host).apply {
+            text = "Skip CVC & Review"
+            visibility = android.view.View.GONE
+            setOnClickListener { completeWithCurrentFields() }
+        }
+        secondaryButton = secondary
+        actions.addView(secondary)
+
+        if (allowManualFallback) {
+            val manual = android.widget.Button(host).apply {
+                text = "Enter Manually"
+                setOnClickListener {
+                    finish(CraftNativeCapabilityResult(
+                        data = CraftCardTextParser.buildResult(
+                            number = null, expiryMonth = null, expiryYear = null, cvc = null,
+                            captureCvc = captureCvc, cancelled = true, manualFallback = true,
+                        ),
+                    ))
+                }
+            }
+            actions.addView(manual)
+        }
+        overlay.addView(actions)
+        root.addView(overlay)
+
+        val dlg = android.app.Dialog(host, android.R.style.Theme_Black_NoTitleBar_Fullscreen).apply {
+            setContentView(root)
+            setCancelable(true)
+            setOnCancelListener {
+                finish(CraftNativeCapabilityResult(
+                    data = CraftCardTextParser.buildResult(
+                        number = null, expiryMonth = null, expiryYear = null, cvc = null,
+                        captureCvc = captureCvc, cancelled = true,
+                    ),
+                ))
+            }
+            window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        }
+        dialog = dlg
+        try {
+            dlg.show()
+        } catch (error: Exception) {
+            finish(CraftNativeCapabilityResult(code = "PRESENTATION_FAILED", message = error.message ?: "Could not present card scanner"))
+            return
+        }
+
+        val providerFuture = ProcessCameraProvider.getInstance(host)
+        providerFuture.addListener({
+            if (settled.get()) return@addListener
+            try {
+                val provider = providerFuture.get()
+                cameraProvider = provider
+                val preview = Preview.Builder().build().also {
+                    it.setSurfaceProvider(previewView.surfaceProvider)
+                }
+                val analysis = ImageAnalysis.Builder()
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    .build()
+                analysis.setAnalyzer(analysisExecutor) { imageProxy ->
+                    analyzeFrame(imageProxy)
+                }
+                provider.unbindAll()
+                provider.bindToLifecycle(host, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
+            } catch (error: Exception) {
+                finish(CraftNativeCapabilityResult(code = "UNAVAILABLE", message = error.message ?: "Camera unavailable for card scanning"))
+            }
+        }, ContextCompat.getMainExecutor(host))
+    }
+
+    @androidx.annotation.OptIn(ExperimentalGetImage::class)
+    private fun analyzeFrame(imageProxy: ImageProxy) {
+        if (settled.get() || stage == Stage.AWAITING_BACK_CONFIRMATION) {
+            imageProxy.close()
+            return
+        }
+        val mediaImage = imageProxy.image
+        if (mediaImage == null || !analyzing.compareAndSet(false, true)) {
+            imageProxy.close()
+            return
+        }
+        val input = InputImage.fromMediaImage(mediaImage, imageProxy.imageInfo.rotationDegrees)
+        recognizer.process(input)
+            .addOnSuccessListener { visionText ->
+                val lines = visionText.textBlocks.flatMap { block -> block.lines.map { it.text } }
+                if (lines.isNotEmpty() && !settled.get()) {
+                    host.runOnUiThread { handleRecognizedLines(lines) }
+                }
+            }
+            .addOnCompleteListener {
+                analyzing.set(false)
+                imageProxy.close()
+            }
+    }
+
+    private fun handleRecognizedLines(lines: List<String>) {
+        if (settled.get()) return
+        when (stage) {
+            Stage.FRONT -> {
+                if (capturedNumber == null) {
+                    val pan = CraftCardTextParser.extractCardNumber(lines)
+                    if (pan != null) {
+                        if (pan == pendingPan) panConfirmations += 1
+                        else {
+                            pendingPan = pan
+                            panConfirmations = 1
+                        }
+                        if (panConfirmations >= 2) {
+                            capturedNumber = pan
+                            primaryButton?.text = "Use Scanned Details"
+                            primaryButton?.visibility = android.view.View.VISIBLE
+                        }
+                    }
+                }
+                if (capturedExpiry == null) {
+                    val expiry = CraftCardTextParser.extractCardExpiry(lines)
+                    if (expiry != null) capturedExpiry = expiry
+                }
+                if (capturedNumber != null && capturedExpiry != null) {
+                    if (captureCvc) {
+                        stage = Stage.AWAITING_BACK_CONFIRMATION
+                        instructionView?.text = backSidePrompt
+                        primaryButton?.text = "Scan Back for CVC"
+                        primaryButton?.visibility = android.view.View.VISIBLE
+                        secondaryButton?.text = "Skip CVC & Review"
+                        secondaryButton?.visibility = android.view.View.VISIBLE
+                    } else {
+                        completeWithCurrentFields()
+                    }
+                } else if (capturedNumber != null) {
+                    instructionView?.text = "Card number captured. Hold steady for expiry or tap Use Scanned Details."
+                }
+            }
+            Stage.AWAITING_BACK_CONFIRMATION -> Unit
+            Stage.BACK -> {
+                val cvc = CraftCardTextParser.extractBackSideCvc(lines, capturedNumber)
+                if (cvc != null) {
+                    if (cvc == pendingCvc) cvcConfirmations += 1
+                    else {
+                        pendingCvc = cvc
+                        cvcConfirmations = 1
+                    }
+                    if (cvcConfirmations >= 2) {
+                        capturedCvc = cvc
+                        completeWithCurrentFields()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun onPrimaryAction() {
+        when (stage) {
+            Stage.FRONT -> completeWithCurrentFields()
+            Stage.AWAITING_BACK_CONFIRMATION -> {
+                stage = Stage.BACK
+                pendingCvc = null
+                cvcConfirmations = 0
+                instructionView?.text = "Position back of card to read printed CVC"
+                primaryButton?.visibility = android.view.View.GONE
+                secondaryButton?.text = "Skip CVC & Review"
+                secondaryButton?.visibility = android.view.View.VISIBLE
+            }
+            Stage.BACK -> completeWithCurrentFields()
+        }
+    }
+
+    private fun completeWithCurrentFields() {
+        val payload = CraftCardTextParser.buildResult(
+            number = capturedNumber,
+            expiryMonth = capturedExpiry?.first,
+            expiryYear = capturedExpiry?.second,
+            cvc = capturedCvc,
+            captureCvc = captureCvc,
+        )
+        clearSensitiveState()
+        finish(CraftNativeCapabilityResult(data = payload))
+    }
+
+    fun cancelExternally() {
+        finish(CraftNativeCapabilityResult(code = "CANCELLED", message = "Card scan cancelled"))
+    }
+
+    fun interruptForBackground() {
+        finish(CraftNativeCapabilityResult(
+            data = CraftCardTextParser.buildResult(
+                number = null, expiryMonth = null, expiryYear = null, cvc = null,
+                captureCvc = captureCvc, cancelled = true,
+            ),
+        ))
+    }
+
+    private fun clearSensitiveState() {
+        pendingPan = null
+        panConfirmations = 0
+        capturedNumber = null
+        capturedExpiry = null
+        pendingCvc = null
+        cvcConfirmations = 0
+        capturedCvc = null
+    }
+
+    private fun finish(result: CraftNativeCapabilityResult) {
+        if (!settled.compareAndSet(false, true)) return
+        clearSensitiveState()
+        runCatching { cameraProvider?.unbindAll() }
+        cameraProvider = null
+        runCatching { recognizer.close() }
+        runCatching { analysisExecutor.shutdownNow() }
+        val activeDialog = dialog
+        dialog = null
+        runCatching { activeDialog?.dismiss() }
+        completion(result)
+    }
+}
+// CRAFT_CARD_SCANNER_CLASS_END

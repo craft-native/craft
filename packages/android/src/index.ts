@@ -181,6 +181,8 @@ export interface CraftAndroidConfig {
   enableShare?: boolean
   enableCamera?: boolean
   enableQRScanner?: boolean
+  /** Enable on-device camera payment-card scanning (`craft.cardScanner`). Disabled unless explicitly true. */
+  enableCardScanner?: boolean
   enableMLKit?: boolean
   enableFileDownload?: boolean
   enableInAppPurchase?: boolean
@@ -533,6 +535,7 @@ const DEFAULT_CONFIG: Omit<CraftAndroidConfig, 'appName' | 'packageName'> = {
   enableHaptics: false,
   enableShare: false,
   enableCamera: false,
+  enableCardScanner: false,
   enableBiometric: false,
   enablePushNotifications: false,
   enableSecureStorage: false,
@@ -936,7 +939,7 @@ export function syncAndroidWebAssets(source: string, output: string): void {
 export function renderAndroidPermissions(config: CraftAndroidConfig): string {
   const permissions = new Set(['android.permission.INTERNET', 'android.permission.ACCESS_NETWORK_STATE'])
   if (config.enableSpeechRecognition || config.enableAudioRecording) permissions.add('android.permission.RECORD_AUDIO')
-  if (config.enableCamera) permissions.add('android.permission.CAMERA')
+  if (config.enableCamera || config.enableCardScanner) permissions.add('android.permission.CAMERA')
   if (config.enableHaptics) permissions.add('android.permission.VIBRATE')
   if (config.enableBiometric) permissions.add('android.permission.USE_BIOMETRIC')
   if (config.enableGeolocation || config.enableBackgroundLocation) {
@@ -1010,7 +1013,7 @@ export function renderAndroidQueries(config: CraftAndroidConfig): string {
 
 export function renderAndroidUsesFeatures(config: CraftAndroidConfig): string {
   const features: string[] = []
-  if (config.enableCamera || config.enableQRScanner) {
+  if (config.enableCamera || config.enableQRScanner || config.enableCardScanner) {
     features.push('    <uses-feature android:name="android.hardware.camera" android:required="false" />')
     features.push('    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />')
     features.push('    <uses-feature android:name="android.hardware.camera.flash" android:required="false" />')
@@ -1478,6 +1481,33 @@ internal class CraftNativeMapView(context: Context) : FrameLayout(context) {
     ) {
         complete(requestToken, failure("CAPABILITY_DISABLED", "QR scanner is disabled"), completion)
     }`)
+    }
+    if (!config.enableCardScanner) {
+      capabilityTemplate = capabilityTemplate
+        .replace(/^import androidx\.camera\..*\n/gm, '')
+        .replace(/^import com\.google\.mlkit\.vision\.common\..*\n/gm, '')
+        .replace(/^import com\.google\.mlkit\.vision\.text\..*\n/gm, '')
+        .replace(/    \/\/ CRAFT_CARD_SCANNER_FIELDS_START[\s\S]*?    \/\/ CRAFT_CARD_SCANNER_FIELDS_END\n?/g, '')
+        .replace(/        \/\/ CRAFT_CARD_SCANNER_CANCEL_START[\s\S]*?        \/\/ CRAFT_CARD_SCANNER_CANCEL_END\n?/g, '')
+        .replace(/        \/\/ CRAFT_CARD_SCANNER_CLOSE_START[\s\S]*?        \/\/ CRAFT_CARD_SCANNER_CLOSE_END\n?/g, '')
+        .replace(/    \/\/ CRAFT_CARD_SCANNER_METHODS_START[\s\S]*?    \/\/ CRAFT_CARD_SCANNER_METHODS_END/, () => `    private fun cardScannerSupport(): JSONObject = JSONObject()
+        .put("supported", false)
+        .put("fields", JSONArray())
+        .put("supportsBackSideCvc", false)
+        .put("reason", "CAPABILITY_DISABLED")
+
+    private fun scanCard(
+        requestToken: String,
+        @Suppress("UNUSED_PARAMETER") args: JSONArray,
+        completion: (CraftNativeCapabilityResult) -> Unit,
+    ) {
+        complete(requestToken, failure("CAPABILITY_DISABLED", "Card scanner is disabled"), completion)
+    }
+
+    fun onCardScannerPermissions(@Suppress("UNUSED_PARAMETER") requestCode: Int) {}
+
+    fun onActivityBackgrounded() {}`)
+        .replace(/\/\/ CRAFT_CARD_SCANNER_CLASS_START[\s\S]*?\/\/ CRAFT_CARD_SCANNER_CLASS_END\n?/g, '')
     }
     writeFileSync(
       join(output, 'app/src/main/java', packagePath, 'CraftNativeMutation.kt'),
@@ -2126,6 +2156,15 @@ ${cleartextDomains.map(d => `        <domain includeSubdomains="false">${escapeX
       : '')
     .replace(/\{\{QR_SCANNER_DEPENDENCY\}\}/g, config.enableQRScanner
       ? '    implementation("com.google.android.gms:play-services-code-scanner:16.1.0")'
+      : '')
+    .replace(/\{\{CARD_SCANNER_DEPENDENCIES\}\}/g, config.enableCardScanner
+      ? [
+          'androidx.camera:camera-core:1.4.2',
+          'androidx.camera:camera-camera2:1.4.2',
+          'androidx.camera:camera-lifecycle:1.4.2',
+          'androidx.camera:camera-view:1.4.2',
+          ...(mlKitEnabled ? [] : ['com.google.mlkit:text-recognition:16.0.1']),
+        ].map(dep => `    implementation("${dep}")`).join('\n')
       : '')
     .replace(/\{\{PACKAGE_NAME\}\}/g, finalPackageName)
     .replace(/\{\{VERSION_NAME\}\}/g, escapeKotlinString(config.version || '1.0.0'))

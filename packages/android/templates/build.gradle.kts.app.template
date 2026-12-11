@@ -128,6 +128,7 @@ dependencies {
 
 {{MACHINE_LEARNING_DEPENDENCIES}}
 {{QR_SCANNER_DEPENDENCY}}
+{{CARD_SCANNER_DEPENDENCIES}}
 
     // Google Play Billing (included only when in-app purchase is enabled)
 {{BILLING_DEPENDENCIES}}
