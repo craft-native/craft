@@ -234,23 +234,32 @@ final class DriverTests: XCTestCase {
         return CGRect(x: frame.minX, y: top, width: frame.width, height: max(0, bottom - top))
     }
 
-    func scrollViewport(in window: CGRect) -> CGRect {
-        let webView = app.webViews.firstMatch
-        let topBar = app.otherElements["TopBrowserBar"]
-        let bottomBar = app.toolbars["BottomBrowserToolbar"]
-        if webView.exists, topBar.exists || bottomBar.exists {
-            let content = webView.frame.intersection(window)
+    func scrollViewport(in snapshot: XCUIElementSnapshot) -> (window: CGRect, content: CGRect, keyboard: CGRect?)? {
+        // A bar can disappear between an existence query and a frame query
+        // during activation. Measure all chrome from the same accessibility tree.
+        var window, web, browserTop, browserBottom, navigation, tabs, keyboard: CGRect?
+        func collect(_ node: XCUIElementSnapshot) {
+            switch node.elementType {
+            case .window where window == nil: window = node.frame
+            case .webView where web == nil: web = node.frame
+            case .other where node.identifier == "TopBrowserBar": browserTop = node.frame
+            case .toolbar where node.identifier == "BottomBrowserToolbar": browserBottom = node.frame
+            case .navigationBar where navigation == nil: navigation = node.frame
+            case .tabBar where tabs == nil: tabs = node.frame
+            case .keyboard where keyboard == nil: keyboard = node.frame
+            default: break
+            }
+            for child in node.children { collect(child) }
+        }
+        collect(snapshot)
+        guard let window, !window.isEmpty else { return nil }
+        if let web, browserTop != nil || browserBottom != nil {
+            let content = web.intersection(window)
             if !content.isEmpty {
-                return browserContentFrame(content,
-                    topBar: topBar.exists ? topBar.frame : nil,
-                    bottomBar: bottomBar.exists ? bottomBar.frame : nil)
+                return (window, browserContentFrame(content, topBar: browserTop, bottomBar: browserBottom), keyboard)
             }
         }
-        let navigationBar = app.navigationBars.firstMatch
-        let tabBar = app.tabBars.firstMatch
-        return browserContentFrame(window,
-            topBar: navigationBar.exists ? navigationBar.frame : nil,
-            bottomBar: tabBar.exists ? tabBar.frame : nil)
+        return (window, browserContentFrame(window, topBar: navigation, bottomBar: tabs), keyboard)
     }
 
     /// A short target fits entirely; an oversized target fills the viewport.
@@ -924,13 +933,11 @@ final class DriverTests: XCTestCase {
             var columnIndex = 0
             var previousY: CGFloat?
             for attempt in 0...12 {
-                let window = app.windows.firstMatch
-                guard window.exists else {
+                guard let snapshot = try? app.snapshot(),
+                      let (windowFrame, viewport, keyboard) = scrollViewport(in: snapshot) else {
                     Thread.sleep(forTimeInterval: 0.25)
                     continue
                 }
-                let windowFrame = window.frame
-                let viewport = scrollViewport(in: windowFrame)
                 let found = element(containing: arg)
                 if scrollTargetVisible(found, in: viewport) {
                     check(true, "scrollto \(arg)")
@@ -944,12 +951,12 @@ final class DriverTests: XCTestCase {
                 if let previousY, !targetY.isFinite || abs(targetY - previousY) < 1 {
                     columnIndex = (columnIndex + 1) % columns.count
                 }
-                let keyboard = app.keyboards.firstMatch
-                guard let drag = scrollDrag(in: viewport, window: windowFrame, keyboard: keyboard.exists ? keyboard.frame : nil, column: columns[columnIndex], target: targetFrame) else {
+                guard let drag = scrollDrag(in: viewport, window: windowFrame, keyboard: keyboard, column: columns[columnIndex], target: targetFrame) else {
                     Thread.sleep(forTimeInterval: 0.25)
                     continue
                 }
                 let towardTop = !targetFrame.isEmpty && targetY < viewport.midY
+                let window = app.windows.firstMatch
                 let upper = window.coordinate(withNormalizedOffset: drag.upper)
                 let lower = window.coordinate(withNormalizedOffset: drag.lower)
                 let (from, to) = towardTop ? (upper, lower) : (lower, upper)
