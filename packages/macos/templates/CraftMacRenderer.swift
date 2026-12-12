@@ -1122,20 +1122,26 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         let limit = min(specifiedWidth ?? width, dimension(style["maxWidth"], base: width) ?? width)
         var size = CGSize(width: limit, height: 0)
         if let text = control as? NSTextField, kind == "Text" {
-            let rect = (text.stringValue as NSString).boundingRect(with: CGSize(width: max(1, limit - 6 - textPadding.left - textPadding.right), height: 1_000_000), options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: text.font ?? NSFont.systemFont(ofSize: 13)])
-            size = CGSize(width: min(limit, ceil(rect.width) + 9 + textPadding.left + textPadding.right), height: max(18, ceil(rect.height) + 2))
+            let contentLimit = max(1, limit - textPadding.left - textPadding.right)
+            let font = text.font ?? NSFont.systemFont(ofSize: 13)
+            let fontSize = font.pointSize
+            let lines = text.maximumNumberOfLines
+            let rect = (text.stringValue as NSString).boundingRect(with: CGSize(width: max(1, contentLimit - 4), height: 1_000_000), options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: font])
+            let cellFit = text.cell?.cellSize(forBounds: CGRect(x: 0, y: 0, width: contentLimit, height: 1_000_000))
+            // NSTextFieldCell draws with symmetric ~2pt leading/trailing fragment insets (~4pt total),
+            // so matching cellSize avoids extra trailing slack that shifts labels off-center in badges and pills.
+            let measuredWidth = max(ceil(rect.width) + 4, ceil(cellFit?.width ?? 0))
+            let ascender: CGFloat = font.ascender
+            let descender: CGFloat = font.descender
+            let leading: CGFloat = font.leading
+            let lineHeight: CGFloat = ceil(ascender - descender + leading)
+            let minSingleHeight: CGFloat = fontSize >= 13 ? 18 : max(12, lineHeight + 1)
+            size = CGSize(width: min(limit, measuredWidth + textPadding.left + textPadding.right), height: max(minSingleHeight, ceil(rect.height) + 2))
             // The field draws only whole lines inside its cell's insets, so a height short of what the cell
             // asks for at the width it will draw at drops the last line. Ask the cell, not just the string,
             // unless the line limit decides the height anyway: one line, or a cap the string already reaches.
-            let lines = text.maximumNumberOfLines
             var cap = CGFloat.infinity
             if lines > 0 {
-                // Separately typed metrics avoid the combined ceil/ternary expression
-                // that exhausted the Swift constraint solver on the older runner (#641).
-                let ascender: CGFloat = text.font?.ascender ?? 13
-                let descender: CGFloat = text.font?.descender ?? -3
-                let leading: CGFloat = text.font?.leading ?? 0
-                let lineHeight: CGFloat = ceil(ascender - descender + leading)
                 cap = lineHeight * CGFloat(lines) + 2
             }
             if lines != 1, size.height < cap {
@@ -1143,7 +1149,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
                 if let drawn = text.cell?.cellSize(forBounds: CGRect(x: 0, y: 0, width: fieldWidth, height: 1_000_000)).height { size.height = max(size.height, ceil(drawn)) }
             }
             if lines > 0 { size.height = min(size.height, cap) }
-            if lines == 1 { size.height = max(18, (text.font?.pointSize ?? 13) + 5) }
+            if lines == 1 { size.height = max(minSingleHeight, fontSize + 5) }
             size.height += textPadding.top + textPadding.bottom
         } else if kind == "ScrollView" || kind == "FlatList" || kind == "SectionList" || kind == "Sidebar" { size = CGSize(width: limit, height: 100) }
         else if kind == "WebView" || kind == "Map" { size = CGSize(width: limit, height: 300) }
@@ -1183,9 +1189,25 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         defer { CATransaction.commit() }
         super.layout()
         layer?.cornerRadius = min(number(style["borderRadius"]) ?? 0, min(bounds.width, bounds.height) / 2)
-        if kind == "Text" {
+        if kind == "Text", let text = control as? NSTextField {
             let padding = textPadding
-            control?.frame = CGRect(x: padding.left, y: padding.top, width: max(0, bounds.width - padding.left - padding.right), height: max(0, bounds.height - padding.top - padding.bottom))
+            let contentWidth = max(0, bounds.width - padding.left - padding.right)
+            let contentHeight = max(0, bounds.height - padding.top - padding.bottom)
+            var y = padding.top
+            var fieldHeight = contentHeight
+            if contentWidth > 0, contentHeight > 0 {
+                let measureWidth = text.maximumNumberOfLines == 1 ? 1_000_000 : contentWidth
+                if let drawn = text.cell?.cellSize(forBounds: CGRect(x: 0, y: 0, width: measureWidth, height: 1_000_000)).height {
+                    let tightHeight = min(contentHeight, ceil(drawn))
+                    if tightHeight < contentHeight {
+                        // Vertically center NSTextField inside its box so pills, badges, and single-line
+                        // labels do not sit pinned to the top edge of AppKit's top-aligned text cell.
+                        y = padding.top + floor((contentHeight - tightHeight) / 2)
+                        fieldHeight = tightHeight
+                    }
+                }
+            }
+            text.frame = CGRect(x: padding.left, y: y, width: contentWidth, height: fieldHeight)
         } else { control?.frame = bounds }
         material?.frame = bounds
         // A visual effect view ignores its layer's corner radius; a stretchable mask rounds it (as the tray popover does).

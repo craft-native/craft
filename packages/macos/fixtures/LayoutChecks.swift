@@ -141,6 +141,21 @@ final class CraftMacRuntime {
 
         checkTextLimits(renderer)
 
+        // Small badge/pill labels should measure tightly without trailing slack and center vertically inside their pill.
+        let pillLabel = node("pill-label", "Text", ["fontSize": 10, "fontWeight": "700"], props: ["text": "1"])
+        let pill = node("pill", "View", ["height": 18, "paddingHorizontal": 6, "borderRadius": 999, "alignItems": "center", "justifyContent": "center"], [pillLabel])
+        renderer.render(node("root", "View", ["flexGrow": 1, "alignItems": "flex-start"], [pill]))
+        renderer.boxes["root"]!.layoutSubtreeIfNeeded()
+        let pillBox = renderer.boxes["pill"]!
+        let pillTextBox = renderer.boxes["pill-label"]!
+        let pillField = pillTextBox.control as! NSTextField
+        require(pillTextBox.frame.height < 18, "Small badge text should not be inflated to 18pt height, got \(pillTextBox.frame.height)")
+        require(pillTextBox.frame.width <= 13, "Single-digit badge text had excess trailing slack: \(pillTextBox.frame.width)")
+        let fieldCenterY = pillTextBox.frame.minY + pillField.frame.midY
+        require(abs(fieldCenterY - pillBox.bounds.midY) <= 1.0, "Badge text was not vertically centered inside its pill (centerY=\(fieldCenterY), pillMidY=\(pillBox.bounds.midY))")
+        let fieldCenterX = pillTextBox.frame.midX
+        require(abs(fieldCenterX - pillBox.bounds.midX) <= 0.5, "Badge text was not horizontally centered inside its pill (centerX=\(fieldCenterX), pillMidX=\(pillBox.bounds.midX))")
+
         let avatar = node("avatar", "View", ["width": 40, "height": 40, "padding": 4, "borderBottomWidth": 1], [
             node("face", "View", ["width": 32, "height": 32]),
             node("badgeScope", "View", [:], [node("badge", "View", ["position": "absolute", "right": 0, "bottom": 0, "width": 16, "height": 16])], props: ["data-stx-component-wrapper": true])
