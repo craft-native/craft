@@ -1548,7 +1548,17 @@ final class CraftMacStatusItem: NSObject {
         if CommandLine.arguments.contains("--version") { print("craft native macOS renderer 0.0.172 (zig-js)"); return }
         let noSessionFlag = allowCliOverrides && CommandLine.arguments.contains("--no-session")
         application.requiresSession = !noSessionFlag && packaged["session"] as? Bool != false
-        let rawApiUrl = argument("--api-url", key: "apiUrl", allowFlag: allowCliOverrides)
+        var rawApiUrl = argument("--api-url", key: "apiUrl", allowFlag: allowCliOverrides)
+        // Packaged apps launched by an embedded sibling HTTP agent omit `apiUrl` from `craft-app.json`
+        // and pass `--api-url http://127.0.0.1:<port>` for the local agent's bound loopback port.
+        if rawApiUrl.isEmpty, packaged["apiUrl"] == nil,
+           let index = CommandLine.arguments.firstIndex(of: "--api-url"),
+           CommandLine.arguments.indices.contains(index + 1),
+           let candidate = URL(string: CommandLine.arguments[index + 1]),
+           candidate.scheme?.lowercased() == "http",
+           ["127.0.0.1", "localhost", "::1"].contains(candidate.host?.lowercased() ?? "") {
+            rawApiUrl = candidate.absoluteString
+        }
         let api: URL
         if rawApiUrl.isEmpty, !application.requiresSession {
             api = URL(string: "https://localhost")!
