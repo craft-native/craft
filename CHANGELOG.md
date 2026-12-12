@@ -1,5 +1,15 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.593...v0.0.594)
+
+## 🐛 Bug Fixes
+
+- **ios**: measure scroll chrome from one accessibility snapshot ([698155e](https://github.com/craft-native/craft/commit/698155e)) _(by Chris Breuer)_ ([stacksjs/tipami#268](https://github.com/stacksjs/tipami/issues/268))
+
+## Contributors
+
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.592...v0.0.593)
 
 ## 🐛 Bug Fixes
