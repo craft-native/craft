@@ -822,7 +822,23 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
                 field.textColor = .labelColor
                 field.placeholderString = props["placeholder"] as? String
             }
-            if let bordered = props["bordered"] as? Bool { field.isBordered = bordered; field.drawsBackground = bordered }
+            let customBorder = (number(style["borderWidth"]) ?? 0) > 0
+            let explicitBordered = props["bordered"] as? Bool
+            if let bordered = explicitBordered {
+                field.isBordered = bordered
+                field.drawsBackground = bordered
+                field.focusRingType = bordered ? .default : .none
+            } else if customBorder && !(field is NSSearchField) {
+                // When the enclosing CraftMacBox draws its own rounded border, suppress AppKit's
+                // rectangular bezel and focus ring so the input does not render double borders.
+                field.isBordered = false
+                field.drawsBackground = false
+                field.focusRingType = .none
+            }
+            if !field.isBordered, !(field is NSSearchField) {
+                field.cell?.usesSingleLineMode = true
+                field.cell?.isScrollable = true
+            }
             field.setAccessibilityIdentifier(props["testID"] as? String ?? props["testId"] as? String ?? id)
         }
     }
@@ -1197,19 +1213,20 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         let curve: CALayerCornerCurve = (minEdge > 0 && radius >= (minEdge / 2) - 0.5) ? .circular : .continuous
         layer?.cornerRadius = radius
         layer?.cornerCurve = curve
-        if kind == "Text", let text = control as? NSTextField {
+        if (kind == "Text" || (kind == "TextInput" && (control as? NSTextField).map { !($0 is NSSearchField) && !$0.isBordered } == true)), let text = control as? NSTextField {
             let padding = textPadding
             let contentWidth = max(0, bounds.width - padding.left - padding.right)
             let contentHeight = max(0, bounds.height - padding.top - padding.bottom)
             var y = padding.top
             var fieldHeight = contentHeight
             if contentWidth > 0, contentHeight > 0 {
-                let measureWidth = text.maximumNumberOfLines == 1 ? 1_000_000 : contentWidth
+                let singleLine = kind == "TextInput" || text.maximumNumberOfLines == 1
+                let measureWidth = singleLine ? 1_000_000 : contentWidth
                 if let drawn = text.cell?.cellSize(forBounds: CGRect(x: 0, y: 0, width: measureWidth, height: 1_000_000)).height {
                     let tightHeight = min(contentHeight, ceil(drawn))
                     if tightHeight < contentHeight {
-                        // Vertically center NSTextField inside its box so pills, badges, and single-line
-                        // labels do not sit pinned to the top edge of AppKit's top-aligned text cell.
+                        // Vertically center NSTextField inside its box so pills, badges, inputs, and
+                        // single-line labels do not sit pinned to the top edge of AppKit's text cell.
                         y = padding.top + floor((contentHeight - tightHeight) / 2)
                         fieldHeight = tightHeight
                     }
