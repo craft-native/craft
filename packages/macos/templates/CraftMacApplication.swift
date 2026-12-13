@@ -1208,6 +1208,24 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
             split.setPosition(CGFloat(pos), ofDividerAt: divider)
             split.layoutSubtreeIfNeeded()
             return ["ok": true, "paneSizes": split.panes.map { Double(split.isVertical ? $0.frame.width : $0.frame.height) }]
+        case "scroll":
+            guard let scroll = box.control as? NSScrollView else { return ["ok": false, "error": "Not a scroll view"] }
+            let maxX = max(0, (scroll.documentView?.frame.width ?? 0) - scroll.contentSize.width)
+            let maxY = max(0, (scroll.documentView?.frame.height ?? 0) - scroll.contentSize.height)
+            let cur = scroll.contentView.bounds.origin
+            let targetX = number(action["x"]).map { min(maxX, max(0, CGFloat($0))) } ?? cur.x
+            let targetY = number(action["y"]).map { min(maxY, max(0, CGFloat($0))) } ?? cur.y
+            scroll.contentView.scroll(to: CGPoint(x: targetX, y: targetY))
+            scroll.reflectScrolledClipView(scroll.contentView)
+            return [
+                "ok": true,
+                "x": Double(scroll.contentView.bounds.origin.x),
+                "y": Double(scroll.contentView.bounds.origin.y),
+                "contentWidth": Double(scroll.documentView?.frame.width ?? 0),
+                "contentHeight": Double(scroll.documentView?.frame.height ?? 0),
+                "viewportWidth": Double(scroll.contentSize.width),
+                "viewportHeight": Double(scroll.contentSize.height),
+            ]
         default: return ["ok": false, "error": "Unsupported test action"]
         }
         return ["ok": true]
@@ -1233,6 +1251,12 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
                     node["paneSizes"] = split.panes.map { Double(split.isVertical ? $0.frame.width : $0.frame.height) }
                     node["paneCollapsed"] = split.panes.map { $0.isHidden || (split.isVertical ? $0.frame.width : $0.frame.height) < 1 }
                     node["orientation"] = split.isVertical ? "horizontal" : "vertical"
+                }
+                if let scroll = box.control as? NSScrollView, box.kind != "TextInput" {
+                    node["scrollOffset"] = [Double(scroll.contentView.bounds.origin.x), Double(scroll.contentView.bounds.origin.y)]
+                    node["contentSize"] = [Double(scroll.documentView?.frame.width ?? 0), Double(scroll.documentView?.frame.height ?? 0)]
+                    node["viewportSize"] = [Double(scroll.contentSize.width), Double(scroll.contentSize.height)]
+                    node["horizontal"] = box.isHorizontalScroll
                 }
                 return node
             }

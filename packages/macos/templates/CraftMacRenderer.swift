@@ -162,6 +162,22 @@ enum CraftMacFlex {
     }
 }
 
+final class CraftMacScrollView: NSScrollView {
+    var horizontalOnly = false
+
+    override func scrollWheel(with event: NSEvent) {
+        if horizontalOnly {
+            let dx = abs(event.scrollingDeltaX)
+            let dy = abs(event.scrollingDeltaY)
+            if dy > dx && dy > 0.1 {
+                nextResponder?.scrollWheel(with: event)
+                return
+            }
+        }
+        super.scrollWheel(with: event)
+    }
+}
+
 final class CraftMacFlow: NSView {
     var boxes: [CraftMacBox] = []
     var style: [String: Any] = [:]
@@ -539,7 +555,13 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         #endif
         case "ActivityIndicator": let indicator = NSProgressIndicator(); indicator.style = .spinning; indicator.startAnimation(nil); control = indicator
         case "ScrollView", "FlatList", "SectionList":
-            let scroll = NSScrollView(); scroll.hasVerticalScroller = true; scroll.drawsBackground = false; scroll.borderType = .noBorder
+            let scroll = CraftMacScrollView()
+            scroll.hasVerticalScroller = true
+            scroll.hasHorizontalScroller = false
+            scroll.autohidesScrollers = true
+            scroll.scrollerStyle = .overlay
+            scroll.drawsBackground = false
+            scroll.borderType = .noBorder
             let content = CraftMacFlow(); content.style = ["flexDirection": "column"]
             scroll.documentView = content; flow = content; control = scroll
             scroll.contentView.postsBoundsChangedNotifications = true
@@ -762,8 +784,35 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         #if CRAFT_WEBKIT
         if let web = control as? CraftMacWebHost { web.show(props["tab"] as? String) }
         #endif
-        flow?.style = style
+        if let scroll = control as? CraftMacScrollView {
+            let horiz = isHorizontalScroll
+            scroll.horizontalOnly = horiz
+            let showH = (props["showsHorizontalScrollIndicator"] as? Bool) ?? false
+            let showV = (props["showsVerticalScrollIndicator"] as? Bool) ?? true
+            scroll.hasHorizontalScroller = horiz && showH
+            scroll.hasVerticalScroller = !horiz && showV
+            scroll.horizontalScrollElasticity = horiz ? .automatic : .none
+            scroll.verticalScrollElasticity = horiz ? .none : .automatic
+            if horiz, style["flexDirection"] == nil {
+                var rowStyle = style
+                rowStyle["flexDirection"] = "row"
+                flow?.style = rowStyle
+            } else {
+                flow?.style = style
+            }
+        } else {
+            flow?.style = style
+        }
         needsLayout = true
+    }
+
+    var isHorizontalScroll: Bool {
+        guard kind == "ScrollView" || kind == "FlatList" || kind == "SectionList" else { return false }
+        if let raw = props["horizontal"] {
+            if let b = raw as? Bool { return b }
+            if let s = raw as? String { return s.isEmpty || s.lowercased() == "true" || s == "1" }
+        }
+        return style["flexDirection"] as? String == "row"
     }
 
     private func configureInput(font: NSFont) {
@@ -1167,7 +1216,14 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             if lines > 0 { size.height = min(size.height, cap) }
             if lines == 1 { size.height = max(minSingleHeight, fontSize + 5) }
             size.height += textPadding.top + textPadding.bottom
-        } else if kind == "ScrollView" || kind == "FlatList" || kind == "SectionList" || kind == "Sidebar" { size = CGSize(width: limit, height: 100) }
+        } else if kind == "ScrollView" || kind == "FlatList" || kind == "SectionList" {
+            if isHorizontalScroll, let flow {
+                let fitted = flow.fitting(width: 100_000, stretchChildren: false)
+                size = CGSize(width: limit, height: max(20, ceil(fitted.height)))
+            } else {
+                size = CGSize(width: limit, height: 100)
+            }
+        } else if kind == "Sidebar" { size = CGSize(width: limit, height: 100) }
         else if kind == "WebView" || kind == "Map" { size = CGSize(width: limit, height: 300) }
         else if let split = control as? CraftMacSplit { size = split.fitting(width: limit) }
         // A drawing's height follows its viewBox's proportions when no style gives one, as on iOS.
@@ -1270,10 +1326,19 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             child.frame = bounds
         } else if let scroll = control as? NSScrollView {
             if let flow {
-                let width = scroll.contentSize.width
-                flow.frame = CGRect(x: 0, y: 0, width: width, height: max(scroll.contentSize.height, flow.fitting(width: width).height))
-                flow.layoutBoxes(in: flow.bounds.size)
-                restoreScrollPosition(scroll)
+                if isHorizontalScroll {
+                    let height = max(1, scroll.contentSize.height)
+                    let fitted = flow.fitting(width: 100_000, stretchChildren: false)
+                    let width = max(scroll.contentSize.width, ceil(fitted.width))
+                    flow.frame = CGRect(x: 0, y: 0, width: width, height: max(height, ceil(fitted.height)))
+                    flow.layoutBoxes(in: flow.bounds.size)
+                    restoreScrollPosition(scroll)
+                } else {
+                    let width = scroll.contentSize.width
+                    flow.frame = CGRect(x: 0, y: 0, width: width, height: max(scroll.contentSize.height, flow.fitting(width: width).height))
+                    flow.layoutBoxes(in: flow.bounds.size)
+                    restoreScrollPosition(scroll)
+                }
             }
             if let text = scroll.documentView as? NSTextView { text.frame.size.width = scroll.contentSize.width; text.textContainer?.containerSize = CGSize(width: scroll.contentSize.width, height: .greatestFiniteMagnitude) }
         } else if let flow { flow.layoutBoxes(in: bounds.size) }
@@ -1283,12 +1348,15 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             appliedScrollPositionKey = nil
             return
         }
-        guard let key = position["key"] as? Int, key != appliedScrollPositionKey,
-              scroll.contentSize.height > 0, let y = number(position["y"]), y.isFinite else { return }
+        guard let key = position["key"] as? Int, key != appliedScrollPositionKey else { return }
         let clip = scroll.contentView
-        let maximum = max(0, (scroll.documentView?.frame.height ?? 0) - scroll.contentSize.height)
+        let maxX = max(0, (scroll.documentView?.frame.width ?? 0) - scroll.contentSize.width)
+        let maxY = max(0, (scroll.documentView?.frame.height ?? 0) - scroll.contentSize.height)
+        let targetX = number(position["x"]).map { min(maxX, max(0, $0)) } ?? clip.bounds.minX
+        let targetY = number(position["y"]).map { min(maxY, max(0, $0)) } ?? clip.bounds.minY
+        guard targetX.isFinite, targetY.isFinite else { return }
         appliedScrollPositionKey = key
-        clip.scroll(to: CGPoint(x: clip.bounds.minX, y: min(maximum, max(0, y))))
+        clip.scroll(to: CGPoint(x: targetX, y: targetY))
         scroll.reflectScrolledClipView(clip)
     }
 
@@ -2687,9 +2755,11 @@ final class CraftMacRenderer {
                   positionKey == box.appliedScrollPositionKey else { continue }
             let key = box.props["scrollKey"] as? String ?? ""
             let changed = key != box.scrollKey; box.scrollKey = key
-            let maximum = max(0, (scroll.documentView?.frame.height ?? 0) - scroll.contentSize.height)
-            let y = (bottom || changed) && box.props["autoScrollBottom"] as? Bool == true ? maximum : min(maximum, max(0, origin.y))
-            scroll.contentView.scroll(to: CGPoint(x: origin.x, y: y)); scroll.reflectScrolledClipView(scroll.contentView)
+            let maxX = max(0, (scroll.documentView?.frame.width ?? 0) - scroll.contentSize.width)
+            let maxY = max(0, (scroll.documentView?.frame.height ?? 0) - scroll.contentSize.height)
+            let x = min(maxX, max(0, origin.x))
+            let y = (bottom || changed) && box.props["autoScrollBottom"] as? Bool == true ? maxY : min(maxY, max(0, origin.y))
+            scroll.contentView.scroll(to: CGPoint(x: x, y: y)); scroll.reflectScrolledClipView(scroll.contentView)
         }
         root.needsLayout = true
     }
