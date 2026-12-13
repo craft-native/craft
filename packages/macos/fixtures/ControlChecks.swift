@@ -530,7 +530,10 @@ final class CraftMacRuntime {
 
         // A split with no flex grows to its tallest pane, as the flex container it replaced did.
         renderer.render(node("root", "View", ["flexGrow": 1], [node("natural", "SplitView", [:], [node("n1", "View", ["height": 80]), node("n2", "View", ["height": 50])])])); layout()
-        require(renderer.boxes["natural"]!.frame.height == 80 && (renderer.boxes["natural"]!.control as! CraftMacSplit).currentSizes()[0] == (400 - 1) / 2, "A natural split did not size to its panes: \(renderer.boxes["natural"]!.frame)")
+        let naturalSplit = renderer.boxes["natural"]!.control as! CraftMacSplit
+        require(renderer.boxes["natural"]!.frame.height == 80 && naturalSplit.currentSizes()[0] == (400 - 1) / 2, "A natural split did not size to its panes: \(renderer.boxes["natural"]!.frame)")
+        let thinHit = naturalSplit.splitView(naturalSplit, effectiveRect: CGRect(x: 199, y: 0, width: 1, height: 80), forDrawnRect: CGRect(x: 199, y: 0, width: 1, height: 80), ofDividerAt: 0)
+        require(thinHit.width == 9 && thinHit.minX == 195, "Thin vertical divider should expand its grab hit-target to 9pt: \(thinHit)")
     }
     // MARK: Suggestions under a text field (#623)
 

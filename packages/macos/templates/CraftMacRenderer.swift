@@ -1598,7 +1598,7 @@ final class CraftMacSplitPane: NSView {
     init(box: CraftMacBox) { self.box = box; super.init(frame: .zero); addSubview(box) }
     required init?(coder: NSCoder) { fatalError("Native split panes are created from STX") }
     override var isFlipped: Bool { true }
-    override func layout() { super.layout(); box.frame = bounds }
+    override func layout() { super.layout(); box.frame = bounds; box.needsLayout = true }
 }
 
 /// `SplitView`: its children side by side (`orientation="horizontal"`, the default) or stacked
@@ -1616,6 +1616,7 @@ final class CraftMacSplit: NSSplitView, NSSplitViewDelegate {
     private(set) var panes: [CraftMacSplitPane] = []
     private var rules: [Rule] = []
     private var saveName: String?
+    private var customDividerColor: NSColor?
     /// Sizes are placed once the split has a size: from what was saved, else from the panes' initial sizes.
     private var placed = false
     /// Each pane's size before it collapsed, by box id, so expanding it brings that size back.
@@ -1634,6 +1635,13 @@ final class CraftMacSplit: NSSplitView, NSSplitViewDelegate {
     }
     required init?(coder: NSCoder) { fatalError("Native split views are created from STX") }
 
+    override var dividerColor: NSColor { customDividerColor ?? .separatorColor }
+
+    override func layout() {
+        if !placed { placeFirst() }
+        super.layout()
+    }
+
     func configure(_ props: [String: Any]) {
         let sideBySide = props["orientation"] as? String != "vertical"
         let style: NSSplitView.DividerStyle = ["thick": .thick, "paneSplitter": .paneSplitter][props["dividerStyle"] as? String ?? ""] ?? .thin
@@ -1641,6 +1649,8 @@ final class CraftMacSplit: NSSplitView, NSSplitViewDelegate {
         if style != dividerStyle { dividerStyle = style }
         let name = (props["autosaveName"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         if name != saveName { saveName = name; placed = false; needsLayout = true }
+        let nextColor = (props["dividerColor"] as? String).flatMap { $0.isEmpty ? nil : CraftMacColor.parse($0, fallback: .separatorColor) }
+        if nextColor != customDividerColor { customDividerColor = nextColor; needsDisplay = true }
     }
 
     static func flag(_ value: Any?) -> Bool? {
@@ -1909,7 +1919,15 @@ final class CraftMacSplit: NSSplitView, NSSplitViewDelegate {
         if !panes[dividerIndex].isHidden, rules[dividerIndex].max.isFinite { high = min(high, edges(dividerIndex).start + rules[dividerIndex].max) }
         return high
     }
-    func splitViewDidResizeSubviews(_ notification: Notification) { if placed { settled() } }
+    func splitView(_ splitView: NSSplitView, effectiveRect proposedEffectiveRect: NSRect, forDrawnRect drawnRect: NSRect, ofDividerAt dividerIndex: Int) -> NSRect {
+        return isVertical
+            ? proposedEffectiveRect.insetBy(dx: -4, dy: 0)
+            : proposedEffectiveRect.insetBy(dx: 0, dy: -4)
+    }
+    func splitViewDidResizeSubviews(_ notification: Notification) {
+        for pane in panes where !pane.isHidden { pane.needsLayout = true }
+        if placed { settled() }
+    }
 
     /// Save and report collapse changes before the screen can close. Coalesce geometry-only updates.
     private func settled() {
