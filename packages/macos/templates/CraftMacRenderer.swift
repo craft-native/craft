@@ -1188,7 +1188,15 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         CATransaction.begin(); CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
         super.layout()
-        layer?.cornerRadius = min(number(style["borderRadius"]) ?? 0, min(bounds.width, bounds.height) / 2)
+        let radius = min(number(style["borderRadius"]) ?? 0, min(bounds.width, bounds.height) / 2)
+        // True pills and circles (`rounded-full`, where radius reaches half the short edge)
+        // must use `.circular` on the layer, gradient, and inner clip; Core Animation's
+        // `.continuous` squircle curve does not match a circular `CAGradientLayer` and
+        // draws straight edge ticks along borders at `r = min(w, h) / 2`.
+        let minEdge = min(bounds.width, bounds.height)
+        let curve: CALayerCornerCurve = (minEdge > 0 && radius >= (minEdge / 2) - 0.5) ? .circular : .continuous
+        layer?.cornerRadius = radius
+        layer?.cornerCurve = curve
         if kind == "Text", let text = control as? NSTextField {
             let padding = textPadding
             let contentWidth = max(0, bounds.width - padding.left - padding.right)
@@ -1221,12 +1229,16 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             } else if radius == 0 { material.maskImage = nil }
         }
         gradient?.frame = bounds
-        gradient?.cornerRadius = layer?.cornerRadius ?? 0
+        gradient?.cornerRadius = radius
+        gradient?.cornerCurve = curve
         suggestions?.followField()
         // An explicit path spares Core Animation an offscreen pass to find the shadow's shape, every frame.
         if let layer, layer.shadowOpacity > 0 {
-            layer.shadowPath = CGPath(roundedRect: bounds, cornerWidth: layer.cornerRadius, cornerHeight: layer.cornerRadius, transform: nil)
-            if let inner = control?.layer, inner.masksToBounds { inner.cornerRadius = layer.cornerRadius }
+            layer.shadowPath = CGPath(roundedRect: bounds, cornerWidth: radius, cornerHeight: radius, transform: nil)
+            if let inner = control?.layer, inner.masksToBounds {
+                inner.cornerRadius = radius
+                inner.cornerCurve = curve
+            }
         }
         for (edge, border) in edgeBorders {
             let thickness = number(style["border\(edge)Width"]) ?? 0
