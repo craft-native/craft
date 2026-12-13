@@ -892,21 +892,45 @@ final class CraftMacNetwork: NSObject, URLSessionDataDelegate {
         return effectivePort(for: a) == effectivePort(for: b)
     }
     func isSameOrigin(_ url: URL) -> Bool { Self.isSameOrigin(url, base) }
-    /// Apps that ship their own agent (Attic) hand out a session cookie at `/native/session`. It is asked
+    var isAuthorized: Bool {
+        gate.lock()
+        defer { gate.unlock() }
+        return authorized
+    }
+    /// Apps that ship their own agent hand out a session cookie at `/native/session`. It is asked
     /// for at once, while the window opens and the screen starts, and every request waits for it: the
     /// agent answers nothing else without it. The cookie is HttpOnly and stays in this session, shared
     /// by native windows; it never reaches JavaScript. `answered` gets nil, or why there is no session.
     func authorize(_ answered: @escaping (String?) -> Void) {
         gate.lock(); authorized = false; gate.unlock()
-        session.dataTask(with: URLRequest(url: base.appendingPathComponent("native/session"))) { [self] _, response, error in
-            guard error == nil, (response as? HTTPURLResponse)?.statusCode == 200 else {
+        var request = URLRequest(url: base.appendingPathComponent("native/session"))
+        if let token = ProcessInfo.processInfo.environment["STACKS_DESKTOP_LAUNCH_TOKEN"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !token.isEmpty {
+            request.setValue(token, forHTTPHeaderField: "x-stacks-launch-token")
+        }
+        func attempt(_ remaining: Int) {
+            session.dataTask(with: request) { [self] _, response, error in
+                let status = (response as? HTTPURLResponse)?.statusCode
+                if error == nil, status == 200 {
+                    gate.lock(); authorized = true; let waiting = held; held.removeAll(); gate.unlock()
+                    waiting.forEach { $0.resume() }
+                    answered(nil)
+                    return
+                }
+                // Retry briefly on loopback connection race while the local agent binds its socket.
+                if error != nil, remaining > 0 {
+                    DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.12) {
+                        attempt(remaining - 1)
+                    }
+                    return
+                }
                 // What waits stays unsent: the app shows why and quits.
-                answered(error?.localizedDescription ?? "The local agent did not issue a native session."); return
-            }
-            gate.lock(); authorized = true; let waiting = held; held.removeAll(); gate.unlock()
-            waiting.forEach { $0.resume() }
-            answered(nil)
-        }.resume()
+                let detail = error?.localizedDescription
+                    ?? (status != nil ? "The local agent rejected the native session (HTTP \(status!))." : "The local agent did not issue a native session.")
+                answered(detail)
+            }.resume()
+        }
+        attempt(4)
     }
     /// Sends `task` now, or once the session is issued. Every request to the agent goes through here.
     func resume(_ task: URLSessionTask) {

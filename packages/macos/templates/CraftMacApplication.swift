@@ -462,6 +462,9 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
         }
     }
     private func sessionFailed(_ message: String) {
+        #if DEBUG || CRAFT_TEST_DRIVER
+        if testDirectory != nil { return }
+        #endif
         let alert = NSAlert(); alert.messageText = "Could not connect to the app"; alert.informativeText = message; alert.runModal(); NSApp.terminate(nil)
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -1197,6 +1200,14 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
                 guard let row = (0..<sidebar.outline.numberOfRows).first(where: { (sidebar.outline.item(atRow: $0) as? CraftMacSidebar.Item)?.id == id }) else { return ["ok": false, "error": "Sidebar item not found"] }
                 sidebar.outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
             } else { return ["ok": false, "error": "Not a picker"] }
+        case "split":
+            guard let split = box.control as? CraftMacSplit else { return ["ok": false, "error": "Not a split view"] }
+            guard let pos = number(action["position"]), pos.isFinite else { return ["ok": false, "error": "Missing numeric position"] }
+            let divider = Int(number(action["divider"]) ?? 0)
+            guard divider >= 0, divider < max(0, split.panes.count - 1) else { return ["ok": false, "error": "Divider index out of range"] }
+            split.setPosition(CGFloat(pos), ofDividerAt: divider)
+            split.layoutSubtreeIfNeeded()
+            return ["ok": true, "paneSizes": split.panes.map { Double(split.isVertical ? $0.frame.width : $0.frame.height) }]
         default: return ["ok": false, "error": "Unsupported test action"]
         }
         return ["ok": true]
@@ -1218,6 +1229,11 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
                 if let button = box.control as? NSButton { node["label"] = button.title; node["enabled"] = button.isEnabled }
                 if let picker = box.control as? NSPopUpButton { node["value"] = picker.selectedItem?.representedObject ?? "" }
                 if let sidebar = box.control as? CraftMacSidebar { node["value"] = (sidebar.outline.item(atRow: sidebar.outline.selectedRow) as? CraftMacSidebar.Item)?.id ?? "" }
+                if let split = box.control as? CraftMacSplit {
+                    node["paneSizes"] = split.panes.map { Double(split.isVertical ? $0.frame.width : $0.frame.height) }
+                    node["paneCollapsed"] = split.panes.map { $0.isHidden || (split.isVertical ? $0.frame.width : $0.frame.height) < 1 }
+                    node["orientation"] = split.isVertical ? "horizontal" : "vertical"
+                }
                 return node
             }
             func classes(_ view: NSView) -> [String] { [String(describing: type(of: view))] + view.subviews.flatMap(classes) }
@@ -1225,6 +1241,7 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
         }
         let webViews = windows.reduce(0) { count, window in count + ((window["viewClasses"] as? [String] ?? []).filter { $0.contains("WKWebView") || $0 == "WebView" }.count) }
         return ["renderer": "appkit", "scriptEngine": "zig-js", "appearance": CraftMacColor.isDark ? "dark" : "light", "windows": windows, "webViews": webViews, "menu": testMenu, "updater": updaterStatus(),
+                "sessionAuthorized": network?.isAuthorized ?? false, "sessionFailure": sessionFailure ?? NSNull(),
                 "statusItems": statusItems.values.sorted { $0.id < $1.id }.map(\.snapshot), "shortcuts": hotKeys.list,
                 "activationPolicy": NSApp.activationPolicy() == .accessory ? "accessory" : "regular"]
     }
@@ -1603,7 +1620,8 @@ final class CraftMacStatusItem: NSObject {
         application.network = CraftMacNetwork(base: api)
         #if DEBUG || CRAFT_TEST_DRIVER
         let testDirectory = argument("--test-dir")
-        if !testDirectory.isEmpty { application.testDirectory = URL(fileURLWithPath: testDirectory, isDirectory: true) }
+        let resolvedTestDir = !testDirectory.isEmpty ? testDirectory : (ProcessInfo.processInfo.environment["CRAFT_TEST_DIR"] ?? "")
+        if !resolvedTestDir.isEmpty { application.testDirectory = URL(fileURLWithPath: resolvedTestDir, isDirectory: true) }
         #endif
         application.updates = packaged["updates"]
         application.prepareUpdater()
