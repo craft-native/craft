@@ -1,5 +1,20 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.594...v0.0.595)
+
+## 🐛 Bug Fixes
+
+- **macos**: expand SplitView thin-divider hit-target, support dividerColor, and place dynamically mounted panes ([ec2a161](https://github.com/craft-native/craft/commit/ec2a161)) _(by Chris Breuer)_
+- **macos**: vertically center single-line TextInput and suppress double bezels on custom-bordered inputs ([dd9562e](https://github.com/craft-native/craft/commit/dd9562e)) _(by Chris)_
+- **macos**: match circular cornerCurve on rounded-full layers, gradients, and clipped controls ([2b8030e](https://github.com/craft-native/craft/commit/2b8030e)) _(by Chris)_
+- **macos**: allow loopback --api-url for packaged apps backed by an embedded local agent ([ba4d304](https://github.com/craft-native/craft/commit/ba4d304)) _(by Chris Breuer)_
+- **macos**: measure text tightly and center labels vertically inside pills and badges ([e785fbd](https://github.com/craft-native/craft/commit/e785fbd)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris_
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.593...v0.0.594)
 
 ## 🐛 Bug Fixes
