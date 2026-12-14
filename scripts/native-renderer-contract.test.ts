@@ -5687,6 +5687,26 @@ describe('native camera payment card scanner parity across SDK, iOS, and Android
     const zigIosConfig = readFileSync(join(root, 'packages/zig/src/ios_config.zig'), 'utf8')
     expect(zigIosConfig).toContain('.card_scanner => "enableCardScanner"')
     expect(zigIosConfig).toContain('const remote_site_chooser_fields = [_]Field{')
+
+    // iOS device-SDK compile probe exercises card scanner capability (#662)
+    const iosCompileTemplates = readFileSync(join(root, 'packages/ios/scripts/compile-templates.ts'), 'utf8')
+    expect(iosCompileTemplates).toContain('enableCardScanner: true,')
+  })
+})
+
+describe('iOS video export cancellation serialization', () => {
+  it('serializes CraftVideoExport cancellation onto the media pump queue to avoid AVAssetReader SIGSEGV', () => {
+    const iosFiles = readFileSync(join(root, 'packages/ios/templates/CraftNativeFiles.swift'), 'utf8')
+    const stopStart = iosFiles.indexOf('func stop(_ error: CraftNativeActionError)')
+    const stopEnd = iosFiles.indexOf('private var stopError:', stopStart)
+    expect(stopStart).toBeGreaterThan(0)
+    expect(stopEnd).toBeGreaterThan(stopStart)
+    const stopCode = iosFiles.slice(stopStart, stopEnd).replace(/\/\/[^\n]*/g, '')
+    expect(stopCode).not.toContain('cancelReading()')
+    expect(stopCode).not.toContain('cancelWriting()')
+    expect(stopCode).toContain('cancel?()')
+    expect(iosFiles).toContain('let mediaQueue = DispatchQueue(label: "craft.files.exportVideo.media", qos: .userInitiated)')
+    expect(iosFiles).toContain('guard !cancelledOnMediaQueue, !(videoFinished && audioFinished) else { return }')
   })
 })
 

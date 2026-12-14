@@ -27,6 +27,7 @@ const capabilityConfig: Partial<CraftConfig> = {
   enableBluetooth: true,
   enableCalendar: true,
   enableCamera: true,
+  enableCardScanner: true,
   enableContacts: true,
   enableDeepLinks: true,
   enableFileDownload: true,

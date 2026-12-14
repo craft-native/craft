@@ -1186,8 +1186,7 @@ final class CraftVideoExport {
     private let lock = NSLock()
     private var stopped: CraftNativeActionError?
     private var settled = false
-    private var reader: AVAssetReader?
-    private var writer: AVAssetWriter?
+    private var pumpCancel: (() -> Void)?
     private var output: URL?
     private var backgroundTime: CraftUploadBackgroundTime?
 
@@ -1204,11 +1203,12 @@ final class CraftVideoExport {
         lock.lock()
         guard stopped == nil, !settled else { return lock.unlock() }
         stopped = error
-        let reader = self.reader, writer = self.writer
+        let cancel = pumpCancel
         lock.unlock()
-        reader?.cancelReading()
-        if writer?.status == .writing { writer?.cancelWriting() }
-        Self.queue.async { self.settle(.failure(error)) }
+        // Never call AVAssetReader.cancelReading() or AVAssetWriter.cancelWriting()
+        // off the pump's serial queue: cancelling a reader concurrently with
+        // copyNextSampleBuffer() triggers EXC_BAD_ACCESS inside MediaToolbox.
+        cancel?()
     }
 
     private var stopError: CraftNativeActionError? {
@@ -1221,6 +1221,7 @@ final class CraftVideoExport {
         lock.lock()
         guard !settled else { return lock.unlock() }
         settled = true
+        pumpCancel = nil
         let output = self.output
         let result = stopped.map { Result<Any, CraftNativeActionError>.failure($0) } ?? result
         lock.unlock()
@@ -1289,8 +1290,6 @@ final class CraftVideoExport {
         }
         lock.lock()
         self.output = url
-        self.reader = reader
-        self.writer = writer
         lock.unlock()
         writer.shouldOptimizeForNetworkUse = true
         writer.metadata = []
@@ -1367,20 +1366,49 @@ final class CraftVideoExport {
         let group = DispatchGroup()
         let total = duration.seconds
         var reported = -1.0
+        // Serialize video/audio reads, appends, and cancellation on one queue so
+        // reader.cancelReading() never races copyNextSampleBuffer() and
+        // writer.cancelWriting() never races append()/markAsFinished().
+        let mediaQueue = DispatchQueue(label: "craft.files.exportVideo.media", qos: .userInitiated)
+        var videoFinished = false
+        var audioFinished = (audioPair == nil)
+        var cancelledOnMediaQueue = false
+
+        let finishVideo = {
+            guard !videoFinished else { return }
+            videoFinished = true
+            if writer.status == .writing { videoInput.markAsFinished() }
+            group.leave()
+        }
+        let finishAudio = {
+            guard !audioFinished else { return }
+            audioFinished = true
+            if writer.status == .writing { audioPair?.1.markAsFinished() }
+            group.leave()
+        }
+        let abortPump = {
+            guard !cancelledOnMediaQueue, !(videoFinished && audioFinished) else { return }
+            cancelledOnMediaQueue = true
+            finishVideo()
+            finishAudio()
+            reader.cancelReading()
+            if writer.status == .writing { writer.cancelWriting() }
+        }
+
         group.enter()
-        let videoQueue = DispatchQueue(label: "craft.files.exportVideo.video")
-        videoInput.requestMediaDataWhenReady(on: videoQueue) { [weak self] in
-            while videoInput.isReadyForMoreMediaData {
-                guard self?.stopError == nil, let sample = videoOutput.copyNextSampleBuffer() else {
-                    videoInput.markAsFinished()
-                    group.leave()
+        videoInput.requestMediaDataWhenReady(on: mediaQueue) { [weak self] in
+            while !videoFinished && videoInput.isReadyForMoreMediaData {
+                if self?.stopError != nil {
+                    abortPump()
+                    return
+                }
+                guard let sample = videoOutput.copyNextSampleBuffer() else {
+                    finishVideo()
                     return
                 }
                 let seconds = CMSampleBufferGetPresentationTimeStamp(sample).seconds
                 if !videoInput.append(sample) {
-                    reader.cancelReading()
-                    videoInput.markAsFinished()
-                    group.leave()
+                    abortPump()
                     return
                 }
                 let fraction = min(0.99, max(0, seconds / total))
@@ -1389,21 +1417,30 @@ final class CraftVideoExport {
         }
         if let (audioOutput, audioInput) = audioPair {
             group.enter()
-            let audioQueue = DispatchQueue(label: "craft.files.exportVideo.audio")
-            audioInput.requestMediaDataWhenReady(on: audioQueue) { [weak self] in
-                while audioInput.isReadyForMoreMediaData {
-                    guard self?.stopError == nil, let sample = audioOutput.copyNextSampleBuffer(), audioInput.append(sample) else {
-                        audioInput.markAsFinished()
-                        group.leave()
+            audioInput.requestMediaDataWhenReady(on: mediaQueue) { [weak self] in
+                while !audioFinished && audioInput.isReadyForMoreMediaData {
+                    if self?.stopError != nil {
+                        abortPump()
+                        return
+                    }
+                    guard let sample = audioOutput.copyNextSampleBuffer() else {
+                        finishAudio()
+                        return
+                    }
+                    if !audioInput.append(sample) {
+                        abortPump()
                         return
                     }
                 }
             }
         }
         group.notify(queue: Self.queue) { [self] in
+            lock.lock()
+            pumpCancel = nil
+            lock.unlock()
             if let error = stopError { return settle(.failure(error)) }
             if reader.status == .failed || writer.status == .failed {
-                writer.cancelWriting()
+                if writer.status == .writing { writer.cancelWriting() }
                 let error = writer.error ?? reader.error
                 return fail(reader.status == .failed ? "UNSUPPORTED_SOURCE" : "EXPORT_FAILED", error?.localizedDescription ?? "exportVideo stopped")
             }
@@ -1416,6 +1453,15 @@ final class CraftVideoExport {
                     finished(url, stem: stem)
                 }
             }
+        }
+        lock.lock()
+        let alreadyStopped = stopped != nil
+        if !alreadyStopped {
+            pumpCancel = { mediaQueue.async { abortPump() } }
+        }
+        lock.unlock()
+        if alreadyStopped {
+            mediaQueue.async { abortPump() }
         }
     }
 
