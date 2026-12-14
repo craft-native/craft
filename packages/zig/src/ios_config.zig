@@ -82,6 +82,7 @@ pub const Feature = enum {
     bluetooth,
     calendar,
     camera,
+    card_scanner,
     clipboard,
     contacts,
     deep_links,
@@ -133,6 +134,7 @@ pub const Feature = enum {
             .bluetooth => "enableBluetooth",
             .calendar => "enableCalendar",
             .camera => "enableCamera",
+            .card_scanner => "enableCardScanner",
             .clipboard => "enableClipboard",
             .contacts => "enableContacts",
             .deep_links => "enableDeepLinks",
@@ -187,7 +189,7 @@ const optional_string_map_keys = [_][]const u8{ "nativeScreens", "shareStorage" 
 /// Swift route → parameter → strict `ParameterConstraint` objects.
 const optional_route_constraint_map_keys = [_][]const u8{"nativeScreenConstraints"};
 /// Swift `Codable` structs, whose fields are checked by `checkObject`.
-const optional_object_keys = [_]Nested{ .{ .key = "backgroundRefresh", .fields = &background_refresh_fields }, .{ .key = "crashReporting", .fields = &crash_reporting_fields }, .{ .key = "nativeGate", .fields = &native_gate_fields }, .{ .key = "tabBar", .fields = &tab_bar_fields } };
+const optional_object_keys = [_]Nested{ .{ .key = "backgroundRefresh", .fields = &background_refresh_fields }, .{ .key = "crashReporting", .fields = &crash_reporting_fields }, .{ .key = "nativeGate", .fields = &native_gate_fields }, .{ .key = "tabBar", .fields = &tab_bar_fields }, .{ .key = "remoteSiteChooser", .fields = &remote_site_chooser_fields } };
 /// Swift arrays of `Codable` structs. Every element is checked.
 const optional_array_of_object_keys = [_]Nested{ .{ .key = "tabs", .fields = &tab_fields }, .{ .key = "appShortcuts", .fields = &app_shortcut_fields }, .{ .key = "notificationCategories", .fields = &notification_category_fields } };
 
@@ -202,7 +204,7 @@ const Nested = struct { key: []const u8, fields: []const Field };
 /// defaults to false, still throws when it is missing or null. An optional
 /// field may be missing or null. Both checked against `swiftc`.
 const Field = struct { name: []const u8, kind: Kind, required: bool, object_fields: []const Field = &.{} };
-const Kind = enum { string, bool, number, string_array, object, object_array };
+const Kind = enum { string, bool, number, string_array, json_scalar_map, object, object_array };
 
 const notification_text_input_fields = [_]Field{
     .{ .name = "buttonTitle", .kind = .string, .required = true },
@@ -257,6 +259,18 @@ const tab_bar_fields = [_]Field{
     .{ .name = "selection", .kind = .object, .required = false, .object_fields = &tab_selection_fields },
 };
 
+/// `CraftConfig.RemoteSiteChooser` (#601).
+const remote_site_chooser_fields = [_]Field{
+    .{ .name = "verifyPath", .kind = .string, .required = true },
+    .{ .name = "expectedJson", .kind = .json_scalar_map, .required = false },
+    .{ .name = "startPath", .kind = .string, .required = false },
+    .{ .name = "title", .kind = .string, .required = false },
+    .{ .name = "subtitle", .kind = .string, .required = false },
+    .{ .name = "placeholder", .kind = .string, .required = false },
+    .{ .name = "submitLabel", .kind = .string, .required = false },
+    .{ .name = "switchLabel", .kind = .string, .required = false },
+};
+
 /// `CraftConfig.Tab`.
 const tab_fields = [_]Field{
     .{ .name = "id", .kind = .string, .required = true },
@@ -292,12 +306,21 @@ fn isNumber(v: std.json.Value) bool {
     };
 }
 
+fn isJsonScalarMap(v: std.json.Value) bool {
+    if (v != .object) return false;
+    for (v.object.values()) |item| {
+        if (item != .string and item != .bool and !isNumber(item)) return false;
+    }
+    return true;
+}
+
 fn isKind(v: std.json.Value, kind: Kind) bool {
     return switch (kind) {
         .string => v == .string,
         .bool => v == .bool,
         .number => isNumber(v),
         .string_array => isStringArray(v),
+        .json_scalar_map => isJsonScalarMap(v),
         .object => v == .object,
         .object_array => v == .array,
     };
@@ -1145,5 +1168,20 @@ test "notification category decoder checks nested action and reply fields" {
         const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, json, .{});
         defer parsed.deinit();
         try testing.expect(!checkObject(parsed.value, &notification_category_fields));
+    }
+}
+
+test "enableCardScanner and remoteSiteChooser mirror Swift decoding rules" {
+    const enabled = parse(testing.allocator, "{\"enableCardScanner\":true,\"remoteSiteChooser\":{\"verifyPath\":\"/api/health\",\"expectedJson\":{\"product\":\"postline\",\"protocol\":1,\"ready\":true},\"startPath\":\"/app\"}}");
+    try testing.expect(enabled.contains(.card_scanner));
+
+    inline for (.{
+        "{\"enableCardScanner\":1}",
+        "{\"remoteSiteChooser\":{}}",
+        "{\"remoteSiteChooser\":{\"verifyPath\":\"/api/health\",\"expectedJson\":{\"bad\":null}}}",
+        "{\"remoteSiteChooser\":{\"verifyPath\":\"/api/health\",\"expectedJson\":{\"bad\":[]}}}",
+        "{\"remoteSiteChooser\":{\"verifyPath\":\"/api/health\",\"expectedJson\":{\"bad\":{}}}}",
+    }) |invalid| {
+        try testing.expectEqual(@as(usize, 0), parse(testing.allocator, invalid).count());
     }
 }

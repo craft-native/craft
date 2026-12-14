@@ -1160,6 +1160,8 @@ test "Zig validates every field of the nested types Swift decodes, the way Swift
                 "object"
             else if (std.mem.eql(u8, base, "[String]"))
                 "string_array"
+            else if (std.mem.eql(u8, base, "[String: JSONValue]"))
+                "json_scalar_map"
             else {
                 std.debug.print("CraftConfig.{s}.{s} is a {s}, which ios_config.zig has no Kind for.\n", .{ struct_name, member.name, base });
                 return error.NestedFieldKindUnknown;

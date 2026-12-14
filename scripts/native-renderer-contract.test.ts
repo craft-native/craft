@@ -5682,6 +5682,11 @@ describe('native camera payment card scanner parity across SDK, iOS, and Android
     expect(androidCapabilities).toContain('WindowManager.LayoutParams.FLAG_SECURE')
     expect(androidCapabilities).toContain('clearSensitiveState()')
     expect(androidShell).toContain("__stxNativeBridge.capabilities.indexOf('cardScanner') >= 0")
+
+    // Zig iOS config mirror (#662, #601)
+    const zigIosConfig = readFileSync(join(root, 'packages/zig/src/ios_config.zig'), 'utf8')
+    expect(zigIosConfig).toContain('.card_scanner => "enableCardScanner"')
+    expect(zigIosConfig).toContain('const remote_site_chooser_fields = [_]Field{')
   })
 })
 
