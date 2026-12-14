@@ -265,7 +265,7 @@ private enum CraftNativeFlexBridge {
 
     static func widths(available: CGFloat, gap: CGFloat, justify: UInt32, items: [(basis: CGFloat, grow: CGFloat, shrink: CGFloat, min: CGFloat?, max: CGFloat?, leading: CGFloat, trailing: CGFloat)]) -> [(width: CGFloat, position: CGFloat)]? {
         guard let function, !items.isEmpty else { return nil }
-        var input = items.map { item in
+        let input = items.map { item in
             Item(
                 basis: Float(item.basis), grow: Float(item.grow), shrink: Float(item.shrink),
                 min: item.min.map(Float.init) ?? .nan, max: item.max.map(Float.init) ?? .nan,
@@ -590,7 +590,6 @@ private enum CraftNativeTreeLayoutBridge {
     ) -> [(UIView, CGRect)]? {
         guard let function, width.isFinite, height.isFinite, width >= 0, height >= 0, !children.isEmpty else { return nil }
         let mainGap = direction == .horizontal ? (columnGap ?? gap) : (rowGap ?? gap)
-        let crossGap = direction == .horizontal ? (rowGap ?? gap) : (columnGap ?? gap)
         var root = StyleInput(
             direction: direction == .horizontal ? 0 : 1,
             width: Float(width), height: Float(height), gap: Float(max(0, mainGap)),
@@ -1058,7 +1057,7 @@ private enum CraftNativeFlexLineBridge {
 
     static func lines(available: CGFloat, gap: CGFloat, wrap: Bool, items: [(basis: CGFloat, leading: CGFloat, trailing: CGFloat)]) -> [Int]? {
         guard let function, !items.isEmpty else { return nil }
-        var input = items.map { Item(basis: Float($0.basis), marginStart: Float($0.leading), marginEnd: Float($0.trailing)) }
+        let input = items.map { Item(basis: Float($0.basis), marginStart: Float($0.leading), marginEnd: Float($0.trailing)) }
         var output = [Int32](repeating: 0, count: input.count)
         let status = input.withUnsafeBufferPointer { inputBuffer in
             output.withUnsafeMutableBufferPointer { outputBuffer in
@@ -1082,7 +1081,7 @@ private enum CraftNativeFlexLineDistributionBridge {
 
     static func distribute(available: CGFloat, gap: CGFloat, alignment: UInt32, lineCrosses: [CGFloat]) -> (offsets: [CGFloat], sizes: [CGFloat])? {
         guard let function, !lineCrosses.isEmpty else { return nil }
-        var input = lineCrosses.map(Float.init)
+        let input = lineCrosses.map(Float.init)
         var offsets = [Float](repeating: 0, count: input.count)
         var sizes = [Float](repeating: 0, count: input.count)
         let status = input.withUnsafeBufferPointer { inputBuffer in
@@ -1182,7 +1181,7 @@ private enum CraftNativeGridBridge {
         guard !items.isEmpty else { return nil }
         if autoRowHeight != nil, autoRowsFunction == nil { return nil }
         if autoRowHeight == nil, function == nil { return nil }
-        var input = items.map { item in
+        let input = items.map { item in
             Item(
                 intrinsicWidth: Float(item.intrinsicWidth), intrinsicHeight: Float(item.intrinsicHeight),
                 explicitWidth: item.explicitWidth.map(Float.init) ?? .nan, explicitHeight: item.explicitHeight.map(Float.init) ?? .nan,
@@ -9622,9 +9621,6 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         }
     }
 
-    /// The native route's Back button dismisses the top presented modal before
-    /// it pops the route, matching Android's activity back callback.
-    @discardableResult
     /// A removal CraftRemovalGuard refused because of `preventRemove`: the
     /// screen hears what was attempted (`back`, `popToRoot`, `tabReselect`,
     /// `replace`, `open`, `closeCover`) and may proceed with it by its id.
@@ -9641,6 +9637,9 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         CraftRemovalGuard.bypassing(blocked.retry)
     }
 
+    /// The native route's Back button dismisses the top presented modal before
+    /// it pops the route, matching Android's activity back callback.
+    @discardableResult
     func handleBackForModal() -> Bool {
         let modal = view.subviews.reversed().compactMap { $0 as? CraftNativeModalView }.first {
             ($0.isPresentedAsSheet || (!$0.isHidden && $0.alpha > 0.01)) && ($0.blocksBackground || $0.dismissOnOutsideTap)
@@ -15251,7 +15250,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
             return
         }
 
-        if let url = imageURL(for: uri), CraftNativeMedia.local(uri) == nil {
+        if imageURL(for: uri) != nil, CraftNativeMedia.local(uri) == nil {
             let pixels = Self.displayPixels(of: view)
             let fill = view.objectCovers || view.contentMode == .scaleAspectFill
             let cacheKey = pixels.map { "\(requestKey)@\(Int($0.size.width))x\(Int($0.size.height))\(fill ? "f" : "")" } ?? requestKey

@@ -41,6 +41,9 @@ enum CraftLiveActivities {
         case .stale: return "stale"
         case .ended: return "ended"
         case .dismissed: return "dismissed"
+        #if compiler(>=6.0)
+        case .pending: return "pending"
+        #endif
         @unknown default: return "unknown"
         }
     }

@@ -144,10 +144,7 @@ final class CraftHealth {
         }
 
         var readTypes: Set<HKObjectType> = []
-        var shareTypes: Set<HKSampleType> = [HKObjectType.workoutType()]
-        if let routeType = HKSeriesType.workoutRoute() as? HKSampleType {
-            shareTypes.insert(routeType)
-        }
+        var shareTypes: Set<HKSampleType> = [HKObjectType.workoutType(), HKSeriesType.workoutRoute()]
 
         for type in types {
             switch type {
@@ -226,7 +223,7 @@ final class CraftHealth {
         // A page that only reads asks only to read: the sheet then says
         // "access", not "access and update".
         if readOnly { shareTypes.removeAll() }
-        healthStore.requestAuthorization(toShare: shareTypes, read: readTypes) { [weak self] success, error in
+        healthStore.requestAuthorization(toShare: shareTypes, read: readTypes) { success, error in
             if success {
                 DispatchQueue.main.async { CraftHealthBackground.shared.refresh() }
                 completion(.success(true))
@@ -257,7 +254,7 @@ final class CraftHealth {
         // A discrete type (heart rate, weight) has no sum: HealthKit fails
         // the whole query when asked for one, which is what heart rate
         // used to do. Each type is asked for the statistic it has.
-        let query = HKStatisticsQuery(quantityType: qType, quantitySamplePredicate: predicate, options: spec.options) { [weak self] _, result, error in
+        let query = HKStatisticsQuery(quantityType: qType, quantitySamplePredicate: predicate, options: spec.options) { _, result, error in
             if let error = error {
                 // No samples in the range is an answer, not a failure.
                 if (error as? HKError)?.code == .errorNoData {
@@ -357,7 +354,7 @@ final class CraftHealth {
         )
 
         healthStore.save(workout) { [weak self] success, error in
-            guard let self = self else { return }
+            guard self != nil else { return }
             guard success else {
                 completion(.failure(CraftHealthError(message: error?.localizedDescription ?? "Workout could not be saved")))
                 return
@@ -481,7 +478,7 @@ final class CraftHealth {
         let newestFirst = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: false)
         let cap = max(1, min(limit ?? 200, 1000))
 
-        let query = HKSampleQuery(sampleType: HKObjectType.workoutType(), predicate: predicate, limit: cap, sortDescriptors: [newestFirst]) { [weak self] _, samples, error in
+        let query = HKSampleQuery(sampleType: HKObjectType.workoutType(), predicate: predicate, limit: cap, sortDescriptors: [newestFirst]) { _, samples, error in
             if let error = error, (error as? HKError)?.code != .errorNoData {
                 completion(.failure(CraftHealthError(message: error.localizedDescription)))
                 return
@@ -545,7 +542,7 @@ final class CraftHealth {
             }
             // From the evening before the first day, so its night counts.
             let predicate = HKQuery.predicateForSamples(withStart: calendar.date(byAdding: .hour, value: -12, to: start), end: end, options: [])
-            let query = HKSampleQuery(sampleType: sleepType, predicate: predicate, limit: HKObjectQueryNoLimit, sortDescriptors: nil) { [weak self] _, samples, error in
+            let query = HKSampleQuery(sampleType: sleepType, predicate: predicate, limit: HKObjectQueryNoLimit, sortDescriptors: nil) { _, samples, error in
                 if let error = error, (error as? HKError)?.code != .errorNoData {
                     completion(.failure(CraftHealthError(message: error.localizedDescription)))
                     return
@@ -579,7 +576,7 @@ final class CraftHealth {
             anchorDate: start,
             intervalComponents: DateComponents(day: 1)
         )
-        query.initialResultsHandler = { [weak self] _, collection, error in
+        query.initialResultsHandler = { _, collection, error in
             if let error = error, (error as? HKError)?.code != .errorNoData {
                 completion(.failure(CraftHealthError(message: error.localizedDescription)))
                 return
@@ -756,7 +753,7 @@ final class CraftHealth {
         let predicate = HKQuery.predicateForSamples(withStart: start, end: end, options: [])
         let oldestFirst = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)
 
-        let query = HKSampleQuery(sampleType: sleepType, predicate: predicate, limit: HKObjectQueryNoLimit, sortDescriptors: [oldestFirst]) { [weak self] _, samples, error in
+        let query = HKSampleQuery(sampleType: sleepType, predicate: predicate, limit: HKObjectQueryNoLimit, sortDescriptors: [oldestFirst]) { _, samples, error in
             if let error = error, (error as? HKError)?.code != .errorNoData {
                 completion(.failure(CraftHealthError(message: error.localizedDescription)))
                 return

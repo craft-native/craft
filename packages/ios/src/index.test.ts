@@ -1472,8 +1472,8 @@ writeFileSync(join(dir, 'ios-permissions.json'), JSON.stringify({ version: 1, ma
     expect(swift).toContain('case "getHealthDailyStatistics":')
     // Heart rate is discrete: asking HealthKit for its sum failed the query.
     expect(swift).toContain('case "heartRate": return (HKQuantityType.quantityType(forIdentifier: .heartRate), bpm, .discreteAverage)')
-    expect(swift).toContain('options: spec.options) { [weak self] _, result, error in')
-    expect(swift).not.toContain('options: .cumulativeSum) { [weak self]')
+    expect(swift).toContain('options: spec.options) { _, result, error in')
+    expect(swift).not.toContain('options: .cumulativeSum) {')
     // Every new read type is requested, so a grant covers what is then read.
     for (const identifier of ['.restingHeartRate', '.heartRateVariabilitySDNN', '.bodyMass', '.sleepAnalysis'])
       expect(swift).toContain(identifier)

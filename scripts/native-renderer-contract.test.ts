@@ -2864,7 +2864,8 @@ describe('native renderer component contract', () => {
     expect(ios).toContain('!grid, !reverse, !wrapReverse')
     expect(ios).toContain('flexWrap: wrap ? 1 : 0')
     expect(ios).toContain('let mainGap = direction == .horizontal ? (columnGap ?? gap) : (rowGap ?? gap)')
-    expect(ios).toContain('let crossGap = direction == .horizontal ? (rowGap ?? gap) : (columnGap ?? gap)')
+    expect(ios).toContain('root.rowGap = Float(max(0, rowGap ?? 0))')
+    expect(ios).toContain('root.columnGap = Float(max(0, columnGap ?? 0))')
     expect(ios).toContain('width: length(style.width, base: contentWidth)')
     expect(ios).toContain('if place, flow.count == children.count, let shared = sharedDirectFrames(flow, width: width, height: height)')
     expect(ios).toContain('frames = shared')
@@ -5707,6 +5708,11 @@ describe('iOS video export cancellation serialization', () => {
     expect(stopCode).toContain('cancel?()')
     expect(iosFiles).toContain('let mediaQueue = DispatchQueue(label: "craft.files.exportVideo.media", qos: .userInitiated)')
     expect(iosFiles).toContain('guard !cancelledOnMediaQueue, !(videoFinished && audioFinished) else { return }')
+  })
+
+  it('maps iOS 18+ ActivityState.pending in CraftLiveActivities instead of falling back to unknown', () => {
+    const iosLiveActivities = readFileSync(join(root, 'packages/ios/templates/CraftLiveActivities.swift'), 'utf8')
+    expect(iosLiveActivities).toContain('case .pending: return "pending"')
   })
 })
 
