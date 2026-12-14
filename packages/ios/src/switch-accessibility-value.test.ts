@@ -25,14 +25,14 @@ test('a native switch publishes the same string value the solid variant does', (
   expect(apply.slice(publish)).toContain('view.accessibilityValue = toggle.isOn ? "1" : "0"')
 
   // Ordering is the whole defect: applyAccessibility returns early for a
-  // UISwitch, so publishing after that return would never run.
-  const earlyReturn = apply.indexOf('if view is UITextView || view is UISwitch { return }')
+  // UISwitch (and UIDatePicker, #647), so publishing after that return would never run.
+  const earlyReturn = apply.indexOf('if view is UITextView || view is UISwitch || view is UIDatePicker { return }')
   expect(earlyReturn).toBeGreaterThan(-1)
   expect(publish).toBeLessThan(earlyReturn)
 
   // And it must not run before the block that clears unauthored values, which
   // would nil the string straight back out.
-  const clears = apply.indexOf('} else if type != "TextInput" {')
+  const clears = apply.indexOf('} else if type != "TextInput" && type != "DatePicker" {')
   expect(clears).toBeGreaterThan(-1)
   expect(publish).toBeGreaterThan(clears)
 

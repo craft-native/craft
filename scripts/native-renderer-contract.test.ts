@@ -5684,3 +5684,28 @@ describe('native camera payment card scanner parity across SDK, iOS, and Android
     expect(androidShell).toContain("__stxNativeBridge.capabilities.indexOf('cardScanner') >= 0")
   })
 })
+
+describe('native tab route delivery and sparse Pressable release guards (#657, #658)', () => {
+  const iosHybrid = readFileSync(join(root, 'packages/ios/templates/CraftHybrid.swift'), 'utf8')
+
+  it('delivers iOS native tab route parameters before mounting or revealing the destination tab (#657)', () => {
+    const start = iosHybrid.indexOf('func showNative(path raw: String,')
+    const end = iosHybrid.indexOf('if fromLink, coverStack == nil', start)
+    expect(start).toBeGreaterThan(0)
+    expect(end).toBeGreaterThan(start)
+    const tabBranch = iosHybrid.slice(start, end)
+    const deliverIdx = tabBranch.indexOf('receiveRouteParams(routeParams, props: props)')
+    const coldMountIdx = tabBranch.indexOf('makeStack(tab: tab, rootPath: raw, props: props, hidden: tab != currentTab)')
+    const selectIdx = tabBranch.indexOf('selectTabAsIfTapped(tab)')
+    expect(deliverIdx).toBeGreaterThan(0)
+    expect(coldMountIdx).toBeGreaterThan(0)
+    expect(selectIdx).toBeGreaterThan(deliverIdx)
+    expect(selectIdx).toBeGreaterThan(coldMountIdx)
+  })
+
+  it('cancels Android ripple Pressable clicks when sparse ACTION_UP ends outside touch slop (#658)', () => {
+    expect(android).toContain('internal fun craftNativePointInView(')
+    expect(android).toContain('if (!craftNativePointInView(event.x, event.y, view.width, view.height, slop))')
+    expect(android).toContain('cancel.action = android.view.MotionEvent.ACTION_CANCEL')
+  })
+})

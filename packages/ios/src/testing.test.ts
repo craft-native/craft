@@ -197,7 +197,9 @@ describe('package-owned iOS shells', () => {
     expect(source).toContain('"hasKeyboardFocus == 1"')
     // A flick's distance depends on how its touches arrive; a held drag's does not.
     const scrolling = command('scrollto', 'swipe')
-    expect(scrolling).toContain('scrollPage(towardTop: towardTop, in: viewport)')
+    expect(scrolling).toContain('scrollPage(towardTop: towardTop, in: viewport, xFraction: columns[columnIndex], longStroke: longStroke)')
+    expect(scrolling).toContain('shouldAdvanceScrollColumn(')
+    expect(scrolling).toContain('needsLongScrollStroke(')
     expect(scrolling).toContain('for attempt in 0...12')
     expect(scrolling).toContain('guard attempt < 12 else { break }')
     expect(scrolling.match(/scrollViewport\(\)/g)).toHaveLength(1)
@@ -207,7 +209,8 @@ describe('package-owned iOS shells', () => {
     expect(source).toContain('let tabBar = app.tabBars.firstMatch')
     expect(scrolling).not.toContain('app.swipeUp()')
     expect(source).toContain('thenHoldForDuration: 0.2')
-    expect(source).toContain('keyboard.frame.minY - 24')
+    expect(source).toContain('keyboard.minY - 24')
+    expect(source).toContain('func isFiniteRect(_ rect: CGRect) -> Bool')
     // A fresh simulator's first request to the runner can outlast one wait.
     expect(source).toContain('data = remoteScript()')
     expect(source).toContain('XCTWaiter().wait(for: [done], timeout: 15) == .completed')
