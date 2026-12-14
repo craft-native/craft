@@ -255,4 +255,20 @@ extension DriverTests {
         run("tapexact Confirm order")
         run("labelid confirm-count Confirmed: 1")
     }
+
+    /// #653: Reverse scrollto must recover from a center-column pan obstacle
+    /// and reach a distant target ~3,700pt above the viewport within the drag budget.
+    func testReverseScrollReachesDistantTargetPastCenterObstruction() {
+        bundledJourney = true
+        app.launchArguments = ["reverse-obstructed-scroll"]
+        defer { app.terminate(); app.launchArguments = [] }
+        app.launch()
+        let target = identified("native-place-community-link")
+        XCTAssertTrue(target.waitForExistence(timeout: 10))
+        let before = target.frame
+        XCTAssertLessThan(before.maxY, -2500, "target should start far above the viewport, saw \(before)")
+        run("scrollto native-place-community-link")
+        run("tapid native-place-community-link")
+        run("labelid community-count Community taps: 1")
+    }
 }

@@ -10,7 +10,7 @@ test.skipIf(process.platform !== 'darwin')('keeps Safari page gestures and contr
   const visibleStart = template.indexOf('    func visibleScrollFrame(')
   const visibleEnd = template.indexOf('    func scrollTargetVisible(', visibleStart)
   const dragStart = template.indexOf('    func scrollDragEndpoints(')
-  const dragEnd = template.indexOf('    func scrollPage(', dragStart)
+  const dragEnd = template.indexOf('    @discardableResult\n    func scrollPage(', dragStart)
   expect(contentStart).toBeGreaterThan(0)
   expect(contentEnd).toBeGreaterThan(contentStart)
   expect(dragStart).toBeGreaterThan(0)
@@ -72,6 +72,25 @@ precondition(upDrag != nil && upDrag!.from.dy < upDrag!.to.dy)
 // Non-finite target or viewport never counts as visible.
 precondition(!visibleScrollFrame(.infinite, in: nativeContent))
 precondition(!visibleScrollFrame(CGRect(x: 24, y: 200, width: 354, height: 44), in: .infinite))
+// #653: distant targets get a longer bounded stroke, and stalled drags switch columns.
+let distantAbove = CGRect(x: 24, y: -3687, width: 354, height: 44)
+let nearbyBelow = CGRect(x: 24, y: 831.3, width: 354, height: 44)
+precondition(needsLongScrollStroke(target: distantAbove, in: nativeContent))
+precondition(!needsLongScrollStroke(target: nearbyBelow, in: nativeContent))
+let shortUp = scrollDragEndpoints(towardTop: true, in: nativeContent, xFraction: 0.5, longStroke: false)!
+let longUp = scrollDragEndpoints(towardTop: true, in: nativeContent, xFraction: 0.12, longStroke: true)!
+precondition((longUp.to.dy - longUp.from.dy) > (shortUp.to.dy - shortUp.from.dy) * 1.5)
+precondition(abs(longUp.from.dx - (nativeContent.minX + nativeContent.width * 0.12)) < 0.01)
+precondition(longUp.from.dy >= nativeContent.minY && longUp.to.dy <= nativeContent.maxY)
+// Long stroke still stops above a visible keyboard.
+let keyboard = CGRect(x: 0, y: 520, width: 402, height: 354)
+let longAboveKeyboard = scrollDragEndpoints(towardTop: true, in: nativeContent, keyboard: keyboard, xFraction: 0.5, longStroke: true)!
+precondition(longAboveKeyboard.to.dy <= keyboard.minY - 24)
+// Stalled / absorbed drag (< 15% of drag span) advances column; real movement keeps it.
+let dragSpan = longUp.to.dy - longUp.from.dy
+precondition(shouldAdvanceScrollColumn(previous: distantAbove, current: distantAbove, towardTop: true, dragSpan: dragSpan))
+precondition(shouldAdvanceScrollColumn(previous: distantAbove, current: CGRect(x: 24, y: -3670, width: 354, height: 44), towardTop: true, dragSpan: dragSpan))
+precondition(!shouldAdvanceScrollColumn(previous: distantAbove, current: CGRect(x: 24, y: -3100, width: 354, height: 44), towardTop: true, dragSpan: dragSpan))
 print("browser scroll viewport passed")
 `)
     const child = Bun.spawn(['swift', source], { stdout: 'pipe', stderr: 'pipe' })

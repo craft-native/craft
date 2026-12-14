@@ -368,32 +368,74 @@ final class DriverTests: XCTestCase {
     /// below the screen while drawing it over the lower half - and it stops
     /// short of a keyboard whose frame is known.
     /// Computes validated finite drag endpoints for `scrollPage`, returning nil
-    /// when the viewport or keyboard geometry is null, empty, infinite, or degenerate (#650).
-    func scrollDragEndpoints(towardTop: Bool, in frame: CGRect, keyboard: CGRect? = nil) -> (from: CGVector, to: CGVector)? {
-        guard isFiniteRect(frame), !frame.isEmpty else { return nil }
-        var lower = frame.minY + frame.height * 0.55
+    /// when the viewport or keyboard geometry is null, empty, infinite, or degenerate (#650, #653).
+    func scrollDragEndpoints(
+        towardTop: Bool,
+        in frame: CGRect,
+        keyboard: CGRect? = nil,
+        xFraction: CGFloat = 0.5,
+        longStroke: Bool = false
+    ) -> (from: CGVector, to: CGVector)? {
+        guard isFiniteRect(frame), !frame.isEmpty, xFraction.isFinite else { return nil }
+        var lower = frame.minY + frame.height * (longStroke ? 0.85 : 0.55)
         if let keyboard, isFiniteRect(keyboard), !keyboard.isEmpty, keyboard.minY < frame.maxY {
             lower = min(lower, keyboard.minY - 24)
         }
-        let upper = max(frame.minY + frame.height * 0.15, lower - frame.height * 0.4)
-        let midX = frame.midX
-        guard midX.isFinite, upper.isFinite, lower.isFinite, upper < lower else { return nil }
-        let start = CGVector(dx: midX, dy: towardTop ? upper : lower)
-        let end = CGVector(dx: midX, dy: towardTop ? lower : upper)
+        let minTop = frame.minY + frame.height * (longStroke ? 0.12 : 0.15)
+        let maxSpan = frame.height * (longStroke ? 0.72 : 0.4)
+        let upper = max(minTop, lower - maxSpan)
+        let clampedX = min(max(xFraction, 0.05), 0.95)
+        let x = frame.minX + frame.width * clampedX
+        guard x.isFinite, upper.isFinite, lower.isFinite, upper < lower else { return nil }
+        let start = CGVector(dx: x, dy: towardTop ? upper : lower)
+        let end = CGVector(dx: x, dy: towardTop ? lower : upper)
         return (start, end)
     }
 
-    func scrollPage(towardTop: Bool, in frame: CGRect) {
+    /// Distant off-screen targets (> 1 viewport away) use a longer bounded stroke
+    /// so retained long pages remain reachable within the scrollto attempt budget (#653).
+    func needsLongScrollStroke(target: CGRect, in viewport: CGRect) -> Bool {
+        guard isFiniteRect(target), !target.isEmpty, isFiniteRect(viewport), !viewport.isEmpty else { return false }
+        let distanceAbove = viewport.minY - target.maxY
+        let distanceBelow = target.minY - viewport.maxY
+        return max(distanceAbove, distanceBelow) > viewport.height
+    }
+
+    /// Detects when a drag in the current horizontal column was absorbed or stalled
+    /// (less than 15% of the drag span in the intended direction) so scrollto can
+    /// try another column (#653).
+    func shouldAdvanceScrollColumn(
+        previous: CGRect,
+        current: CGRect,
+        towardTop: Bool,
+        dragSpan: CGFloat
+    ) -> Bool {
+        guard isFiniteRect(previous), !previous.isEmpty,
+              isFiniteRect(current), !current.isEmpty,
+              dragSpan.isFinite, dragSpan > 0 else { return false }
+        let progress = towardTop ? (current.midY - previous.midY) : (previous.midY - current.midY)
+        return progress < max(12, dragSpan * 0.15)
+    }
+
+    @discardableResult
+    func scrollPage(towardTop: Bool, in frame: CGRect, xFraction: CGFloat = 0.5, longStroke: Bool = false) -> CGFloat {
         let keyboardElement = app.keyboards.firstMatch
         let keyboardFrame = keyboardElement.exists ? (try? keyboardElement.snapshot().frame) : nil
-        guard let endpoints = scrollDragEndpoints(towardTop: towardTop, in: frame, keyboard: keyboardFrame) else {
+        guard let endpoints = scrollDragEndpoints(
+            towardTop: towardTop,
+            in: frame,
+            keyboard: keyboardFrame,
+            xFraction: xFraction,
+            longStroke: longStroke
+        ) else {
             Thread.sleep(forTimeInterval: 0.25)
-            return
+            return 0
         }
         let origin = app.coordinate(withNormalizedOffset: .zero)
         let from = origin.withOffset(endpoints.from)
         let to = origin.withOffset(endpoints.to)
         from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .default, thenHoldForDuration: 0.2)
+        return abs(endpoints.to.dy - endpoints.from.dy)
     }
 
     /// Whether `target`, or a field inside it, holds the keyboard.
@@ -1010,6 +1052,11 @@ final class DriverTests: XCTestCase {
             if let button = poll(10, { tabButton(arg) }) { button.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap(); note("tab \(arg): ok") }
             else { XCTFail("Element not found"); note("FAIL tab \(arg): NOT FOUND") }
         case "scrollto":
+            let columns: [CGFloat] = [0.5, 0.12, 0.88]
+            var columnIndex = 0
+            var previousTargetFrame: CGRect?
+            var previousTowardTop = false
+            var previousDragSpan: CGFloat = 0
             for attempt in 0...12 {
                 let viewport = scrollViewport()
                 let found = element(containing: arg)
@@ -1019,8 +1066,15 @@ final class DriverTests: XCTestCase {
                 }
                 guard attempt < 12 else { break }
                 let targetFrame = found.flatMap { try? $0.snapshot().frame } ?? .zero
+                if let previous = previousTargetFrame, previousDragSpan > 0,
+                   shouldAdvanceScrollColumn(previous: previous, current: targetFrame, towardTop: previousTowardTop, dragSpan: previousDragSpan) {
+                    columnIndex = (columnIndex + 1) % columns.count
+                }
                 let towardTop = isFiniteRect(targetFrame) && !targetFrame.isEmpty && isFiniteRect(viewport) && targetFrame.midY < viewport.midY
-                scrollPage(towardTop: towardTop, in: viewport)
+                let longStroke = needsLongScrollStroke(target: targetFrame, in: viewport)
+                previousTargetFrame = isFiniteRect(targetFrame) && !targetFrame.isEmpty ? targetFrame : nil
+                previousTowardTop = towardTop
+                previousDragSpan = scrollPage(towardTop: towardTop, in: viewport, xFraction: columns[columnIndex], longStroke: longStroke)
             }
             check(false, "scrollto \(arg)")
         case "swipe":

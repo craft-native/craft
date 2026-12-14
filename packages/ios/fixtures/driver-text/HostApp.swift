@@ -38,6 +38,8 @@ final class DriverTextScene: UIResponder, UIWindowSceneDelegate {
             window.rootViewController = DriverBrowserFocusController()
         } else if ProcessInfo.processInfo.arguments.contains("safari-dismissal") {
             window.rootViewController = DriverSafariDismissalController()
+        } else if ProcessInfo.processInfo.arguments.contains("reverse-obstructed-scroll") {
+            window.rootViewController = DriverReverseObstructedScrollController()
         } else if ProcessInfo.processInfo.arguments.contains("invalid-toggle-evidence") {
             window.rootViewController = DriverToggleEvidenceController()
         } else {
@@ -571,4 +573,81 @@ final class DriverSafariDismissalController: UIViewController {
     deinit {
         listener?.cancel()
     }
+}
+
+/// #653: Models a retained long native page scrolled ~3,700pt below its upper
+/// Community button with a center-column child that absorbs vertical pans.
+final class DriverReverseObstructedScrollController: UIViewController {
+    private let scroll = UIScrollView()
+    private let content = UIView()
+    private let community = UIButton(type: .system)
+    private let countLabel = UILabel()
+    private let centerAbsorber = UIView()
+    private var taps = 0
+    private var scrolledToBottom = false
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .systemBackground
+        scroll.accessibilityIdentifier = "native-place-scroll"
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        content.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(scroll)
+        scroll.addSubview(content)
+
+        community.setTitle("Community", for: .normal)
+        community.accessibilityIdentifier = "native-place-community-link"
+        community.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.taps += 1
+            self.countLabel.text = "Community taps: \(self.taps)"
+        }, for: .touchUpInside)
+
+        countLabel.text = "Community taps: 0"
+        countLabel.accessibilityIdentifier = "community-count"
+
+        centerAbsorber.backgroundColor = .secondarySystemBackground
+        centerAbsorber.isUserInteractionEnabled = true
+        let absorberPan = UIPanGestureRecognizer(target: self, action: #selector(absorbPan(_:)))
+        absorberPan.cancelsTouchesInView = true
+        centerAbsorber.addGestureRecognizer(absorberPan)
+        scroll.panGestureRecognizer.require(toFail: absorberPan)
+
+        for item in [community, countLabel, centerAbsorber] {
+            item.translatesAutoresizingMaskIntoConstraints = false
+            content.addSubview(item)
+        }
+        NSLayoutConstraint.activate([
+            scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            content.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+            content.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
+            content.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+            content.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+            content.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
+            content.heightAnchor.constraint(equalToConstant: 4600),
+            community.topAnchor.constraint(equalTo: content.topAnchor, constant: 60),
+            community.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 24),
+            community.heightAnchor.constraint(equalToConstant: 44),
+            countLabel.topAnchor.constraint(equalTo: community.bottomAnchor, constant: 12),
+            countLabel.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 24),
+            centerAbsorber.topAnchor.constraint(equalTo: content.topAnchor, constant: 220),
+            centerAbsorber.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            centerAbsorber.centerXAnchor.constraint(equalTo: content.centerXAnchor),
+            centerAbsorber.widthAnchor.constraint(equalTo: content.widthAnchor, multiplier: 0.5),
+        ])
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        scroll.layoutIfNeeded()
+        guard !scrolledToBottom, scroll.bounds.height > 0, scroll.contentSize.height > scroll.bounds.height else { return }
+        scrolledToBottom = true
+        let maxOffset = max(0, scroll.contentSize.height - scroll.bounds.height)
+        scroll.setContentOffset(CGPoint(x: 0, y: min(3800, maxOffset)), animated: false)
+    }
+
+    @objc private func absorbPan(_ gesture: UIPanGestureRecognizer) {}
 }
