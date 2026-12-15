@@ -1307,7 +1307,7 @@ export async function detachDiskImage(
 
 /**
  * The whole-disk device `hdiutil attach` reports for the image it mounted
- * ("/dev/disk4" from its first line), or null when the output names none.
+ * (`/dev/disk4` from its first line), or null when the output names none.
  */
 export function attachedDevice(attachOutput: string): string | null {
   return attachOutput.match(/^(\/dev\/disk\d+)(?=\s)/m)?.[1] ?? null
@@ -1399,12 +1399,12 @@ export async function createDiskImage(opts: {
  * Written out rather than left to `pkgbuild`'s inference, because its default
  * for a bundle is `BundleIsRelocatable = true`, which puts this in the package:
  *
- *     <relocate><bundle id="dev.example.app"/></relocate>
+ *     `<relocate><bundle id='dev.example.app'/></relocate>`
  *
  * That directive tells `installer` the payload path is only a suggestion: it
  * looks the bundle identifier up on the target volume and, if the system has a
  * copy of that bundle registered anywhere, writes the payload over *that* copy
- * instead — and exits 0. The user sees "The install was successful" and finds
+ * instead — and exits 0. The user sees `The install was successful` and finds
  * nothing at /Applications.
  *
  * It is intermittent by nature, since it turns on whether the system has

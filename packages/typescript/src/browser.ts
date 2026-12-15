@@ -57,7 +57,7 @@ export function browserHapticPattern(method: string, style: unknown): number | n
 /** Real browser counterparts for the portable Craft services. Device-only APIs remain absent. */
 export async function createBrowserPlatform(options: BrowserPlatformOptions = {}): Promise<BrowserPlatform> {
   const namespace = options.namespace ?? 'craft'
-  const protocols = new Set(['https:', 'http:', 'mailto:', 'tel:', 'webcal:', ...(options.urlSchemes ?? []).filter(name => /^[a-z][a-z\d+.-]*$/i.test(name) && !/^(?:javascript|data|vbscript|file)$/i.test(name)).map(name => name + ':')])
+  const protocols = new Set(['https:', 'http:', 'mailto:', 'tel:', 'webcal:', ...(options.urlSchemes ?? []).filter(name => /^[a-z][a-z\d+.-]*$/i.test(name) && !/^(?:javascript|data|vbscript|file)$/i.test(name)).map(name => `${name}:`)])
   const listeners = new Set<(type: string, payload: unknown) => void>()
   const emit = (type: string, payload: unknown): void => { for (const listener of listeners) listener(type, payload) }
   const sessionTokenKey = options.sessionTokenKey || 'auth.token'

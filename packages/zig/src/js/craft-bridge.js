@@ -248,7 +248,7 @@
             // handed to whichever caller has since taken our place at the head
             // of the action queue.
             _forget(entry)
-            no(new Error('craft bridge timed out for ' + t + '/' + a))
+            no(new Error(`craft bridge timed out for ${t}/${a}`))
           }, timeout)
         : null
 
@@ -358,9 +358,9 @@
     function _hex(n) {
       const i = Math.round(Math.max(0, Math.min(1, Number(n) || 0)) * 255)
       var s = i.toString(16)
-      return s.length < 2 ? '0' + s : s
+      return s.length < 2 ? `0${s}` : s
     }
-    return '#' + _hex(c.r) + _hex(c.g) + _hex(c.b)
+    return `#${_hex(c.r)}${_hex(c.g)}${_hex(c.b)}`
   }
 
   // Per-bridge action → wrapper map. Adding a new action without an
@@ -630,7 +630,7 @@
     // the typed handle returned by `create`; unrelated handles ignore it.
     const payload = Object.assign({}, detail || {})
     if (!payload.windowId) payload.windowId = String(windowId || 'main')
-    window.dispatchEvent(new CustomEvent('craft:window:' + name, { detail: payload }))
+    window.dispatchEvent(new CustomEvent(`craft:window:${name}`, { detail: payload }))
   }
   // Add event subscribers as a sibling object — keeps the action API
   // (`craft.window.show()`) and the event API distinct.
@@ -1393,7 +1393,7 @@
         return window.craft.crashReporter.report({ severity: 'error', message, source: 'js', stack }).catch(function () {})
       }
       const onErr = function (e) {
-        const stack = (e.error && e.error.stack) || (e.message + '\n  at ' + e.filename + ':' + e.lineno + ':' + e.colno)
+        const stack = (e.error && e.error.stack) || `${e.message}\n  at ${e.filename}:${e.lineno}:${e.colno}`
         return reportUncaught(String(e.message), String(stack))
       }
       const rejH = function (e) {
