@@ -1017,6 +1017,15 @@ internal class CraftNativeCapabilities(
             })
         })
         videoExports[requestToken] = export
+        if (fileRequestCancelled(requestToken)) {
+            videoExports.remove(requestToken, export)
+            cancelled.remove(requestToken)
+            video.delete()
+            video.parentFile?.delete()
+            poster?.delete()
+            poster?.parentFile?.delete()
+            return
+        }
         export.start()
     }
 

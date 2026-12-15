@@ -70,15 +70,17 @@ internal class CraftVideoExport(
         settle(result)
     }
 
+    private fun deleteOutputs() {
+        video.delete()
+        poster?.delete()
+        video.parentFile?.delete()
+        poster?.parentFile?.delete()
+    }
+
     private fun settle(result: CraftNativeCapabilityResult) {
         if (!settled.compareAndSet(false, true)) return
         main.removeCallbacksAndMessages(null)
-        if (result.code != null) {
-            video.delete()
-            poster?.delete()
-            video.parentFile?.delete()
-            poster?.parentFile?.delete()
-        }
+        if (result.code != null) deleteOutputs()
         done(result)
     }
 
@@ -217,6 +219,10 @@ internal class CraftVideoExport(
 
     /** Measure the file as written and take the poster from it (off the main thread). */
     private fun finished(fps: Double) {
+        if (settled.get()) {
+            deleteOutputs()
+            return
+        }
         val written = probe(video)
         if (written == null) {
             main.post { settle(failure("EXPORT_FAILED", "exportVideo wrote no video")) }
@@ -237,12 +243,24 @@ internal class CraftVideoExport(
             }.getOrNull()
             runCatching { retriever.release() }
             if (frame != null) {
+                if (settled.get()) {
+                    frame.recycle()
+                    deleteOutputs()
+                    return
+                }
                 val saved = runCatching { FileOutputStream(poster).use { frame.compress(Bitmap.CompressFormat.JPEG, 85, it) } }.getOrDefault(false)
                 if (saved) posterInfo = JSONObject().put("path", poster.path).put("name", poster.name).put("type", "image/jpeg")
                     .put("size", poster.length()).put("width", frame.width).put("height", frame.height)
                 frame.recycle()
             }
-            if (posterInfo == JSONObject.NULL) poster.delete()
+            if (posterInfo == JSONObject.NULL) {
+                poster.delete()
+                poster.parentFile?.delete()
+            }
+        }
+        if (settled.get()) {
+            deleteOutputs()
+            return
         }
         val duration = written.durationMs / 1000.0
         val result = JSONObject()
@@ -255,7 +273,10 @@ internal class CraftVideoExport(
             .put("frameRate", if (written.frameRate > 0) written.frameRate else fps)
             .put("bytes", video.length())
         main.post {
-            if (stopped != null) return@post
+            if (stopped != null || settled.get()) {
+                deleteOutputs()
+                return@post
+            }
             progress(1.0)
             settle(CraftNativeCapabilityResult(data = result))
         }

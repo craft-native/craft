@@ -5714,6 +5714,15 @@ describe('iOS video export cancellation serialization', () => {
     const iosLiveActivities = readFileSync(join(root, 'packages/ios/templates/CraftLiveActivities.swift'), 'utf8')
     expect(iosLiveActivities).toContain('case .pending: return "pending"')
   })
+
+  it('cleans up Android CraftVideoExport outputs and poster directory on late cancellation', () => {
+    const androidExport = readFileSync(join(root, 'packages/android/templates/CraftVideoExport.kt.template'), 'utf8')
+    const androidCaps = readFileSync(join(root, 'packages/android/templates/CraftNativeCapabilities.kt.template'), 'utf8')
+    expect(androidExport).toContain('private fun deleteOutputs()')
+    expect(androidExport).toContain('if (stopped != null || settled.get()) {\n                deleteOutputs()')
+    expect(androidExport).toContain('if (posterInfo == JSONObject.NULL) {\n                poster.delete()\n                poster.parentFile?.delete()\n            }')
+    expect(androidCaps).toContain('videoExports[requestToken] = export\n        if (fileRequestCancelled(requestToken))')
+  })
 })
 
 describe('native tab route delivery and sparse Pressable release guards (#657, #658)', () => {
