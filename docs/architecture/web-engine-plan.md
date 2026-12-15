@@ -50,8 +50,9 @@
   in its `build.zig`. A pure-Zig, dependency-free engine drops in as a native module + C ABI.
 
 ### ✅ Former blocker now resolved
+
 `/Users/chrisbreuer/Code/WebKit` (Bun's WebKit fork) is now fully checked out — **19 GB** of source
-+ tests. This is no longer a blocker; it's our most valuable asset (oracle + conformance corpus, §6).
+and tests. This is no longer a blocker; it's our most valuable asset (oracle + conformance corpus, §6).
 
 ---
 
@@ -151,7 +152,7 @@ the window falls back to WKWebView. The unsupported-feature log *is* the backlog
 
 ### Pipeline
 
-```
+```text
  bytes ─► HTML parse ─► DOM ─► style resolve ─► layout ─► paint (display list) ─► composite (GPU) ─► present
                          ▲           ▲             │              │
                          │           │            hit-test    damage/invalidate
@@ -272,7 +273,7 @@ WebKit's `LayoutTests` ship `-expected.txt` (render-tree/text dumps) and `-expec
 baselines) **committed alongside each test** — 126,960 tests. So for most conformance we **don't even
 need to build WebKit**: run the test in Loom, diff against WebKit's own committed expected output.
 
-```
+```text
 LayoutTests/foo.html ──► Loom ──► {render-tree dump, pixel raster}
                                         │ diff (tolerances)
    WebKit committed foo-expected.txt ───┤
@@ -378,6 +379,7 @@ Two parallel tracks — **Render** and **JS** — converge at Phase 3. Each phas
 (executable) gate.
 
 ### Phase 0 — Foundations & harness
+
 - Wire homegrown deps into `packages/zig/build.zig.zon`: `zig_regex`, `zig_tls`, `zig_crosswind`,
   `zig_test_framework`, `zig_bench`.
 - Build the **oracle/conformance runner** against WebKit committed baselines + `test262` (§6.1–6.2),
@@ -408,12 +410,14 @@ Two parallel tracks — **Render** and **JS** — converge at Phase 3. Each phas
   built-ins + async slices ≥ target.
 
 ### Phase 3 — Convergence (dynamic apps)
+
 - DOM bindings (`js/dom_bindings.zig`); event dispatch + hit testing; mutation → precise invalidation
   → re-layout/paint; the `postMessage`/`__craftBridgeResult` bridge shim inside our VM (§5).
 - **Gate:** an existing Craft example app (e.g. `examples/todo-app`) runs end-to-end under
   `engine: 'loom'`, bridge calls working, no WKWebView involved.
 
 ### Phase 6 — Harden & adopt
+
 - Flip `auto` → Loom-default for curated apps passing their differential suite; security hardening
   (curated surface = threat-model advantage); package Loom for pantry; **wire into lang**.
 - **Gate:** Craft default-flip with zero differential regressions on the example corpus; lang renders

@@ -708,7 +708,6 @@ The optional label replaces Settings in the macOS application menu. Selecting it
 
 ## Next Steps
 
-
 - [Webview Integration](/features/webview-integration) - Configure webview
 - [IPC Communication](/features/ipc-communication) - Window-web communication
 - [Native APIs](/features/native-apis) - System integration

@@ -22,7 +22,7 @@ However, Craft offers some advantages:
 
 ### Tauri Structure
 
-```
+```text
 my-tauri-app/
 ├── src/                    # Web frontend
 ├── src-tauri/
@@ -35,7 +35,7 @@ my-tauri-app/
 
 ### Craft Structure
 
-```
+```text
 my-craft-app/
 ├── src/                    # Web frontend
 │   └── main.ts

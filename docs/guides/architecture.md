@@ -11,7 +11,7 @@ Craft is a cross-platform application framework that combines:
 3. **TypeScript SDK** - Developer-friendly APIs
 4. **Native Bridge** - Communication between JS and native code
 
-```
+```text
 ┌─────────────────────────────────────────────────────────────┐
 │                     Your Application                         │
 │                  (HTML, CSS, JavaScript)                     │
@@ -52,7 +52,7 @@ The Zig core provides:
 
 ### Key Modules
 
-```
+```text
 packages/zig/src/
 ├── main.zig           # Entry point
 ├── webview.zig        # WebView management
@@ -126,7 +126,7 @@ const result = await window.craft.invoke('fs.readFile', {
 
 The SDK provides a clean API layer:
 
-```
+```text
 packages/typescript/src/
 ├── index.ts           # Main exports
 ├── types.ts           # Type definitions
@@ -151,7 +151,7 @@ packages/typescript/src/
 
 ## Build Process
 
-```
+```text
 Source Files                      Build Output
 ─────────────────────────────────────────────────
 craft.config.ts    ─┐
@@ -172,7 +172,7 @@ Zig Sources        ─┐
 
 ### macOS
 
-```
+```text
 MyApp.app/
 ├── Contents/
 │   ├── Info.plist
@@ -190,7 +190,7 @@ MyApp.app/
 
 ### Windows
 
-```
+```text
 MyApp/
 ├── MyApp.exe               # Zig binary
 ├── WebView2Loader.dll      # WebView2 bootstrap
@@ -204,7 +204,7 @@ MyApp/
 
 ### iOS
 
-```
+```text
 MyApp.app/
 ├── MyApp                   # Binary
 ├── Info.plist
@@ -218,7 +218,7 @@ MyApp.app/
 
 ### Android
 
-```
+```text
 app/
 ├── src/main/
 │   ├── java/.../MainActivity.kt
@@ -239,7 +239,7 @@ Craft uses a hybrid memory model:
 2. **Native memory** - Managed by Zig's allocator
 3. **Bridge buffers** - Shared memory for data transfer
 
-```
+```text
 ┌─────────────────────────────────────────────┐
 │                  WebView                     │
 │  ┌─────────────────────────────────────┐    │

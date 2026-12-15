@@ -16,7 +16,7 @@ A guide to migrating your Electron application to Craft.
 
 ### Electron
 
-```
+```text
 electron-app/
 ├── main.js           # Main process
 ├── preload.js        # Preload script
@@ -28,7 +28,7 @@ electron-app/
 
 ### Craft
 
-```
+```text
 craft-app/
 ├── craft.config.ts   # Configuration
 ├── index.html        # Entry point
