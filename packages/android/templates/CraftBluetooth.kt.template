@@ -24,6 +24,7 @@ internal class CraftBluetooth(private val context: Context) {
     private val devices = linkedMapOf<String, BluetoothDevice>()
     private val rows = linkedMapOf<String, JSONObject>()
     private var scanDone: ((CraftNativeCapabilityResult) -> Unit)? = null
+    private var scanToken: String? = null
     private var permissionScan: JSONObject? = null
     private var prefix = ""
     private var gatt: BluetoothGatt? = null
@@ -37,48 +38,85 @@ internal class CraftBluetooth(private val context: Context) {
     private val notifications = java.util.ArrayDeque<ByteArray>()
     private var notificationBytes = 0
     private var readDone: ((CraftNativeCapabilityResult) -> Unit)? = null
+    private var readToken: String? = null
     private var writeDone: ((CraftNativeCapabilityResult) -> Unit)? = null
+    private var writeToken: String? = null
     private var readTimer: Runnable? = null
     private var writeTimer: Runnable? = null
     private var mtu = 23
     private var connectDone: ((CraftNativeCapabilityResult) -> Unit)? = null
+    private var connectToken: String? = null
     private var exchangeDone: ((CraftNativeCapabilityResult) -> Unit)? = null
+    private var exchangeToken: String? = null
     private var responsePrefix = byteArrayOf()
     private var scanTimer: Runnable? = null
     private var connectTimer: Runnable? = null
     private var exchangeTimer: Runnable? = null
+    private fun onMain(action: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) action() else handler.post(action)
+    }
     private fun failure(code: String, message: String) = CraftNativeCapabilityResult(code = code, message = message)
     private fun timer(ms: Long, action: () -> Unit) = Runnable(action).also { handler.postDelayed(it, ms) }
     private fun permitted() = permissions().all { ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED }
     private fun permissions() = if (Build.VERSION.SDK_INT >= 31) arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT) else arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
 
-    fun perform(method: String, args: JSONArray, done: (CraftNativeCapabilityResult) -> Unit) {
-        handler.post {
+    fun perform(requestToken: String, method: String, args: JSONArray, done: (CraftNativeCapabilityResult) -> Unit) {
+        onMain {
+            var settled = false
+            val once: (CraftNativeCapabilityResult) -> Unit = { result ->
+                if (!settled) {
+                    settled = true
+                    done(result)
+                }
+            }
             val options = args.optJSONObject(0) ?: JSONObject()
             try {
                 when (method) {
-                    "getState" -> done(CraftNativeCapabilityResult(JSONObject().put("available", adapter != null).put("connected", connected).put("scanning", scanDone != null).put("streaming", true)))
-                    "scan" -> scan(options, done)
-                    "stopScan" -> { stopScan(failure("CANCELLED", "Bluetooth scan cancelled")); done(CraftNativeCapabilityResult(true)) }
-                    "connect" -> connect(options, done)
-                    "exchange" -> exchange(options, done)
-                    "read" -> read(options, done)
-                    "write" -> write(options, done)
-                    "disconnect" -> { disconnect(); done(CraftNativeCapabilityResult(true)) }
-                    else -> done(failure("UNKNOWN_ACTION", "Unsupported Bluetooth method"))
+                    "getState" -> once(CraftNativeCapabilityResult(JSONObject().put("available", adapter != null).put("connected", connected).put("scanning", scanDone != null).put("streaming", true)))
+                    "scan" -> scan(requestToken, options, once)
+                    "stopScan" -> { stopScan(failure("CANCELLED", "Bluetooth scan cancelled")); once(CraftNativeCapabilityResult(true)) }
+                    "connect" -> connect(requestToken, options, once)
+                    "exchange" -> exchange(requestToken, options, once)
+                    "read" -> read(requestToken, options, once)
+                    "write" -> write(requestToken, options, once)
+                    "disconnect" -> { disconnect(); once(CraftNativeCapabilityResult(true)) }
+                    else -> once(failure("UNKNOWN_ACTION", "Unsupported Bluetooth method"))
                 }
-            } catch (_: SecurityException) { disconnect(); done(failure("NOT_AUTHORIZED", "Bluetooth permission is required")) }
-              catch (_: IllegalArgumentException) { done(failure("INVALID_ARGUMENT", "Invalid Bluetooth channel options")) }
-              catch (_: org.json.JSONException) { done(failure("INVALID_ARGUMENT", "Invalid Bluetooth channel options")) }
+            } catch (_: SecurityException) {
+                once(failure("NOT_AUTHORIZED", "Bluetooth permission is required"))
+                disconnect()
+            } catch (_: IllegalArgumentException) {
+                once(failure("INVALID_ARGUMENT", "Invalid Bluetooth channel options"))
+            } catch (_: org.json.JSONException) {
+                once(failure("INVALID_ARGUMENT", "Invalid Bluetooth channel options"))
+            } catch (error: RuntimeException) {
+                once(failure("BLUETOOTH_ERROR", error.message ?: "Bluetooth operation failed"))
+                disconnect()
+            }
         }
     }
 
-    private fun scan(options: JSONObject, done: (CraftNativeCapabilityResult) -> Unit) {
+    fun cancel(requestToken: String): Boolean {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            handler.post { cancel(requestToken) }
+            return false
+        }
+        var cancelledAny = false
+        if (scanToken == requestToken) { stopScan(failure("CANCELLED", "Bluetooth scan cancelled")); cancelledAny = true }
+        if (connectToken == requestToken) { failConnection("CANCELLED", "Bluetooth connection cancelled"); cancelledAny = true }
+        if (exchangeToken == requestToken) { finishExchange(failure("CANCELLED", "Bluetooth request cancelled")); cancelledAny = true }
+        if (readToken == requestToken) { finishRead(failure("CANCELLED", "Bluetooth read cancelled")); cancelledAny = true }
+        if (writeToken == requestToken) { finishWrite(failure("CANCELLED", "Bluetooth write cancelled")); cancelledAny = true }
+        return cancelledAny
+    }
+
+    private fun scan(requestToken: String, options: JSONObject, done: (CraftNativeCapabilityResult) -> Unit) {
         if (scanDone != null || connectDone != null || exchangeDone != null) { done(failure("BUSY", "A Bluetooth operation is running")); return }
         val services = options.optJSONArray("services") ?: throw IllegalArgumentException()
         require(services.length() in 1..8)
         (0 until services.length()).forEach { UUID.fromString(services.getString(it)) }
         scanDone = done
+        scanToken = requestToken
         if (!permitted()) {
             val activity = context as? Activity
             if (activity == null) { stopScan(failure("NEEDS_ACTIVITY", "Bluetooth setup needs a screen")); return }
@@ -90,11 +128,13 @@ internal class CraftBluetooth(private val context: Context) {
     }
 
     fun onPermissions(requestCode: Int) {
-        if (requestCode != 4317) return
-        val options = permissionScan ?: return
-        permissionScan = null
-        if (!permitted()) stopScan(failure("NOT_AUTHORIZED", "Allow Nearby devices to find your bottle"))
-        else try { startScan(options) } catch (_: Exception) { stopScan(failure("SCAN_FAILED", "Bluetooth scan could not start")) }
+        onMain {
+            if (requestCode != 4317) return@onMain
+            val options = permissionScan ?: return@onMain
+            permissionScan = null
+            if (!permitted()) stopScan(failure("NOT_AUTHORIZED", "Allow Nearby devices to find your bottle"))
+            else try { startScan(options) } catch (_: Exception) { stopScan(failure("SCAN_FAILED", "Bluetooth scan could not start")) }
+        }
     }
 
     private fun startScan(options: JSONObject) {
@@ -127,10 +167,11 @@ internal class CraftBluetooth(private val context: Context) {
     private fun stopScan(result: CraftNativeCapabilityResult) {
         if (permitted()) runCatching { adapter?.bluetoothLeScanner?.stopScan(scanner) }
         scanTimer?.let(handler::removeCallbacks); scanTimer = null; permissionScan = null
+        scanToken = null
         val done = scanDone; scanDone = null; done?.invoke(result)
     }
 
-    private fun connect(options: JSONObject, done: (CraftNativeCapabilityResult) -> Unit) {
+    private fun connect(requestToken: String, options: JSONObject, done: (CraftNativeCapabilityResult) -> Unit) {
         if (scanDone != null || connectDone != null || exchangeDone != null) { done(failure("BUSY", "A Bluetooth operation is running")); return }
         if (!permitted()) { done(failure("NOT_AUTHORIZED", "Bluetooth permission is required")); return }
         val device = devices[options.optString("id")] ?: throw IllegalArgumentException()
@@ -138,11 +179,13 @@ internal class CraftBluetooth(private val context: Context) {
         serviceId = UUID.fromString(options.getString("service")); writeId = UUID.fromString(options.getString("write")); notifyId = UUID.fromString(options.getString("notify"))
         streaming = options.optBoolean("stream")
         connectDone = done
+        connectToken = requestToken
         gatt = device.connectGatt(context, false, callbacks, BluetoothDevice.TRANSPORT_LE)
         connectTimer = timer(15000) { failConnection("TIMEOUT", "Device did not connect; wake it and try again") }
     }
     private fun finishConnect(result: CraftNativeCapabilityResult) {
         connectTimer?.let(handler::removeCallbacks); connectTimer = null
+        connectToken = null
         val done = connectDone; connectDone = null; done?.invoke(result)
     }
     private fun failConnection(code: String, message: String) { finishConnect(failure(code, message)); disconnect() }
@@ -209,7 +252,7 @@ internal class CraftBluetooth(private val context: Context) {
             value.toInt().toByte()
         }
     }
-    private fun exchange(options: JSONObject, done: (CraftNativeCapabilityResult) -> Unit) {
+    private fun exchange(requestToken: String, options: JSONObject, done: (CraftNativeCapabilityResult) -> Unit) {
         if (streaming || exchangeDone != null) { done(failure("BUSY", "A Bluetooth request is running or streaming")); return }
         val peer = gatt; val write = writer
         if (!connected || peer == null || write == null) { done(failure("DISCONNECTED", "Bluetooth device is disconnected")); return }
@@ -217,6 +260,7 @@ internal class CraftBluetooth(private val context: Context) {
         require(bytes.size <= mtu - 3)
         responsePrefix = byteArray(options, "responsePrefix", 16)
         exchangeDone = done
+        exchangeToken = requestToken
         exchangeTimer = timer(options.optLong("timeoutMs", 10000).coerceIn(1000, 20000)) { finishExchange(failure("TIMEOUT", "Bluetooth device did not answer")) }
         write.writeType = if (write.properties and BluetoothGattCharacteristic.PROPERTY_WRITE != 0) BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT else BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
         write.value = bytes
@@ -224,17 +268,20 @@ internal class CraftBluetooth(private val context: Context) {
     }
     private fun finishExchange(result: CraftNativeCapabilityResult) {
         exchangeTimer?.let(handler::removeCallbacks); exchangeTimer = null; responsePrefix = byteArrayOf()
+        exchangeToken = null
         val done = exchangeDone; exchangeDone = null; done?.invoke(result)
     }
     private fun finishRead(result: CraftNativeCapabilityResult) {
         readTimer?.let(handler::removeCallbacks); readTimer = null
+        readToken = null
         val done = readDone; readDone = null; done?.invoke(result)
     }
     private fun finishWrite(result: CraftNativeCapabilityResult) {
         writeTimer?.let(handler::removeCallbacks); writeTimer = null
+        writeToken = null
         val done = writeDone; writeDone = null; done?.invoke(result)
     }
-    private fun read(options: JSONObject, done: (CraftNativeCapabilityResult) -> Unit) {
+    private fun read(requestToken: String, options: JSONObject, done: (CraftNativeCapabilityResult) -> Unit) {
         if (!streaming || !connected) { done(failure("DISCONNECTED", "Bluetooth stream disconnected")); return }
         if (readDone != null) { done(failure("BUSY", "A Bluetooth read is running")); return }
         if (!notifications.isEmpty()) {
@@ -242,9 +289,10 @@ internal class CraftBluetooth(private val context: Context) {
             done(CraftNativeCapabilityResult(JSONArray(bytes.map { it.toInt() and 255 }))); return
         }
         readDone = done
+        readToken = requestToken
         readTimer = timer(options.optLong("timeoutMs", 10000).coerceIn(1, 20000)) { finishRead(failure("TIMEOUT", "Bluetooth read timed out")) }
     }
-    private fun write(options: JSONObject, done: (CraftNativeCapabilityResult) -> Unit) {
+    private fun write(requestToken: String, options: JSONObject, done: (CraftNativeCapabilityResult) -> Unit) {
         val peer = gatt; val write = writer
         if (!streaming || !connected || peer == null || write == null) { done(failure("DISCONNECTED", "Bluetooth stream disconnected")); return }
         if (writeDone != null) { done(failure("BUSY", "A Bluetooth write is running")); return }
@@ -252,18 +300,21 @@ internal class CraftBluetooth(private val context: Context) {
         require(bytes.size <= mtu - 3)
         write.writeType = if (write.properties and BluetoothGattCharacteristic.PROPERTY_WRITE != 0) BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT else BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
         writeDone = done
+        writeToken = requestToken
         writeTimer = timer(10000) { finishWrite(failure("TIMEOUT", "Bluetooth write timed out")); disconnect() }
         write.value = bytes
         if (!peer.writeCharacteristic(write)) finishWrite(failure("WRITE_FAILED", "Bluetooth write queue is busy"))
     }
     fun disconnect() {
-        stopScan(failure("CANCELLED", "Bluetooth scan cancelled"))
-        finishConnect(failure("CANCELLED", "Bluetooth connection cancelled"))
-        finishExchange(failure("DISCONNECTED", "Bluetooth device disconnected"))
-        finishRead(failure("DISCONNECTED", "Bluetooth stream closed"))
-        finishWrite(failure("DISCONNECTED", "Bluetooth stream closed"))
-        notifications.clear(); notificationBytes = 0; streaming = false
-        val old = gatt; gatt = null; connected = false; writer = null; notifier = null; mtu = 23
-        runCatching { old?.disconnect(); old?.close() }
+        onMain {
+            stopScan(failure("CANCELLED", "Bluetooth scan cancelled"))
+            finishConnect(failure("CANCELLED", "Bluetooth connection cancelled"))
+            finishExchange(failure("DISCONNECTED", "Bluetooth device disconnected"))
+            finishRead(failure("DISCONNECTED", "Bluetooth stream closed"))
+            finishWrite(failure("DISCONNECTED", "Bluetooth stream closed"))
+            notifications.clear(); notificationBytes = 0; streaming = false
+            val old = gatt; gatt = null; connected = false; writer = null; notifier = null; mtu = 23
+            runCatching { old?.disconnect(); old?.close() }
+        }
     }
 }

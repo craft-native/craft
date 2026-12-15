@@ -5757,6 +5757,24 @@ describe('iOS video export cancellation serialization', () => {
     expect(androidCaps).toContain('if (!cancelled.remove(requestToken) && !closed.get()) {')
     expect(androidCaps).toContain('if (cancelled.remove(requestToken) || closed.get()) return@post')
   })
+
+  it('serializes Android CraftBluetooth lifecycle on main, settles once on errors, and supports API_CANCEL', () => {
+    const bt = readFileSync(join(root, 'packages/android/templates/CraftBluetooth.kt.template'), 'utf8')
+    const androidCaps = readFileSync(join(root, 'packages/android/templates/CraftNativeCapabilities.kt.template'), 'utf8')
+    const androidIndex = readFileSync(join(root, 'packages/android/src/index.ts'), 'utf8')
+
+    expect(bt).toContain('private fun onMain(action: () -> Unit)')
+    expect(bt).toContain('fun perform(requestToken: String, method: String, args: JSONArray, done: (CraftNativeCapabilityResult) -> Unit)')
+    expect(bt).toContain('fun cancel(requestToken: String): Boolean')
+    expect(bt).toContain('val once: (CraftNativeCapabilityResult) -> Unit = { result ->')
+    expect(bt).toContain('once(failure("NOT_AUTHORIZED", "Bluetooth permission is required"))\n                disconnect()')
+    expect(bt).toContain('fun disconnect() {\n        onMain {')
+
+    expect(androidCaps).toContain('private var bluetoothInstance: CraftBluetooth? = null')
+    expect(androidCaps).toContain('bluetooth().perform(requestToken, method, args) { complete(requestToken, it, completion) }')
+    expect(androidCaps).toContain('if (config.optBoolean("enableBluetooth") && bluetoothInstance?.cancel(requestToken) == true)')
+    expect(androidIndex).toContain('fun cancel(@Suppress("UNUSED_PARAMETER") requestToken: String): Boolean = false')
+  })
 })
 
 describe('native tab route delivery and sparse Pressable release guards (#657, #658)', () => {

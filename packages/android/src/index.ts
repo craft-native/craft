@@ -1919,12 +1919,14 @@ internal class CraftHeartRate private constructor() {
 internal class CraftBluetooth(@Suppress("UNUSED_PARAMETER") context: android.content.Context) {
     fun onPermissions(@Suppress("UNUSED_PARAMETER") requestCode: Int) {}
     fun perform(
+        @Suppress("UNUSED_PARAMETER") requestToken: String,
         @Suppress("UNUSED_PARAMETER") method: String,
         @Suppress("UNUSED_PARAMETER") args: org.json.JSONArray,
         done: (CraftNativeCapabilityResult) -> Unit,
     ) {
         done(CraftNativeCapabilityResult(code = "CAPABILITY_DISABLED", message = "Bluetooth is disabled"))
     }
+    fun cancel(@Suppress("UNUSED_PARAMETER") requestToken: String): Boolean = false
     fun disconnect() {}
 }`)
   }

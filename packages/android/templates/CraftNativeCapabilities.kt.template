@@ -169,8 +169,11 @@ internal class CraftNativeCapabilities(
 
     /** The screen's activity; null in a background refresh, where nothing can be shown. */
     private val activity: MainActivity? get() = context as? MainActivity
-    private val bluetooth by lazy { CraftBluetooth(context) }
-    fun onBluetoothPermissions(requestCode: Int) { if (config.optBoolean("enableBluetooth")) bluetooth.onPermissions(requestCode) }
+    private var bluetoothInstance: CraftBluetooth? = null
+    private fun bluetooth(): CraftBluetooth = bluetoothInstance ?: CraftBluetooth(context).also { bluetoothInstance = it }
+    fun onBluetoothPermissions(requestCode: Int) {
+        if (config.optBoolean("enableBluetooth")) onMain { bluetoothInstance?.onPermissions(requestCode) }
+    }
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val storage = context.getSharedPreferences("craft-native-storage", Context.MODE_PRIVATE)
     // The typed native renderer has no CraftNative Zig holder. Keep its
@@ -343,7 +346,10 @@ internal class CraftNativeCapabilities(
             }
             "Bluetooth" -> {
                 if (!config.optBoolean("enableBluetooth")) complete(requestToken, failure("CAPABILITY_DISABLED", "Bluetooth is disabled"), completion)
-                else bluetooth.perform(method, args) { complete(requestToken, it, completion) }
+                else mainHandler.post {
+                    if (cancelled.remove(requestToken) || closed.get()) return@post
+                    bluetooth().perform(requestToken, method, args) { complete(requestToken, it, completion) }
+                }
             }
             "Storage" -> mainHandler.post {
                 if (cancelled.remove(requestToken) || closed.get()) return@post
@@ -419,6 +425,9 @@ internal class CraftNativeCapabilities(
                 dismissFilePick()
                 cancelled.remove(requestToken)
             }
+            if (config.optBoolean("enableBluetooth") && bluetoothInstance?.cancel(requestToken) == true) {
+                cancelled.remove(requestToken)
+            }
         }
         // CRAFT_BIOMETRIC_CANCEL_START
         biometricPrompts.remove(requestToken)?.cancelAuthentication()
@@ -443,14 +452,19 @@ internal class CraftNativeCapabilities(
         if (!closed.compareAndSet(false, true)) return
         runCatching { connectivity.unregisterNetworkCallback(networkWatch) }
         cancelled.clear()
-        if (config.optBoolean("enableBluetooth")) bluetooth.disconnect()
         closeDatabase()
         networkExecutor.shutdownNow()
         fetchConnections.values.forEach(HttpURLConnection::disconnect)
         fetchConnections.clear()
         videoExports.values.forEach { it.stop(failure("CANCELLED", "Video export cancelled")) }
         videoExports.clear()
-        onMain { dismissFilePick(); pendingNotificationPermission = null; pendingPedometerPermission = null; pedometerPermissionInFlight = false }
+        onMain {
+            if (config.optBoolean("enableBluetooth")) {
+                bluetoothInstance?.disconnect()
+                bluetoothInstance = null
+            }
+            dismissFilePick(); pendingNotificationPermission = null; pendingPedometerPermission = null; pedometerPermissionInFlight = false
+        }
         // CRAFT_BIOMETRIC_CLOSE_START
         biometricPrompts.values.forEach { it.cancelAuthentication() }
         biometricPrompts.clear()

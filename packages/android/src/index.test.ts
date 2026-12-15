@@ -3290,3 +3290,48 @@ it('Android notification permission and biometric requests clear pending state o
   expect(capabilities).toContain('if (pendingNotificationPermission?.first == requestToken) pendingNotificationPermission = null')
   expect(capabilities).toContain('if (cancelled.remove(requestToken) || closed.get()) return@post')
 }, 30_000)
+
+it('Android CraftBluetooth serializes lifecycle on main, settles once on SecurityException, and cancels by request token', async () => {
+  const enabledRoot = createTempDir('craft-android-bt-enabled-')
+  const disabledRoot = createTempDir('craft-android-bt-disabled-')
+  try {
+    await init({
+      name: 'BtOn',
+      packageName: 'dev.craft.bton',
+      output: enabledRoot,
+      runtimeDir: null,
+      config: { renderer: 'native', enableBluetooth: true },
+    })
+    await init({
+      name: 'BtOff',
+      packageName: 'dev.craft.btoff',
+      output: disabledRoot,
+      runtimeDir: null,
+      config: { renderer: 'native', enableBluetooth: false },
+    })
+
+    const bt = readFileSync(join(enabledRoot, 'app/src/main/java/dev/craft/bton/CraftBluetooth.kt'), 'utf8')
+    expect(bt).toContain('private fun onMain(action: () -> Unit)')
+    expect(bt).toContain('fun perform(requestToken: String, method: String, args: JSONArray, done: (CraftNativeCapabilityResult) -> Unit)')
+    expect(bt).toContain('fun cancel(requestToken: String): Boolean')
+    expect(bt).toContain('val once: (CraftNativeCapabilityResult) -> Unit = { result ->')
+    expect(bt).toContain('once(failure("NOT_AUTHORIZED", "Bluetooth permission is required"))\n                disconnect()')
+    expect(bt).toContain('fun onPermissions(requestCode: Int) {\n        onMain {')
+    expect(bt).toContain('fun disconnect() {\n        onMain {')
+
+    const caps = readFileSync(join(enabledRoot, 'app/src/main/java/dev/craft/bton/CraftNativeCapabilities.kt'), 'utf8')
+    expect(caps).toContain('private var bluetoothInstance: CraftBluetooth? = null')
+    expect(caps).toContain('bluetooth().perform(requestToken, method, args) { complete(requestToken, it, completion) }')
+    expect(caps).toContain('if (config.optBoolean("enableBluetooth") && bluetoothInstance?.cancel(requestToken) == true)')
+    expect(caps).toContain('bluetoothInstance?.disconnect()\n                bluetoothInstance = null')
+
+    const stubs = readFileSync(join(disabledRoot, 'app/src/main/java/dev/craft/btoff/CraftFeatureStubs.kt'), 'utf8')
+    expect(stubs).toContain('internal class CraftBluetooth(')
+    expect(stubs).toContain('@Suppress("UNUSED_PARAMETER") requestToken: String,')
+    expect(stubs).toContain('fun cancel(@Suppress("UNUSED_PARAMETER") requestToken: String): Boolean = false')
+  }
+  finally {
+    rmSync(enabledRoot, { recursive: true, force: true })
+    rmSync(disabledRoot, { recursive: true, force: true })
+  }
+}, 30_000)
