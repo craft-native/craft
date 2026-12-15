@@ -300,6 +300,15 @@ precondition(ownerA.failures.isEmpty, "cancelStreams(owner:) must cancel both fe
 net.urlSession(net.session, task: fetchTaskB, didCompleteWithError: URLError(.timedOut))
 precondition(ownerB.failures.count == 1 && ownerB.failures[0].0 == "req-fetch-b", "cancelStreams(owner:) must not disturb another owner's fetch")
 
+// 8. cleanupRedirectState clears redirect tracking for completion-handler tasks that never hit didCompleteWithError.
+net.cleanupRedirectState(for: capTask.taskIdentifier)
+let drained4 = DispatchSemaphore(value: 0)
+net.session.delegateQueue.addOperation { drained4.signal() }
+precondition(drained4.wait(timeout: .now() + 5) == .success)
+var afterCleanup: URLRequest?
+net.urlSession(session, task: capTask, willPerformHTTPRedirection: httpsResp, newRequest: sameReq) { afterCleanup = $0 }
+precondition(afterCleanup != nil, "cleanupRedirectState must clear redirect count for completion-handler tasks")
+
 print("PASS CraftMacNetwork security")
 `)
       const compiled = Bun.spawnSync(['swiftc', '-swift-version', '5', swiftFile, '-o', bin], { stdout: 'pipe', stderr: 'pipe', timeout: 60_000 })
@@ -324,5 +333,74 @@ print("PASS CraftMacNetwork security")
     expect(runtime).toContain('self.held.removeAll()')
     expect(runtime).toContain('self.drawn.removeAll()')
     expect(runtime).toContain('guard !isDisposed else { return }')
+    expect(runtime).toContain('func cleanupRedirectState(for taskIdentifier: Int)')
   })
+
+  it('cancels preview image tasks on close, cleans completion-handler redirect state, disposes preparedMain, and stops status item monitor on deinit', () => {
+    expect(application).toContain('private var panelTasks: [ObjectIdentifier: URLSessionDataTask] = [:]')
+    expect(application).toContain('if let task = self.panelTasks.removeValue(forKey: panelId) {')
+    expect(application).toContain('[weak self, weak image] data, response, error in')
+    expect(application).toContain('self?.network.cleanupRedirectState(for: taskId.value)')
+    expect(application).toContain('preparedMain?.dispose()')
+    expect(application).toContain('panelCloseObservers.values.forEach(NotificationCenter.default.removeObserver)')
+    expect(application).toContain('deinit { stopWatchingOutside() }')
+    expect(application).toContain('try Self.saveExportedFile(from: location, to: destination)')
+  })
+
+  it.skipIf(process.platform !== 'darwin')('replaces existing exported files atomically without destroying the original on failure', () => {
+    const start = application.indexOf('static func saveExportedFile(from location: URL, to destination: URL) throws {')
+    const end = application.indexOf('\n    private func export(', start)
+    expect(start).toBeGreaterThan(0)
+    expect(end).toBeGreaterThan(start)
+    const exportHelper = application.slice(start, end)
+    const dir = mkdtempSync(join(tmpdir(), 'craft-macos-export-'))
+    try {
+      const swiftFile = join(dir, 'check.swift')
+      const bin = join(dir, 'check')
+      writeFileSync(swiftFile, `
+import Foundation
+
+enum ExportHarness {
+    ${exportHelper}
+}
+
+let dir = URL(fileURLWithPath: "${dir}", isDirectory: true)
+let dest = dir.appendingPathComponent("report.txt")
+
+// 1. Fresh export moves temp file into place.
+let firstTemp = dir.appendingPathComponent("tmp1.bin")
+try Data("first".utf8).write(to: firstTemp)
+try ExportHarness.saveExportedFile(from: firstTemp, to: dest)
+precondition((try? String(contentsOf: dest, encoding: .utf8)) == "first")
+precondition(!FileManager.default.fileExists(atPath: firstTemp.path))
+
+// 2. Replacing an existing destination updates its contents atomically.
+let secondTemp = dir.appendingPathComponent("tmp2.bin")
+try Data("second".utf8).write(to: secondTemp)
+try ExportHarness.saveExportedFile(from: secondTemp, to: dest)
+precondition((try? String(contentsOf: dest, encoding: .utf8)) == "second")
+
+// 3. A failed replace (missing source temp file) preserves the existing destination intact.
+let missingTemp = dir.appendingPathComponent("does-not-exist.bin")
+var threw = false
+do {
+    try ExportHarness.saveExportedFile(from: missingTemp, to: dest)
+} catch {
+    threw = true
+}
+precondition(threw, "Missing source file must throw")
+precondition((try? String(contentsOf: dest, encoding: .utf8)) == "second", "Original destination must survive a failed replace")
+
+print("PASS CraftMacApplication.saveExportedFile")
+`)
+      const compiled = Bun.spawnSync(['swiftc', '-swift-version', '5', swiftFile, '-o', bin], { stdout: 'pipe', stderr: 'pipe', timeout: 60_000 })
+      expect(compiled.exitCode, compiled.stderr.toString()).toBe(0)
+      const ran = Bun.spawnSync([bin], { stdout: 'pipe', stderr: 'pipe', timeout: 10_000 })
+      expect(ran.exitCode, ran.stderr.toString()).toBe(0)
+      expect(ran.stdout.toString().trim()).toBe('PASS CraftMacApplication.saveExportedFile')
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }, 60_000)
 })

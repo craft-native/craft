@@ -323,6 +323,7 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
     var scenes: [String: CraftMacScene] = [:]
     var panels: [NSWindow] = []
     private var panelCloseObservers: [ObjectIdentifier: NSObjectProtocol] = [:]
+    private var panelTasks: [ObjectIdentifier: URLSessionDataTask] = [:]
     var chosenFiles = Set<String>()
     private static let qrContext = CIContext(options: nil)
     #if DEBUG || CRAFT_TEST_DRIVER
@@ -481,6 +482,15 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
     }
     func applicationWillTerminate(_ notification: Notification) {
         hotKeys.unregisterAll()
+        for task in panelTasks.values {
+            task.cancel()
+            network?.cleanupRedirectState(for: task.taskIdentifier)
+        }
+        panelTasks.removeAll()
+        panelCloseObservers.values.forEach(NotificationCenter.default.removeObserver)
+        panelCloseObservers.removeAll()
+        preparedMain?.dispose()
+        preparedMain = nil
         appRuntime?.dispose()
         appRuntime = nil
         scenes.values.forEach { $0.runtime.dispose() }
@@ -919,10 +929,16 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
                 reply(["error": "Could not read a picked attachment"]); return
             }
             let fileURL = URL(fileURLWithPath: path)
-            network.resume(network.session.uploadTask(with: request, fromFile: fileURL) { data, response, error in DispatchQueue.main.async {
-                guard error == nil, (response as? HTTPURLResponse)?.statusCode == 200, let data, let value = try? JSONSerialization.jsonObject(with: data) else { reply(["error": error?.localizedDescription ?? "Attachment upload failed"]); return }
-                results.append(value); next(index + 1)
-            } })
+            let taskId = CraftMacNetwork.TaskId()
+            let task = network.session.uploadTask(with: request, fromFile: fileURL) { [weak self] data, response, error in
+                self?.network.cleanupRedirectState(for: taskId.value)
+                DispatchQueue.main.async {
+                    guard error == nil, (response as? HTTPURLResponse)?.statusCode == 200, let data, let value = try? JSONSerialization.jsonObject(with: data) else { reply(["error": error?.localizedDescription ?? "Attachment upload failed"]); return }
+                    results.append(value); next(index + 1)
+                }
+            }
+            taskId.value = task.taskIdentifier
+            network.resume(task)
         }; next(0)
     }
     private func preview(_ options: [String: Any], scene: CraftMacScene?) {
@@ -936,6 +952,10 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
         let panelId = ObjectIdentifier(panel)
         let observer = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: panel, queue: .main) { [weak self, weak panel] _ in
             guard let self, let panel else { return }
+            if let task = self.panelTasks.removeValue(forKey: panelId) {
+                task.cancel()
+                self.network.cleanupRedirectState(for: task.taskIdentifier)
+            }
             #if CRAFT_MEDIA
             if let playerView = panel.contentView as? AVPlayerView {
                 playerView.player?.pause()
@@ -962,23 +982,46 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
             #endif
         } else {
             let image = NSImageView(); image.imageScaling = .scaleProportionallyUpOrDown; panel.contentView = image
-            network.resume(network.session.dataTask(with: request) { data, response, error in
+            let taskId = CraftMacNetwork.TaskId()
+            let task = network.session.dataTask(with: request) { [weak self, weak image] data, response, error in
+                self?.network.cleanupRedirectState(for: taskId.value)
+                DispatchQueue.main.async { self?.panelTasks.removeValue(forKey: panelId) }
                 guard error == nil, let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
                       let data, data.count <= CraftMacImageCache.maxBytes,
                       let decoded = CraftMacImageCache.decode(data)?.0 else { return }
-                DispatchQueue.main.async { image.image = decoded }
-            })
+                DispatchQueue.main.async { image?.image = decoded }
+            }
+            taskId.value = task.taskIdentifier
+            panelTasks[panelId] = task
+            network.resume(task)
         }
         panel.center(); panel.makeKeyAndOrderFront(nil)
+    }
+    /// Atomically replaces an existing export target without deleting the original before the move succeeds.
+    static func saveExportedFile(from location: URL, to destination: URL) throws {
+        if FileManager.default.fileExists(atPath: destination.path) {
+            _ = try FileManager.default.replaceItemAt(destination, withItemAt: location)
+        } else {
+            try FileManager.default.moveItem(at: location, to: destination)
+        }
     }
     private func export(_ options: [String: Any], reply: @escaping (Any) -> Void) {
         let panel = NSSavePanel(); panel.nameFieldStringValue = options["name"] as? String ?? "Attachment"
         guard panel.runModal() == .OK, let destination = panel.url, let request = network.request(["url": options["url"] ?? ""]) else { reply(false); return }
-        network.resume(network.session.downloadTask(with: request) { location, response, error in
+        let taskId = CraftMacNetwork.TaskId()
+        let task = network.session.downloadTask(with: request) { [weak self] location, response, error in
+            self?.network.cleanupRedirectState(for: taskId.value)
             var saved = false
-            if error == nil, (response as? HTTPURLResponse)?.statusCode == 200, let location { do { if FileManager.default.fileExists(atPath: destination.path) { try FileManager.default.removeItem(at: destination) }; try FileManager.default.moveItem(at: location, to: destination); saved = true } catch {} }
+            if error == nil, (response as? HTTPURLResponse)?.statusCode == 200, let location {
+                do {
+                    try Self.saveExportedFile(from: location, to: destination)
+                    saved = true
+                } catch {}
+            }
             DispatchQueue.main.async { reply(saved) }
-        })
+        }
+        taskId.value = task.taskIdentifier
+        network.resume(task)
     }
     func notification(_ method: String, options: [String: Any], reply: @escaping (Any) -> Void) {
         #if CRAFT_NOTIFICATIONS
@@ -1438,6 +1481,7 @@ final class CraftMacStatusItem: NSObject {
         if let scene { scene.statusItem = nil; scene.window.orderOut(nil); scene.window.close() }
         NSStatusBar.system.removeStatusItem(item)
     }
+    deinit { stopWatchingOutside() }
     var snapshot: [String: Any] {
         ["id": id, "title": item.button?.title ?? "", "tooltip": item.button?.toolTip ?? "", "icon": options["icon"] ?? NSNull(),
          "template": item.button?.image?.isTemplate ?? false, "visible": item.isVisible, "menu": menuItems.count,

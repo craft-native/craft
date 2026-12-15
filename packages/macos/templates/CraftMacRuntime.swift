@@ -997,9 +997,13 @@ final class CraftMacNetwork: NSObject, URLSessionDataDelegate {
     /// for at once, while the window opens and the screen starts, and every request waits for it: the
     /// agent answers nothing else without it. The cookie is HttpOnly and stays in this session, shared
     /// by native windows; it never reaches JavaScript. `answered` gets nil, or why there is no session.
+    final class TaskId: @unchecked Sendable { var value = 0 }
+
     func authorize(_ answered: @escaping (String?) -> Void) {
         gate.lock(); authorized = false; gate.unlock()
-        session.dataTask(with: URLRequest(url: base.appendingPathComponent("native/session"))) { [self] _, response, error in
+        let taskId = TaskId()
+        let task = session.dataTask(with: URLRequest(url: base.appendingPathComponent("native/session"))) { [self] _, response, error in
+            cleanupRedirectState(for: taskId.value)
             guard error == nil, (response as? HTTPURLResponse)?.statusCode == 200 else {
                 // What waits stays unsent: the app shows why and quits.
                 gate.lock(); let waiting = held; held.removeAll(); gate.unlock()
@@ -1009,7 +1013,17 @@ final class CraftMacNetwork: NSObject, URLSessionDataDelegate {
             gate.lock(); authorized = true; let waiting = held; held.removeAll(); gate.unlock()
             waiting.forEach { if $0.state == .suspended { $0.resume() } }
             answered(nil)
-        }.resume()
+        }
+        taskId.value = task.taskIdentifier
+        task.resume()
+    }
+    /// Removes redirect tracking for completion-handler URLSession tasks, which trigger
+    /// `willPerformHTTPRedirection` on the delegate without calling `didCompleteWithError`.
+    func cleanupRedirectState(for taskIdentifier: Int) {
+        queue.addOperation {
+            self.redirectCounts.removeValue(forKey: taskIdentifier)
+            self.redirectErrors.removeValue(forKey: taskIdentifier)
+        }
     }
     /// Sends `task` now, or once the session is issued. Every request to the agent goes through here.
     func resume(_ task: URLSessionTask) {
