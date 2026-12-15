@@ -1390,6 +1390,10 @@ enum CraftNativeActions {
             }
             let options = args.first as? [String: Any] ?? [:]
             DispatchQueue.main.async {
+                guard !isCancelled(requestToken) else {
+                    complete(requestToken, failure("CANCELLED", "Sign in with Apple cancelled"), completion)
+                    return
+                }
                 CraftSignInWithApple.shared.signIn(nonce: options["nonce"] as? String) { result in
                     complete(requestToken, result.mapError { CraftNativeActionError(code: $0.code, message: $0.message) }.map { $0 as Any }, completion)
                 }
@@ -1403,13 +1407,18 @@ enum CraftNativeActions {
                 return
             }
             DispatchQueue.main.async {
+                guard !isCancelled(requestToken) else {
+                    complete(requestToken, failure("CANCELLED", "Passkey request cancelled"), completion)
+                    return
+                }
                 CraftNativePasskeys.shared.perform(
                     requestToken: requestToken,
                     method: method,
                     options: args.first as? [String: Any] ?? [:],
-                    config: config,
-                    completion: completion
-                )
+                    config: config
+                ) { result in
+                    complete(requestToken, result, completion)
+                }
             }
             return
         case ("Dialog", _):
@@ -3080,54 +3089,61 @@ final class CraftNativePasskeys: NSObject, ASAuthorizationControllerDelegate, AS
     }
 
     func cancel(requestToken: String) {
-        controllers.removeValue(forKey: requestToken)
-        pending = pending.filter { $0.value.requestToken != requestToken }
+        DispatchQueue.main.async {
+            let controller = self.controllers.removeValue(forKey: requestToken)
+            self.pending = self.pending.filter { $0.value.requestToken != requestToken }
+            if #available(iOS 16.0, *) { controller?.cancel() }
+        }
     }
 
     func authorizationController(controller: ASAuthorizationController, didCompleteWithAuthorization authorization: ASAuthorization) {
-        let key = ObjectIdentifier(controller)
-        guard let request = pending.removeValue(forKey: key) else { return }
-        controllers.removeValue(forKey: request.requestToken)
-        if let registration = authorization.credential as? ASAuthorizationPlatformPublicKeyCredentialRegistration {
-            guard let attestationObject = registration.rawAttestationObject else {
-                request.completion(.failure(CraftNativeActionError(code: "PASSKEY_FAILED", message: "Apple returned a registration without an attestation object")))
+        DispatchQueue.main.async {
+            let key = ObjectIdentifier(controller)
+            guard let request = self.pending.removeValue(forKey: key) else { return }
+            self.controllers.removeValue(forKey: request.requestToken)
+            if let registration = authorization.credential as? ASAuthorizationPlatformPublicKeyCredentialRegistration {
+                guard let attestationObject = registration.rawAttestationObject else {
+                    request.completion(.failure(CraftNativeActionError(code: "PASSKEY_FAILED", message: "Apple returned a registration without an attestation object")))
+                    return
+                }
+                request.completion(.success([
+                    "id": Self.base64url(registration.credentialID),
+                    "rawId": Self.base64url(registration.credentialID),
+                    "type": "public-key",
+                    "response": [
+                        "clientDataJSON": Self.base64url(registration.rawClientDataJSON),
+                        "attestationObject": Self.base64url(attestationObject),
+                    ],
+                ]))
                 return
             }
-            request.completion(.success([
-                "id": Self.base64url(registration.credentialID),
-                "rawId": Self.base64url(registration.credentialID),
-                "type": "public-key",
-                "response": [
-                    "clientDataJSON": Self.base64url(registration.rawClientDataJSON),
-                    "attestationObject": Self.base64url(attestationObject),
-                ],
-            ]))
-            return
+            if let assertion = authorization.credential as? ASAuthorizationPlatformPublicKeyCredentialAssertion {
+                var response: [String: Any] = [
+                    "clientDataJSON": Self.base64url(assertion.rawClientDataJSON),
+                    "authenticatorData": Self.base64url(assertion.rawAuthenticatorData),
+                    "signature": Self.base64url(assertion.signature),
+                ]
+                if let userID = assertion.userID { response["userHandle"] = Self.base64url(userID) }
+                request.completion(.success([
+                    "id": Self.base64url(assertion.credentialID),
+                    "rawId": Self.base64url(assertion.credentialID),
+                    "type": "public-key",
+                    "response": response,
+                ]))
+                return
+            }
+            request.completion(.failure(CraftNativeActionError(code: "PASSKEY_FAILED", message: "Apple returned an unsupported passkey credential")))
         }
-        if let assertion = authorization.credential as? ASAuthorizationPlatformPublicKeyCredentialAssertion {
-            var response: [String: Any] = [
-                "clientDataJSON": Self.base64url(assertion.rawClientDataJSON),
-                "authenticatorData": Self.base64url(assertion.rawAuthenticatorData),
-                "signature": Self.base64url(assertion.signature),
-            ]
-            if let userID = assertion.userID { response["userHandle"] = Self.base64url(userID) }
-            request.completion(.success([
-                "id": Self.base64url(assertion.credentialID),
-                "rawId": Self.base64url(assertion.credentialID),
-                "type": "public-key",
-                "response": response,
-            ]))
-            return
-        }
-        request.completion(.failure(CraftNativeActionError(code: "PASSKEY_FAILED", message: "Apple returned an unsupported passkey credential")))
     }
 
     func authorizationController(controller: ASAuthorizationController, didCompleteWithError error: Error) {
-        let key = ObjectIdentifier(controller)
-        guard let request = pending.removeValue(forKey: key) else { return }
-        controllers.removeValue(forKey: request.requestToken)
-        let cancelled = (error as? ASAuthorizationError)?.code == .canceled
-        request.completion(.failure(CraftNativeActionError(code: cancelled ? "CANCELLED" : "PASSKEY_FAILED", message: error.localizedDescription)))
+        DispatchQueue.main.async {
+            let key = ObjectIdentifier(controller)
+            guard let request = self.pending.removeValue(forKey: key) else { return }
+            self.controllers.removeValue(forKey: request.requestToken)
+            let cancelled = (error as? ASAuthorizationError)?.code == .canceled
+            request.completion(.failure(CraftNativeActionError(code: cancelled ? "CANCELLED" : "PASSKEY_FAILED", message: error.localizedDescription)))
+        }
     }
 
     func presentationAnchor(for controller: ASAuthorizationController) -> ASPresentationAnchor {

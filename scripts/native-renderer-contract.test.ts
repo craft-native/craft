@@ -5728,6 +5728,17 @@ describe('iOS video export cancellation serialization', () => {
     expect(androidExport).toContain('if (posterInfo == JSONObject.NULL) {\n                poster.delete()\n                poster.parentFile?.delete()\n            }')
     expect(androidCaps).toContain('videoExports[requestToken] = export\n        if (fileRequestCancelled(requestToken))')
   })
+
+  it('serializes iOS Passkeys and SignInWithApple delegates on the main queue with identity and cancellation checks', () => {
+    const iosActions = readFileSync(join(root, 'packages/ios/templates/CraftNativeActions.swift'), 'utf8')
+    const iosUI = readFileSync(join(root, 'packages/ios/templates/CraftNativeUI.swift'), 'utf8')
+    expect(iosActions).toContain('guard !isCancelled(requestToken) else {\n                    complete(requestToken, failure("CANCELLED", "Passkey request cancelled"), completion)')
+    expect(iosActions).toContain('guard !isCancelled(requestToken) else {\n                    complete(requestToken, failure("CANCELLED", "Sign in with Apple cancelled"), completion)')
+    expect(iosActions).toContain('let controller = self.controllers.removeValue(forKey: requestToken)')
+    expect(iosActions).toContain('if #available(iOS 16.0, *) { controller?.cancel() }')
+    expect(iosUI).toContain('guard self.controller === controller else { return }')
+    expect(iosUI).toContain('if #available(iOS 16.0, *) { previous?.cancel() }')
+  })
 })
 
 describe('native tab route delivery and sparse Pressable release guards (#657, #658)', () => {
