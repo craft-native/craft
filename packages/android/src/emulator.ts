@@ -1,4 +1,4 @@
-import { appendFileSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { appendFileSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { availableParallelism, cpus, tmpdir, totalmem } from 'node:os'
 import { basename, isAbsolute, join, resolve } from 'node:path'
@@ -41,6 +41,161 @@ export interface DownloadedArchiveIdentity {
   sha256: string
   leadingHex: string
   looksLike: 'zip' | 'gzip' | 'markup' | 'empty' | 'unknown'
+}
+
+export interface ProcessGroupMember {
+  pid: number
+  ppid: number
+  state: string
+  executable: string
+  elapsedSeconds: number | null
+}
+
+export interface ProcessGroupDisposalFailure {
+  recordedAt: string
+  pgid: number
+  childPid: number
+  childExited: boolean
+  childExitCode: number | null
+  childSignalCode: string | null
+  childExitedElapsedMs: number | null
+  graceMs: number
+  killWaitMs: number
+  termSent: boolean
+  killSent: boolean
+  termElapsedMs: number
+  killElapsedMs: number
+  totalElapsedMs: number
+  members: ProcessGroupMember[]
+}
+
+function executableBasename(raw: string): string {
+  let cleaned = raw.trim()
+  if (cleaned.endsWith(' (deleted)')) cleaned = cleaned.slice(0, -' (deleted)'.length).trim()
+  if (cleaned.endsWith(' <defunct>')) cleaned = cleaned.slice(0, -' <defunct>'.length).trim()
+  if (cleaned.startsWith('(') && cleaned.endsWith(')') && cleaned.length > 2)
+    cleaned = cleaned.slice(1, -1).trim()
+  return basename(cleaned) || 'unknown'
+}
+
+/** Parse POSIX `ps -o etime=` (`[[dd-]hh:]mm:ss`) or numeric seconds into seconds. */
+export function parseElapsedTime(raw: string): number | null {
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  const match = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$/.exec(trimmed)
+  if (match) {
+    const days = match[1] ? Number(match[1]) : 0
+    const hours = match[2] ? Number(match[2]) : 0
+    const minutes = Number(match[3])
+    const seconds = Number(match[4])
+    return days * 86_400 + hours * 3600 + minutes * 60 + seconds
+  }
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) return Number(trimmed)
+  return null
+}
+
+/**
+ * Parse `ps -o pid=,ppid=,pgid=,stat=,etime=,comm=` output for one process
+ * group, keeping only PID, parent PID, state, executable basename and elapsed
+ * time. Command lines and environment are never requested or retained (#663).
+ */
+export function parsePsProcessGroup(output: string, pgid: number): ProcessGroupMember[] {
+  const members: ProcessGroupMember[] = []
+  for (const line of output.split(/\r?\n/)) {
+    const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(.+)$/.exec(line)
+    if (!match) continue
+    const pid = Number(match[1])
+    const ppid = Number(match[2])
+    const memberPgid = Number(match[3])
+    if (memberPgid !== pgid || !Number.isSafeInteger(pid) || !Number.isSafeInteger(ppid)) continue
+    members.push({
+      pid,
+      ppid,
+      state: match[4]!,
+      executable: executableBasename(match[6]!),
+      elapsedSeconds: parseElapsedTime(match[5]!),
+    })
+  }
+  return members.sort((a, b) => a.pid - b.pid)
+}
+
+let cachedLinuxClkTck: number | undefined
+function linuxClkTck(): number {
+  if (cachedLinuxClkTck !== undefined) return cachedLinuxClkTck
+  try {
+    const res = Bun.spawnSync(['getconf', 'CLK_TCK'], { stdout: 'pipe', stderr: 'pipe', timeout: 1000 })
+    const parsed = res.exitCode === 0 ? Number(res.stdout.toString().trim()) : NaN
+    cachedLinuxClkTck = Number.isFinite(parsed) && parsed > 0 ? parsed : 100
+  }
+  catch { cachedLinuxClkTck = 100 }
+  return cachedLinuxClkTck
+}
+
+/**
+ * Inspect Linux `/proc` for members of one process group without ever reading
+ * `/proc/<pid>/cmdline` or `/proc/<pid>/environ` (#663).
+ */
+export function readLinuxProcGroup(pgid: number, options: { procRoot?: string, clkTck?: number } = {}): ProcessGroupMember[] {
+  const procRoot = options.procRoot ?? '/proc'
+  const clkTck = options.clkTck ?? linuxClkTck()
+  let uptimeSeconds: number | null = null
+  try {
+    const first = Number(readFileSync(join(procRoot, 'uptime'), 'utf8').trim().split(/\s+/)[0])
+    if (Number.isFinite(first) && first >= 0) uptimeSeconds = first
+  }
+  catch { /* Elapsed time remains null if uptime is unreadable. */ }
+  let entries: string[]
+  try { entries = readdirSync(procRoot) }
+  catch { return [] }
+  const members: ProcessGroupMember[] = []
+  for (const entry of entries) {
+    if (!/^\d+$/.test(entry)) continue
+    let stat: string
+    try { stat = readFileSync(join(procRoot, entry, 'stat'), 'utf8') }
+    catch { continue }
+    const open = stat.indexOf('(')
+    const close = stat.lastIndexOf(')')
+    if (open <= 0 || close <= open) continue
+    const pid = Number(stat.slice(0, open).trim())
+    const comm = stat.slice(open + 1, close)
+    const fields = stat.slice(close + 1).trim().split(/\s+/)
+    const state = fields[0]
+    const ppid = Number(fields[1])
+    const memberPgid = Number(fields[2])
+    if (!state || memberPgid !== pgid || !Number.isSafeInteger(pid) || !Number.isSafeInteger(ppid)) continue
+    let executable = executableBasename(comm)
+    if (comm.length >= 15) {
+      try {
+        const exeName = executableBasename(readlinkSync(join(procRoot, entry, 'exe')))
+        if (exeName.startsWith(comm)) executable = exeName
+      }
+      catch { /* Unreadable /proc/<pid>/exe falls back to stat comm. */ }
+    }
+    const startTicks = Number(fields[19])
+    const elapsedSeconds = uptimeSeconds !== null && Number.isFinite(startTicks) && startTicks >= 0 && clkTck > 0
+      ? Math.max(0, Math.round((uptimeSeconds - startTicks / clkTck) * 1000) / 1000)
+      : null
+    members.push({ pid, ppid, state, executable, elapsedSeconds })
+  }
+  return members.sort((a, b) => a.pid - b.pid)
+}
+
+/**
+ * Snapshot surviving members of one owned process group on disposal failure.
+ * Records only PIDs, parent PIDs, state, executable basenames and elapsed time.
+ */
+export function inspectProcessGroup(pgid: number): ProcessGroupMember[] {
+  try {
+    if (process.platform === 'linux' && existsSync('/proc'))
+      return readLinuxProcGroup(pgid)
+    const args = process.platform === 'linux'
+      ? ['ps', '-eo', 'pid=,ppid=,pgid=,stat=,etime=,comm=']
+      : ['ps', '-ax', '-o', 'pid=,ppid=,pgid=,stat=,etime=,comm=']
+    const result = Bun.spawnSync(args, { stdout: 'pipe', stderr: 'pipe', timeout: 2000 })
+    if (result.exitCode !== 0) return []
+    return parsePsProcessGroup(result.stdout.toString(), pgid)
+  }
+  catch { return [] }
 }
 
 /**
@@ -200,26 +355,87 @@ export async function createAndroidEmulator(options: AndroidEmulatorOptions): Pr
     try { process.kill(-pid, signal) }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error }
   }
-  async function disposeGroup(pid: number, graceMs: number): Promise<unknown[]> {
+  function recordDisposalFailure(failure: ProcessGroupDisposalFailure): void {
+    try {
+      const path = join(artifacts, 'android-emulator-disposal-failure.json')
+      let failures: ProcessGroupDisposalFailure[] = []
+      if (existsSync(path)) {
+        const existing = JSON.parse(readFileSync(path, 'utf8')) as { failures?: ProcessGroupDisposalFailure[] }
+        if (Array.isArray(existing.failures)) failures = existing.failures
+      }
+      failures.push(failure)
+      writeFileSync(path, `${JSON.stringify({ failures }, null, 2)}\n`)
+    }
+    catch { /* Diagnostic recording must never replace the disposal failure. */ }
+  }
+  async function disposeGroup(record: OwnedProcess): Promise<unknown[]> {
+    const pid = record.process.pid
+    const graceMs = record.graceMs
+    const killWaitMs = 1000
     const errors: unknown[] = []
+    const startedAt = performance.now()
+    let childExited = record.process.exitCode !== null || record.process.signalCode !== null
+    let childExitCode: number | null = record.process.exitCode
+    let childSignalCode: string | null = record.process.signalCode
+    let childExitedElapsedMs: number | null = childExited ? 0 : null
+    const childSettled = record.process.exited.then((code) => {
+      if (!childExited) childExitedElapsedMs = Math.round(performance.now() - startedAt)
+      childExited = true
+      childExitCode = code
+      childSignalCode = record.process.signalCode
+    }, () => {})
+    const waitSlice = async (): Promise<void> => {
+      if (!childExited) await Promise.race([childSettled, Bun.sleep(10)])
+      else await Bun.sleep(10)
+    }
     if (!groupExists(pid)) return errors
     let termSent = false
     try { signalGroup(pid, 'SIGTERM'); termSent = true } catch (error) { errors.push(error) }
     if (termSent) {
       const grace = performance.now() + graceMs
-      while (groupExists(pid) && performance.now() < grace) await Bun.sleep(10)
+      while (groupExists(pid) && performance.now() < grace) await waitSlice()
     }
+    const termElapsedMs = Math.round(performance.now() - startedAt)
     if (!groupExists(pid)) return errors
-    try { signalGroup(pid, 'SIGKILL') } catch (error) { errors.push(error) }
-    const deadline = performance.now() + 1000
-    while (groupExists(pid) && performance.now() < deadline) await Bun.sleep(10)
-    if (groupExists(pid)) throw new AggregateError([...errors, new Error(`Owned Android process group ${pid} remained after disposal`)], `Android cleanup failed; private registry retained at ${owned}`)
+    let killSent = false
+    const killStartedAt = performance.now()
+    try { signalGroup(pid, 'SIGKILL'); killSent = true } catch (error) { errors.push(error) }
+    const deadline = killStartedAt + killWaitMs
+    while (groupExists(pid) && performance.now() < deadline) await waitSlice()
+    if (groupExists(pid) && !childExited) await Promise.race([childSettled, Bun.sleep(0)])
+    const killElapsedMs = Math.round(performance.now() - killStartedAt)
+    const totalElapsedMs = Math.round(performance.now() - startedAt)
+    if (groupExists(pid)) {
+      const members = inspectProcessGroup(pid)
+      recordDisposalFailure({
+        recordedAt: new Date().toISOString(),
+        pgid: pid,
+        childPid: pid,
+        childExited,
+        childExitCode,
+        childSignalCode,
+        childExitedElapsedMs,
+        graceMs,
+        killWaitMs,
+        termSent,
+        killSent,
+        termElapsedMs,
+        killElapsedMs,
+        totalElapsedMs,
+        members,
+      })
+      const summary = members.map(member => `pid=${member.pid} ppid=${member.ppid} state=${member.state} exe=${member.executable} elapsed=${member.elapsedSeconds === null ? 'unknown' : `${member.elapsedSeconds}s`}`).join(', ')
+      throw new AggregateError(
+        [...errors, new Error(`Owned Android process group ${pid} remained after disposal (childExited=${childExited}, totalElapsedMs=${totalElapsedMs}, members=[${summary}])`)],
+        `Android cleanup failed; private registry retained at ${owned}`,
+      )
+    }
     return errors
   }
   function closeProcess(record: OwnedProcess): Promise<void> {
     if (record.closing) return record.closing
     const attempt = (async () => {
-      const errors = await disposeGroup(record.process.pid, record.graceMs)
+      const errors = await disposeGroup(record)
       await record.process.exited
       if (record.output) {
         let timer: ReturnType<typeof setTimeout> | undefined

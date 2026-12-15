@@ -1,9 +1,9 @@
 import { expect, test } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createAndroidEmulator } from '../../../android/src/emulator'
-import type { AndroidEmulatorOptions } from '../../../android/src/emulator'
+import { createAndroidEmulator, parseElapsedTime, parsePsProcessGroup, readLinuxProcGroup } from '../../../android/src/emulator'
+import type { AndroidEmulatorOptions, ProcessGroupDisposalFailure } from '../../../android/src/emulator'
 
 function fixture(hardware: boolean, delayedSettings = false, delayedEvents = false, delayedHome = false, connection: 'normal' | 'stale' | 'offline' = 'normal', bootstrapHome = 'com.android.sdksetup/.DefaultActivity', playStore: 'ready' | 'delayed' | 'missing' = 'ready', homeFocus: 'ready' | 'delayed' | 'foreign' = 'ready'): { root: string, options: AndroidEmulatorOptions } {
   const root = mkdtempSync(join(tmpdir(), 'craft emulator fixture '))
@@ -791,3 +791,206 @@ test('cancelling between readiness probes preserves the exact abort reason after
     rmSync(root, { recursive: true, force: true })
   }
 }, 10000)
+
+test('Linux /proc and POSIX ps process-group parsers record only safe fields and exclude cmdline and env (#663)', () => {
+  const root = mkdtempSync(join(tmpdir(), 'craft-proc-group-'))
+  try {
+    writeFileSync(join(root, 'uptime'), '1000.50 500.00\n')
+    const makeProc = (pid: number, stat: string, opts: { exe?: string } = {}): void => {
+      const dir = join(root, String(pid))
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(join(dir, 'stat'), stat)
+      writeFileSync(join(dir, 'cmdline'), '/opt/sdk/emulator\0--token=SECRET_CMDLINE_VALUE\0')
+      writeFileSync(join(dir, 'environ'), 'SECRET_ENV_KEY=SECRET_ENV_VALUE\0')
+      if (opts.exe) symlinkSync(opts.exe, join(dir, 'exe'))
+    }
+    const tail = (startTicks: number): string => `${'0 '.repeat(13)}${startTicks} 0 0`
+    // Direct emulator leader awaiting reaping (zombie Z state) in group 3065.
+    makeProc(3065, `3065 (emulator) Z 1000 3065 3065 0 -1 ${tail(98000)}`)
+    // Surviving descendant with 15-char truncated comm and deleted exe symlink.
+    makeProc(3099, `3099 (qemu-system-x86) S 3065 3065 3065 0 -1 ${tail(98550)}`, { exe: '/opt/android-sdk/emulator/qemu/linux-x86_64/qemu-system-x86_64 (deleted)' })
+    // Process in a foreign group must never be reported.
+    makeProc(4000, `4000 (unrelated) S 1 4000 4000 0 -1 ${tail(90000)}`)
+
+    const linuxMembers = readLinuxProcGroup(3065, { procRoot: root, clkTck: 100 })
+    expect(linuxMembers).toEqual([
+      { pid: 3065, ppid: 1000, state: 'Z', executable: 'emulator', elapsedSeconds: 20.5 },
+      { pid: 3099, ppid: 3065, state: 'S', executable: 'qemu-system-x86_64', elapsedSeconds: 15 },
+    ])
+    const serializedLinux = JSON.stringify(linuxMembers)
+    expect(serializedLinux).not.toContain('SECRET_CMDLINE_VALUE')
+    expect(serializedLinux).not.toContain('SECRET_ENV_VALUE')
+    expect(serializedLinux).not.toContain('/opt/android-sdk')
+
+    const psOutput = [
+      '  3065  1000  3065 Z      00:20 (emulator)',
+      '  3099  3065  3065 S   1-02:03:04 /Applications/Android Emulator/qemu-system-aarch64',
+      '  4000     1  4000 S      01:02:03 /usr/bin/unrelated',
+    ].join('\n')
+    expect(parsePsProcessGroup(psOutput, 3065)).toEqual([
+      { pid: 3065, ppid: 1000, state: 'Z', executable: 'emulator', elapsedSeconds: 20 },
+      { pid: 3099, ppid: 3065, state: 'S', executable: 'qemu-system-aarch64', elapsedSeconds: 93784 },
+    ])
+    expect(parseElapsedTime('45')).toBe(45)
+    expect(parseElapsedTime('02:15')).toBe(135)
+    expect(parseElapsedTime('01:02:03')).toBe(3723)
+    expect(parseElapsedTime('2-00:00:01')).toBe(172801)
+    expect(parseElapsedTime('')).toBeNull()
+  }
+  finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+test('delayed child exit within grace disposes cleanly without recording a disposal failure (#663)', async () => {
+  const { root, options } = fixture(true)
+  const executable = join(options.sdkRoot, 'emulator/emulator')
+  writeFileSync(
+    executable,
+    readFileSync(executable, 'utf8').replace("trap 'exit 0' TERM INT", "trap 'sleep 0.35; exit 0' TERM INT"),
+    { mode: 0o755 },
+  )
+  let session: Awaited<ReturnType<typeof createAndroidEmulator>> | undefined
+  try {
+    session = await createAndroidEmulator(options)
+    const pid = Number(readFileSync(join(options.sdkRoot, 'emulator.pid'), 'utf8'))
+    const owned = readFileSync(join(options.sdkRoot, 'owned'), 'utf8')
+    await session.dispose()
+    expect(() => process.kill(-pid, 0)).toThrow()
+    expect(existsSync(owned)).toBe(false)
+    expect(existsSync(join(options.artifactsDirectory, 'android-emulator-disposal-failure.json'))).toBe(false)
+  }
+  finally { await session?.dispose().catch(() => {}); rmSync(root, { recursive: true, force: true }) }
+}, 15_000)
+
+test('a surviving descendant after direct child exit records sanitized group diagnostics and retains the private registry (#663)', async () => {
+  const { root, options } = fixture(true)
+  const helper = join(options.sdkRoot, 'emulator/qemu-helper')
+  writeFileSync(helper, `#!/bin/sh
+set -eu
+trap '' TERM INT
+printf '%s' "$$" > "$ANDROID_HOME/helper.pid"
+while :; do sleep 1; done
+`, { mode: 0o755 })
+  const executable = join(options.sdkRoot, 'emulator/emulator')
+  writeFileSync(executable, `#!/bin/sh
+set -eu
+if [ "$1" = -accel-check ]; then exit 0; fi
+printf '%s' "$$" > "$ANDROID_HOME/emulator.pid"
+printf 'emulator %s\\n' "$*" >> "$ANDROID_HOME/calls"
+CRAFT_SECRET_ENV=ENV_LEAK_GUARD "${helper}" --secret-token=CMDLINE_LEAK_GUARD &
+touch "$ANDROID_HOME/started"
+trap 'exit 0' TERM INT
+while :; do sleep 1; done
+`, { mode: 0o755 })
+  const originalKill = process.kill
+  let session: Awaited<ReturnType<typeof createAndroidEmulator>> | undefined
+  let pid = 0
+  try {
+    session = await createAndroidEmulator(options)
+    pid = Number(readFileSync(join(options.sdkRoot, 'emulator.pid'), 'utf8'))
+    const helperPid = await waitForOwnedPid(join(options.sdkRoot, 'helper.pid'))
+    const owned = readFileSync(join(options.sdkRoot, 'owned'), 'utf8')
+    // Allow SIGTERM so the direct emulator child exits cleanly, then block SIGKILL
+    // so the TERM-ignoring descendant remains in the owned process group.
+    process.kill = ((selected: number, signal?: NodeJS.Signals | number) => {
+      if (selected === -pid && signal === 'SIGKILL') throw Object.assign(new Error('Fixture SIGKILL denied'), { code: 'EPERM' })
+      return originalKill(selected, signal)
+    }) as typeof process.kill
+    let failure: unknown
+    try { await session.dispose() }
+    catch (error) { failure = error }
+    expect(failure).toBeInstanceOf(AggregateError)
+    expect(existsSync(owned)).toBe(true)
+    expect(() => originalKill(-pid, 0)).not.toThrow()
+
+    const reportPath = join(options.artifactsDirectory, 'android-emulator-disposal-failure.json')
+    expect(existsSync(reportPath)).toBe(true)
+    const rawReport = readFileSync(reportPath, 'utf8')
+    const parsed = JSON.parse(rawReport) as { failures: ProcessGroupDisposalFailure[] }
+    expect(parsed.failures).toHaveLength(1)
+    const record = parsed.failures[0]!
+    expect(record.pgid).toBe(pid)
+    expect(record.childPid).toBe(pid)
+    expect(record.childExited).toBe(true)
+    expect(record.childExitCode).toBe(0)
+    expect(record.termSent).toBe(true)
+    expect(record.killSent).toBe(false)
+    expect(record.termElapsedMs).toBeGreaterThanOrEqual(0)
+    expect(record.killElapsedMs).toBeGreaterThanOrEqual(0)
+    expect(record.totalElapsedMs).toBeGreaterThanOrEqual(record.termElapsedMs)
+    const surviving = record.members.find(member => member.pid === helperPid)
+    expect(surviving).toBeDefined()
+    expect(Number.isInteger(surviving!.ppid)).toBe(true)
+    expect(surviving!.state.length).toBeGreaterThan(0)
+    expect(surviving!.executable.length).toBeGreaterThan(0)
+    expect(surviving!.executable).not.toContain('/')
+    expect(surviving!.elapsedSeconds).not.toBeNull()
+    expect(surviving!.elapsedSeconds!).toBeGreaterThanOrEqual(0)
+    expect(Object.keys(surviving!).sort()).toEqual(['elapsedSeconds', 'executable', 'pid', 'ppid', 'state'])
+
+    const combinedDiagnostics = `${rawReport}\n${String(failure)}\n${JSON.stringify((failure as AggregateError).errors.map(String))}`
+    for (const secret of ['CMDLINE_LEAK_GUARD', '--secret-token', 'ENV_LEAK_GUARD', 'CRAFT_SECRET_ENV', 'private device', 'config.ini'])
+      expect(combinedDiagnostics).not.toContain(secret)
+    expect(rawReport).not.toContain('private registry')
+    expect(rawReport).not.toContain(owned)
+
+    process.kill = originalKill
+    await session.dispose()
+    expect(existsSync(owned)).toBe(false)
+    expect(() => originalKill(-pid, 0)).toThrow()
+  }
+  finally {
+    process.kill = originalKill
+    if (pid) { try { originalKill(-pid, 'SIGKILL') } catch { /* already reaped */ } }
+    await session?.dispose().catch(() => {})
+    await Bun.sleep(50)
+    rmSync(root, { recursive: true, force: true })
+  }
+}, 40_000)
+
+test('a surviving direct child records childExited=false with member metadata and retains the private registry (#663)', async () => {
+  const { root, options } = fixture(true)
+  const originalKill = process.kill
+  let session: Awaited<ReturnType<typeof createAndroidEmulator>> | undefined
+  let pid = 0
+  try {
+    session = await createAndroidEmulator({ ...options, env: { ...options.env, CRAFT_SECRET_ENV: 'DIRECT_ENV_SECRET' } })
+    pid = Number(readFileSync(join(options.sdkRoot, 'emulator.pid'), 'utf8'))
+    const owned = readFileSync(join(options.sdkRoot, 'owned'), 'utf8')
+    process.kill = ((selected: number, signal?: NodeJS.Signals | number) => {
+      if (selected === -pid && signal !== 0) throw Object.assign(new Error('Fixture signal denied'), { code: 'EPERM' })
+      return originalKill(selected, signal)
+    }) as typeof process.kill
+    await expect(session.dispose()).rejects.toThrow()
+    expect(existsSync(owned)).toBe(true)
+
+    const reportPath = join(options.artifactsDirectory, 'android-emulator-disposal-failure.json')
+    expect(existsSync(reportPath)).toBe(true)
+    const rawReport = readFileSync(reportPath, 'utf8')
+    const parsed = JSON.parse(rawReport) as { failures: ProcessGroupDisposalFailure[] }
+    expect(parsed.failures).toHaveLength(1)
+    const record = parsed.failures[0]!
+    expect(record.pgid).toBe(pid)
+    expect(record.childExited).toBe(false)
+    expect(record.childExitedElapsedMs).toBeNull()
+    const direct = record.members.find(member => member.pid === pid)
+    expect(direct).toBeDefined()
+    expect(direct!.ppid).toBe(process.pid)
+    expect(direct!.state.length).toBeGreaterThan(0)
+    expect(direct!.executable).not.toContain('/')
+    expect(rawReport).not.toContain('DIRECT_ENV_SECRET')
+    expect(rawReport).not.toContain('-avd')
+    expect(rawReport).not.toContain('private device')
+    expect(rawReport).not.toContain('private registry')
+
+    process.kill = originalKill
+    await session.dispose()
+    expect(existsSync(owned)).toBe(false)
+  }
+  finally {
+    process.kill = originalKill
+    if (pid) { try { originalKill(-pid, 'SIGKILL') } catch { /* already reaped */ } }
+    await session?.dispose().catch(() => {})
+    await Bun.sleep(50)
+    rmSync(root, { recursive: true, force: true })
+  }
+}, 15_000)
