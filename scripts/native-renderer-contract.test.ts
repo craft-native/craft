@@ -5692,6 +5692,11 @@ describe('native camera payment card scanner parity across SDK, iOS, and Android
     // iOS device-SDK compile probe exercises card scanner capability (#662)
     const iosCompileTemplates = readFileSync(join(root, 'packages/ios/scripts/compile-templates.ts'), 'utf8')
     expect(iosCompileTemplates).toContain('enableCardScanner: true,')
+
+    // Single-flight busy guards on iOS (CardScanner + QRScanner) and Android (CardScanner) (#662)
+    expect(iosActions).toContain('A card scan is already in progress')
+    expect(iosActions).toContain('A QR scan is already in progress')
+    expect(androidCapabilities).toContain('A card scan is already in progress')
   })
 })
 

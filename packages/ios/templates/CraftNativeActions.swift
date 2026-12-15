@@ -4219,46 +4219,58 @@ private final class CraftNativeQRScanner: NSObject {
         isCancelled: @escaping () -> Bool,
         completion: @escaping (Result<Any, CraftNativeActionError>) -> Void
     ) {
-        if isCancelled() {
-            completion(.failure(CraftNativeActionError(code: "CANCELLED", message: "QR scan cancelled")))
-            return
-        }
-        let status = AVCaptureDevice.authorizationStatus(for: .video)
-        let proceed: (Bool) -> Void = { granted in
-            DispatchQueue.main.async {
-                if isCancelled() {
-                    completion(.failure(CraftNativeActionError(code: "CANCELLED", message: "QR scan cancelled")))
-                    return
-                }
-                guard granted else {
-                    completion(.failure(CraftNativeActionError(code: "PERMISSION_DENIED", message: "Camera permission is required to scan QR codes")))
-                    return
-                }
-                guard let presenter = CraftPresenter.topViewController() else {
-                    completion(.failure(CraftNativeActionError(code: "PRESENTATION_FAILED", message: "No active view controller to present QR scanner")))
-                    return
-                }
-                let scanner = CraftNativeQRScannerViewController { result in
-                    if activeToken == requestToken {
-                        activeToken = nil
-                        activeController = nil
-                    }
-                    completion(result)
-                }
-                activeToken = requestToken
-                activeController = scanner
-                let nav = UINavigationController(rootViewController: scanner)
-                nav.modalPresentationStyle = .fullScreen
-                presenter.present(nav, animated: true)
+        DispatchQueue.main.async {
+            if isCancelled() {
+                completion(.failure(CraftNativeActionError(code: "CANCELLED", message: "QR scan cancelled")))
+                return
             }
-        }
-        switch status {
-        case .authorized:
-            proceed(true)
-        case .notDetermined:
-            AVCaptureDevice.requestAccess(for: .video, completionHandler: proceed)
-        default:
-            proceed(false)
+            if activeToken != nil || activeController != nil {
+                completion(.failure(CraftNativeActionError(code: "PRESENTATION_FAILED", message: "A QR scan is already in progress")))
+                return
+            }
+            activeToken = requestToken
+            let releaseSlot: () -> Void = {
+                if activeToken == requestToken {
+                    activeToken = nil
+                    activeController = nil
+                }
+            }
+            let status = AVCaptureDevice.authorizationStatus(for: .video)
+            let proceed: (Bool) -> Void = { granted in
+                DispatchQueue.main.async {
+                    if isCancelled() || activeToken != requestToken {
+                        releaseSlot()
+                        completion(.failure(CraftNativeActionError(code: "CANCELLED", message: "QR scan cancelled")))
+                        return
+                    }
+                    guard granted else {
+                        releaseSlot()
+                        completion(.failure(CraftNativeActionError(code: "PERMISSION_DENIED", message: "Camera permission is required to scan QR codes")))
+                        return
+                    }
+                    guard let presenter = CraftPresenter.topViewController() else {
+                        releaseSlot()
+                        completion(.failure(CraftNativeActionError(code: "PRESENTATION_FAILED", message: "No active view controller to present QR scanner")))
+                        return
+                    }
+                    let scanner = CraftNativeQRScannerViewController { result in
+                        releaseSlot()
+                        completion(result)
+                    }
+                    activeController = scanner
+                    let nav = UINavigationController(rootViewController: scanner)
+                    nav.modalPresentationStyle = .fullScreen
+                    presenter.present(nav, animated: true)
+                }
+            }
+            switch status {
+            case .authorized:
+                proceed(true)
+            case .notDetermined:
+                AVCaptureDevice.requestAccess(for: .video, completionHandler: proceed)
+            default:
+                proceed(false)
+            }
         }
     }
 
@@ -4602,60 +4614,73 @@ private final class CraftNativeCardScanner: NSObject {
         isCancelled: @escaping () -> Bool,
         completion: @escaping (Result<Any, CraftNativeActionError>) -> Void
     ) {
-        if isCancelled() {
-            completion(.failure(CraftNativeActionError(code: "CANCELLED", message: "Card scan cancelled")))
-            return
-        }
         let captureCvc = (options["captureCvc"] as? Bool) ?? false
         let allowManualFallback = (options["allowManualFallback"] as? Bool) ?? true
         let title = (options["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let backSidePrompt = (options["backSidePrompt"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        let status = AVCaptureDevice.authorizationStatus(for: .video)
-        let proceed: (Bool) -> Void = { granted in
-            DispatchQueue.main.async {
-                if isCancelled() {
-                    completion(.failure(CraftNativeActionError(code: "CANCELLED", message: "Card scan cancelled")))
-                    return
-                }
-                guard granted else {
-                    completion(.failure(CraftNativeActionError(code: "PERMISSION_DENIED", message: "Camera permission is required to scan a payment card")))
-                    return
-                }
-                guard AVCaptureDevice.default(for: .video) != nil else {
-                    completion(.failure(CraftNativeActionError(code: "UNAVAILABLE", message: "Camera is unavailable on this device")))
-                    return
-                }
-                guard let presenter = CraftPresenter.topViewController() else {
-                    completion(.failure(CraftNativeActionError(code: "PRESENTATION_FAILED", message: "No active view controller to present card scanner")))
-                    return
-                }
-                let scanner = CraftNativeCardScannerViewController(
-                    captureCvc: captureCvc,
-                    allowManualFallback: allowManualFallback,
-                    scannerTitle: (title?.isEmpty == false ? title! : "Scan Card"),
-                    backSidePrompt: (backSidePrompt?.isEmpty == false ? backSidePrompt! : "Flip card to scan printed CVC, or skip to enter manually")
-                ) { result in
-                    if activeToken == requestToken {
-                        activeToken = nil
-                        activeController = nil
-                    }
-                    completion(result)
-                }
-                activeToken = requestToken
-                activeController = scanner
-                let nav = UINavigationController(rootViewController: scanner)
-                nav.modalPresentationStyle = .fullScreen
-                presenter.present(nav, animated: true)
+        DispatchQueue.main.async {
+            if isCancelled() {
+                completion(.failure(CraftNativeActionError(code: "CANCELLED", message: "Card scan cancelled")))
+                return
             }
-        }
-        switch status {
-        case .authorized:
-            proceed(true)
-        case .notDetermined:
-            AVCaptureDevice.requestAccess(for: .video, completionHandler: proceed)
-        default:
-            proceed(false)
+            if activeToken != nil || activeController != nil {
+                completion(.failure(CraftNativeActionError(code: "PRESENTATION_FAILED", message: "A card scan is already in progress")))
+                return
+            }
+            activeToken = requestToken
+            let releaseSlot: () -> Void = {
+                if activeToken == requestToken {
+                    activeToken = nil
+                    activeController = nil
+                }
+            }
+            let status = AVCaptureDevice.authorizationStatus(for: .video)
+            let proceed: (Bool) -> Void = { granted in
+                DispatchQueue.main.async {
+                    if isCancelled() || activeToken != requestToken {
+                        releaseSlot()
+                        completion(.failure(CraftNativeActionError(code: "CANCELLED", message: "Card scan cancelled")))
+                        return
+                    }
+                    guard granted else {
+                        releaseSlot()
+                        completion(.failure(CraftNativeActionError(code: "PERMISSION_DENIED", message: "Camera permission is required to scan a payment card")))
+                        return
+                    }
+                    guard AVCaptureDevice.default(for: .video) != nil else {
+                        releaseSlot()
+                        completion(.failure(CraftNativeActionError(code: "UNAVAILABLE", message: "Camera is unavailable on this device")))
+                        return
+                    }
+                    guard let presenter = CraftPresenter.topViewController() else {
+                        releaseSlot()
+                        completion(.failure(CraftNativeActionError(code: "PRESENTATION_FAILED", message: "No active view controller to present card scanner")))
+                        return
+                    }
+                    let scanner = CraftNativeCardScannerViewController(
+                        captureCvc: captureCvc,
+                        allowManualFallback: allowManualFallback,
+                        scannerTitle: (title?.isEmpty == false ? title! : "Scan Card"),
+                        backSidePrompt: (backSidePrompt?.isEmpty == false ? backSidePrompt! : "Flip card to scan printed CVC, or skip to enter manually")
+                    ) { result in
+                        releaseSlot()
+                        completion(result)
+                    }
+                    activeController = scanner
+                    let nav = UINavigationController(rootViewController: scanner)
+                    nav.modalPresentationStyle = .fullScreen
+                    presenter.present(nav, animated: true)
+                }
+            }
+            switch status {
+            case .authorized:
+                proceed(true)
+            case .notDetermined:
+                AVCaptureDevice.requestAccess(for: .video, completionHandler: proceed)
+            default:
+                proceed(false)
+            }
         }
     }
 

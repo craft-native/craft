@@ -423,11 +423,13 @@ internal class CraftNativeCapabilities(
         onMain {
             if (pendingCardScannerPermission?.requestToken == requestToken) {
                 pendingCardScannerPermission = null
+                cancelled.remove(requestToken)
             }
             if (activeCardScanner?.requestToken == requestToken) {
                 val session = activeCardScanner
                 activeCardScanner = null
                 session?.cancelExternally()
+                cancelled.remove(requestToken)
             }
         }
         // CRAFT_CARD_SCANNER_CANCEL_END
