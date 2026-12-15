@@ -178,6 +178,74 @@ final class CraftMacScrollView: NSScrollView {
     }
 }
 
+/// Shared 2D weighted CSS Grid solver backed by `craft_native_grid_v2` in `libcraft-layout.a`.
+enum CraftMacGrid {
+    struct Track { var kind: UInt32; var value: Float; var minPx: Float; var maxPx: Float }
+    struct Cell {
+        var colStart: UInt32; var colEnd: UInt32; var colSpan: UInt32
+        var rowStart: UInt32; var rowEnd: UInt32; var rowSpan: UInt32
+        var intrinsicWidth: Float; var intrinsicHeight: Float
+        var marginTop: Float; var marginRight: Float; var marginBottom: Float; var marginLeft: Float
+        var justifySelf: UInt32; var alignSelf: UInt32
+    }
+    struct Container {
+        var availableWidth: Float; var availableHeight: Float
+        var paddingTop: Float; var paddingRight: Float; var paddingBottom: Float; var paddingLeft: Float
+        var columnGap: Float; var rowGap: Float; var autoRowHeight: Float
+        var justifyItems: UInt32; var alignItems: UInt32; var dense: UInt32
+    }
+    struct Frame { var x: Float; var y: Float; var width: Float; var height: Float }
+    struct ContentSize { var width: Float; var height: Float }
+
+    typealias Function = @convention(c) (
+        UnsafePointer<Container>,
+        UnsafePointer<Track>?, Int,
+        UnsafePointer<Track>?, Int,
+        UnsafePointer<Cell>?, Int,
+        UnsafeMutablePointer<Frame>?,
+        UnsafeMutablePointer<ContentSize>
+    ) -> Int32
+
+    static let function: Function? = {
+        guard let address = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "craft_native_grid_v2") else { return nil }
+        return unsafeBitCast(address, to: Function.self)
+    }()
+
+    static func parseTracks(_ raw: Any?, fallbackCount: Int) -> [Track] {
+        if let list = raw as? [[String: Any]], !list.isEmpty {
+            return list.map { item in
+                let kindStr = item["kind"] as? String ?? "fr"
+                let kind: UInt32 = kindStr == "px" ? 1 : kindStr == "auto" ? 2 : 0
+                let val = (item["value"] as? NSNumber)?.floatValue ?? 1
+                let minPx = (item["min"] as? NSNumber)?.floatValue ?? 0
+                let maxPx = (item["max"] as? NSNumber)?.floatValue ?? 0
+                return Track(kind: kind, value: val, minPx: minPx, maxPx: maxPx)
+            }
+        }
+        let count = max(1, fallbackCount)
+        return (0..<count).map { _ in Track(kind: 0, value: 1, minPx: 0, maxPx: 0) }
+    }
+
+    static func layout(container: Container, colTracks: [Track], rowTracks: [Track], cells: [Cell]) -> ([CGRect], CGSize)? {
+        guard let fn = function else { return nil }
+        var c = container
+        var outFrames = [Frame](repeating: Frame(x: 0, y: 0, width: 0, height: 0), count: max(1, cells.count))
+        var outSize = ContentSize(width: 0, height: 0)
+        let status: Int32 = colTracks.withUnsafeBufferPointer { cBuf in
+            rowTracks.withUnsafeBufferPointer { rBuf in
+                cells.withUnsafeBufferPointer { cellBuf in
+                    outFrames.withUnsafeMutableBufferPointer { fBuf in
+                        fn(&c, cBuf.baseAddress, colTracks.count, rBuf.baseAddress, rowTracks.count, cellBuf.baseAddress, cells.count, fBuf.baseAddress, &outSize)
+                    }
+                }
+            }
+        }
+        guard status == 0 else { return nil }
+        let rects = outFrames.prefix(cells.count).map { CGRect(x: CGFloat($0.x), y: CGFloat($0.y), width: CGFloat($0.width), height: CGFloat($0.height)) }
+        return (rects, CGSize(width: CGFloat(outSize.width), height: CGFloat(outSize.height)))
+    }
+}
+
 final class CraftMacFlow: NSView {
     var boxes: [CraftMacBox] = []
     var style: [String: Any] = [:]
@@ -203,6 +271,60 @@ final class CraftMacFlow: NSView {
         let inner = CGSize(width: max(0, size.width - left - right), height: max(0, size.height - top - bottom))
         let visible = boxes.filter { !$0.isHidden && $0.kind != "Modal" && $0.layoutStyle["position"] as? String != "absolute" }
         let gap = dimension(style["gap"], base: inner.width) ?? 0
+        if style["display"] as? String == "grid" {
+            let colGap = dimension(style["columnGap"], base: inner.width) ?? gap
+            let rowGap = dimension(style["rowGap"], base: inner.height) ?? gap
+            let colCount = max(1, (style["gridColumns"] as? NSNumber)?.intValue ?? 1)
+            let colTracks = CraftMacGrid.parseTracks(style["gridColumnTracks"], fallbackCount: colCount)
+            let rowCount = (style["gridRows"] as? NSNumber)?.intValue ?? 0
+            let rowTracks: [CraftMacGrid.Track] = (style["gridRowTracks"] as? [[String: Any]] != nil)
+                ? CraftMacGrid.parseTracks(style["gridRowTracks"], fallbackCount: max(1, rowCount))
+                : (rowCount > 0 ? (0..<rowCount).map { _ in CraftMacGrid.Track(kind: 0, value: 1, minPx: 0, maxPx: 0) } : [])
+            let cells = visible.map { box -> CraftMacGrid.Cell in
+                let ls = box.layoutStyle
+                let colEndRaw = (ls["gridColumnEnd"] as? NSNumber)?.intValue ?? 0
+                let rowEndRaw = (ls["gridRowEnd"] as? NSNumber)?.intValue ?? 0
+                let m = number(ls["margin"]) ?? 0
+                return CraftMacGrid.Cell(
+                    colStart: UInt32(max(0, (ls["gridColumnStart"] as? NSNumber)?.intValue ?? 0)),
+                    colEnd: colEndRaw < 0 ? 0xFFFFFFFF : UInt32(max(0, colEndRaw)),
+                    colSpan: UInt32(max(1, (ls["gridColumnSpan"] as? NSNumber)?.intValue ?? 1)),
+                    rowStart: UInt32(max(0, (ls["gridRowStart"] as? NSNumber)?.intValue ?? 0)),
+                    rowEnd: rowEndRaw < 0 ? 0xFFFFFFFF : UInt32(max(0, rowEndRaw)),
+                    rowSpan: UInt32(max(1, (ls["gridRowSpan"] as? NSNumber)?.intValue ?? 1)),
+                    intrinsicWidth: Float(box.measure(width: inner.width / CGFloat(colTracks.count), stretch: true).width),
+                    intrinsicHeight: Float(box.measure(width: inner.width / CGFloat(colTracks.count), stretch: true).height),
+                    marginTop: Float(number(ls["marginTop"]) ?? number(ls["marginVertical"]) ?? m),
+                    marginRight: Float(number(ls["marginRight"]) ?? number(ls["marginHorizontal"]) ?? m),
+                    marginBottom: Float(number(ls["marginBottom"]) ?? number(ls["marginVertical"]) ?? m),
+                    marginLeft: Float(number(ls["marginLeft"]) ?? number(ls["marginHorizontal"]) ?? m),
+                    justifySelf: 0,
+                    alignSelf: 0
+                )
+            }
+            let containerInput = CraftMacGrid.Container(
+                availableWidth: Float(size.width),
+                availableHeight: size.height > 0 ? Float(size.height) : Float.nan,
+                paddingTop: Float(top), paddingRight: Float(right), paddingBottom: Float(bottom), paddingLeft: Float(left),
+                columnGap: Float(colGap), rowGap: Float(rowGap),
+                autoRowHeight: Float(number(style["gridAutoRows"]) ?? 0),
+                justifyItems: 4, alignItems: 4, dense: 0
+            )
+            if let (rects, _) = CraftMacGrid.layout(container: containerInput, colTracks: colTracks, rowTracks: rowTracks, cells: cells) {
+                for (index, box) in visible.enumerated() where index < rects.count {
+                    box.frame = rects[index]
+                }
+                for box in boxes where !box.isHidden && box.kind != "Modal" && box.layoutStyle["position"] as? String == "absolute" {
+                    let measured = box.measure(width: size.width)
+                    let leading = dimension(box.layoutStyle["left"], base: size.width), trailing = dimension(box.layoutStyle["right"], base: size.width)
+                    let above = dimension(box.layoutStyle["top"], base: size.height), below = dimension(box.layoutStyle["bottom"], base: size.height)
+                    let width = dimension(box.layoutStyle["width"], base: size.width) ?? (leading != nil && trailing != nil ? max(0, size.width - leading! - trailing!) : measured.width)
+                    let height = dimension(box.layoutStyle["height"], base: size.height) ?? (above != nil && below != nil ? max(0, size.height - above! - below!) : measured.height)
+                    box.frame = CGRect(x: (leading ?? (trailing.map { size.width - $0 - width } ?? 0)), y: (above ?? (below.map { size.height - $0 - height } ?? 0)), width: width, height: height)
+                }
+                return
+            }
+        }
         // Margins on the cross axis (left and right in a column, top and bottom in a row) shrink what a child may fill and offset it.
         func crossMargins(_ box: CraftMacBox) -> (start: CGFloat, end: CGFloat) {
             let layout = box.layoutStyle
@@ -569,13 +691,16 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         case "Sidebar": control = CraftMacSidebar(box: self)
         case "SplitView": control = CraftMacSplit(box: self)
         case "Svg": control = CraftMacSvgView()
+        case "SegmentedControl":
+            let seg = NSSegmentedControl(labels: [], trackingMode: .selectOne, target: self, action: #selector(changed))
+            control = seg
         #if CRAFT_MAPS
         case "Map": control = CraftMacMapView(box: self)
         #endif
         #if CRAFT_WEBKIT
         case "WebView": control = CraftMacWebHost(box: self)
         #endif
-        case "View", "SafeAreaView", "Pressable", "TouchableOpacity", "TouchableHighlight", "KeyboardAvoidingView", "Modal":
+        case "View", "SafeAreaView", "Pressable", "TouchableOpacity", "TouchableHighlight", "KeyboardAvoidingView", "Modal", "FocusGuide":
             let container = CraftMacFlow(); flow = container; control = container
         default:
             let text = NSTextField(labelWithString: "Unsupported native control: \(kind)"); control = text
@@ -627,15 +752,48 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             border.backgroundColor = CraftMacColor.parse(style["borderColor"], fallback: .separatorColor).cgColor
             border.isHidden = hidden
         }
-        if let name = props["material"] as? String {
+        if let name = (props["material"] as? String ?? style["material"] as? String), !name.isEmpty {
             if material == nil { let effect = NSVisualEffectView(); effect.state = .followsWindowActiveState; addSubview(effect, positioned: .below, relativeTo: control); material = effect }
             // Chrome shows the desktop through it; a floating surface (a command bar, a popover, Liquid Glass) blurs the window's own content.
             let materials: [String: NSVisualEffectView.Material] = ["sidebar": .sidebar, "header": .headerView, "window": .windowBackground, "titlebar": .titlebar,
-                "popover": .popover, "menu": .menu, "hud": .hudWindow, "sheet": .sheet, "underPage": .underPageBackground, "glass": .hudWindow]
+                "popover": .popover, "menu": .menu, "hud": .hudWindow, "sheet": .sheet, "underPage": .underPageBackground,
+                "glass": .hudWindow, "ultraThin": .hudWindow, "thin": .popover, "regular": .sidebar, "thick": .windowBackground]
             material?.material = materials[name] ?? .headerView
-            material?.blendingMode = ["popover", "menu", "hud", "sheet", "glass"].contains(name) ? .withinWindow : .behindWindow
+            material?.blendingMode = ["popover", "menu", "hud", "sheet", "glass", "ultraThin", "thin"].contains(name) ? .withinWindow : .behindWindow
             if name == "hud" || name == "glass" { material?.state = .active }
         } else { material?.removeFromSuperview(); material = nil }
+        if let anim = style["animation"] as? [String: Any], let animName = anim["name"] as? String, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            let duration = max(0.2, ((anim["durationMs"] as? NSNumber)?.doubleValue ?? 1500.0) / 1000.0)
+            let key = "craft.native.anim.\(animName)"
+            if layer?.animation(forKey: key) == nil {
+                if animName == "pulse" {
+                    let a = CABasicAnimation(keyPath: "opacity")
+                    a.fromValue = 1.0; a.toValue = 0.42; a.duration = duration / 2; a.autoreverses = true; a.repeatCount = .infinity
+                    layer?.add(a, forKey: key)
+                } else if animName == "spin" {
+                    let a = CABasicAnimation(keyPath: "transform.rotation.z")
+                    a.fromValue = 0.0; a.toValue = Double.pi * 2; a.duration = duration; a.repeatCount = .infinity
+                    layer?.add(a, forKey: key)
+                } else if animName == "ping" {
+                    let s = CABasicAnimation(keyPath: "transform.scale"); s.fromValue = 1.0; s.toValue = 1.85
+                    let o = CABasicAnimation(keyPath: "opacity"); o.fromValue = 0.7; o.toValue = 0.0
+                    let g = CAAnimationGroup(); g.animations = [s, o]; g.duration = duration; g.repeatCount = .infinity
+                    layer?.add(g, forKey: key)
+                } else if animName == "shimmer" {
+                    let a = CABasicAnimation(keyPath: "opacity")
+                    a.fromValue = 0.35; a.toValue = 0.85; a.duration = duration / 2; a.autoreverses = true; a.repeatCount = .infinity
+                    layer?.add(a, forKey: key)
+                }
+            }
+        }
+        if let seg = control as? NSSegmentedControl {
+            let items = (props["values"] as? [String]) ?? (props["options"] as? [[String: Any]])?.compactMap { $0["label"] as? String ?? $0["title"] as? String } ?? []
+            if seg.segmentCount != items.count { seg.segmentCount = items.count }
+            for (idx, title) in items.enumerated() { seg.setLabel(title, forSegment: idx) }
+            if let selected = (props["selectedIndex"] as? NSNumber)?.intValue, selected >= 0, selected < seg.segmentCount {
+                seg.selectedSegment = selected
+            }
+        }
         let identifier = props["testID"] as? String ?? props["testId"] as? String ?? props["accessibilityIdentifier"] as? String ?? id
         let label = props["accessibilityLabel"] as? String ?? props["aria-label"] as? String ?? props["title"] as? String
         if isPressable {
@@ -1489,6 +1647,12 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
     }
 
     @objc func changed() {
+        if let seg = control as? NSSegmentedControl {
+            let idx = seg.selectedSegment
+            let label = idx >= 0 && idx < seg.segmentCount ? (seg.label(forSegment: idx) ?? "") : ""
+            fire("onValueChange", ["selectedIndex": idx, "value": label, "nativeEvent": ["selectedIndex": idx, "value": label]])
+            return
+        }
         let state: NSControl.StateValue? = (control as? NSSwitch)?.state ?? (control as? NSButton)?.state
         let value: Any = (control as? NSPopUpButton)?.selectedItem?.representedObject ?? (state == .on)
         fire("onValueChange", ["value": value, "nativeEvent": ["value": value]])

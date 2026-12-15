@@ -850,6 +850,9 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
         }
     }
 
+    private var keepAwakeActivity: NSObjectProtocol?
+    private var wallboardStatusItem: NSStatusItem?
+
     func perform(_ method: String, args: [Any], scene: CraftMacScene?, sender: CraftMacRuntime? = nil, reply: @escaping (Any) -> Void) {
         let options = args.first as? [String: Any] ?? [:]
         switch method {
@@ -932,6 +935,61 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
                 }
             }
         case "setBadge": let count = (args.first as? NSNumber)?.intValue ?? 0; NSApp.dockTile.badgeLabel = count > 0 ? String(count) : nil; reply(true)
+        case "toggleFullscreen":
+            scene?.window.toggleFullScreen(nil); reply(true)
+        case "setFullscreen":
+            let want = args.first as? Bool ?? true
+            if let window = scene?.window {
+                let isFull = window.styleMask.contains(.fullScreen)
+                if want != isFull { window.toggleFullScreen(nil) }
+            }
+            reply(true)
+        case "screens":
+            let list: [[String: Any]] = NSScreen.screens.enumerated().map { idx, screen in
+                let num = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? UInt32(idx)
+                return [
+                    "id": String(num),
+                    "name": screen.localizedName,
+                    "width": Int(screen.frame.width),
+                    "height": Int(screen.frame.height),
+                    "scale": Double(screen.backingScaleFactor),
+                    "isPrimary": screen == NSScreen.screens.first,
+                ]
+            }
+            reply(list)
+        case "openOnDisplay":
+            let displayId = options["displayId"] as? String ?? ""
+            let route = options["route"] as? String ?? initialRoute
+            let name = options["name"] as? String ?? "display-\(displayId)"
+            open(name: name, route: route, options: options)
+            if let target = scenes[name]?.window, let screen = NSScreen.screens.first(where: { (($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value).map(String.init) == displayId }) {
+                target.setFrame(screen.visibleFrame, display: true)
+                if options["fullscreen"] as? Bool == true && !target.styleMask.contains(.fullScreen) {
+                    target.toggleFullScreen(nil)
+                }
+            }
+            reply(["name": name])
+        case "setKeepAwake":
+            let enabled = args.first as? Bool ?? true
+            let reason = args.count > 1 ? (args[1] as? String ?? "Wallboard active") : "Wallboard active"
+            if enabled {
+                if keepAwakeActivity == nil {
+                    keepAwakeActivity = ProcessInfo.processInfo.beginActivity(options: [.idleDisplaySleepDisabled, .idleSystemSleepDisabled], reason: reason)
+                }
+            } else if let token = keepAwakeActivity {
+                ProcessInfo.processInfo.endActivity(token)
+                keepAwakeActivity = nil
+            }
+            reply(true)
+        case "setTrayStatus":
+            let item = wallboardStatusItem ?? NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+            wallboardStatusItem = item
+            if let symbol = options["symbol"] as? String {
+                item.button?.image = CraftMacSymbols.image(symbol, description: options["tooltip"] as? String)
+            }
+            if let title = options["title"] as? String { item.button?.title = title }
+            item.button?.toolTip = options["tooltip"] as? String
+            reply(true)
         case "holdQuit": scene?.holdsQuit = args.first as? Bool != false; reply(true)
         case "quitReady": if let scene { quitReady(scene: scene.name, token: args.first as? String) }; reply(true)
         default: reply(["error": "Unsupported desktop operation: \(method)"])

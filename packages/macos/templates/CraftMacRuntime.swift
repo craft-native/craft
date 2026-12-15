@@ -236,7 +236,7 @@ final class CraftMacScriptThread: Thread {
 final class CraftMacRuntime {
     /// What this host offers a screen. `web` (tabs in a `<WebView>`) only in a build made with `webkit: true`.
     static var capabilities: [String] {
-        var list = ["desktop", "statusItem", "globalShortcuts", "navigation", "browser", "share", "fetch", "eventStream", "storage", "secureStorage", "secureStorageSetIfAbsent", "snapshots", "crypto", "clipboard", "dialog", "linking", "haptics"]
+        var list = ["desktop", "statusItem", "globalShortcuts", "navigation", "browser", "share", "fetch", "eventStream", "webSocket", "storage", "secureStorage", "secureStorageSetIfAbsent", "snapshots", "crypto", "clipboard", "dialog", "linking", "haptics", "power", "window"]
         #if CRAFT_AUDIO
         list.append("audio")
         #endif
@@ -263,6 +263,50 @@ final class CraftMacRuntime {
     /// Decodes what the screen posts (`receive`), in the order it was posted, and keeps its network tasks.
     private let decoder = DispatchQueue(label: "craft.script.decode", qos: .userInteractive)
     private var tasks: [String: URLSessionTask] = [:]
+    private var webSockets: [String: URLSessionWebSocketTask] = [:]
+    private lazy var wsSession = URLSession(configuration: .default)
+
+    private func openWebSocket(id: String, urlStr: String) {
+        guard let url = URL(string: urlStr) else { return }
+        let task = wsSession.webSocketTask(with: url)
+        webSockets[id] = task
+        task.resume()
+        thread.run { [weak self] in
+            _ = self?.context?.evaluateScript("var w = __craftMacWS['\(id)']; if (w) { w.readyState = 1; if (w.onopen) w.onopen({}); }")
+        }
+        receiveWebSocket(id: id, task: task)
+    }
+
+    private func receiveWebSocket(id: String, task: URLSessionWebSocketTask) {
+        task.receive { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success(.string(let text)):
+                if let encoded = try? JSONSerialization.data(withJSONObject: [text]),
+                   let arr = String(data: encoded, encoding: .utf8) {
+                    self.thread.run { [weak self] in
+                        _ = self?.context?.evaluateScript("var w = __craftMacWS['\(id)']; if (w && w.onmessage) w.onmessage({ data: (\(arr))[0] });")
+                    }
+                }
+                self.receiveWebSocket(id: id, task: task)
+            case .failure:
+                self.webSockets.removeValue(forKey: id)
+                self.thread.run { [weak self] in
+                    _ = self?.context?.evaluateScript("var w = __craftMacWS['\(id)']; if (w) { w.readyState = 3; if (w.onclose) w.onclose({}); }")
+                }
+            default:
+                self.receiveWebSocket(id: id, task: task)
+            }
+        }
+    }
+
+    private func sendWebSocket(id: String, text: String) {
+        webSockets[id]?.send(.string(text)) { _ in }
+    }
+
+    private func closeWebSocket(id: String) {
+        webSockets.removeValue(forKey: id)?.cancel(with: .normalClosure, reason: nil)
+    }
     // Script thread only: the context and what the screen asked of it.
     private var context: ZigJSContext?
     private var timers: [Int: CFRunLoopTimer] = [:]
@@ -360,6 +404,12 @@ final class CraftMacRuntime {
         context.setObject(updaterCall, forKeyedSubscript: "craftNativeUpdater" as NSString)
         context.setObject(storageGet, forKeyedSubscript: "craftNativeStorageGet" as NSString)
         context.setObject(storageSet, forKeyedSubscript: "craftNativeStorageSet" as NSString)
+        let wsOpen: @convention(block) (String, String) -> Void = { [weak self] id, urlStr in self?.openWebSocket(id: id, urlStr: urlStr) }
+        let wsSend: @convention(block) (String, String) -> Void = { [weak self] id, text in self?.sendWebSocket(id: id, text: text) }
+        let wsClose: @convention(block) (String) -> Void = { [weak self] id in self?.closeWebSocket(id: id) }
+        context.setObject(wsOpen, forKeyedSubscript: "craftMacOpenWS" as NSString)
+        context.setObject(wsSend, forKeyedSubscript: "craftMacSendWS" as NSString)
+        context.setObject(wsClose, forKeyedSubscript: "craftMacCloseWS" as NSString)
         context.setObject(secureGet, forKeyedSubscript: "craftNativeSecureGet" as NSString)
         context.setObject(snapshotGet, forKeyedSubscript: "craftNativeSnapshotGet" as NSString)
         context.setObject(snapshotSet, forKeyedSubscript: "craftNativeSnapshotSet" as NSString)
@@ -399,6 +449,17 @@ final class CraftMacRuntime {
             setSync: function(key, value) { craftNativeStorageSet(String(key), JSON.stringify(value === undefined ? null : value)); }
         };
         craft.secureStorage = { getSync: function(key) { var value = craftNativeSecureGet(String(key)); return value === null || value === undefined ? null : value; } };
+        globalThis.__craftMacWS = {};
+        globalThis.WebSocket = function(url) {
+            var id = 'ws-' + Math.random().toString(36).slice(2);
+            var self = this;
+            this.readyState = 0;
+            this.send = function(data) { craftMacSendWS(id, String(data)); };
+            this.close = function() { self.readyState = 3; delete __craftMacWS[id]; craftMacCloseWS(id); };
+            __craftMacWS[id] = self;
+            craftMacOpenWS(id, String(url));
+        };
+        globalThis.WebSocket.OPEN = 1;
         craft.snapshots = {
             get: function(name) { var raw = craftNativeSnapshotGet(String(name)); if (raw === null || raw === undefined) return null; try { return JSON.parse(raw); } catch (e) { return null; } },
             set: function(name, value) {
@@ -832,7 +893,7 @@ final class CraftMacRuntime {
         #if CRAFT_WEBKIT
         case "Web": CraftMacWebTabs.shared.perform(method, args, owner: self, answer: { [weak self] value in self?.answer(id, value) }, fail: { [weak self] code, message in self?.fail(id, code, message) })
         #endif
-        case "Desktop": CraftMacApplication.shared.perform(method, args: args, scene: scene, sender: self, reply: { [weak self] value in self?.answer(id, value) })
+        case "Desktop", "Window", "Power", "Tray": CraftMacApplication.shared.perform(method, args: args, scene: scene, sender: self, reply: { [weak self] value in self?.answer(id, value) })
         case "StatusItem": CraftMacApplication.shared.statusItem(method, args: args, answer: { [weak self] value in self?.answer(id, value) }, fail: { [weak self] code, message in self?.fail(id, code, message) })
         case "Shortcuts": CraftMacApplication.shared.shortcuts(method, args: args, answer: { [weak self] value in self?.answer(id, value) }, fail: { [weak self] code, message in self?.fail(id, code, message) })
         #if CRAFT_AUDIO
