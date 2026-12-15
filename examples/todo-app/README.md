@@ -12,7 +12,7 @@ A cross-platform Todo application demonstrating Craft's capabilities.
 
 ## Project Structure
 
-```
+```text
 todo-app/
 ├── src/
 │   ├── index.ts      # Main application code

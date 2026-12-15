@@ -73,7 +73,7 @@ The journey driver's `tapid` delivers one physical gesture. For a Switch it
 observes the value change for the existing 1.5-second bound, then fails if the
 value stayed unchanged. It does not repeat the gesture: doing so could hide a
 control-event or hit-testing defect. The scrolling Switch fixture likewise
-checks a single tap. See https://github.com/craft-native/craft/issues/449.
+checks a single tap. See <https://github.com/craft-native/craft/issues/449>.
 
 `testScrolledAgreementDeliversExactlyOneChangePerConsentTap` models the agreement
 screen's clipped card, flexible labels, two independent consent switches and
@@ -98,7 +98,7 @@ Media fixtures seed kept bytes through `CraftNativeMedia.begin` / `store` /
 cache file does not establish ownership after a clear and must stay unreadable.
 The explicit unowned-byte regression verifies refusal followed by a fresh
 authorized store; visual fixtures retain their existing image deadlines.
-See https://github.com/craft-native/craft/issues/484.
+See <https://github.com/craft-native/craft/issues/484>.
 
 ### Switch input timing (#616)
 

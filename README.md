@@ -1026,7 +1026,6 @@ Made with 💙
 [github-actions-src]: https://img.shields.io/github/actions/workflow/status/home-lang/craft/ci.yml?style=flat-square&branch=main
 [github-actions-href]: https://github.com/home-lang/craft/actions?query=workflow%3Aci
 
-
 ### macOS runtime profiles
 
 Pantry's macOS archives provide `craft` (the full runtime) and `craft-webview`

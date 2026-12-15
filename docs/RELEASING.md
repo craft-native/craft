@@ -41,7 +41,6 @@ using only the default workspace install leaves `managed-git.ts --verify`
 without a provider. Keep the provider verification before driver provisioning
 and scene tests; the runner's preinstalled Git is not an acceptable substitute.
 
-
 ## Publication gates
 
 The macOS and Linux jobs build, sign where credentials exist, scan, and upload
