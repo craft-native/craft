@@ -6,7 +6,7 @@ The Craft Native UI system provides native macOS AppKit components accessible fr
 
 ## Architecture Diagram
 
-```
+```text
 ┌─────────────────────────────────────────────────────────────────┐
 │                         JavaScript                               │
 │  window.craft.nativeUI.createSidebar() ───────────────────────┐ │
@@ -76,7 +76,7 @@ The Craft Native UI system provides native macOS AppKit components accessible fr
 
 ### NativeSidebar
 
-```
+```text
 NativeSidebar
 ├── allocator: std.mem.Allocator
 ├── scroll*view: NSScrollView
@@ -98,7 +98,7 @@ NativeSidebar
 
 ### NativeFileBrowser
 
-```
+```text
 NativeFileBrowser
 ├── allocator: std.mem.Allocator
 ├── scroll*view: NSScrollView
@@ -267,7 +267,7 @@ allocating its component and owned ID, and publishes the entry only after the
 native view has been installed. An allocation or setup error therefore unwinds
 the temporary objects without leaving a dangling component ID behind.
 
-```
+```text
 
 1. JavaScript: nativeUI.createSidebar({ id: 'main' })
 2. Bridge receives: { type: 'nativeUI', action: 'createSidebar', data: { id: 'main' } }
@@ -292,7 +292,7 @@ the temporary objects without leaving a dangling component ID behind.
 
 ### Data Update
 
-```
+```text
 
 1. JavaScript: sidebar.addSection({ id: 'nav', items: [...] })
 2. Bridge receives: { type: 'nativeUI', action: 'addSidebarSection', data: {...} }
@@ -317,7 +317,7 @@ controller-backed sidebar also restores the window's original webview. This
 ordering prevents AppKit from retaining a view whose callbacks point at freed
 Zig state.
 
-```
+```text
 
 1. JavaScript: sidebar.destroy()
 2. Bridge receives: { type: 'nativeUI', action: 'destroyComponent', data: { id: 'main', type: 'sidebar' } }

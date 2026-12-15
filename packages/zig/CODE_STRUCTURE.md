@@ -4,7 +4,7 @@ This document describes the organization of the Zig source code.
 
 ## Directory Structure
 
-```
+```text
 src/
 ├── components/     # UI components (Button, Label, ListView, etc.)
 ├── linux/          # Linux-specific implementations

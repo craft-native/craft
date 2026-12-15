@@ -24,7 +24,7 @@
 
 ### INTRO (30 seconds)
 
-```
+```text
 [Show Craft logo or title card]
 
 "Welcome to this tutorial on Craft's Native UI system.
@@ -46,7 +46,7 @@ By the end, you'll have a working app with:
 
 ### SECTION 1: Project Setup (1-2 minutes)
 
-```
+```text
 [Show terminal]
 
 "Let's start by creating a new Craft project. First, make sure you have
@@ -89,7 +89,7 @@ JavaScript, while the native components are rendered by Zig."
 
 ### SECTION 2: Creating the Sidebar (2-3 minutes)
 
-```
+```text
 [Show code editor with index.html]
 
 "The Native UI API is available through window.craft.nativeUI.
@@ -124,7 +124,7 @@ document.addEventListener('craft:nativeui:ready', () => {
 });
 ```
 
-```
+```text
 [Run the app]
 
 "When we run this, you'll see a native macOS sidebar appear.
@@ -145,7 +145,7 @@ The sidebar automatically handles:
 
 ### SECTION 3: Creating the File Browser (2-3 minutes)
 
-```
+```text
 [Back to code editor]
 
 "Now let's add a file browser. This creates an NSTableView with
@@ -198,7 +198,7 @@ browser.onDoubleClick((fileId) => {
 });
 ```
 
-```
+```text
 [Run the app]
 
 "Now we have a file browser with proper columns. You can:
@@ -218,7 +218,7 @@ thousands of files."
 
 ### SECTION 4: Combining with Split View (1-2 minutes)
 
-```
+```text
 [Back to code editor]
 
 "Let's combine these into a split view layout, just like Finder."
@@ -241,7 +241,7 @@ const splitView = craft.nativeUI.createSplitView({
 // - Saves divider position between sessions
 ```
 
-```
+```text
 [Run the app]
 
 "Now we have a proper Finder-like layout. The divider between
@@ -255,7 +255,7 @@ automatically saved."
 
 ### SECTION 5: Quick Look with Spacebar (1-2 minutes)
 
-```
+```text
 [Back to code editor]
 
 "One of the best features of Finder is Quick Look - press spacebar
@@ -282,7 +282,7 @@ browser.setOnSpacebarCallback(() => {
 });
 ```
 
-```
+```text
 [Run the app with real files]
 
 "Now when you select a file and press spacebar, Quick Look opens
@@ -298,7 +298,7 @@ Press spacebar again to close it."
 
 ### SECTION 6: Context Menus (1-2 minutes)
 
-```
+```text
 [Back to code editor]
 
 "Let's add right-click context menus for common file operations."
@@ -337,7 +337,7 @@ browser.showContextMenu({
 });
 ```
 
-```
+```text
 [Run the app]
 
 "Right-clicking now shows a native context menu with SF Symbol icons.
@@ -351,7 +351,7 @@ behave exactly like system menus."
 
 ### SECTION 7: Performance Demo (1 minute)
 
-```
+```text
 [Show performance test]
 
 "Let's see how this performs with a lot of files."
@@ -376,7 +376,7 @@ browser.addFiles(files);
 console.timeEnd('Add 10,000 files');
 ```
 
-```
+```text
 "Even with 10,000 files, the browser stays responsive. That's because
 NSTableView only renders visible rows - it's truly virtualized at
 the native level.
@@ -391,7 +391,7 @@ DOM rendering."
 
 ### SECTION 8: Wrap Up (30 seconds)
 
-```
+```text
 [Show completed app]
 
 "That's the Craft Native UI system. In just a few minutes, we built

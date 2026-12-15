@@ -130,7 +130,7 @@ This roadmap outlines the steps to make Craft production-ready for converting we
 
 ## Architecture: How It Works
 
-```
+```text
 ┌─────────────────────────────────────────────────────┐
 │                    Your Web App                      │
 │              (HTML + CSS + JavaScript)               │
@@ -212,7 +212,7 @@ try app.run();
 
 ## File Structure for Production App
 
-```
+```text
 my-app/
 ├── src/
 │   ├── main.zig           # Desktop entry point
