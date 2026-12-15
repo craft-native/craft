@@ -5739,6 +5739,15 @@ describe('iOS video export cancellation serialization', () => {
     expect(iosUI).toContain('guard self.controller === controller else { return }')
     expect(iosUI).toContain('if #available(iOS 16.0, *) { previous?.cancel() }')
   })
+
+  it('guards iOS CraftBrowser session identity and cancels Browser.open and Dialog before presenting', () => {
+    const iosActions = readFileSync(join(root, 'packages/ios/templates/CraftNativeActions.swift'), 'utf8')
+    const iosUI = readFileSync(join(root, 'packages/ios/templates/CraftNativeUI.swift'), 'utf8')
+    expect(iosUI).toContain('guard safariController === controller else { return }')
+    expect(iosUI).toContain('if let activeSession, self?.authSession === activeSession {')
+    expect(iosActions).toContain('guard !isCancelled(requestToken) else {\n                    complete(requestToken, failure("CANCELLED", "Browser open cancelled"), completion)')
+    expect(iosActions).toContain('guard !isCancelled(requestToken) else {\n                    complete(requestToken, failure("CANCELLED", "Dialog cancelled"), completion)')
+  })
 })
 
 describe('native tab route delivery and sparse Pressable release guards (#657, #658)', () => {

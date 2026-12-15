@@ -1378,6 +1378,10 @@ enum CraftNativeActions {
             }
             let options = args.count > 1 ? args[1] as? [String: Any] ?? [:] : [:]
             DispatchQueue.main.async {
+                guard !isCancelled(requestToken) else {
+                    complete(requestToken, failure("CANCELLED", "Browser open cancelled"), completion)
+                    return
+                }
                 CraftBrowser.shared.open(url, mode: options["mode"] as? String ?? "safari", callbackScheme: options["callbackScheme"] as? String, from: nil) { answer in
                     complete(requestToken, .success(answer), completion)
                 }
@@ -1426,6 +1430,10 @@ enum CraftNativeActions {
             // ones a page gets (CraftNativeUI.swift), over the native screen.
             let body = args.first as? [String: Any] ?? [:]
             DispatchQueue.main.async {
+                guard !isCancelled(requestToken) else {
+                    complete(requestToken, failure("CANCELLED", "Dialog cancelled"), completion)
+                    return
+                }
                 switch method {
                 case "alert":
                     CraftDialogs.alert(body, from: nil) { complete(requestToken, .success(NSNull()), completion) }

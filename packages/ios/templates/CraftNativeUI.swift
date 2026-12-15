@@ -443,6 +443,7 @@ extension CraftContextMenu: UIEditMenuInteractionDelegate {
 final class CraftBrowser: NSObject {
     static let shared = CraftBrowser()
 
+    private weak var safariController: SFSafariViewController?
     private var safariCompletion: (([String: Any]) -> Void)?
     private var authSession: ASWebAuthenticationSession?
 
@@ -457,12 +458,15 @@ final class CraftBrowser: NSObject {
             return
         }
         // One at a time: a second open answers the first.
+        safariController = nil
         safariCompletion?(["cancelled": false])
         let safari = SFSafariViewController(url: url)
         safari.dismissButtonStyle = .close
         safari.delegate = self
+        safariController = safari
         safariCompletion = completion
         if !CraftPresenter.present(safari, from: view) {
+            safariController = nil
             safariCompletion = nil
             completion(["cancelled": true, "error": "Nothing could present the browser"])
         }
@@ -470,9 +474,12 @@ final class CraftBrowser: NSObject {
 
     private func authenticate(_ url: URL, callbackScheme: String?, completion: @escaping ([String: Any]) -> Void) {
         authSession?.cancel()
+        weak var activeSession: ASWebAuthenticationSession?
         let session = ASWebAuthenticationSession(url: url, callbackURLScheme: callbackScheme) { [weak self] callback, error in
             DispatchQueue.main.async {
-                self?.authSession = nil
+                if let activeSession, self?.authSession === activeSession {
+                    self?.authSession = nil
+                }
                 if let callback {
                     completion(["url": callback.absoluteString, "cancelled": false])
                 } else if let error = error as? ASWebAuthenticationSessionError, error.code == .canceledLogin {
@@ -482,11 +489,12 @@ final class CraftBrowser: NSObject {
                 }
             }
         }
+        activeSession = session
         session.presentationContextProvider = self
         session.prefersEphemeralWebBrowserSession = false
         authSession = session
         if !session.start() {
-            authSession = nil
+            if authSession === session { authSession = nil }
             completion(["cancelled": true, "error": "The sign-in sheet could not start"])
         }
     }
@@ -494,6 +502,8 @@ final class CraftBrowser: NSObject {
 
 extension CraftBrowser: SFSafariViewControllerDelegate {
     func safariViewControllerDidFinish(_ controller: SFSafariViewController) {
+        guard safariController === controller else { return }
+        safariController = nil
         let completion = safariCompletion
         safariCompletion = nil
         completion?(["cancelled": false])
