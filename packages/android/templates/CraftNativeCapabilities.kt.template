@@ -196,7 +196,7 @@ internal class CraftNativeCapabilities(
     private val videoExports = ConcurrentHashMap<String, CraftVideoExport>()
     private val fileRoot by lazy { File(context.cacheDir, "craft-files").apply { mkdirs() } }
     private var pendingFilePick: PendingFilePick? = null
-    private var pendingNotificationPermission: ((Boolean) -> Unit)? = null
+    private var pendingNotificationPermission: Pair<String, (Boolean) -> Unit>? = null
     private var pendingPedometerPermission: Pair<String, (CraftNativeCapabilityResult) -> Unit>? = null
     private var pedometerPermissionInFlight = false
     private var database: SQLiteDatabase? = null
@@ -410,6 +410,10 @@ internal class CraftNativeCapabilities(
         fetchConnections.remove(requestToken)?.disconnect()
         videoExports.remove(requestToken)?.stop(failure("CANCELLED", "Video export cancelled"))
         onMain {
+            if (pendingNotificationPermission?.first == requestToken) {
+                pendingNotificationPermission = null
+                cancelled.remove(requestToken)
+            }
             if (pendingPedometerPermission?.first == requestToken) pendingPedometerPermission = null
             if (pendingFilePick?.requestToken == requestToken) {
                 dismissFilePick()
@@ -446,7 +450,7 @@ internal class CraftNativeCapabilities(
         fetchConnections.clear()
         videoExports.values.forEach { it.stop(failure("CANCELLED", "Video export cancelled")) }
         videoExports.clear()
-        onMain { dismissFilePick(); pendingPedometerPermission = null; pedometerPermissionInFlight = false }
+        onMain { dismissFilePick(); pendingNotificationPermission = null; pendingPedometerPermission = null; pedometerPermissionInFlight = false }
         // CRAFT_BIOMETRIC_CLOSE_START
         biometricPrompts.values.forEach { it.cancelAuthentication() }
         biometricPrompts.clear()
@@ -1603,7 +1607,7 @@ internal class CraftNativeCapabilities(
                 }
                 val reason = args.optString(0).ifBlank { "Authenticate to continue" }
                 mainHandler.post {
-                    if (cancelled.contains(requestToken)) return@post
+                    if (cancelled.remove(requestToken) || closed.get()) return@post
                     try {
                         val prompt = BiometricPrompt(host, ContextCompat.getMainExecutor(host), object : BiometricPrompt.AuthenticationCallback() {
                             override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
@@ -2120,11 +2124,29 @@ internal class CraftNativeCapabilities(
             "schedule" -> {
                 val notification = args.optJSONObject(0)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                    val host = activity
-                    if (host == null) { complete(requestToken, failure("PERMISSION_DENIED", "Notification permission must be requested while the app is open"), completion); return }
-                    if (pendingNotificationPermission != null) { complete(requestToken, failure("BUSY", "A notification permission request is already open"), completion); return }
-                    pendingNotificationPermission = { granted -> complete(requestToken, if (granted) schedule(notification) else failure("PERMISSION_DENIED", "Notification permission denied"), completion) }
-                    mainHandler.post { androidx.core.app.ActivityCompat.requestPermissions(host, arrayOf(Manifest.permission.POST_NOTIFICATIONS), CRAFT_NATIVE_NOTIFICATION_PERMISSION_REQUEST) }
+                    onMain {
+                        if (cancelled.remove(requestToken) || closed.get()) return@onMain
+                        val host = activity
+                        if (host == null) {
+                            complete(requestToken, failure("PERMISSION_DENIED", "Notification permission must be requested while the app is open"), completion)
+                            return@onMain
+                        }
+                        if (pendingNotificationPermission != null) {
+                            complete(requestToken, failure("BUSY", "A notification permission request is already open"), completion)
+                            return@onMain
+                        }
+                        pendingNotificationPermission = requestToken to { granted ->
+                            if (!cancelled.remove(requestToken) && !closed.get()) {
+                                complete(requestToken, if (granted) schedule(notification) else failure("PERMISSION_DENIED", "Notification permission denied"), completion)
+                            }
+                        }
+                        try {
+                            androidx.core.app.ActivityCompat.requestPermissions(host, arrayOf(Manifest.permission.POST_NOTIFICATIONS), CRAFT_NATIVE_NOTIFICATION_PERMISSION_REQUEST)
+                        } catch (error: Exception) {
+                            if (pendingNotificationPermission?.first == requestToken) pendingNotificationPermission = null
+                            complete(requestToken, failure("NOTIFICATION_ERROR", error.message ?: "Notification permission could not be requested"), completion)
+                        }
+                    }
                 } else complete(requestToken, schedule(notification), completion)
             }
             "cancel" -> {
@@ -2143,9 +2165,9 @@ internal class CraftNativeCapabilities(
 
     fun onNotificationPermissions(requestCode: Int) {
         if (requestCode != CRAFT_NATIVE_NOTIFICATION_PERMISSION_REQUEST) return
-        val complete = pendingNotificationPermission ?: return
+        val (_, callback) = pendingNotificationPermission ?: return
         pendingNotificationPermission = null
-        complete(Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
+        callback(Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
     }
 
     private fun schedule(value: JSONObject?): CraftNativeCapabilityResult {

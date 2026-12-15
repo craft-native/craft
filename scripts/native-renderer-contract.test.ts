@@ -5748,6 +5748,15 @@ describe('iOS video export cancellation serialization', () => {
     expect(iosActions).toContain('guard !isCancelled(requestToken) else {\n                    complete(requestToken, failure("CANCELLED", "Browser open cancelled"), completion)')
     expect(iosActions).toContain('guard !isCancelled(requestToken) else {\n                    complete(requestToken, failure("CANCELLED", "Dialog cancelled"), completion)')
   })
+
+  it('clears Android pendingNotificationPermission on cancel/close/errors and guards Biometrics against closed hosts', () => {
+    const androidCaps = readFileSync(join(root, 'packages/android/templates/CraftNativeCapabilities.kt.template'), 'utf8')
+    expect(androidCaps).toContain('private var pendingNotificationPermission: Pair<String, (Boolean) -> Unit>? = null')
+    expect(androidCaps).toContain('if (pendingNotificationPermission?.first == requestToken) {')
+    expect(androidCaps).toContain('pendingNotificationPermission = null; pendingPedometerPermission = null;')
+    expect(androidCaps).toContain('if (!cancelled.remove(requestToken) && !closed.get()) {')
+    expect(androidCaps).toContain('if (cancelled.remove(requestToken) || closed.get()) return@post')
+  })
 })
 
 describe('native tab route delivery and sparse Pressable release guards (#657, #658)', () => {

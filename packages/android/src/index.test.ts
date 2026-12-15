@@ -3272,3 +3272,21 @@ fun main() {
   expect(rippleBranch).toContain('view.onTouchEvent(cancel)')
   expect(rippleBranch).toContain('return@setOnTouchListener true')
 }, 30_000)
+
+it('Android notification permission and biometric requests clear pending state on cancel, close, and errors', async () => {
+  const root = createTempDir('craft-android-notif-perm-cancel-')
+  await init({
+    name: 'PermGuard',
+    packageName: 'dev.craft.permguard',
+    output: root,
+    runtimeDir: null,
+    config: { renderer: 'native', enableLocalNotifications: true, enableBiometric: true },
+  })
+  const capabilities = readFileSync(join(root, 'app/src/main/java/dev/craft/permguard/CraftNativeCapabilities.kt'), 'utf8')
+  expect(capabilities).toContain('private var pendingNotificationPermission: Pair<String, (Boolean) -> Unit>? = null')
+  expect(capabilities).toContain('if (pendingNotificationPermission?.first == requestToken) {')
+  expect(capabilities).toContain('pendingNotificationPermission = null; pendingPedometerPermission = null;')
+  expect(capabilities).toContain('if (!cancelled.remove(requestToken) && !closed.get()) {')
+  expect(capabilities).toContain('if (pendingNotificationPermission?.first == requestToken) pendingNotificationPermission = null')
+  expect(capabilities).toContain('if (cancelled.remove(requestToken) || closed.get()) return@post')
+}, 30_000)
