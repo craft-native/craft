@@ -2823,3 +2823,478 @@ test "applies a shared minimum to every grid auto row" {
     try std.testing.expectApproxEqAbs(@as(f32, 29), frames[1].y, 0.001);
     try std.testing.expectApproxEqAbs(@as(f32, 24), frames[1].height, 0.001);
 }
+
+// ============================================================================
+// 2D Weighted CSS Grid Level 1 Subset (Shared C ABI for macOS / iOS / tvOS / Android)
+// ============================================================================
+
+pub const GridTrackKind = enum(u32) {
+    fr = 0,
+    px = 1,
+    auto = 2,
+};
+
+pub const GridTrackInput = extern struct {
+    kind: u32 = 0, // GridTrackKind: 0=fr, 1=px, 2=auto
+    value: f32 = 1.0,
+    min_px: f32 = 0.0, // <= 0 or NaN means unset
+    max_px: f32 = 0.0, // <= 0 or NaN means unbounded
+};
+
+pub const GridCellInput = extern struct {
+    col_start: u32 = 0, // 1-based CSS line, 0 = auto
+    col_end: u32 = 0, // 1-based exclusive CSS line, 0 = auto, 0xFFFFFFFF = full end (-1)
+    col_span: u32 = 1, // >= 1
+    row_start: u32 = 0, // 1-based CSS line, 0 = auto
+    row_end: u32 = 0, // 1-based exclusive CSS line, 0 = auto, 0xFFFFFFFF = full end (-1)
+    row_span: u32 = 1, // >= 1
+    intrinsic_width: f32 = 0.0,
+    intrinsic_height: f32 = 0.0,
+    margin_top: f32 = 0.0,
+    margin_right: f32 = 0.0,
+    margin_bottom: f32 = 0.0,
+    margin_left: f32 = 0.0,
+    justify_self: u32 = 0, // 0=auto, 1=start, 2=center, 3=end, 4=stretch
+    align_self: u32 = 0, // 0=auto, 1=start, 2=center, 3=end, 4=stretch
+};
+
+pub const GridContainerInput = extern struct {
+    available_width: f32,
+    available_height: f32, // NaN or < 0 means intrinsic height (scrollable)
+    padding_top: f32 = 0.0,
+    padding_right: f32 = 0.0,
+    padding_bottom: f32 = 0.0,
+    padding_left: f32 = 0.0,
+    column_gap: f32 = 0.0,
+    row_gap: f32 = 0.0,
+    auto_row_height: f32 = 0.0, // <= 0 or NaN means intrinsic
+    justify_items: u32 = 4, // 1=start, 2=center, 3=end, 4=stretch
+    align_items: u32 = 4, // 1=start, 2=center, 3=end, 4=stretch
+    dense: u32 = 0, // 0=sparse, 1=dense auto-placement
+};
+
+const max_grid_tracks: usize = 32;
+const max_grid_rows: usize = 128;
+const max_grid_cells: usize = 1024;
+const full_end_sentinel: u32 = 0xFFFFFFFF;
+
+fn optionalPositiveBound(v: f32) ?f32 {
+    if (!std.math.isFinite(v) or v <= 0) return null;
+    return v;
+}
+
+fn clampTrackValue(size: f32, track: GridTrackInput) f32 {
+    var out = finiteNonNegative(size);
+    if (optionalPositiveBound(track.min_px)) |min_px| out = @max(out, min_px);
+    if (optionalPositiveBound(track.max_px)) |max_px| out = @min(out, max_px);
+    return out;
+}
+
+const PlacedCell = struct {
+    col: usize,
+    col_span: usize,
+    row: usize,
+    row_span: usize,
+};
+
+fn isRegionFree(occupied: *const [max_grid_rows]u32, col: usize, col_span: usize, row: usize, row_span: usize) bool {
+    if (row + row_span > max_grid_rows) return false;
+    var mask: u32 = 0;
+    var c: usize = col;
+    while (c < col + col_span and c < max_grid_tracks) : (c += 1) {
+        mask |= (@as(u32, 1) << @intCast(c));
+    }
+    var r: usize = row;
+    while (r < row + row_span) : (r += 1) {
+        if ((occupied[r] & mask) != 0) return false;
+    }
+    return true;
+}
+
+fn markRegion(occupied: *[max_grid_rows]u32, col: usize, col_span: usize, row: usize, row_span: usize) void {
+    var mask: u32 = 0;
+    var c: usize = col;
+    while (c < col + col_span and c < max_grid_tracks) : (c += 1) {
+        mask |= (@as(u32, 1) << @intCast(c));
+    }
+    var r: usize = row;
+    while (r < row + row_span and r < max_grid_rows) : (r += 1) {
+        occupied[r] |= mask;
+    }
+}
+
+fn solveTracks(
+    tracks: []const GridTrackInput,
+    count: usize,
+    available: ?f32,
+    gap: f32,
+    intrinsic_needs: []const f32,
+    default_auto_size: f32,
+    out_sizes: []f32,
+) void {
+    if (count == 0) return;
+    var fixed_sum: f32 = 0;
+    var total_fr: f32 = 0;
+
+    for (0..count) |i| {
+        const track = if (i < tracks.len) tracks[i] else GridTrackInput{ .kind = @intFromEnum(GridTrackKind.fr), .value = 1.0 };
+        switch (track.kind) {
+            @intFromEnum(GridTrackKind.px) => {
+                out_sizes[i] = clampTrackValue(track.value, track);
+                fixed_sum += out_sizes[i];
+            },
+            @intFromEnum(GridTrackKind.auto) => {
+                const need = @max(finiteNonNegative(intrinsic_needs[i]), default_auto_size);
+                out_sizes[i] = clampTrackValue(need, track);
+                fixed_sum += out_sizes[i];
+            },
+            else => {
+                const weight = if (std.math.isFinite(track.value) and track.value > 0) track.value else 1.0;
+                total_fr += weight;
+                out_sizes[i] = 0;
+            },
+        }
+    }
+
+    const total_gap = if (count > 1) gap * @as(f32, @floatFromInt(count - 1)) else 0;
+
+    if (total_fr > 0) {
+        if (available) |avail| {
+            var remaining = @max(@as(f32, 0), avail - fixed_sum - total_gap);
+            var frozen: [max_grid_rows]bool = @splat(false);
+            var iter: usize = 0;
+            while (iter < 4) : (iter += 1) {
+                var active_fr: f32 = 0;
+                for (0..count) |i| {
+                    const track = if (i < tracks.len) tracks[i] else GridTrackInput{ .kind = 0, .value = 1.0 };
+                    if (track.kind == @intFromEnum(GridTrackKind.fr) and !frozen[i]) {
+                        active_fr += if (std.math.isFinite(track.value) and track.value > 0) track.value else 1.0;
+                    }
+                }
+                if (active_fr <= 0) break;
+                const unit = remaining / active_fr;
+                var newly_frozen = false;
+                for (0..count) |i| {
+                    const track = if (i < tracks.len) tracks[i] else GridTrackInput{ .kind = 0, .value = 1.0 };
+                    if (track.kind != @intFromEnum(GridTrackKind.fr) or frozen[i]) continue;
+                    const weight = if (std.math.isFinite(track.value) and track.value > 0) track.value else 1.0;
+                    const proposed = unit * weight;
+                    const clamped = clampTrackValue(proposed, track);
+                    out_sizes[i] = clamped;
+                    if (@abs(clamped - proposed) > 0.001) {
+                        frozen[i] = true;
+                        remaining = @max(@as(f32, 0), remaining - clamped);
+                        newly_frozen = true;
+                    }
+                }
+                if (!newly_frozen) break;
+            }
+        } else {
+            for (0..count) |i| {
+                const track = if (i < tracks.len) tracks[i] else GridTrackInput{ .kind = 0, .value = 1.0 };
+                if (track.kind != @intFromEnum(GridTrackKind.fr)) continue;
+                const need = @max(finiteNonNegative(intrinsic_needs[i]), default_auto_size);
+                out_sizes[i] = clampTrackValue(need, track);
+            }
+        }
+    }
+}
+
+/// Solves a 2D weighted CSS Grid with explicit cell placement (`col_start/end`,
+/// `row_start/end`, `col_span/row_span`), 2D occupancy auto-placement, and `fr`/`px`/`auto` tracks.
+/// Returns 0 on success or -1 on invalid input.
+pub export fn craft_native_grid_v2(
+    container_ptr: ?*const GridContainerInput,
+    col_tracks_ptr: ?[*]const GridTrackInput,
+    col_track_count: usize,
+    row_tracks_ptr: ?[*]const GridTrackInput,
+    row_track_count: usize,
+    cells_ptr: ?[*]const GridCellInput,
+    cell_count: usize,
+    out_frames_ptr: ?[*]Frame,
+    out_content_size_ptr: ?*Size,
+) c_int {
+    const container = container_ptr orelse return -1;
+    const out_content = out_content_size_ptr orelse return -1;
+    if (cell_count > max_grid_cells or col_track_count > max_grid_tracks or row_track_count > max_grid_rows) return -1;
+    if (cell_count > 0 and (cells_ptr == null or out_frames_ptr == null)) return -1;
+
+    const pad_top = finiteNonNegative(container.padding_top);
+    const pad_right = finiteNonNegative(container.padding_right);
+    const pad_bottom = finiteNonNegative(container.padding_bottom);
+    const pad_left = finiteNonNegative(container.padding_left);
+    const col_gap = finiteNonNegative(container.column_gap);
+    const row_gap = finiteNonNegative(container.row_gap);
+    const auto_row_h = finiteNonNegative(container.auto_row_height);
+
+    const avail_w = finiteNonNegative(container.available_width);
+    const inner_w = @max(@as(f32, 0), avail_w - pad_left - pad_right);
+    const definite_h: ?f32 = if (std.math.isFinite(container.available_height) and container.available_height >= 0)
+        @max(@as(f32, 0), container.available_height - pad_top - pad_bottom)
+    else
+        null;
+
+    const col_count: usize = @max(@as(usize, 1), col_track_count);
+    const col_tracks: []const GridTrackInput = if (col_tracks_ptr != null and col_track_count > 0)
+        col_tracks_ptr.?[0..col_track_count]
+    else
+        &[_]GridTrackInput{};
+    const row_tracks: []const GridTrackInput = if (row_tracks_ptr != null and row_track_count > 0)
+        row_tracks_ptr.?[0..row_track_count]
+    else
+        &[_]GridTrackInput{};
+
+    if (cell_count == 0) {
+        out_content.* = .{ .width = avail_w, .height = pad_top + pad_bottom };
+        return 0;
+    }
+
+    const cells = cells_ptr.?[0..cell_count];
+    const frames = out_frames_ptr.?[0..cell_count];
+
+    var occupied: [max_grid_rows]u32 = @splat(0);
+    var placed: [max_grid_cells]PlacedCell = undefined;
+    var is_explicit: [max_grid_cells]bool = @splat(false);
+    var resolved_rows: usize = row_track_count;
+
+    // Pass 1: Explicit 2D placement (Spatie a1:b2 or col-start/row-start)
+    for (cells, 0..) |cell, idx| {
+        const has_col = cell.col_start > 0 or cell.col_end > 0;
+        const has_row = cell.row_start > 0 or cell.row_end > 0;
+        if (!has_col and !has_row) continue;
+
+        is_explicit[idx] = true;
+        var c_start: usize = if (cell.col_start > 0) @min(@as(usize, cell.col_start - 1), col_count - 1) else 0;
+        var c_span: usize = @max(@as(usize, 1), @as(usize, cell.col_span));
+        if (cell.col_end == full_end_sentinel) {
+            c_span = col_count - c_start;
+        } else if (cell.col_end > 0) {
+            const end_idx = @min(@as(usize, cell.col_end - 1), col_count);
+            if (cell.col_start == 0) {
+                c_start = if (end_idx > c_span) end_idx - c_span else 0;
+            } else if (end_idx > c_start) {
+                c_span = end_idx - c_start;
+            }
+        }
+        c_span = @min(c_span, col_count - c_start);
+
+        var r_start: usize = if (cell.row_start > 0) @min(@as(usize, cell.row_start - 1), max_grid_rows - 1) else 0;
+        var r_span: usize = @max(@as(usize, 1), @as(usize, cell.row_span));
+        if (cell.row_end == full_end_sentinel) {
+            const target_rows = @max(@as(usize, 1), resolved_rows);
+            r_span = if (target_rows > r_start) target_rows - r_start else 1;
+        } else if (cell.row_end > 0) {
+            const end_idx = @min(@as(usize, cell.row_end - 1), max_grid_rows);
+            if (cell.row_start == 0) {
+                r_start = if (end_idx > r_span) end_idx - r_span else 0;
+            } else if (end_idx > r_start) {
+                r_span = end_idx - r_start;
+            }
+        }
+        r_span = @min(r_span, max_grid_rows - r_start);
+
+        placed[idx] = .{ .col = c_start, .col_span = c_span, .row = r_start, .row_span = r_span };
+        markRegion(&occupied, c_start, c_span, r_start, r_span);
+        resolved_rows = @max(resolved_rows, r_start + r_span);
+    }
+
+    // Pass 2: Auto-placement into first free rectangle
+    var cursor_row: usize = 0;
+    var cursor_col: usize = 0;
+    for (cells, 0..) |cell, idx| {
+        if (is_explicit[idx]) continue;
+        const c_span = @min(@max(@as(usize, 1), @as(usize, cell.col_span)), col_count);
+        const r_span = @min(@max(@as(usize, 1), @as(usize, cell.row_span)), max_grid_rows);
+        var r: usize = if (container.dense != 0) 0 else cursor_row;
+        var c: usize = if (container.dense != 0) 0 else cursor_col;
+        var found = false;
+        while (r + r_span <= max_grid_rows) : (r += 1) {
+            while (c + c_span <= col_count) : (c += 1) {
+                if (isRegionFree(&occupied, c, c_span, r, r_span)) {
+                    found = true;
+                    break;
+                }
+            }
+            if (found) break;
+            c = 0;
+        }
+        if (!found) {
+            r = @min(resolved_rows, max_grid_rows - r_span);
+            c = 0;
+        }
+        placed[idx] = .{ .col = c, .col_span = c_span, .row = r, .row_span = r_span };
+        markRegion(&occupied, c, c_span, r, r_span);
+        resolved_rows = @max(resolved_rows, r + r_span);
+        if (container.dense == 0) {
+            cursor_row = r;
+            cursor_col = c + c_span;
+            if (cursor_col >= col_count) {
+                cursor_col = 0;
+                cursor_row += 1;
+            }
+        }
+    }
+
+    resolved_rows = @max(@as(usize, 1), @min(resolved_rows, max_grid_rows));
+
+    // Pass 3: Measure intrinsic track needs for `auto` tracks
+    var col_needs: [max_grid_tracks]f32 = @splat(0);
+    var row_needs: [max_grid_rows]f32 = @splat(0);
+    for (cells, 0..) |cell, idx| {
+        const p = placed[idx];
+        const iw = finiteNonNegative(cell.intrinsic_width) + finiteNonNegative(cell.margin_left) + finiteNonNegative(cell.margin_right);
+        const ih = finiteNonNegative(cell.intrinsic_height) + finiteNonNegative(cell.margin_top) + finiteNonNegative(cell.margin_bottom);
+        if (p.col_span == 1) col_needs[p.col] = @max(col_needs[p.col], iw);
+        if (p.row_span == 1) row_needs[p.row] = @max(row_needs[p.row], ih);
+    }
+
+    // Pass 4: Solve column and row track sizes
+    var col_sizes: [max_grid_tracks]f32 = @splat(0);
+    var row_sizes: [max_grid_rows]f32 = @splat(0);
+    solveTracks(col_tracks, col_count, inner_w, col_gap, col_needs[0..col_count], 0, col_sizes[0..col_count]);
+    solveTracks(row_tracks, resolved_rows, definite_h, row_gap, row_needs[0..resolved_rows], auto_row_h, row_sizes[0..resolved_rows]);
+
+    var col_offsets: [max_grid_tracks]f32 = @splat(0);
+    var x_acc: f32 = pad_left;
+    for (0..col_count) |c| {
+        col_offsets[c] = x_acc;
+        x_acc += col_sizes[c] + col_gap;
+    }
+
+    var row_offsets: [max_grid_rows]f32 = @splat(0);
+    var y_acc: f32 = pad_top;
+    for (0..resolved_rows) |r| {
+        row_offsets[r] = y_acc;
+        y_acc += row_sizes[r] + row_gap;
+    }
+
+    // Pass 5: Emit exact bounding frames
+    for (cells, 0..) |cell, idx| {
+        const p = placed[idx];
+        var box_w: f32 = 0;
+        for (p.col .. p.col + p.col_span) |c| box_w += col_sizes[c];
+        if (p.col_span > 1) box_w += col_gap * @as(f32, @floatFromInt(p.col_span - 1));
+
+        var box_h: f32 = 0;
+        for (p.row .. p.row + p.row_span) |r| box_h += row_sizes[r];
+        if (p.row_span > 1) box_h += row_gap * @as(f32, @floatFromInt(p.row_span - 1));
+
+        const ml = finiteNonNegative(cell.margin_left);
+        const mr = finiteNonNegative(cell.margin_right);
+        const mt = finiteNonNegative(cell.margin_top);
+        const mb = finiteNonNegative(cell.margin_bottom);
+        const avail_cell_w = @max(@as(f32, 0), box_w - ml - mr);
+        const avail_cell_h = @max(@as(f32, 0), box_h - mt - mb);
+
+        const j_mode = if (cell.justify_self != 0) cell.justify_self else container.justify_items;
+        const a_mode = if (cell.align_self != 0) cell.align_self else container.align_items;
+
+        const w = if (j_mode == 4 or cell.intrinsic_width <= 0) avail_cell_w else @min(avail_cell_w, finiteNonNegative(cell.intrinsic_width));
+        const h = if (a_mode == 4 or cell.intrinsic_height <= 0) avail_cell_h else @min(avail_cell_h, finiteNonNegative(cell.intrinsic_height));
+
+        const dx: f32 = switch (j_mode) {
+            2 => (avail_cell_w - w) * 0.5,
+            3 => avail_cell_w - w,
+            else => 0,
+        };
+        const dy: f32 = switch (a_mode) {
+            2 => (avail_cell_h - h) * 0.5,
+            3 => avail_cell_h - h,
+            else => 0,
+        };
+
+        frames[idx] = .{
+            .x = col_offsets[p.col] + ml + dx,
+            .y = row_offsets[p.row] + mt + dy,
+            .width = w,
+            .height = h,
+        };
+    }
+
+    const total_w = if (col_count > 0) (x_acc - col_gap + pad_right) else pad_left + pad_right;
+    const total_h = if (resolved_rows > 0) (y_acc - row_gap + pad_bottom) else pad_top + pad_bottom;
+    out_content.* = .{ .width = total_w, .height = total_h };
+    return 0;
+}
+
+test "craft_native_grid_v2 solves Spatie 5x4 bento dashboard coordinates with gaps" {
+    const col_tracks: [5]GridTrackInput = @splat(.{});
+    const row_tracks: [4]GridTrackInput = @splat(.{});
+    // 1920x1080 TV canvas with 80pt H / 60pt V overscan padding and 16pt gaps
+    // Inner: 1760x960 -> 5 cols: (1760 - 64)/5 = 339.2; 4 rows: (960 - 48)/4 = 228.0
+    const container = GridContainerInput{
+        .available_width = 1920,
+        .available_height = 1080,
+        .padding_top = 60,
+        .padding_bottom = 60,
+        .padding_left = 80,
+        .padding_right = 80,
+        .column_gap = 16,
+        .row_gap = 16,
+    };
+    const cells = [_]GridCellInput{
+        // a1:b1 -> col 1..3, row 1..2
+        .{ .col_start = 1, .col_end = 3, .row_start = 1, .row_end = 2 },
+        // c1:e2 -> col 3..6, row 1..3
+        .{ .col_start = 3, .col_end = 6, .row_start = 1, .row_end = 3 },
+        // a2:b3 -> col 1..3, row 2..4
+        .{ .col_start = 1, .col_end = 3, .row_start = 2, .row_end = 4 },
+        // e3:e4 -> col 5..6, row 3..5
+        .{ .col_start = 5, .col_end = 6, .row_start = 3, .row_end = 5 },
+    };
+    var frames: [4]Frame = undefined;
+    var content_size: Size = undefined;
+    try std.testing.expectEqual(@as(c_int, 0), craft_native_grid_v2(&container, &col_tracks, col_tracks.len, &row_tracks, row_tracks.len, &cells, cells.len, &frames, &content_size));
+
+    // a1:b1 spans 2 cols + 1 gap = 339.2*2 + 16 = 694.4, height = 228
+    try std.testing.expectApproxEqAbs(@as(f32, 80.0), frames[0].x, 0.01);
+    try std.testing.expectApproxEqAbs(@as(f32, 60.0), frames[0].y, 0.01);
+    try std.testing.expectApproxEqAbs(@as(f32, 694.4), frames[0].width, 0.05);
+    try std.testing.expectApproxEqAbs(@as(f32, 228.0), frames[0].height, 0.05);
+
+    // c1:e2 spans 3 cols + 2 gaps = 1049.6, 2 rows + 1 gap = 472.0
+    try std.testing.expectApproxEqAbs(@as(f32, 80.0 + 2 * (339.2 + 16.0)), frames[1].x, 0.05);
+    try std.testing.expectApproxEqAbs(@as(f32, 1049.6), frames[1].width, 0.05);
+    try std.testing.expectApproxEqAbs(@as(f32, 472.0), frames[1].height, 0.05);
+
+    // e3:e4 starts at col 5, row 3
+    try std.testing.expectApproxEqAbs(@as(f32, 60.0 + 2 * (228.0 + 16.0)), frames[3].y, 0.05);
+    try std.testing.expectApproxEqAbs(@as(f32, 472.0), frames[3].height, 0.05);
+}
+
+test "craft_native_grid_v2 solves mixed px, fr, and auto tracks with auto-placement around explicit cells" {
+    const col_tracks = [_]GridTrackInput{
+        .{ .kind = @intFromEnum(GridTrackKind.px), .value = 200 },
+        .{ .kind = @intFromEnum(GridTrackKind.fr), .value = 2 },
+        .{ .kind = @intFromEnum(GridTrackKind.fr), .value = 1 },
+    };
+    const row_tracks = [_]GridTrackInput{
+        .{ .kind = @intFromEnum(GridTrackKind.auto), .value = 0 },
+        .{ .kind = @intFromEnum(GridTrackKind.fr), .value = 1 },
+    };
+    const container = GridContainerInput{
+        .available_width = 820, // 820 - 20 gaps = 800 -> 200px, 400px (2fr), 200px (1fr)
+        .available_height = 510, // 510 - 10 gap = 500 -> row0=80 (auto), row1=420 (1fr)
+        .column_gap = 10,
+        .row_gap = 10,
+    };
+    const cells = [_]GridCellInput{
+        // Explicit top-left cell with intrinsic height 80
+        .{ .col_start = 1, .col_end = 2, .row_start = 1, .row_end = 2, .intrinsic_height = 80 },
+        // Auto-placed -> should land in col 2, row 1 (width 400, height 80)
+        .{ .intrinsic_height = 40 },
+        // Full-row span -> should land on row 2 spanning all 3 cols
+        .{ .col_start = 1, .col_end = full_end_sentinel, .row_start = 2, .row_end = 3 },
+    };
+    var frames: [3]Frame = undefined;
+    var content_size: Size = undefined;
+    try std.testing.expectEqual(@as(c_int, 0), craft_native_grid_v2(&container, &col_tracks, col_tracks.len, &row_tracks, row_tracks.len, &cells, cells.len, &frames, &content_size));
+
+    try std.testing.expectApproxEqAbs(@as(f32, 200.0), frames[0].width, 0.01);
+    try std.testing.expectApproxEqAbs(@as(f32, 80.0), frames[0].height, 0.01);
+    try std.testing.expectApproxEqAbs(@as(f32, 210.0), frames[1].x, 0.01);
+    try std.testing.expectApproxEqAbs(@as(f32, 400.0), frames[1].width, 0.01);
+    try std.testing.expectApproxEqAbs(@as(f32, 90.0), frames[2].y, 0.01);
+    try std.testing.expectApproxEqAbs(@as(f32, 820.0), frames[2].width, 0.01);
+    try std.testing.expectApproxEqAbs(@as(f32, 420.0), frames[2].height, 0.01);
+}
