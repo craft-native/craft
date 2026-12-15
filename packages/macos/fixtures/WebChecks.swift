@@ -174,6 +174,51 @@ final class FixtureFiles {
         var code = ""
         CraftMacWebTabs.shared.perform("answerDownload", ["any", "maybe"], owner: runtime, answer: { _ in }, fail: { failure, _ in code = failure })
         require(code == "INVALID_ARGUMENT", "answerDownload took a verdict that is neither allow nor block")
+
+        // A cancelled/untracked download arriving at decideDestinationUsing receives nil and creates no .part file.
+        var rejectedDest: URL? = folder.appendingPathComponent("should-not-exist")
+        var decided = false
+        fetcher.startDownload(using: URLRequest(url: URL(string: files.url("/partial/ghost.bin"))!)) { download in
+            let response = URLResponse(url: URL(string: files.url("/partial/ghost.bin"))!, mimeType: "application/octet-stream", expectedContentLength: 10, textEncodingName: nil)
+            CraftMacDownloads.shared.download(download, decideDestinationUsing: response, suggestedFilename: "ghost.bin") { dest in
+                rejectedDest = dest
+                decided = true
+            }
+            download.cancel { _ in }
+        }
+        require(wait { decided }, "Untracked download did not run decideDestinationUsing")
+        require(rejectedDest == nil && !exists(folder.appendingPathComponent("ghost.bin").path + suffix), "Untracked download was given a destination or left a .part file")
+        files.held?.cancel()
+        files.held = nil
+
+        // Closing a tab while a scanned download is still in flight discards the .part file immediately on finish.
+        _ = call("create", [["id": "gone-tab", "url": page("Gone")]], runtime)
+        let goneTab = CraftMacWebTabs.shared.tabs["gone-tab"]!
+        let gonePath = folder.appendingPathComponent("gone.bin").path
+        fetcher.startDownload(using: URLRequest(url: URL(string: files.url("/partial/gone.bin"))!)) { CraftMacDownloads.shared.adopt($0, tab: goneTab) }
+        require(wait { files.held != nil && exists(gonePath + suffix) }, "In-flight download for gone-tab did not reach .part")
+        _ = call("close", ["gone-tab"], runtime)
+        let goneRest = Data("craft download gone.bin".utf8)
+        let goneConn = files.held
+        files.held = nil
+        goneConn?.send(content: goneRest, completion: .contentProcessed { _ in goneConn?.cancel() })
+        require(wait { !exists(gonePath + suffix) } && !exists(gonePath), "Scanned download for a closed tab leaked its .part file")
+
+        // closeAll(owner:) cancels both waiting-scan and in-progress downloads owned by that window.
+        let closingOwner = CraftMacRuntime()
+        _ = call("create", [["id": "owner-dl", "url": page("OwnerDownloads")]], closingOwner)
+        let ownerTab = CraftMacWebTabs.shared.tabs["owner-dl"]!
+        let ownerScanPath = folder.appendingPathComponent("owner-scan.txt").path
+        let ownerPartPath = folder.appendingPathComponent("owner-part.bin").path
+        fetcher.startDownload(using: URLRequest(url: URL(string: files.url("/ok/owner-scan.txt"))!)) { CraftMacDownloads.shared.adopt($0, tab: ownerTab) }
+        require(wait { closingOwner.sent.contains { $0["tab"] as? String == "owner-dl" && $0["state"] as? String == "scanning" } && exists(ownerScanPath + suffix) }, "Owner scan download did not enter scanning")
+        fetcher.startDownload(using: URLRequest(url: URL(string: files.url("/partial/owner-part.bin"))!)) { CraftMacDownloads.shared.adopt($0, tab: ownerTab) }
+        require(wait { files.held != nil && exists(ownerPartPath + suffix) }, "Owner partial download did not reach .part")
+        CraftMacWebTabs.shared.closeAll(owner: closingOwner)
+        files.held?.cancel()
+        files.held = nil
+        require(wait { !exists(ownerScanPath + suffix) && !exists(ownerPartPath + suffix) } && !exists(ownerScanPath) && !exists(ownerPartPath), "closeAll(owner:) left active or scanning downloads on disk")
+
         _ = call("close", ["downloads"], runtime)
     }
 

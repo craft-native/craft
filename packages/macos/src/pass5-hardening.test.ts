@@ -258,6 +258,48 @@ var eleventh: URLRequest? = sameReq
 net.urlSession(session, task: capTask, willPerformHTTPRedirection: httpsResp, newRequest: sameReq) { eleventh = $0 }
 precondition(eleventh == nil, "11th redirect must be rejected")
 
+// 5. Synchronous stream & fetch cancellation on network.queue drops entries before any stale chunk or completion callback.
+let ownerA = CraftMacRuntime()
+let ownerB = CraftMacRuntime()
+let streamReq = URLRequest(url: URL(string: "https://api.example.test/events")!)
+let streamTaskA = net.stream(streamReq, id: "stream-a", owner: ownerA, requestId: "req-stream-a")
+net.cancelStream("stream-a", owner: ownerA)
+// Queue a barrier on net's delegateQueue to verify cancellation completed before simulated callbacks.
+let drained = DispatchSemaphore(value: 0)
+net.session.delegateQueue.addOperation { drained.signal() }
+precondition(drained.wait(timeout: .now() + 5) == .success)
+net.urlSession(net.session, dataTask: streamTaskA, didReceive: Data("stale chunk".utf8))
+net.urlSession(net.session, task: streamTaskA, didCompleteWithError: URLError(.cancelled))
+precondition(ownerA.sent.isEmpty, "Cancelled stream must not emit stale NETWORK_STREAM chunks")
+precondition(ownerA.failures.isEmpty, "Cancelled stream must not emit failure after cancelStream")
+
+// 6. cancelRequest cancels both fetches and streams by requestId without disturbing other requests.
+let fetchTaskA = net.fetch(originReq, owner: ownerA, requestId: "req-fetch-a")
+let streamTaskA2 = net.stream(streamReq, id: "stream-a2", owner: ownerA, requestId: "req-stream-a2")
+let fetchTaskB = net.fetch(originReq, owner: ownerB, requestId: "req-fetch-b")
+net.cancelRequest("req-fetch-a", owner: ownerA)
+net.cancelRequest("req-stream-a2", owner: ownerA)
+let drained2 = DispatchSemaphore(value: 0)
+net.session.delegateQueue.addOperation { drained2.signal() }
+precondition(drained2.wait(timeout: .now() + 5) == .success)
+net.urlSession(net.session, task: fetchTaskA, didCompleteWithError: URLError(.cancelled))
+net.urlSession(net.session, dataTask: streamTaskA2, didReceive: Data("stale".utf8))
+net.urlSession(net.session, task: streamTaskA2, didCompleteWithError: URLError(.cancelled))
+precondition(ownerA.failures.isEmpty && ownerA.sent.isEmpty, "cancelRequest must suppress callbacks for cancelled fetch and stream")
+
+// 7. cancelStreams(owner:) cancels all streams and fetches owned by ownerA while preserving ownerB.
+let fetchTaskA2 = net.fetch(originReq, owner: ownerA, requestId: "req-fetch-a2")
+let streamTaskA3 = net.stream(streamReq, id: "stream-a3", owner: ownerA, requestId: "req-stream-a3")
+net.cancelStreams(owner: ownerA)
+let drained3 = DispatchSemaphore(value: 0)
+net.session.delegateQueue.addOperation { drained3.signal() }
+precondition(drained3.wait(timeout: .now() + 5) == .success)
+net.urlSession(net.session, task: fetchTaskA2, didCompleteWithError: URLError(.cancelled))
+net.urlSession(net.session, task: streamTaskA3, didCompleteWithError: URLError(.cancelled))
+precondition(ownerA.failures.isEmpty, "cancelStreams(owner:) must cancel both fetches and streams for ownerA")
+net.urlSession(net.session, task: fetchTaskB, didCompleteWithError: URLError(.timedOut))
+precondition(ownerB.failures.count == 1 && ownerB.failures[0].0 == "req-fetch-b", "cancelStreams(owner:) must not disturb another owner's fetch")
+
 print("PASS CraftMacNetwork security")
 `)
       const compiled = Bun.spawnSync(['swiftc', '-swift-version', '5', swiftFile, '-o', bin], { stdout: 'pipe', stderr: 'pipe', timeout: 60_000 })
@@ -270,4 +312,17 @@ print("PASS CraftMacNetwork security")
       rmSync(dir, { recursive: true, force: true })
     }
   }, 60_000)
+
+  it('tracks main-thread API_CANCEL requests, cancels streams, and drains held closures on dispose in CraftMacRuntime', () => {
+    expect(runtime).toContain('private let cancelLock = NSLock()')
+    expect(runtime).toContain('private var pendingMainRequests: Set<String> = []')
+    expect(runtime).toContain('pendingMainRequests.insert(id)')
+    expect(runtime).toContain('pendingMainRequests.remove(id)')
+    expect(runtime).toContain('network.cancelRequest(id, owner: self)')
+    expect(runtime).toContain('let stillPending = !disposed && pendingMainRequests.remove(id) != nil')
+    expect(runtime).toContain('tasks[id] = network.stream(request, id: options["id"] as? String ?? id, owner: self, requestId: id)')
+    expect(runtime).toContain('self.held.removeAll()')
+    expect(runtime).toContain('self.drawn.removeAll()')
+    expect(runtime).toContain('guard !isDisposed else { return }')
+  })
 })

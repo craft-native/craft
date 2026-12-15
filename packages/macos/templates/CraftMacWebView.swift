@@ -588,7 +588,7 @@ final class CraftMacDownloads: NSObject, WKDownloadDelegate {
     /// A scan that never answers blocks the file: nothing vouched for it.
     static var scanTimeout: TimeInterval = 600
     private struct Entry {
-        let id: String; weak var tab: CraftMacTab?; var path: String; var partial: String; let origin: URL?
+        let id: String; let tabId: String; weak var tab: CraftMacTab?; var path: String; var partial: String; let origin: URL?
         var observation: NSKeyValueObservation?; var scanning = false
     }
     private var entries: [ObjectIdentifier: Entry] = [:]
@@ -601,7 +601,7 @@ final class CraftMacDownloads: NSObject, WKDownloadDelegate {
         download.delegate = self
         downloads.append(download)
         let id = UUID().uuidString
-        var entry = Entry(id: id, tab: tab, path: "", partial: "", origin: tab.view.url)
+        var entry = Entry(id: id, tabId: tab.id, tab: tab, path: "", partial: "", origin: tab.view.url)
         entry.observation = download.progress.observe(\.fractionCompleted) { [weak self, weak download] _, _ in
             guard let self, let download else { return }
             DispatchQueue.main.async { self.report(download, state: "progress") }
@@ -655,6 +655,10 @@ final class CraftMacDownloads: NSObject, WKDownloadDelegate {
     }
 
     func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String, completionHandler: @escaping (URL?) -> Void) {
+        guard entries[ObjectIdentifier(download)] != nil else {
+            completionHandler(nil)
+            return
+        }
         let name = Self.sanitizeFilename(suggestedFilename)
         let destination = available(name)
         entries[ObjectIdentifier(download)]?.path = destination.path
@@ -667,6 +671,11 @@ final class CraftMacDownloads: NSObject, WKDownloadDelegate {
         guard let entry = entries[ObjectIdentifier(download)] else { return }
         quarantine(URL(fileURLWithPath: entry.partial), from: download.originalRequest?.url, origin: entry.origin)
         guard scans else { reveal(download); return }
+        guard let tab = entry.tab, CraftMacWebTabs.shared.tabs[entry.tabId] === tab else {
+            discard(entry.partial)
+            finish(download)
+            return
+        }
         entries[ObjectIdentifier(download)]?.scanning = true
         report(download, state: "scanning")
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.scanTimeout) { [weak self] in
@@ -759,6 +768,12 @@ final class CraftMacDownloads: NSObject, WKDownloadDelegate {
         report(download, state: "failed", extra: ["message": "Cancelled", "cancelled": true])
         finish(download)
         return true
+    }
+
+    /// Cancels every in-flight or waiting-scan download started from `tabId`.
+    func cancelAll(forTab tabId: String) {
+        let ids = entries.values.compactMap { $0.tabId == tabId ? $0.id : nil }
+        for id in ids { _ = cancel(id) }
     }
 
     /// A file in ~/Downloads (after resolving links), or nil: the screen may only point at downloads.
@@ -882,9 +897,10 @@ final class CraftMacWebTabs {
         return HTTPCookie(properties: properties)
     }
 
-    /// A closed window takes its tabs with it.
+    /// A closed window takes its tabs and their active downloads with it.
     func closeAll(owner: CraftMacRuntime) {
         let ids = tabs.compactMap { id, tab in (tab.owner == nil || tab.owner === owner) ? id : nil }
+        for id in ids { CraftMacDownloads.shared.cancelAll(forTab: id) }
         for id in ids { close(id) }
     }
 
@@ -1046,7 +1062,10 @@ final class CraftMacWebTabs {
         case "downloadURL":
             guard let address = args.dropFirst().first as? String, let url = URL(string: address), url.scheme != nil else { fail("INVALID_ARGUMENT", "downloadURL needs an absolute URL"); return }
             guard CraftMacTab.isAllowedNavigationURL(url) else { fail("INVALID_ARGUMENT", "Unsupported URL scheme: \(url.scheme ?? "")"); return }
-            view.startDownload(using: URLRequest(url: url)) { CraftMacDownloads.shared.adopt($0, tab: tab) }
+            view.startDownload(using: URLRequest(url: url)) { [weak tab] download in
+                guard let tab, CraftMacWebTabs.shared.tabs[tab.id] === tab else { download.cancel { _ in }; return }
+                CraftMacDownloads.shared.adopt(download, tab: tab)
+            }
             answer(true)
         case "print":
             let operation = view.printOperation(with: .shared)

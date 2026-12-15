@@ -260,6 +260,8 @@ final class CraftMacRuntime {
     /// Decodes what the screen posts (`receive`), in the order it was posted, and keeps its network tasks.
     private let decoder = DispatchQueue(label: "craft.script.decode", qos: .userInteractive)
     private var tasks: [String: URLSessionTask] = [:]
+    private let cancelLock = NSLock()
+    private var pendingMainRequests: Set<String> = []
     // Script thread only: the context and what the screen asked of it.
     private var context: ZigJSContext?
     private var timers: [Int: CFRunLoopTimer] = [:]
@@ -272,6 +274,11 @@ final class CraftMacRuntime {
     private(set) var hasDrawn = false
     private var drawn: [() -> Void] = []
     private var disposed = false
+    private var isDisposed: Bool {
+        cancelLock.lock()
+        defer { cancelLock.unlock() }
+        return disposed
+    }
     var errors: [String] = []
     let document = CraftNativeMutationDocument()
 
@@ -482,15 +489,19 @@ final class CraftMacRuntime {
 
     /// The screen's window exists: what the screen drew before it is drawn now, into its views.
     func attach(_ scene: CraftMacScene) {
+        guard !isDisposed else { held.removeAll(); return }
         self.scene = scene
         let waiting = held; held.removeAll()
         waiting.forEach { $0() }
     }
     /// On the main thread: `work` once the screen's first tree is drawn (now, if it is).
-    func whenDrawn(_ work: @escaping () -> Void) { if hasDrawn { work() } else { drawn.append(work) } }
+    func whenDrawn(_ work: @escaping () -> Void) {
+        guard !isDisposed else { return }
+        if hasDrawn { work() } else { drawn.append(work) }
+    }
     /// On the main thread: `work` now if the window exists (or this runtime is headless), else when it attaches.
     private func whenAttached(_ work: @escaping () -> Void) {
-        guard !disposed else { return }
+        guard !isDisposed else { return }
         if headless || scene != nil { work() } else { held.append(work) }
     }
 
@@ -526,11 +537,19 @@ final class CraftMacRuntime {
 
     /// Unmounts the screen and stops its thread. Waits (a little) for the unmount, as a quit would.
     func dispose() {
-        guard !disposed else { return }
+        cancelLock.lock()
+        if disposed { cancelLock.unlock(); return }
         disposed = true
-        #if CRAFT_WEBKIT
-        CraftMacWebTabs.shared.closeAll(owner: self)
-        #endif
+        pendingMainRequests.removeAll()
+        cancelLock.unlock()
+        let tearDownMain = {
+            #if CRAFT_WEBKIT
+            CraftMacWebTabs.shared.closeAll(owner: self)
+            #endif
+            self.held.removeAll()
+            self.drawn.removeAll()
+        }
+        if Thread.isMainThread { tearDownMain() } else { DispatchQueue.main.async(execute: tearDownMain) }
         network.cancelStreams(owner: self)
         decoder.async { self.tasks.values.forEach { $0.cancel() }; self.tasks.removeAll() }
         let done = DispatchSemaphore(value: 0)
@@ -601,16 +620,23 @@ final class CraftMacRuntime {
     /// Decodes the screen's messages in order. Network requests start and storage answers here; whatever
     /// draws or needs AppKit goes to the main thread.
     private func decode(_ text: NSString) {
+        guard !isDisposed else { return }
         guard let message = CraftTrace.span("  decode \(text.length) chars", atLeast: 1, {
             text.data(using: String.Encoding.utf8.rawValue).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
         }) else { return }
         let payload = message["payload"] as? [String: Any] ?? [:]
         switch message["type"] as? String {
         case "RENDER", "MUTATE":
-            if !headless { DispatchQueue.main.async { self.whenAttached { self.handle(message) } } }
+            if !headless { DispatchQueue.main.async { [weak self] in self?.whenAttached { self?.handle(message) } } }
         case "NAVIGATE", "NAVIGATE_REPLACE", "NAVIGATE_OPEN", "NAVIGATE_BACK", "NAVIGATE_POP_TO_ROOT", "NAVIGATION_SET_OPTIONS":
             let messageType = message["type"] as? String ?? ""
-            DispatchQueue.main.async { self.whenAttached { CraftMacApplication.shared.handleNavigationMessage(messageType, payload: payload, scene: self.scene) } }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.whenAttached { [weak self] in
+                    guard let self else { return }
+                    CraftMacApplication.shared.handleNavigationMessage(messageType, payload: payload, scene: self.scene)
+                }
+            }
         case "API_REQUEST":
             guard let id = message["id"] as? String else { return }
             guard payload["version"] as? Int == 1 else { fail(id, "UNSUPPORTED_VERSION", "Native capability version must be 1"); return }
@@ -621,10 +647,21 @@ final class CraftMacRuntime {
             case "Crypto":
                 if method == "randomUUID" { answer(id, UUID().uuidString.lowercased()) }
                 else { fail(id, "UNSUPPORTED_METHOD", method) }
-            default: DispatchQueue.main.async { self.whenAttached { self.perform(id, module, method, args) } }
+            default:
+                cancelLock.lock()
+                guard !disposed else { cancelLock.unlock(); return }
+                pendingMainRequests.insert(id)
+                cancelLock.unlock()
+                DispatchQueue.main.async { [weak self] in self?.whenAttached { self?.perform(id, module, method, args) } }
             }
         case "API_CANCEL":
-            if let id = payload["requestId"] as? String { tasks.removeValue(forKey: id)?.cancel() }
+            if let id = payload["requestId"] as? String {
+                cancelLock.lock()
+                pendingMainRequests.remove(id)
+                cancelLock.unlock()
+                tasks.removeValue(forKey: id)?.cancel()
+                network.cancelRequest(id, owner: self)
+            }
         default: break
         }
     }
@@ -681,7 +718,7 @@ final class CraftMacRuntime {
         if method == "cancelStream" { network.cancelStream(args.first as? String ?? "", owner: self); answer(id); return }
         guard let request = network.request(options) else { fail(id, "INVALID_ARGUMENT", "Network.fetch requires an HTTP URL"); return }
         if method == "stream" {
-            network.stream(request, id: options["id"] as? String ?? id, owner: self, requestId: id)
+            tasks[id] = network.stream(request, id: options["id"] as? String ?? id, owner: self, requestId: id)
             return
         }
         guard method == "fetch" else { fail(id, "UNSUPPORTED_METHOD", method); return }
@@ -829,7 +866,10 @@ final class CraftMacRuntime {
 
     /// Every other capability, on the main thread.
     private func perform(_ id: String, _ module: String, _ method: String, _ args: [Any]) {
-        guard !disposed else { return }
+        cancelLock.lock()
+        let stillPending = !disposed && pendingMainRequests.remove(id) != nil
+        cancelLock.unlock()
+        guard stillPending else { return }
         let options = args.first as? [String: Any] ?? [:]
         switch module {
         case "Clipboard":
@@ -921,8 +961,8 @@ final class CraftMacNetwork: NSObject, URLSessionDataDelegate {
     static let maxFetchBytes = 32 * 1024 * 1024
     static let maxRedirects = 10
     private(set) var session: URLSession!
-    private struct Stream { let id: String; weak var owner: CraftMacRuntime?; let requestId: String; var opened: Bool = false; var carry = Data() }
-    private struct Fetch { weak var owner: CraftMacRuntime?; let requestId: String; let originalURL: URL?; var response: HTTPURLResponse?; var data = Data(); var exceeded = false }
+    private struct Stream { let id: String; weak var owner: CraftMacRuntime?; let requestId: String; let task: URLSessionDataTask; var opened: Bool = false; var carry = Data() }
+    private struct Fetch { weak var owner: CraftMacRuntime?; let requestId: String; let originalURL: URL?; let task: URLSessionDataTask; var response: HTTPURLResponse?; var data = Data(); var exceeded = false }
     private var streams: [Int: Stream] = [:]
     private var fetches: [Int: Fetch] = [:]
     private var redirectCounts: [Int: Int] = [:]
@@ -962,18 +1002,27 @@ final class CraftMacNetwork: NSObject, URLSessionDataDelegate {
         session.dataTask(with: URLRequest(url: base.appendingPathComponent("native/session"))) { [self] _, response, error in
             guard error == nil, (response as? HTTPURLResponse)?.statusCode == 200 else {
                 // What waits stays unsent: the app shows why and quits.
+                gate.lock(); let waiting = held; held.removeAll(); gate.unlock()
+                waiting.forEach { $0.cancel() }
                 answered(error?.localizedDescription ?? "The local agent did not issue a native session."); return
             }
             gate.lock(); authorized = true; let waiting = held; held.removeAll(); gate.unlock()
-            waiting.forEach { $0.resume() }
+            waiting.forEach { if $0.state == .suspended { $0.resume() } }
             answered(nil)
         }.resume()
     }
     /// Sends `task` now, or once the session is issued. Every request to the agent goes through here.
     func resume(_ task: URLSessionTask) {
         gate.lock()
+        if task.state == .canceling || task.state == .completed { gate.unlock(); return }
         if authorized { gate.unlock(); task.resume(); return }
         held.append(task); gate.unlock()
+    }
+    private func cancelTask(_ task: URLSessionTask) {
+        gate.lock()
+        held.removeAll { $0 === task }
+        gate.unlock()
+        task.cancel()
     }
     static func isValidHTTPHeader(name: String, value: String) -> Bool {
         guard !name.isEmpty else { return false }
@@ -1024,25 +1073,73 @@ final class CraftMacNetwork: NSObject, URLSessionDataDelegate {
          "redirected": response.url != original,
          "headers": Dictionary(response.allHeaderFields.map { (String(describing: $0.key).lowercased(), String(describing: $0.value)) }, uniquingKeysWith: { _, value in value })]
     }
+    @discardableResult
     func fetch(_ request: URLRequest, owner: CraftMacRuntime, requestId: String) -> URLSessionDataTask {
         let task = session.dataTask(with: request)
         queue.addOperation {
-            self.fetches[task.taskIdentifier] = Fetch(owner: owner, requestId: requestId, originalURL: request.url)
+            guard task.state != .canceling && task.state != .completed else { return }
+            self.fetches[task.taskIdentifier] = Fetch(owner: owner, requestId: requestId, originalURL: request.url, task: task)
             self.resume(task)
         }
         return task
     }
-    func stream(_ request: URLRequest, id: String, owner: CraftMacRuntime, requestId: String) {
+    @discardableResult
+    func stream(_ request: URLRequest, id: String, owner: CraftMacRuntime, requestId: String) -> URLSessionDataTask {
         let task = session.dataTask(with: request)
-        queue.addOperation { self.streams[task.taskIdentifier] = Stream(id: id, owner: owner, requestId: requestId); self.resume(task) }
+        queue.addOperation {
+            guard task.state != .canceling && task.state != .completed else { return }
+            self.streams[task.taskIdentifier] = Stream(id: id, owner: owner, requestId: requestId, task: task)
+            self.resume(task)
+        }
+        return task
     }
     func cancelStream(_ id: String, owner: CraftMacRuntime) {
         queue.addOperation {
             let identifiers = self.streams.filter { $0.value.id == id && $0.value.owner === owner }.map(\.key)
-            self.session.getAllTasks { tasks in self.queue.addOperation { for task in tasks where identifiers.contains(task.taskIdentifier) { self.streams.removeValue(forKey: task.taskIdentifier); self.redirectCounts.removeValue(forKey: task.taskIdentifier); self.redirectErrors.removeValue(forKey: task.taskIdentifier); task.cancel() } } }
+            for identifier in identifiers {
+                guard let stream = self.streams.removeValue(forKey: identifier) else { continue }
+                self.redirectCounts.removeValue(forKey: identifier)
+                self.redirectErrors.removeValue(forKey: identifier)
+                self.cancelTask(stream.task)
+            }
         }
     }
-    func cancelStreams(owner: CraftMacRuntime) { queue.addOperation { for stream in self.streams.values where stream.owner === owner { self.cancelStream(stream.id, owner: owner) } } }
+    func cancelRequest(_ requestId: String, owner: CraftMacRuntime) {
+        queue.addOperation {
+            let fetchIds = self.fetches.filter { $0.value.requestId == requestId && $0.value.owner === owner }.map(\.key)
+            for identifier in fetchIds {
+                guard let fetch = self.fetches.removeValue(forKey: identifier) else { continue }
+                self.redirectCounts.removeValue(forKey: identifier)
+                self.redirectErrors.removeValue(forKey: identifier)
+                self.cancelTask(fetch.task)
+            }
+            let streamIds = self.streams.filter { $0.value.requestId == requestId && $0.value.owner === owner }.map(\.key)
+            for identifier in streamIds {
+                guard let stream = self.streams.removeValue(forKey: identifier) else { continue }
+                self.redirectCounts.removeValue(forKey: identifier)
+                self.redirectErrors.removeValue(forKey: identifier)
+                self.cancelTask(stream.task)
+            }
+        }
+    }
+    func cancelStreams(owner: CraftMacRuntime) {
+        queue.addOperation {
+            let streamIds = self.streams.filter { $0.value.owner === owner }.map(\.key)
+            for identifier in streamIds {
+                guard let stream = self.streams.removeValue(forKey: identifier) else { continue }
+                self.redirectCounts.removeValue(forKey: identifier)
+                self.redirectErrors.removeValue(forKey: identifier)
+                self.cancelTask(stream.task)
+            }
+            let fetchIds = self.fetches.filter { $0.value.owner === owner }.map(\.key)
+            for identifier in fetchIds {
+                guard let fetch = self.fetches.removeValue(forKey: identifier) else { continue }
+                self.redirectCounts.removeValue(forKey: identifier)
+                self.redirectErrors.removeValue(forKey: identifier)
+                self.cancelTask(fetch.task)
+            }
+        }
+    }
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         let count = (redirectCounts[task.taskIdentifier] ?? 0) + 1
         redirectCounts[task.taskIdentifier] = count
