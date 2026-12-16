@@ -1648,8 +1648,14 @@ enum CraftNativeActions {
                 return
             }
             #if CRAFT_FEATURE_HEART_RATE
-            CraftHeartRate.shared.perform(method: method, args: args) { result in
-                complete(requestToken, result.mapError { CraftNativeActionError(code: $0.code, message: $0.message) }, completion)
+            DispatchQueue.main.async {
+                guard !isCancelled(requestToken) else {
+                    complete(requestToken, failure("CANCELLED", "Heart rate operation cancelled"), completion)
+                    return
+                }
+                CraftHeartRate.shared.perform(method: method, args: args, requestToken: requestToken) { result in
+                    complete(requestToken, result.mapError { CraftNativeActionError(code: $0.code, message: $0.message) }, completion)
+                }
             }
             #else
             complete(requestToken, failure("CAPABILITY_DISABLED", "Heart rate is disabled"), completion)
@@ -1859,6 +1865,9 @@ enum CraftNativeActions {
         #endif
         #if CRAFT_PERMISSION_BLUETOOTH
         CraftBluetooth.shared.cancel(requestToken: requestToken)
+        #endif
+        #if CRAFT_FEATURE_HEART_RATE
+        CraftHeartRate.shared.cancel(requestToken: requestToken)
         #endif
         CraftNativePasskeys.shared.cancel(requestToken: requestToken)
         CraftNativeFetchDiagnostics.shared.discard(requestToken: requestToken)

@@ -79,6 +79,7 @@ final class CraftMusic {
 
     private var listener: Listener?
     private var observing = false
+    private var playerObserving = false
     private var changeScheduled = false
     private var foregroundObserver: NSObjectProtocol?
     private var artworkCache: (id: String, dataURL: String?)?
@@ -113,7 +114,7 @@ final class CraftMusic {
     /// status's name.
     func requestAuthorization(completion: @escaping (String) -> Void) {
         guard MPMediaLibrary.authorizationStatus() == .notDetermined else {
-            completion(authorization)
+            DispatchQueue.main.async { completion(self.authorization) }
             return
         }
         MPMediaLibrary.requestAuthorization { status in
@@ -228,13 +229,14 @@ final class CraftMusic {
         case "skipToNext":
             player.skipToNextItem()
         case "skipToPrevious":
-            let threshold = max(restartAfter ?? 3, 0)
+            let threshold = max(restartAfter.flatMap { $0.isFinite ? $0 : nil } ?? 3, 0)
             if threshold > 0, player.currentPlaybackTime > threshold { player.skipToBeginning() } else { player.skipToPreviousItem() }
         default:
             completion(.failure(CraftMusicError(message: "Unknown music command: \(command)", code: "INVALID_ARGUMENT")))
             return
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            guard let self else { return }
             completion(.success(self.snapshot()))
         }
     }
@@ -257,11 +259,16 @@ final class CraftMusic {
             observing = false
             if let observer = foregroundObserver { NotificationCenter.default.removeObserver(observer) }
             foregroundObserver = nil
-            if isAuthorized { player.stopObserving() }
+            if playerObserving {
+                playerObserving = false
+                player.stopObserving()
+            }
         }
     }
 
     private func startPlayerObservation() {
+        guard !playerObserving else { return }
+        playerObserving = true
         player.startObserving()
     }
 
@@ -270,7 +277,8 @@ final class CraftMusic {
     private func playerDidChange() {
         guard observing, !changeScheduled else { return }
         changeScheduled = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            guard let self else { return }
             self.changeScheduled = false
             guard self.observing, let listener = self.listener else { return }
             listener(self.snapshot())
@@ -333,6 +341,8 @@ final class CraftSystemMusicPlayer: CraftMusicPlayer {
         observers.removeAll()
         player.endGeneratingPlaybackNotifications()
     }
+
+    deinit { stopObserving() }
 }
 
 // MARK: - The simulator's stand-in

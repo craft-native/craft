@@ -5788,6 +5788,23 @@ describe('iOS video export cancellation serialization', () => {
     expect(iosActions).toContain('CraftBluetooth.shared.perform(method: method, args: args, requestToken: requestToken)')
     expect(iosActions).toContain('CraftBluetooth.shared.cancel(requestToken: requestToken)')
   })
+
+  it('hardens iOS CraftHeartRate cancellation/radio teardown and CraftMusic observer cleanup', () => {
+    const hrSource = readFileSync(join(root, 'packages/ios/templates/CraftHeartRate.swift'), 'utf8')
+    const musicSource = readFileSync(join(root, 'packages/ios/templates/CraftMusic.swift'), 'utf8')
+    const iosActions = readFileSync(join(root, 'packages/ios/templates/CraftNativeActions.swift'), 'utf8')
+
+    expect(hrSource).toContain('func perform(method: String, args: [Any], requestToken: String? = nil, completion: @escaping Completion)')
+    expect(hrSource).toContain('func cancel(requestToken: String)')
+    expect(hrSource).toContain('if central.state != .resetting, !connectWaiters.isEmpty {')
+    expect(hrSource).toContain('peripheral.delegate = nil\n        central?.cancelPeripheralConnection(peripheral)\n        self.peripheral = nil\n        deviceId = nil\n        deviceName = nil')
+    expect(iosActions).toContain('CraftHeartRate.shared.perform(method: method, args: args, requestToken: requestToken)')
+    expect(iosActions).toContain('CraftHeartRate.shared.cancel(requestToken: requestToken)')
+
+    expect(musicSource).toContain('private var playerObserving = false')
+    expect(musicSource).toContain('if playerObserving {\n                playerObserving = false\n                player.stopObserving()\n            }')
+    expect(musicSource).toContain('deinit { stopObserving() }')
+  })
 })
 
 describe('native tab route delivery and sparse Pressable release guards (#657, #658)', () => {

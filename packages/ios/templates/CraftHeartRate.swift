@@ -154,7 +154,7 @@ final class CraftHeartRate: NSObject, CBCentralManagerDelegate, CBPeripheralDele
     var pageSink: (([String: Any]) -> Bool)?
 
     private var central: CBCentralManager?
-    private var stateWaiters: [() -> Void] = []
+    private var stateWaiters: [(token: String?, run: () -> Void, cancel: () -> Void)] = []
     private var discovered: [UUID: (peripheral: CBPeripheral?, name: String, rssi: Int)] = [:]
     private var scanning = false
     private var scanStop: DispatchWorkItem?
@@ -164,7 +164,7 @@ final class CraftHeartRate: NSObject, CBCentralManagerDelegate, CBPeripheralDele
     private var connection = "disconnected"
     /// Between connect and disconnect: a lost strap is asked for again.
     private var wantsConnection = false
-    private var connectWaiters: [Completion] = []
+    private var connectWaiters: [(token: String?, completion: Completion)] = []
     private var connectDeadline: DispatchWorkItem?
     private var latest: CraftHeartRateMeasurement?
     private var latestAt: Date?
@@ -205,7 +205,7 @@ final class CraftHeartRate: NSObject, CBCentralManagerDelegate, CBPeripheralDele
     // MARK: Entry
 
     /// One call from a page or a native screen, by method name.
-    func perform(method: String, args: [Any], completion: @escaping Completion) {
+    func perform(method: String, args: [Any], requestToken: String? = nil, completion: @escaping Completion) {
         let options = args.first as? [String: Any] ?? [:]
         if method == "acknowledgeRecording" && !options.keys.contains("expectedId") {
             return completion(.failure(CraftHeartRateError(message: "Acknowledgement needs expectedId", code: "INVALID_ARGUMENT")))
@@ -258,14 +258,14 @@ final class CraftHeartRate: NSObject, CBCentralManagerDelegate, CBPeripheralDele
             case "getState":
                 self.recoverQuietBroadcast()
                 completion(.success(self.state()))
-            case "requestAuthorization": self.requestAuthorization(completion: completion)
-            case "scan": self.scan(seconds: craftNativeNumber(options["timeout"]).map { $0.doubleValue }.flatMap { $0.isFinite ? $0 : nil }, completion: completion)
+            case "requestAuthorization": self.requestAuthorization(requestToken: requestToken, completion: completion)
+            case "scan": self.scan(seconds: craftNativeNumber(options["timeout"]).map { $0.doubleValue }.flatMap { $0.isFinite ? $0 : nil }, requestToken: requestToken, completion: completion)
             case "stopScan":
                 self.stopScan()
                 completion(.success(self.state()))
             case "getDevices": completion(.success(self.devices()))
-            case "connect": self.connect(id: options["id"] as? String, wait: true, completion: completion)
-            case "reconnect": self.connect(id: nil, wait: false, completion: completion)
+            case "connect": self.connect(id: options["id"] as? String, wait: true, requestToken: requestToken, completion: completion)
+            case "reconnect": self.connect(id: nil, wait: false, requestToken: requestToken, completion: completion)
             case "disconnect": self.disconnect(forget: options["forget"] as? Bool ?? false, completion: completion)
             case "startRecording": self.startRecording(options: options, completion: completion)
             case "pauseRecording": self.setRecordingPaused(true, completion: completion)
@@ -356,14 +356,34 @@ final class CraftHeartRate: NSObject, CBCentralManagerDelegate, CBPeripheralDele
 
     // MARK: Bluetooth
 
+    /// Cancels a pending HeartRate request waiter without disturbing active recordings or other callers.
+    func cancel(requestToken: String) {
+        if !Thread.isMainThread {
+            DispatchQueue.main.async { self.cancel(requestToken: requestToken) }
+            return
+        }
+        let cancelledState = stateWaiters.filter { $0.token == requestToken }
+        stateWaiters.removeAll { $0.token == requestToken }
+        cancelledState.forEach { $0.cancel() }
+
+        let cancelledConnect = connectWaiters.filter { $0.token == requestToken }
+        connectWaiters.removeAll { $0.token == requestToken }
+        if connectWaiters.isEmpty {
+            connectDeadline?.cancel()
+            connectDeadline = nil
+        }
+        let error = CraftHeartRateError(message: "Heart rate connection cancelled", code: "CANCELLED")
+        cancelledConnect.forEach { $0.completion(.failure(error)) }
+    }
+
     /// The central manager, made on first use: that is when iOS asks.
-    private func whenReady(_ run: @escaping () -> Void) {
+    private func whenReady(token: String? = nil, onCancel: @escaping () -> Void = {}, _ run: @escaping () -> Void) {
         if simulated { return run() }
         if central == nil {
             central = CBCentralManager(delegate: self, queue: nil, options: [CBCentralManagerOptionShowPowerAlertKey: false])
         }
         if central!.state == .unknown || central!.state == .resetting {
-            stateWaiters.append(run)
+            stateWaiters.append((token: token, run: run, cancel: onCancel))
         } else {
             run()
         }
@@ -380,15 +400,17 @@ final class CraftHeartRate: NSObject, CBCentralManagerDelegate, CBPeripheralDele
         }
     }
 
-    private func requestAuthorization(completion: @escaping Completion) {
-        whenReady { completion(.success(self.authorization)) }
+    private func requestAuthorization(requestToken: String?, completion: @escaping Completion) {
+        whenReady(token: requestToken, onCancel: {
+            completion(.failure(CraftHeartRateError(message: "Heart rate authorization cancelled", code: "CANCELLED")))
+        }) { completion(.success(self.authorization)) }
     }
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         let waiting = stateWaiters
         if central.state != .unknown && central.state != .resetting {
             stateWaiters.removeAll()
-            waiting.forEach { $0() }
+            waiting.forEach { $0.run() }
         }
         if central.state == .poweredOn {
             // Bluetooth back on (or on at last): ask for the strap again.
@@ -397,7 +419,13 @@ final class CraftHeartRate: NSObject, CBCentralManagerDelegate, CBPeripheralDele
                 central.connect(peripheral)
             }
         } else if central.state != .unknown {
+            scanStop?.cancel()
+            scanStop = nil
             scanning = false
+            if central.state != .resetting, !connectWaiters.isEmpty {
+                let failure = unusable() ?? CraftHeartRateError(message: "Bluetooth is not ready", code: "BLUETOOTH_UNAVAILABLE")
+                settleConnect(.failure(failure))
+            }
             if wantsConnection && connection != "disconnected" { connection = "reconnecting" }
         }
         emitState()
@@ -417,8 +445,10 @@ final class CraftHeartRate: NSObject, CBCentralManagerDelegate, CBPeripheralDele
         if !known { emit(["type": "device", "device": ["id": id.uuidString, "name": name, "rssi": rssi]]) }
     }
 
-    private func scan(seconds: Double?, completion: @escaping Completion) {
-        whenReady {
+    private func scan(seconds: Double?, requestToken: String?, completion: @escaping Completion) {
+        whenReady(token: requestToken, onCancel: {
+            completion(.failure(CraftHeartRateError(message: "Heart rate scan cancelled", code: "CANCELLED")))
+        }) {
             if let reason = self.unusable() { return completion(.failure(reason)) }
             self.discovered.removeAll()
             self.scanning = true
@@ -458,20 +488,22 @@ final class CraftHeartRate: NSObject, CBCentralManagerDelegate, CBPeripheralDele
 
     // MARK: Connecting
 
-    private func connect(id: String?, wait: Bool, completion: @escaping Completion) {
+    private func connect(id: String?, wait: Bool, requestToken: String?, completion: @escaping Completion) {
         let target = id ?? remembered()?["id"] as? String
         guard let target, let uuid = UUID(uuidString: target) else {
             if wait { return completion(.failure(CraftHeartRateError(message: "connect needs the id of a device from scan", code: "INVALID_ARGUMENT"))) }
             return completion(.success(state()))
         }
-        whenReady {
+        whenReady(token: requestToken, onCancel: {
+            completion(.failure(CraftHeartRateError(message: "Heart rate connection cancelled", code: "CANCELLED")))
+        }) {
             if let reason = self.unusable() { return completion(.failure(reason)) }
             // A connected link can lose its notification subscription when a
             // broadcasting watch restarts. Keep healthy links, repair quiet ones.
             if self.deviceId == uuid && self.wantsConnection {
                 self.recoverQuietBroadcast()
                 if self.connection == "connected" || !wait { return completion(.success(self.state())) }
-                self.connectWaiters.append(completion)
+                self.connectWaiters.append((token: requestToken, completion: completion))
                 self.armConnectDeadline()
                 return
             }
@@ -495,7 +527,7 @@ final class CraftHeartRate: NSObject, CBCentralManagerDelegate, CBPeripheralDele
             self.startRecoveryWatch()
             self.remember(id: uuid, name: name)
             if wait {
-                self.connectWaiters.append(completion)
+                self.connectWaiters.append((token: requestToken, completion: completion))
                 self.armConnectDeadline()
             }
             if self.simulated {
@@ -525,7 +557,7 @@ final class CraftHeartRate: NSObject, CBCentralManagerDelegate, CBPeripheralDele
         connectDeadline = nil
         let waiting = connectWaiters
         connectWaiters.removeAll()
-        waiting.forEach { $0(result) }
+        waiting.forEach { $0.completion(result) }
     }
 
     /// Lets go of the current strap without telling anyone.
@@ -538,7 +570,10 @@ final class CraftHeartRate: NSObject, CBCentralManagerDelegate, CBPeripheralDele
         subscriptionAt = nil
         simulatedTimer?.invalidate()
         simulatedTimer = nil
-        if let peripheral, let central, peripheral.state != .disconnected { central.cancelPeripheralConnection(peripheral) }
+        if let peripheral {
+            peripheral.delegate = nil
+            if let central, peripheral.state != .disconnected { central.cancelPeripheralConnection(peripheral) }
+        }
         peripheral = nil
         deviceId = nil
         deviceName = nil
@@ -647,7 +682,15 @@ final class CraftHeartRate: NSObject, CBCentralManagerDelegate, CBPeripheralDele
         hasSubscribed = false
         recoveryTimer?.invalidate()
         recoveryTimer = nil
+        peripheral.delegate = nil
         central?.cancelPeripheralConnection(peripheral)
+        self.peripheral = nil
+        deviceId = nil
+        deviceName = nil
+        latest = nil
+        latestAt = nil
+        packetAt = nil
+        subscriptionAt = nil
         connection = "disconnected"
         settleConnect(.failure(CraftHeartRateError(message: "That device does not send a heart rate", code: "NOT_HEART_RATE_MONITOR")))
         emitState()
@@ -938,8 +981,9 @@ final class CraftHeartRate {
     typealias Completion = (Result<Any, CraftHeartRateError>) -> Void
     static let shared = CraftHeartRate()
     var pageSink: (([String: Any]) -> Bool)?
-    func perform(method: String, args: [Any], completion: @escaping Completion) {
+    func perform(method: String, args: [Any], requestToken: String? = nil, completion: @escaping Completion) {
         completion(.failure(CraftHeartRateError(message: "Bluetooth was not enabled when this app was built", code: "CAPABILITY_DISABLED")))
     }
+    func cancel(requestToken: String) {}
 }
 #endif

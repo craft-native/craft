@@ -2993,7 +2993,7 @@ writeFileSync(join(dir, 'ios-permissions.json'), JSON.stringify({ version: 1, ma
     // The app's own service: a native-only app has it too.
     expect(actions).toContain('if config.enableHeartRate { values.append(contentsOf: ["heartRate", "heartRateRecordingOwnership", "heartRateRecordingIntentIdentity"]) }')
     expect(actions).toContain('case ("HeartRate", _):')
-    expect(actions).toContain('CraftHeartRate.shared.perform(method: method, args: args)')
+    expect(actions).toContain('CraftHeartRate.shared.perform(method: method, args: args, requestToken: requestToken)')
     expect(heartRate).toContain('craftNativeNumber(options["timeout"]).map { $0.doubleValue }')
     expect(heartRate).toContain('craftNativeNumber(options["since"]).map { $0.doubleValue }')
     expect(app).toContain('case "heartRate", "heartRateRequestAuthorization":')
@@ -4216,4 +4216,23 @@ import Foundation
     expect(enabledRun.exitCode, enabledRun.stderr.toString()).toBe(0)
     expect(enabledRun.stdout.toString().trim()).toBe('OK_ENABLED')
   }, 120_000)
+
+  it('hardens iOS CraftHeartRate cancellation/radio teardown and CraftMusic observer cleanup', () => {
+    const hrSource = readFileSync(join(import.meta.dir, '../templates/CraftHeartRate.swift'), 'utf8')
+    const musicSource = readFileSync(join(import.meta.dir, '../templates/CraftMusic.swift'), 'utf8')
+    const actionsSource = readFileSync(join(import.meta.dir, '../templates/CraftNativeActions.swift'), 'utf8')
+
+    expect(hrSource).toContain('func perform(method: String, args: [Any], requestToken: String? = nil, completion: @escaping Completion)')
+    expect(hrSource).toContain('func cancel(requestToken: String)')
+    expect(hrSource).toContain('if central.state != .resetting, !connectWaiters.isEmpty {')
+    expect(hrSource).toContain('peripheral.delegate = nil\n            if let central, peripheral.state != .disconnected')
+    expect(hrSource).toContain('peripheral.delegate = nil\n        central?.cancelPeripheralConnection(peripheral)\n        self.peripheral = nil\n        deviceId = nil\n        deviceName = nil')
+    expect(actionsSource).toContain('CraftHeartRate.shared.perform(method: method, args: args, requestToken: requestToken)')
+    expect(actionsSource).toContain('CraftHeartRate.shared.cancel(requestToken: requestToken)')
+
+    expect(musicSource).toContain('private var playerObserving = false')
+    expect(musicSource).toContain('if playerObserving {\n                playerObserving = false\n                player.stopObserving()\n            }')
+    expect(musicSource).toContain('let threshold = max(restartAfter.flatMap { $0.isFinite ? $0 : nil } ?? 3, 0)')
+    expect(musicSource).toContain('deinit { stopObserving() }')
+  })
 })
