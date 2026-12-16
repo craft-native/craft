@@ -7781,7 +7781,10 @@ class MainActivity : AppCompatActivity() {
                     val pending = screen.pendingCapabilities.remove(token)
                     screen.capabilityTimeouts.remove(token)?.let(capabilityHandler::removeCallbacks)
                     screen.soundRequestCancellers.remove(token)?.invoke()
-                    if (pending) capabilities.cancel(token)
+                    if (pending) {
+                        capabilities.cancel(token)
+                        services.cancel(token)
+                    }
                 }
             }
             "AUDIO" -> screen.audio.handle(payload)
@@ -10465,6 +10468,7 @@ class MainActivity : AppCompatActivity() {
             screen.capabilityTimeouts.remove(token)
             screen.soundRequestCancellers.remove(token)?.invoke()
             capabilities.cancel(token)
+            services.cancel(token)
             send(screen, "API_ERROR", JSONObject()
                 .put("version", CRAFT_NATIVE_CAPABILITY_PROTOCOL_VERSION)
                 .put("requestId", id)
@@ -10553,7 +10557,7 @@ class MainActivity : AppCompatActivity() {
                 completion(CraftNativeCapabilityResult(data = true))
             }
         } else if (services.handles(module)) {
-            { completion -> services.perform(module, method, args, completion) }
+            { completion -> services.perform(module, method, args, token, completion) }
         } else {
             { completion ->
                 capabilities.perform(
@@ -11398,6 +11402,7 @@ class MainActivity : AppCompatActivity() {
         screen.capabilityTimeouts.values.forEach(capabilityHandler::removeCallbacks)
         screen.capabilityTimeouts.clear()
         screen.pendingCapabilities.forEach(capabilities::cancel)
+        screen.pendingCapabilities.forEach(services::cancel)
         screen.pendingCapabilities.clear()
         capabilities.endScope(screen.capabilityScope)
         releaseViewState(screen, retainedViews(screen).toList())
@@ -11439,6 +11444,7 @@ class MainActivity : AppCompatActivity() {
             screen.capabilityTimeouts.values.forEach(capabilityHandler::removeCallbacks)
             screen.capabilityTimeouts.clear()
             screen.pendingCapabilities.forEach(capabilities::cancel)
+            screen.pendingCapabilities.forEach(services::cancel)
             screen.pendingCapabilities.clear()
             // Again: a transaction can be begun while the isolate is closing.
             capabilities.endScope(screen.capabilityScope)

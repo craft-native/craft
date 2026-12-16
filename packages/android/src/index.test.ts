@@ -3335,3 +3335,66 @@ it('Android CraftBluetooth serializes lifecycle on main, settles once on Securit
     rmSync(disabledRoot, { recursive: true, force: true })
   }
 }, 30_000)
+
+it('Android CraftHeartRate cancels waiters on API_CANCEL/radio-off, clears rejected device state, and clamps non-finite scan timeouts', async () => {
+  await runKotlinFixture(`
+import kotlin.math.roundToLong
+
+fun clampScanDurationMs(seconds: Double?): Long =
+    ((seconds?.takeIf(Double::isFinite) ?: 15.0).coerceIn(1.0, 60.0) * 1000).roundToLong()
+
+fun main() {
+    check(clampScanDurationMs(null) == 15_000L)
+    check(clampScanDurationMs(Double.NaN) == 15_000L)
+    check(clampScanDurationMs(Double.POSITIVE_INFINITY) == 15_000L)
+    check(clampScanDurationMs(Double.NEGATIVE_INFINITY) == 15_000L)
+    check(clampScanDurationMs(0.2) == 1_000L)
+    check(clampScanDurationMs(120.0) == 60_000L)
+    check(clampScanDurationMs(12.5) == 12_500L)
+}
+`)
+
+  const enabledRoot = createTempDir('craft-android-hr-enabled-')
+  const disabledRoot = createTempDir('craft-android-hr-disabled-')
+  try {
+    await init({
+      name: 'HrOn',
+      packageName: 'dev.craft.hron',
+      output: enabledRoot,
+      runtimeDir: null,
+      config: { renderer: 'native', enableHeartRate: true },
+    })
+    await init({
+      name: 'HrOff',
+      packageName: 'dev.craft.hroff',
+      output: disabledRoot,
+      runtimeDir: null,
+      config: { renderer: 'native', enableHeartRate: false },
+    })
+
+    const hr = readFileSync(join(enabledRoot, 'app/src/main/java/dev/craft/hron/CraftHeartRate.kt'), 'utf8')
+    expect(hr).toContain('fun perform(method: String, options: JSONObject, activity: Activity?, requestToken: String? = null, done: (Result<Any?>) -> Unit)')
+    expect(hr).toContain('fun cancel(requestToken: String)')
+    expect(hr).toContain('ActivityCompat.requestPermissions(activity, permissions(), PERMISSION_REQUEST)\n        } catch (error: Exception) {')
+    expect(hr).toContain('if (radioState == BluetoothAdapter.STATE_OFF && connectWaiters.isNotEmpty()) {')
+    expect(hr).toContain('val durationMs = ((seconds?.takeIf(Double::isFinite) ?: 15.0).coerceIn(1.0, 60.0) * 1000).roundToLong()')
+    expect(hr).toContain('stopSeeking()\n        closeGatt()\n        device = null\n        deviceId = null\n        deviceName = null')
+
+    const services = readFileSync(join(enabledRoot, 'app/src/main/java/dev/craft/hron/CraftNativeServices.kt'), 'utf8')
+    expect(services).toContain('fun cancel(requestToken: String) {\n        if (heartRateEnabled) CraftHeartRate.get(context).cancel(requestToken)')
+    expect(services).toContain('CraftHeartRate.get(context).perform(method, args.optJSONObject(0) ?: JSONObject(), activity(), requestToken)')
+
+    const activity = readFileSync(join(enabledRoot, 'app/src/main/java/dev/craft/hron/MainActivity.kt'), 'utf8')
+    expect(activity).toContain('{ completion -> services.perform(module, method, args, token, completion) }')
+    expect(activity).toContain('capabilities.cancel(token)\n                        services.cancel(token)')
+    expect(activity).toContain('screen.pendingCapabilities.forEach(services::cancel)')
+
+    const stubs = readFileSync(join(disabledRoot, 'app/src/main/java/dev/craft/hroff/CraftFeatureStubs.kt'), 'utf8')
+    expect(stubs).toContain('fun cancel(@Suppress("UNUSED_PARAMETER") requestToken: String) {}')
+    expect(stubs).toContain('@Suppress("UNUSED_PARAMETER") requestToken: String? = null,')
+  }
+  finally {
+    rmSync(enabledRoot, { recursive: true, force: true })
+    rmSync(disabledRoot, { recursive: true, force: true })
+  }
+}, 30_000)

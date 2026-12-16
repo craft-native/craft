@@ -1900,10 +1900,12 @@ internal class CraftHeartRateException(val code: String, message: String) : Exce
 internal class CraftHeartRate private constructor() {
     val sinks: MutableMap<String, (org.json.JSONObject) -> Unit> = mutableMapOf()
     fun onPermissions(@Suppress("UNUSED_PARAMETER") requestCode: Int): Boolean = false
+    fun cancel(@Suppress("UNUSED_PARAMETER") requestToken: String) {}
     fun perform(
         @Suppress("UNUSED_PARAMETER") method: String,
         @Suppress("UNUSED_PARAMETER") options: org.json.JSONObject,
         @Suppress("UNUSED_PARAMETER") activity: android.app.Activity?,
+        @Suppress("UNUSED_PARAMETER") requestToken: String? = null,
         done: (Result<Any?>) -> Unit,
     ) {
         done(Result.failure(CraftHeartRateException("CAPABILITY_DISABLED", "Heart rate is disabled")))

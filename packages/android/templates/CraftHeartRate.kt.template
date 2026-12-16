@@ -144,6 +144,8 @@ internal class CraftHeartRate private constructor(private val context: Context) 
     }
 
     private class Found(val device: BluetoothDevice?, val name: String, val rssi: Int)
+    private class ConnectWaiter(val token: String?, val done: (Result<Any?>) -> Unit)
+    private class PermissionWaiter(val token: String?, val then: (Boolean) -> Unit, val onCancel: () -> Unit)
 
     private val main = Handler(Looper.getMainLooper())
     private val preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
@@ -171,7 +173,7 @@ internal class CraftHeartRate private constructor(private val context: Context) 
     /** Between connect and disconnect: a lost strap is asked for again. */
     private var wantsConnection = false
     private var linkConnected = false
-    private val connectWaiters = mutableListOf<(Result<Any?>) -> Unit>()
+    private val connectWaiters = mutableListOf<ConnectWaiter>()
     private var connectDeadline: Runnable? = null
     private var latest: CraftHeartRateMeasurement? = null
     private var latestAt: Long? = null
@@ -184,7 +186,7 @@ internal class CraftHeartRate private constructor(private val context: Context) 
     private var reconnectAttempt = 0
     private var hasSubscribed = false
     private var radioWatched = false
-    private val permissionWaiters = mutableListOf<(Boolean) -> Unit>()
+    private val permissionWaiters = mutableListOf<PermissionWaiter>()
 
     // MARK: The emulator's stand-in
 
@@ -202,7 +204,7 @@ internal class CraftHeartRate private constructor(private val context: Context) 
      * the screen that can show Android's permission prompt; null in a
      * background worker, where nothing can ask.
      */
-    fun perform(method: String, options: JSONObject, activity: Activity?, done: (Result<Any?>) -> Unit) {
+    fun perform(method: String, options: JSONObject, activity: Activity?, requestToken: String? = null, done: (Result<Any?>) -> Unit) {
         @Suppress("UNCHECKED_CAST")
         val values = craftHeartRateFromJson(options) as? Map<String, Any?> ?: emptyMap()
         val answer: (Result<Any?>) -> Unit = { result -> done(result.map { craftHeartRateToJson(it) }) }
@@ -220,15 +222,15 @@ internal class CraftHeartRate private constructor(private val context: Context) 
                         recoverQuietBroadcast()
                         answer(Result.success(state()))
                     }
-                    "requestAuthorization" -> requestAuthorization(activity, answer)
-                    "scan" -> scan((values["timeout"] as? Number)?.toDouble(), activity, answer)
+                    "requestAuthorization" -> requestAuthorization(activity, requestToken, answer)
+                    "scan" -> scan((values["timeout"] as? Number)?.toDouble(), activity, requestToken, answer)
                     "stopScan" -> {
                         stopScan()
                         answer(Result.success(state()))
                     }
                     "getDevices" -> answer(Result.success(devices()))
-                    "connect" -> connect(values["id"] as? String, wait = true, activity = activity, done = answer)
-                    "reconnect" -> connect(null, wait = false, activity = activity, done = answer)
+                    "connect" -> connect(values["id"] as? String, wait = true, activity = activity, requestToken = requestToken, done = answer)
+                    "reconnect" -> connect(null, wait = false, activity = activity, requestToken = requestToken, done = answer)
                     "disconnect" -> disconnect(values["forget"] == true, answer)
                     else -> throw CraftHeartRateException("UNKNOWN_ACTION", "Unsupported HeartRate method")
                 }
@@ -241,6 +243,25 @@ internal class CraftHeartRate private constructor(private val context: Context) 
                 answer(Result.failure(CraftHeartRateException("CRAFT_ERROR", error.message ?: "Heart rate failed")))
             }
         }
+    }
+
+    /** Cancels pending permission or connect waiters for `requestToken` without disturbing active recordings. */
+    fun cancel(requestToken: String) {
+        val run = {
+            val cancelledPerms = permissionWaiters.filter { it.token == requestToken }
+            permissionWaiters.removeAll { it.token == requestToken }
+            cancelledPerms.forEach { it.onCancel() }
+
+            val cancelledConnects = connectWaiters.filter { it.token == requestToken }
+            connectWaiters.removeAll { it.token == requestToken }
+            if (connectWaiters.isEmpty()) {
+                connectDeadline?.let(main::removeCallbacks)
+                connectDeadline = null
+            }
+            val error = CraftHeartRateException("CANCELLED", "Heart rate connection cancelled")
+            cancelledConnects.forEach { it.done(Result.failure(error)) }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) run() else main.post(run)
     }
 
     /** CraftHeartRateService, restarted by Android: the recording carries on, and so does its strap. */
@@ -314,13 +335,20 @@ internal class CraftHeartRate private constructor(private val context: Context) 
      * Android's Nearby devices prompt (location before Android 12), asked for
      * from a screen. Without one, the answer is what was already allowed.
      */
-    private fun withPermission(activity: Activity?, then: (Boolean) -> Unit) {
+    private fun withPermission(activity: Activity?, requestToken: String?, onCancel: () -> Unit, then: (Boolean) -> Unit) {
         if (permitted()) return then(true)
         if (activity == null) return then(false)
-        permissionWaiters.add(then)
+        permissionWaiters.add(PermissionWaiter(requestToken, then, onCancel))
         if (permissionWaiters.size > 1) return
         preferences.edit().putBoolean("asked", true).apply()
-        ActivityCompat.requestPermissions(activity, permissions(), PERMISSION_REQUEST)
+        try {
+            ActivityCompat.requestPermissions(activity, permissions(), PERMISSION_REQUEST)
+        } catch (error: Exception) {
+            Log.w(TAG, "Bluetooth permission request failed", error)
+            val waiting = permissionWaiters.toList()
+            permissionWaiters.clear()
+            waiting.forEach { it.then(false) }
+        }
     }
 
     /** The screen's permission answer (MainActivity routes PERMISSION_REQUEST here). */
@@ -330,7 +358,7 @@ internal class CraftHeartRate private constructor(private val context: Context) 
             val granted = permitted()
             val waiting = permissionWaiters.toList()
             permissionWaiters.clear()
-            waiting.forEach { it(granted) }
+            waiting.forEach { it.then(granted) }
             emitState()
         }
         return true
@@ -349,16 +377,20 @@ internal class CraftHeartRate private constructor(private val context: Context) 
     }
 
     /** Asks when it has to, then runs `run` with a radio that can be used, or answers why not. */
-    private fun whenReady(activity: Activity?, done: (Result<Any?>) -> Unit, run: () -> Unit) {
-        withPermission(activity) {
+    private fun whenReady(activity: Activity?, requestToken: String?, done: (Result<Any?>) -> Unit, run: () -> Unit) {
+        withPermission(activity, requestToken, onCancel = {
+            done(Result.failure(CraftHeartRateException("CANCELLED", "Heart rate request cancelled")))
+        }) {
             val reason = unusable()
             if (reason != null) done(Result.failure(reason))
             else try { run() } catch (_: SecurityException) { done(Result.failure(CraftHeartRateException("NOT_AUTHORIZED", "Bluetooth access was not allowed"))) }
         }
     }
 
-    private fun requestAuthorization(activity: Activity?, done: (Result<Any?>) -> Unit) {
-        withPermission(activity) { done(Result.success(authorization)) }
+    private fun requestAuthorization(activity: Activity?, requestToken: String?, done: (Result<Any?>) -> Unit) {
+        withPermission(activity, requestToken, onCancel = {
+            done(Result.failure(CraftHeartRateException("CANCELLED", "Heart rate authorization cancelled")))
+        }) { done(Result.success(authorization)) }
     }
 
     /** Bluetooth turned off and on again: the strap is asked for again, a scan stops. */
@@ -378,8 +410,14 @@ internal class CraftHeartRate private constructor(private val context: Context) 
                     scannerRunning = false
                     scanStop?.let(main::removeCallbacks)
                     scanStop = null
+                    stopSeeking()
+                    reconnectTimer?.let(main::removeCallbacks)
+                    reconnectTimer = null
                     if (!simulated) {
                         closeGatt()
+                        if (radioState == BluetoothAdapter.STATE_OFF && connectWaiters.isNotEmpty()) {
+                            settleConnect(Result.failure(CraftHeartRateException("BLUETOOTH_OFF", "Bluetooth is off")))
+                        }
                         if (wantsConnection && connection != "disconnected") connection = "reconnecting"
                     }
                 }
@@ -408,14 +446,15 @@ internal class CraftHeartRate private constructor(private val context: Context) 
         if (!known && scanning) emit(mapOf("type" to "device", "device" to mapOf("id" to id, "name" to name, "rssi" to rssi)))
     }
 
-    private fun scan(seconds: Double?, activity: Activity?, done: (Result<Any?>) -> Unit) {
-        whenReady(activity, done) {
+    private fun scan(seconds: Double?, activity: Activity?, requestToken: String?, done: (Result<Any?>) -> Unit) {
+        whenReady(activity, requestToken, done) {
             discovered.clear()
             scanning = true
             if (simulated) found(SIMULATED_ID, null, "Simulated HRM", -48)
             else updateScanner()
             scanStop?.let(main::removeCallbacks)
-            scanStop = Runnable { stopScan() }.also { main.postDelayed(it, ((seconds ?: 15.0).coerceIn(1.0, 60.0) * 1000).roundToLong()) }
+            val durationMs = ((seconds?.takeIf(Double::isFinite) ?: 15.0).coerceIn(1.0, 60.0) * 1000).roundToLong()
+            scanStop = Runnable { stopScan() }.also { main.postDelayed(it, durationMs) }
             emitState()
             done(Result.success(state()))
         }
@@ -498,20 +537,20 @@ internal class CraftHeartRate private constructor(private val context: Context) 
 
     // MARK: Connecting
 
-    private fun connect(id: String?, wait: Boolean, activity: Activity?, done: (Result<Any?>) -> Unit) {
+    private fun connect(id: String?, wait: Boolean, activity: Activity?, requestToken: String? = null, done: (Result<Any?>) -> Unit) {
         val target = id ?: remembered()?.get("id") as? String
         if (target == null) {
             if (wait) done(Result.failure(CraftHeartRateException("INVALID_ARGUMENT", "connect needs the id of a device from scan")))
             else done(Result.success(state()))
             return
         }
-        whenReady(activity, done) {
+        whenReady(activity, requestToken, done) {
             // A connected link can lose its notification subscription when a
             // broadcasting watch restarts. Keep healthy links, repair quiet ones.
             if (deviceId == target && wantsConnection) {
                 recoverQuietBroadcast()
                 if (connection == "connected" || !wait) return@whenReady done(Result.success(state()))
-                connectWaiters.add(done)
+                connectWaiters.add(ConnectWaiter(requestToken, done))
                 armConnectDeadline()
                 return@whenReady
             }
@@ -536,7 +575,7 @@ internal class CraftHeartRate private constructor(private val context: Context) 
             startRecoveryWatch()
             remember(target, name)
             if (wait) {
-                connectWaiters.add(done)
+                connectWaiters.add(ConnectWaiter(requestToken, done))
                 armConnectDeadline()
             }
             if (simulated) main.postDelayed({ simulatedConnected() }, 300)
@@ -565,7 +604,7 @@ internal class CraftHeartRate private constructor(private val context: Context) 
         connectDeadline = null
         val waiting = connectWaiters.toList()
         connectWaiters.clear()
-        waiting.forEach { it(result) }
+        waiting.forEach { it.done(result) }
     }
 
     /** A GATT client for the chosen strap; `automatic` waits for it as long as it takes. */
@@ -744,7 +783,17 @@ internal class CraftHeartRate private constructor(private val context: Context) 
         hasSubscribed = false
         recoveryTimer?.let(main::removeCallbacks)
         recoveryTimer = null
+        reconnectTimer?.let(main::removeCallbacks)
+        reconnectTimer = null
+        stopSeeking()
         closeGatt()
+        device = null
+        deviceId = null
+        deviceName = null
+        latest = null
+        latestAt = null
+        packetAt = null
+        subscriptionAt = null
         connection = "disconnected"
         settleConnect(Result.failure(CraftHeartRateException("NOT_HEART_RATE_MONITOR", "That device does not send a heart rate")))
         emitState()

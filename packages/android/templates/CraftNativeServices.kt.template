@@ -156,7 +156,7 @@ internal class CraftNativeServices(
         "Wallet",
     )
 
-    fun perform(module: String, method: String, args: JSONArray, completion: (CraftNativeCapabilityResult) -> Unit) {
+    fun perform(module: String, method: String, args: JSONArray, requestToken: String? = null, completion: (CraftNativeCapabilityResult) -> Unit) {
         val done: (CraftNativeCapabilityResult) -> Unit = { result ->
             if (Looper.myLooper() == Looper.getMainLooper()) completion(result) else main.post { completion(result) }
         }
@@ -180,7 +180,7 @@ internal class CraftNativeServices(
                 "Speech" -> speech(method, args, done)
                 "AudioRecording" -> main.post { voiceRecording(method, args, done) }
                 "Location" -> location(method, args, done)
-                "HeartRate" -> heartRate(method, args, done)
+                "HeartRate" -> heartRate(method, args, requestToken, done)
                 "Media" -> when (method) {
                     "keep" -> CraftNativeMedia.keep(context, args.optString(0), args.optJSONObject(1)?.optJSONObject("headers") ?: JSONObject(), args.optJSONObject(1)?.optBoolean("cellular", true) ?: true, cacheKey = args.optJSONObject(1)?.optString("cacheKey"), done = done)
                     "path" -> done(success(CraftNativeMedia.local(context, CraftNativeMedia.identity(args.optString(0), args.optJSONObject(1)))?.absolutePath ?: JSONObject.NULL))
@@ -220,6 +220,10 @@ internal class CraftNativeServices(
             Log.e("CraftNativeAndroid", "$module.$method failed", error)
             done(failure("CRAFT_ERROR", error.message ?: "$module.$method failed"))
         }
+    }
+
+    fun cancel(requestToken: String) {
+        if (heartRateEnabled) CraftHeartRate.get(context).cancel(requestToken)
     }
 
     private fun wallet(method: String, args: JSONArray, done: (CraftNativeCapabilityResult) -> Unit) {
@@ -566,9 +570,9 @@ internal class CraftNativeServices(
      * `craft.heartRate`, in the iOS host's names (CraftNativeActions.swift's
      * HeartRate module). Its events reach every screen as `craftHeartRate`.
      */
-    private fun heartRate(method: String, args: JSONArray, done: (CraftNativeCapabilityResult) -> Unit) {
+    private fun heartRate(method: String, args: JSONArray, requestToken: String?, done: (CraftNativeCapabilityResult) -> Unit) {
         if (!heartRateEnabled) return done(failure("CAPABILITY_DISABLED", "Heart rate is disabled"))
-        CraftHeartRate.get(context).perform(method, args.optJSONObject(0) ?: JSONObject(), activity()) { result ->
+        CraftHeartRate.get(context).perform(method, args.optJSONObject(0) ?: JSONObject(), activity(), requestToken) { result ->
             result.fold(
                 onSuccess = { done(success(it)) },
                 onFailure = { error ->
