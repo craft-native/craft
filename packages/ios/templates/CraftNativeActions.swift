@@ -1699,7 +1699,13 @@ enum CraftNativeActions {
             }
             let options = args.first as? [String: Any] ?? [:]
             DispatchQueue.main.async {
-                CraftNativeShare.share(options) { complete(requestToken, $0, completion) }
+                guard !isCancelled(requestToken) else {
+                    complete(requestToken, failure("CANCELLED", "Share cancelled"), completion)
+                    return
+                }
+                CraftNativeShare.share(options, requestToken: requestToken, isCancelled: { isCancelled(requestToken) }) {
+                    complete(requestToken, $0, completion)
+                }
             }
             return
         case ("AudioRecording", _):
@@ -1749,7 +1755,13 @@ enum CraftNativeActions {
             case "requestPermission":
                 CraftNativePush.requestPermission { complete(requestToken, .success($0), completion) }
             case "register":
-                CraftNativePush.register { complete(requestToken, $0, completion) }
+                guard !isCancelled(requestToken) else {
+                    complete(requestToken, failure("CANCELLED", "Push registration cancelled"), completion)
+                    return
+                }
+                CraftNativePush.register(requestToken: requestToken, isCancelled: { isCancelled(requestToken) }) {
+                    complete(requestToken, $0, completion)
+                }
             case "openSettings":
                 DispatchQueue.main.async {
                     guard let url = URL(string: UIApplication.openSettingsURLString) else {
@@ -1870,6 +1882,8 @@ enum CraftNativeActions {
         CraftHeartRate.shared.cancel(requestToken: requestToken)
         #endif
         CraftNativePasskeys.shared.cancel(requestToken: requestToken)
+        CraftNativeShare.cancel(requestToken: requestToken)
+        CraftNativePush.cancel(requestToken: requestToken)
         CraftNativeFetchDiagnostics.shared.discard(requestToken: requestToken)
     }
 

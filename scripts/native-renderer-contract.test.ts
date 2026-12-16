@@ -5820,6 +5820,19 @@ describe('iOS video export cancellation serialization', () => {
     expect(androidServices).toContain('speech?.shutdown()\n                    speech = null\n                    val queued = speechQueue.toList()\n                    speechQueue.clear()\n                    queued.forEach { it.second() }')
     expect(androidIndex).toContain('private fun location(method: String, args: JSONArray, requestToken: String?, done: (CraftNativeCapabilityResult) -> Unit)')
   })
+
+  it('hardens iOS CraftNativePush/CraftNativeShare cancellation and guards CraftNativeWebSockets after closeAll', () => {
+    const iosServices = readFileSync(join(root, 'packages/ios/templates/CraftNativeServices.swift'), 'utf8')
+    const iosActions = readFileSync(join(root, 'packages/ios/templates/CraftNativeActions.swift'), 'utf8')
+
+    expect(iosServices).toContain('activeTasks.removeValue(forKey: requestToken)')
+    expect(iosServices).toContain('activeSheets.removeValue(forKey: requestToken)?.dismiss(animated: false)')
+    expect(iosServices).toContain('guard !isCancelled() else {\n                    done(.failure(CraftNativeActionError(code: "CANCELLED", message: "Push registration cancelled")))')
+    expect(iosServices).toContain('private var closed = false')
+    expect(iosServices).toContain('func closeAll() {\n        closed = true\n        emit = nil')
+    expect(iosActions).toContain('CraftNativeShare.cancel(requestToken: requestToken)')
+    expect(iosActions).toContain('CraftNativePush.cancel(requestToken: requestToken)')
+  })
 })
 
 describe('native tab route delivery and sparse Pressable release guards (#657, #658)', () => {

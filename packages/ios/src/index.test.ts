@@ -4235,4 +4235,71 @@ import Foundation
     expect(musicSource).toContain('let threshold = max(restartAfter.flatMap { $0.isFinite ? $0 : nil } ?? 3, 0)')
     expect(musicSource).toContain('deinit { stopObserving() }')
   })
+
+  it.skipIf(process.platform !== 'darwin')('cancels iOS Share and Push requests and prevents CraftNativeWebSockets from touching an invalidated URLSession', () => {
+    const servicesSource = readFileSync(join(import.meta.dir, '../templates/CraftNativeServices.swift'), 'utf8')
+    const actionsSource = readFileSync(join(import.meta.dir, '../templates/CraftNativeActions.swift'), 'utf8')
+
+    expect(servicesSource).toContain('static func cancel(requestToken: String)')
+    expect(servicesSource).toContain('activeTasks.removeValue(forKey: requestToken)')
+    expect(servicesSource).toContain('activeSheets.removeValue(forKey: requestToken)?.dismiss(animated: false)')
+    expect(servicesSource).toContain('guard !isCancelled() else {\n                    done(.failure(CraftNativeActionError(code: "CANCELLED", message: "Push registration cancelled")))')
+    expect(actionsSource).toContain('CraftNativeShare.cancel(requestToken: requestToken)')
+    expect(actionsSource).toContain('CraftNativePush.cancel(requestToken: requestToken)')
+
+    // Compile and run CraftNativeWebSockets directly to prove open() after closeAll()
+    // returns HOST_CLOSED cleanly instead of throwing NSInternalInconsistencyException.
+    const wsStart = servicesSource.indexOf('final class CraftNativeWebSockets:')
+    expect(wsStart).toBeGreaterThan(0)
+    const wsSource = servicesSource.slice(wsStart)
+    const dir = createTempDir('craft-ios-ws-probe-')
+    const probeFile = join(dir, 'ws_probe.swift')
+    const probeBin = join(dir, 'ws_probe')
+    writeFileSync(probeFile, `
+import Foundation
+
+struct CraftNativeActionError: Error {
+    let code: String
+    let message: String
+}
+
+${wsSource}
+
+@main struct WebSocketProbe {
+    static func main() {
+        let ws = CraftNativeWebSockets()
+        var events: [[String: Any]] = []
+        ws.emit = { events.append($0) }
+
+        var openCode: String?
+        ws.open(id: "s1", options: ["url": "wss://example.invalid/ws"]) { result in
+            if case .failure(let err) = result { openCode = err.code }
+        }
+        precondition(openCode == nil, "Initial open should succeed, got \\(String(describing: openCode))")
+
+        ws.closeAll()
+        precondition(ws.emit == nil, "closeAll must clear emit sink")
+
+        var afterCloseOpenCode: String?
+        ws.open(id: "s2", options: ["url": "wss://example.invalid/ws"]) { result in
+            if case .failure(let err) = result { afterCloseOpenCode = err.code }
+        }
+        precondition(afterCloseOpenCode == "HOST_CLOSED", "open() after closeAll() must return HOST_CLOSED, got \\(String(describing: afterCloseOpenCode))")
+
+        var afterCloseSendCode: String?
+        ws.send(id: "s1", data: "hi") { result in
+            if case .failure(let err) = result { afterCloseSendCode = err.code }
+        }
+        precondition(afterCloseSendCode == "UNAVAILABLE", "send() after closeAll() must return UNAVAILABLE, got \\(String(describing: afterCloseSendCode))")
+
+        print("OK_WS")
+    }
+}
+`)
+    const built = Bun.spawnSync(['swiftc', '-swift-version', '5', '-parse-as-library', probeFile, '-o', probeBin], { stdout: 'pipe', stderr: 'pipe', timeout: 60_000 })
+    expect(built.exitCode, built.stderr.toString()).toBe(0)
+    const ran = Bun.spawnSync([probeBin], { stdout: 'pipe', stderr: 'pipe', timeout: 10_000 })
+    expect(ran.exitCode, ran.stderr.toString()).toBe(0)
+    expect(ran.stdout.toString().trim()).toBe('OK_WS')
+  }, 120_000)
 })

@@ -938,7 +938,7 @@ final class CraftNativeEventStreams: NSObject, URLSessionDataDelegate {
 /// page's `craft.registerPush` gets. The token arrives at the app delegate,
 /// which posts `craftPushToken`; every screen hears it.
 enum CraftNativePush {
-    private static var waiting: [(Result<Any, CraftNativeActionError>) -> Void] = []
+    private static var waiting: [(token: String?, done: (Result<Any, CraftNativeActionError>) -> Void)] = []
     private static var observers: [NSObjectProtocol] = []
     private static var deadline: DispatchWorkItem?
     /// APNs answers in a second or two; it is given this long.
@@ -965,14 +965,22 @@ enum CraftNativePush {
     }
 
     /// The device token, asking for permission first if it was never asked.
-    static func register(_ done: @escaping (Result<Any, CraftNativeActionError>) -> Void) {
+    static func register(
+        requestToken: String? = nil,
+        isCancelled: @escaping () -> Bool = { false },
+        _ done: @escaping (Result<Any, CraftNativeActionError>) -> Void
+    ) {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .badge, .sound]) { granted, error in
             DispatchQueue.main.async {
+                guard !isCancelled() else {
+                    done(.failure(CraftNativeActionError(code: "CANCELLED", message: "Push registration cancelled")))
+                    return
+                }
                 guard granted else {
                     done(.failure(CraftNativeActionError(code: "PERMISSION_DENIED", message: error?.localizedDescription ?? "Notification permission denied")))
                     return
                 }
-                waiting.append(done)
+                waiting.append((token: requestToken, done: done))
                 guard waiting.count == 1 else { return }
                 observe()
                 let timeout = DispatchWorkItem {
@@ -983,6 +991,24 @@ enum CraftNativePush {
                 UIApplication.shared.registerForRemoteNotifications()
             }
         }
+    }
+
+    static func cancel(requestToken: String) {
+        if !Thread.isMainThread {
+            DispatchQueue.main.async { cancel(requestToken: requestToken) }
+            return
+        }
+        let cancelled = waiting.filter { $0.token == requestToken }
+        guard !cancelled.isEmpty else { return }
+        waiting.removeAll { $0.token == requestToken }
+        if waiting.isEmpty {
+            deadline?.cancel()
+            deadline = nil
+            observers.forEach(NotificationCenter.default.removeObserver)
+            observers.removeAll()
+        }
+        let error = CraftNativeActionError(code: "CANCELLED", message: "Push registration cancelled")
+        cancelled.forEach { $0.done(.failure(error)) }
     }
 
     private static func observe() {
@@ -1003,7 +1029,7 @@ enum CraftNativePush {
         observers.removeAll()
         let callers = waiting
         waiting.removeAll()
-        callers.forEach { $0(result) }
+        callers.forEach { $0.done(result) }
     }
 }
 
@@ -1186,12 +1212,25 @@ final class CraftNativeShareImageDelegate: NSObject, URLSessionDataDelegate {
 enum CraftNativeShare {
     private static let maxImageBytes = 16 * 1024 * 1024
     private static let imageDelegate = CraftNativeShareImageDelegate()
+    private static let stateLock = NSLock()
+    private static var activeTasks: [String: URLSessionDataTask] = [:]
+    private static var activeSheets: [String: UIActivityViewController] = [:]
     private static let imageSession: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 15
         config.timeoutIntervalForResource = 15
         return URLSession(configuration: config, delegate: imageDelegate, delegateQueue: nil)
     }()
+
+    static func cancel(requestToken: String) {
+        stateLock.lock()
+        let task = activeTasks.removeValue(forKey: requestToken)
+        stateLock.unlock()
+        task?.cancel()
+        DispatchQueue.main.async {
+            activeSheets.removeValue(forKey: requestToken)?.dismiss(animated: false)
+        }
+    }
 
     /// Only files owned by CraftNativeFiles or explicitly staged inside Caches/tmp share directories may be shared.
     private static func allowedShareFile(_ raw: String) -> URL? {
@@ -1228,7 +1267,12 @@ enum CraftNativeShare {
         return resolved
     }
 
-    static func share(_ options: [String: Any], done: @escaping (Result<Any, CraftNativeActionError>) -> Void) {
+    static func share(
+        _ options: [String: Any],
+        requestToken: String? = nil,
+        isCancelled: @escaping () -> Bool = { false },
+        done: @escaping (Result<Any, CraftNativeActionError>) -> Void
+    ) {
         var items: [Any] = []
         let title = options["title"] as? String ?? ""
         if let text = options["text"] as? String, !text.isEmpty { items.append(text) }
@@ -1245,16 +1289,23 @@ enum CraftNativeShare {
             }
         }
         let present: ([Any]) -> Void = { items in
+            guard !isCancelled() else {
+                done(.failure(CraftNativeActionError(code: "CANCELLED", message: "Share cancelled")))
+                return
+            }
             guard !items.isEmpty else {
                 done(.failure(CraftNativeActionError(code: "INVALID_ARGUMENT", message: "Nothing to share")))
                 return
             }
             let sheet = UIActivityViewController(activityItems: items, applicationActivities: nil)
+            if let requestToken { activeSheets[requestToken] = sheet }
             sheet.completionWithItemsHandler = { _, completed, _, error in
+                if let requestToken, activeSheets[requestToken] === sheet { activeSheets.removeValue(forKey: requestToken) }
                 if let error { done(.failure(CraftNativeActionError(code: "SHARE_ERROR", message: error.localizedDescription))) }
                 else { done(.success(completed)) }
             }
             if !CraftPresenter.present(sheet, from: nil, anchor: CraftPresenter.rect(options["anchor"])) {
+                if let requestToken, activeSheets[requestToken] === sheet { activeSheets.removeValue(forKey: requestToken) }
                 done(.failure(CraftNativeActionError(code: "SHARE_ERROR", message: "Unable to present the share sheet")))
             }
         }
@@ -1265,6 +1316,10 @@ enum CraftNativeShare {
         // The picture itself, so Messages and Photos get an image.
         let load: (Data?) -> Void = { data in
             DispatchQueue.main.async {
+                guard !isCancelled() else {
+                    done(.failure(CraftNativeActionError(code: "CANCELLED", message: "Share cancelled")))
+                    return
+                }
                 guard let data, data.count <= maxImageBytes, let image = UIImage(data: data) else {
                     done(.failure(CraftNativeActionError(code: "INVALID_ARGUMENT", message: "The image to share could not be loaded")))
                     return
@@ -1282,6 +1337,7 @@ enum CraftNativeShare {
                 return
             }
             DispatchQueue.global(qos: .userInitiated).async {
+                guard !isCancelled() else { load(nil); return }
                 guard let attrs = try? FileManager.default.attributesOfItem(atPath: safeURL.path),
                       let size = attrs[.size] as? NSNumber,
                       size.intValue > 0, size.intValue <= maxImageBytes else {
@@ -1300,6 +1356,12 @@ enum CraftNativeShare {
             request.httpMethod = "GET"
             let task = imageSession.dataTask(with: request)
             imageDelegate.register(task: task, maxBytes: maxImageBytes) { data, response, error, tooLarge, redirectBlocked in
+                if let requestToken {
+                    stateLock.lock()
+                    if activeTasks[requestToken] === task { activeTasks.removeValue(forKey: requestToken) }
+                    stateLock.unlock()
+                }
+                guard !isCancelled() else { load(nil); return }
                 guard error == nil, !tooLarge, !redirectBlocked,
                       let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
                       http.expectedContentLength <= Int64(maxImageBytes),
@@ -1308,6 +1370,17 @@ enum CraftNativeShare {
                     return
                 }
                 load(data)
+            }
+            if let requestToken {
+                stateLock.lock()
+                if isCancelled() {
+                    stateLock.unlock()
+                    task.cancel()
+                    load(nil)
+                    return
+                }
+                activeTasks[requestToken] = task
+                stateLock.unlock()
             }
             task.resume()
         }
@@ -1329,6 +1402,7 @@ final class CraftNativeWebSockets: NSObject, URLSessionWebSocketDelegate {
         return URLSession(configuration: configuration, delegate: self, delegateQueue: .main)
     }()
     private var started = false
+    private var closed = false
     private var tasks: [String: URLSessionWebSocketTask] = [:]
     private var socketIds: [Int: String] = [:]
     private var closedIds: Set<String> = []
@@ -1356,6 +1430,10 @@ final class CraftNativeWebSockets: NSObject, URLSessionWebSocketDelegate {
     }
 
     func open(id: String, options: [String: Any], answer: @escaping (Result<Any, CraftNativeActionError>) -> Void) {
+        guard !closed else {
+            answer(.failure(CraftNativeActionError(code: "HOST_CLOSED", message: "The screen is closed")))
+            return
+        }
         guard !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, tasks[id] == nil,
               let address = options["url"] as? String,
               let url = URL(string: address),
@@ -1394,7 +1472,7 @@ final class CraftNativeWebSockets: NSObject, URLSessionWebSocketDelegate {
     }
 
     func send(id: String, data: String, answer: @escaping (Result<Any, CraftNativeActionError>) -> Void) {
-        guard let task = tasks[id] else {
+        guard !closed, let task = tasks[id] else {
             answer(.failure(CraftNativeActionError(code: "UNAVAILABLE", message: "WebSocket is not open")))
             return
         }
@@ -1418,6 +1496,8 @@ final class CraftNativeWebSockets: NSObject, URLSessionWebSocketDelegate {
     }
 
     func closeAll() {
+        closed = true
+        emit = nil
         let active = tasks
         tasks.removeAll()
         socketIds.removeAll()
