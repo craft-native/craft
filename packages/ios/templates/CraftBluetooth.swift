@@ -20,6 +20,7 @@ final class CraftBluetooth: NSObject, CBCentralManagerDelegate, CBPeripheralDele
     private var scanServices: [CBUUID] = []
     private var namePrefix = ""
     private var scanCompletion: Completion?
+    private var scanToken: String?
     private var scanTimer: DispatchWorkItem?
     private var peripheral: CBPeripheral?
     private var serviceUUID: CBUUID?
@@ -28,8 +29,10 @@ final class CraftBluetooth: NSObject, CBCentralManagerDelegate, CBPeripheralDele
     private var writer: CBCharacteristic?
     private var notifier: CBCharacteristic?
     private var connectCompletion: Completion?
+    private var connectToken: String?
     private var connectTimer: DispatchWorkItem?
     private var exchangeCompletion: Completion?
+    private var exchangeToken: String?
     private var exchangeTimer: DispatchWorkItem?
     private var responsePrefix = Data()
     private var connected = false
@@ -37,27 +40,50 @@ final class CraftBluetooth: NSObject, CBCentralManagerDelegate, CBPeripheralDele
     private var notifications: [Data] = []
     private var notificationBytes = 0
     private var readCompletion: Completion?
+    private var readToken: String?
     private var readTimer: DispatchWorkItem?
     private var writeCompletion: Completion?
+    private var writeToken: String?
     private var writeTimer: DispatchWorkItem?
 
-    func perform(method: String, args: [Any], completion: @escaping Completion) {
+    func perform(method: String, args: [Any], requestToken: String? = nil, completion: @escaping Completion) {
         if !Thread.isMainThread {
-            DispatchQueue.main.async { self.perform(method: method, args: args, completion: completion) }
+            DispatchQueue.main.async { self.perform(method: method, args: args, requestToken: requestToken, completion: completion) }
             return
         }
         let options = args.first as? [String: Any] ?? [:]
         switch method {
         case "getState":
             completion(.success(["available": true, "connected": connected, "scanning": scanCompletion != nil, "streaming": true]))
-        case "scan": scan(options, completion)
+        case "scan": scan(options, requestToken: requestToken, completion)
         case "stopScan": stopScan(); completion(.success(true))
-        case "connect": connect(options, completion)
-        case "exchange": exchange(options, completion)
-        case "write": write(options, completion)
-        case "read": read(options, completion)
+        case "connect": connect(options, requestToken: requestToken, completion)
+        case "exchange": exchange(options, requestToken: requestToken, completion)
+        case "write": write(options, requestToken: requestToken, completion)
+        case "read": read(options, requestToken: requestToken, completion)
         case "disconnect": disconnect(); completion(.success(true))
         default: reject(completion, "Unsupported Bluetooth method", "UNKNOWN_ACTION")
+        }
+    }
+
+    func cancel(requestToken: String) {
+        if !Thread.isMainThread {
+            DispatchQueue.main.async { self.cancel(requestToken: requestToken) }
+            return
+        }
+        if scanToken == requestToken { stopScan() }
+        if connectToken == requestToken {
+            settleConnect(.failure(CraftBluetoothError(message: "Bluetooth connection cancelled", code: "CANCELLED")))
+            disconnect()
+        }
+        if exchangeToken == requestToken {
+            settleExchange(.failure(CraftBluetoothError(message: "Bluetooth request cancelled", code: "CANCELLED")))
+        }
+        if readToken == requestToken {
+            settleRead(.failure(CraftBluetoothError(message: "Bluetooth read cancelled", code: "CANCELLED")))
+        }
+        if writeToken == requestToken {
+            settleWrite(.failure(CraftBluetoothError(message: "Bluetooth write cancelled", code: "CANCELLED")))
         }
     }
 
@@ -69,7 +95,7 @@ final class CraftBluetooth: NSObject, CBCentralManagerDelegate, CBPeripheralDele
         if central == nil { central = CBCentralManager(delegate: self, queue: .main) }
     }
 
-    private func scan(_ options: [String: Any], _ completion: @escaping Completion) {
+    private func scan(_ options: [String: Any], requestToken: String?, _ completion: @escaping Completion) {
         guard scanCompletion == nil, connectCompletion == nil, exchangeCompletion == nil else {
             return reject(completion, "A Bluetooth operation is already running", "BUSY")
         }
@@ -82,6 +108,7 @@ final class CraftBluetooth: NSObject, CBCentralManagerDelegate, CBPeripheralDele
         namePrefix = options["namePrefix"] as? String ?? ""
         devices.removeAll(); names.removeAll(); strengths.removeAll()
         scanCompletion = completion
+        scanToken = requestToken
         ensureCentral()
         if central?.state == .poweredOn { startScan() }
         else if let state = central?.state, state != .unknown, state != .resetting { rejectRadio(state); return }
@@ -101,14 +128,18 @@ final class CraftBluetooth: NSObject, CBCentralManagerDelegate, CBPeripheralDele
     }
 
     private func finishScan() {
-        central?.stopScan(); scanTimer?.cancel(); scanTimer = nil
+        if central?.state == .poweredOn { central?.stopScan() }
+        scanTimer?.cancel(); scanTimer = nil
+        scanToken = nil
         let completion = scanCompletion; scanCompletion = nil
         let rows: [[String: Any]] = devices.keys.sorted().map { ["id": $0, "name": names[$0] ?? "", "rssi": strengths[$0] ?? -127] }
         completion?(.success(rows))
     }
 
     private func stopScan() {
-        central?.stopScan(); scanTimer?.cancel(); scanTimer = nil
+        if central?.state == .poweredOn { central?.stopScan() }
+        scanTimer?.cancel(); scanTimer = nil
+        scanToken = nil
         let completion = scanCompletion; scanCompletion = nil
         if let completion { reject(completion, "Bluetooth scan cancelled", "CANCELLED") }
     }
@@ -116,11 +147,14 @@ final class CraftBluetooth: NSObject, CBCentralManagerDelegate, CBPeripheralDele
     private func rejectRadio(_ state: CBManagerState) {
         let code = state == .unauthorized ? "NOT_AUTHORIZED" : state == .poweredOff ? "BLUETOOTH_OFF" : "UNSUPPORTED"
         let failure = CraftBluetoothError(message: "Bluetooth is not available", code: code)
-        central?.stopScan(); scanTimer?.cancel(); scanTimer = nil
+        if central?.state == .poweredOn { central?.stopScan() }
+        scanTimer?.cancel(); scanTimer = nil
+        scanToken = nil
         let scan = scanCompletion; scanCompletion = nil; scan?(.failure(failure))
         settleConnect(.failure(failure)); settleExchange(.failure(failure))
         settleRead(.failure(failure)); settleWrite(.failure(failure))
-        notifications.removeAll(); notificationBytes = 0
+        notifications.removeAll(); notificationBytes = 0; streaming = false
+        peripheral?.delegate = nil; peripheral = nil; writer = nil; notifier = nil
         connected = false
     }
 
@@ -144,7 +178,7 @@ final class CraftBluetooth: NSObject, CBCentralManagerDelegate, CBPeripheralDele
         if let rssi { strengths[id] = rssi }
     }
 
-    private func connect(_ options: [String: Any], _ completion: @escaping Completion) {
+    private func connect(_ options: [String: Any], requestToken: String?, _ completion: @escaping Completion) {
         guard scanCompletion == nil, connectCompletion == nil, exchangeCompletion == nil else {
             return reject(completion, "A Bluetooth operation is already running", "BUSY")
         }
@@ -158,7 +192,7 @@ final class CraftBluetooth: NSObject, CBCentralManagerDelegate, CBPeripheralDele
         disconnect()
         peripheral = found; serviceUUID = CBUUID(string: service); writeUUID = CBUUID(string: write); notifyUUID = CBUUID(string: notify)
         streaming = options["stream"] as? Bool == true
-        found.delegate = self; connectCompletion = completion
+        found.delegate = self; connectCompletion = completion; connectToken = requestToken
         central?.connect(found, options: nil)
         let timer = DispatchWorkItem { [weak self] in
             guard let self else { return }
@@ -171,6 +205,7 @@ final class CraftBluetooth: NSObject, CBCentralManagerDelegate, CBPeripheralDele
 
     private func settleConnect(_ result: Result<Any, CraftBluetoothError>) {
         connectTimer?.cancel(); connectTimer = nil
+        connectToken = nil
         let completion = connectCompletion; connectCompletion = nil; completion?(result)
     }
 
@@ -187,7 +222,9 @@ final class CraftBluetooth: NSObject, CBCentralManagerDelegate, CBPeripheralDele
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
         guard peripheral === self.peripheral else { return }
-        connected = false; writer = nil; notifier = nil
+        peripheral.delegate = nil
+        self.peripheral = nil
+        connected = false; writer = nil; notifier = nil; streaming = false
         settleRead(.failure(CraftBluetoothError(message: "Bluetooth device disconnected", code: "DISCONNECTED")))
         settleWrite(.failure(CraftBluetoothError(message: "Bluetooth device disconnected", code: "DISCONNECTED")))
         notifications.removeAll(); notificationBytes = 0
@@ -223,7 +260,7 @@ final class CraftBluetooth: NSObject, CBCentralManagerDelegate, CBPeripheralDele
         settleConnect(.success(["id": id, "name": names[id] ?? peripheral.name ?? "", "maxWrite": min(182, peripheral.maximumWriteValueLength(for: writer?.properties.contains(.write) == true ? .withResponse : .withoutResponse))]))
     }
 
-    private func exchange(_ options: [String: Any], _ completion: @escaping Completion) {
+    private func exchange(_ options: [String: Any], requestToken: String?, _ completion: @escaping Completion) {
         guard !streaming, exchangeCompletion == nil else { return reject(completion, "A Bluetooth request is already running or streaming", "BUSY") }
         guard connected, let peripheral, let writer else { return reject(completion, "Bluetooth device is disconnected", "DISCONNECTED") }
         guard let bytes = options["bytes"] as? [Int], !bytes.isEmpty, bytes.count <= 182, bytes.allSatisfy({ (0...255).contains($0) }),
@@ -233,7 +270,7 @@ final class CraftBluetooth: NSObject, CBCentralManagerDelegate, CBPeripheralDele
         let type: CBCharacteristicWriteType = writer.properties.contains(.write) ? .withResponse : .withoutResponse
         guard bytes.count <= peripheral.maximumWriteValueLength(for: type) else { return reject(completion, "Bluetooth request exceeds the negotiated MTU", "MTU_TOO_SMALL") }
         if type == .withoutResponse, !peripheral.canSendWriteWithoutResponse { return reject(completion, "Bluetooth write queue is busy; retry", "BUSY") }
-        responsePrefix = Data(prefix.map(UInt8.init)); exchangeCompletion = completion
+        responsePrefix = Data(prefix.map(UInt8.init)); exchangeCompletion = completion; exchangeToken = requestToken
         let timeout = min(20, max(1, (options["timeoutMs"] as? Double ?? 10000) / 1000))
         let timer = DispatchWorkItem { [weak self] in self?.settleExchange(.failure(CraftBluetoothError(message: "Bluetooth device did not answer", code: "TIMEOUT"))) }
         exchangeTimer = timer
@@ -243,6 +280,7 @@ final class CraftBluetooth: NSObject, CBCentralManagerDelegate, CBPeripheralDele
 
     private func settleExchange(_ result: Result<Any, CraftBluetoothError>) {
         exchangeTimer?.cancel(); exchangeTimer = nil
+        exchangeToken = nil
         let completion = exchangeCompletion; exchangeCompletion = nil; responsePrefix = Data(); completion?(result)
     }
 
@@ -281,13 +319,15 @@ final class CraftBluetooth: NSObject, CBCentralManagerDelegate, CBPeripheralDele
 
     private func settleRead(_ result: Result<Any, CraftBluetoothError>) {
         readTimer?.cancel(); readTimer = nil
+        readToken = nil
         let completion = readCompletion; readCompletion = nil; completion?(result)
     }
     private func settleWrite(_ result: Result<Any, CraftBluetoothError>) {
         writeTimer?.cancel(); writeTimer = nil
+        writeToken = nil
         let completion = writeCompletion; writeCompletion = nil; completion?(result)
     }
-    private func read(_ options: [String: Any], _ completion: @escaping Completion) {
+    private func read(_ options: [String: Any], requestToken: String?, _ completion: @escaping Completion) {
         guard streaming, connected else { return reject(completion, "Bluetooth stream disconnected", "DISCONNECTED") }
         guard readCompletion == nil else { return reject(completion, "A Bluetooth read is running", "BUSY") }
         if !notifications.isEmpty {
@@ -295,12 +335,13 @@ final class CraftBluetooth: NSObject, CBCentralManagerDelegate, CBPeripheralDele
             completion(.success(data.map(Int.init))); return
         }
         readCompletion = completion
+        readToken = requestToken
         let timeout = min(20, max(0.001, (options["timeoutMs"] as? Double ?? 10000) / 1000))
         let timer = DispatchWorkItem { [weak self] in self?.settleRead(.failure(CraftBluetoothError(message: "Bluetooth read timed out", code: "TIMEOUT"))) }
         readTimer = timer
         DispatchQueue.main.asyncAfter(deadline: .now() + timeout, execute: timer)
     }
-    private func write(_ options: [String: Any], _ completion: @escaping Completion) {
+    private func write(_ options: [String: Any], requestToken: String?, _ completion: @escaping Completion) {
         guard streaming, connected, let peripheral, let writer else { return reject(completion, "Bluetooth stream disconnected", "DISCONNECTED") }
         guard writeCompletion == nil else { return reject(completion, "A Bluetooth write is running", "BUSY") }
         guard let bytes = options["bytes"] as? [Int], !bytes.isEmpty, bytes.count <= 182, bytes.allSatisfy({ (0...255).contains($0) }) else { return reject(completion, "Invalid Bluetooth bytes", "INVALID_ARGUMENT") }
@@ -309,6 +350,7 @@ final class CraftBluetooth: NSObject, CBCentralManagerDelegate, CBPeripheralDele
         if type == .withoutResponse, !peripheral.canSendWriteWithoutResponse { return reject(completion, "Bluetooth queue busy", "BUSY") }
         if type == .withResponse {
             writeCompletion = completion
+            writeToken = requestToken
             let timer = DispatchWorkItem { [weak self] in
                 self?.settleWrite(.failure(CraftBluetoothError(message: "Bluetooth write timed out", code: "TIMEOUT")))
                 self?.disconnect()
@@ -334,8 +376,9 @@ final class CraftBluetooth: NSObject, CBCentralManagerDelegate, CBPeripheralDele
 final class CraftBluetooth {
     typealias Completion = (Result<Any, CraftBluetoothError>) -> Void
     static let shared = CraftBluetooth()
-    func perform(method: String, args: [Any], completion: @escaping Completion) {
+    func perform(method: String, args: [Any], requestToken: String? = nil, completion: @escaping Completion) {
         completion(.failure(CraftBluetoothError(message: "Bluetooth was not enabled when this app was built", code: "CAPABILITY_DISABLED")))
     }
+    func cancel(requestToken: String) {}
 }
 #endif

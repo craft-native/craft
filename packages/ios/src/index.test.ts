@@ -4128,4 +4128,92 @@ print("OK")
     const existingBlock = showNative.slice(existingStart, showNative.indexOf('let screen = entry(', existingStart))
     expect(existingBlock.indexOf('receiveRouteParams(')).toBeLessThan(existingBlock.indexOf('popToViewController(existing'))
   })
+
+  it.skipIf(process.platform !== 'darwin')('cancels iOS CraftBluetooth requests by token, guards stopScan on poweredOn, and clears peripheral state on disconnect/radio-off', () => {
+    const btPath = join(import.meta.dir, '../templates/CraftBluetooth.swift')
+    const btSource = readFileSync(btPath, 'utf8')
+    const actionsSource = readFileSync(join(import.meta.dir, '../templates/CraftNativeActions.swift'), 'utf8')
+
+    expect(btSource).toContain('func perform(method: String, args: [Any], requestToken: String? = nil, completion: @escaping Completion)')
+    expect(btSource).toContain('func cancel(requestToken: String)')
+    expect(btSource).toContain('if central?.state == .poweredOn { central?.stopScan() }')
+    expect(btSource).toContain('peripheral?.delegate = nil; peripheral = nil; writer = nil; notifier = nil')
+    expect(btSource).toContain('peripheral.delegate = nil\n        self.peripheral = nil\n        connected = false; writer = nil; notifier = nil; streaming = false')
+    expect(actionsSource).toContain('CraftBluetooth.shared.perform(method: method, args: args, requestToken: requestToken)')
+    expect(actionsSource).toContain('CraftBluetooth.shared.cancel(requestToken: requestToken)')
+
+    // Compile and exercise both the disabled stub and the CoreBluetooth-enabled implementation.
+    const dir = createTempDir('craft-ios-bluetooth-probe-')
+    const stubProbe = join(dir, 'stub_main.swift')
+    const stubBin = join(dir, 'stub_probe')
+    writeFileSync(stubProbe, `
+import Foundation
+@main struct StubProbe {
+    static func main() {
+        var code = ""
+        CraftBluetooth.shared.perform(method: "scan", args: [], requestToken: "t1") { result in
+            if case .failure(let err) = result { code = err.code }
+        }
+        CraftBluetooth.shared.cancel(requestToken: "t1")
+        precondition(code == "CAPABILITY_DISABLED", "Expected CAPABILITY_DISABLED, got \\(code)")
+        print("OK_STUB")
+    }
+}
+`)
+    const stubBuild = Bun.spawnSync(['swiftc', '-swift-version', '5', '-parse-as-library', btPath, stubProbe, '-o', stubBin], { stdout: 'pipe', stderr: 'pipe', timeout: 60_000 })
+    expect(stubBuild.exitCode, stubBuild.stderr.toString()).toBe(0)
+    const stubRun = Bun.spawnSync([stubBin], { stdout: 'pipe', stderr: 'pipe', timeout: 10_000 })
+    expect(stubRun.exitCode, stubRun.stderr.toString()).toBe(0)
+    expect(stubRun.stdout.toString().trim()).toBe('OK_STUB')
+
+    const enabledProbe = join(dir, 'enabled_main.swift')
+    const enabledBin = join(dir, 'enabled_probe')
+    writeFileSync(enabledProbe, `
+import Foundation
+@main struct EnabledProbe {
+    static func main() {
+        var stateResult: [String: Any]?
+        CraftBluetooth.shared.perform(method: "getState", args: [], requestToken: "state-1") { result in
+            if case .success(let value) = result { stateResult = value as? [String: Any] }
+        }
+        precondition(stateResult?["scanning"] as? Bool == false)
+
+        var firstCode: String?
+        let service = UUID().uuidString
+        CraftBluetooth.shared.perform(method: "scan", args: [["services": [service], "timeoutMs": 5000.0]], requestToken: "scan-1") { result in
+            if case .failure(let err) = result { firstCode = err.code }
+        }
+        if firstCode == nil {
+            // Radio is still .unknown/.poweredOn: a second scan must be BUSY, wrong token must not cancel, right token must cancel and free scanning.
+            var busyCode: String?
+            CraftBluetooth.shared.perform(method: "scan", args: [["services": [service]]], requestToken: "scan-2") { result in
+                if case .failure(let err) = result { busyCode = err.code }
+            }
+            precondition(busyCode == "BUSY", "Expected BUSY while scan-1 active, got \\(String(describing: busyCode))")
+            CraftBluetooth.shared.cancel(requestToken: "other-token")
+            precondition(firstCode == nil, "Unrelated token must not cancel scan-1")
+            CraftBluetooth.shared.cancel(requestToken: "scan-1")
+            precondition(firstCode == "CANCELLED", "Expected CANCELLED after cancel(scan-1), got \\(String(describing: firstCode))")
+            var afterCancel: [String: Any]?
+            CraftBluetooth.shared.perform(method: "getState", args: [], requestToken: "state-2") { result in
+                if case .success(let value) = result { afterCancel = value as? [String: Any] }
+            }
+            precondition(afterCancel?["scanning"] as? Bool == false, "scanning must be false after cancel")
+        } else {
+            precondition(["NOT_AUTHORIZED", "BLUETOOTH_OFF", "UNSUPPORTED"].contains(firstCode!), "Unexpected immediate scan error: \\(firstCode!)")
+            CraftBluetooth.shared.cancel(requestToken: "scan-1")
+        }
+        print("OK_ENABLED")
+    }
+}
+`)
+    const enabledBuild = Bun.spawnSync(
+      ['swiftc', '-swift-version', '5', '-parse-as-library', '-D', 'CRAFT_PERMISSION_BLUETOOTH', '-framework', 'CoreBluetooth', btPath, enabledProbe, '-o', enabledBin],
+      { stdout: 'pipe', stderr: 'pipe', timeout: 60_000 },
+    )
+    expect(enabledBuild.exitCode, enabledBuild.stderr.toString()).toBe(0)
+    const enabledRun = Bun.spawnSync([enabledBin], { stdout: 'pipe', stderr: 'pipe', timeout: 10_000 })
+    expect(enabledRun.exitCode, enabledRun.stderr.toString()).toBe(0)
+    expect(enabledRun.stdout.toString().trim()).toBe('OK_ENABLED')
+  }, 120_000)
 })

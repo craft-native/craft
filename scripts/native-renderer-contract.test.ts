@@ -5775,6 +5775,19 @@ describe('iOS video export cancellation serialization', () => {
     expect(androidCaps).toContain('if (config.optBoolean("enableBluetooth") && bluetoothInstance?.cancel(requestToken) == true)')
     expect(androidIndex).toContain('fun cancel(@Suppress("UNUSED_PARAMETER") requestToken: String): Boolean = false')
   })
+
+  it('cancels iOS CraftBluetooth requests by token, guards stopScan on poweredOn, and clears peripheral state on disconnect/radio-off', () => {
+    const iosBt = readFileSync(join(root, 'packages/ios/templates/CraftBluetooth.swift'), 'utf8')
+    const iosActions = readFileSync(join(root, 'packages/ios/templates/CraftNativeActions.swift'), 'utf8')
+
+    expect(iosBt).toContain('func perform(method: String, args: [Any], requestToken: String? = nil, completion: @escaping Completion)')
+    expect(iosBt).toContain('func cancel(requestToken: String)')
+    expect(iosBt).toContain('if central?.state == .poweredOn { central?.stopScan() }')
+    expect(iosBt).toContain('peripheral?.delegate = nil; peripheral = nil; writer = nil; notifier = nil')
+    expect(iosBt).toContain('peripheral.delegate = nil\n        self.peripheral = nil\n        connected = false; writer = nil; notifier = nil; streaming = false')
+    expect(iosActions).toContain('CraftBluetooth.shared.perform(method: method, args: args, requestToken: requestToken)')
+    expect(iosActions).toContain('CraftBluetooth.shared.cancel(requestToken: requestToken)')
+  })
 })
 
 describe('native tab route delivery and sparse Pressable release guards (#657, #658)', () => {
