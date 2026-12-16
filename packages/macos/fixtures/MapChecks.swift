@@ -196,10 +196,37 @@ final class CraftMacRuntime {
         require(map.isMoving, "An animated region did not animate")
         require(wait(3) { !map.isMoving } && near(map.centerCoordinate.latitude, 59.91, 0.05), "An animated region did not arrive: \(map.centerCoordinate)")
 
-        // Taking the map away stops its moves and lets go of its handlers.
+        // Taking the map away stops its moves and lets go of its handlers and overlay style caches.
+        require(map.overlayStyleCount > 0, "Expected populated overlay styles before map removal")
         _ = call("flyTo", ["nodeId": "map", "center": [0, 0], "zoom": 3, "duration": 2000], renderer)
         renderer.render(node("root", "View", ["flexGrow": 1], []))
         require(renderer.boxes["map"] == nil && !map.isMoving && map.markerHandlers.isEmpty, "A removed map kept moving or kept its handlers")
+        require(map.overlayStyleCount == 0, "A removed map leaked overlay style caches: \(map.overlayStyleCount)")
+
+        // Shared tile & marker photo delegate blocks non-HTTPS/credentialed redirects, caps hops, strips cross-origin credentials, and aborts oversized responses.
+        let photoDelegate = CraftMacTileOverlayDelegate()
+        let probeSession = URLSession(configuration: .ephemeral, delegate: photoDelegate, delegateQueue: nil)
+        defer { probeSession.invalidateAndCancel() }
+        let crossOriginTask = probeSession.dataTask(with: URL(string: "https://a.example.test/photo.png")!)
+        var crossReq = URLRequest(url: URL(string: "https://b.example.test/photo.png")!)
+        crossReq.setValue("Bearer secret", forHTTPHeaderField: "Authorization")
+        crossReq.setValue("sid=1", forHTTPHeaderField: "Cookie")
+        crossReq.setValue("Basic proxy", forHTTPHeaderField: "Proxy-Authorization")
+        let srcResp = HTTPURLResponse(url: URL(string: "https://a.example.test/photo.png")!, statusCode: 302, httpVersion: "HTTP/1.1", headerFields: nil)!
+        var forwarded: URLRequest?
+        photoDelegate.urlSession(probeSession, task: crossOriginTask, willPerformHTTPRedirection: srcResp, newRequest: crossReq) { forwarded = $0 }
+        require(forwarded != nil, "Valid HTTPS redirect was unexpectedly blocked")
+        require(forwarded?.value(forHTTPHeaderField: "Authorization") == nil && forwarded?.value(forHTTPHeaderField: "Cookie") == nil && forwarded?.value(forHTTPHeaderField: "Proxy-Authorization") == nil, "Cross-origin redirect kept credentials")
+        var httpBlocked: URLRequest? = crossReq
+        photoDelegate.urlSession(probeSession, task: crossOriginTask, willPerformHTTPRedirection: srcResp, newRequest: URLRequest(url: URL(string: "http://b.example.test/photo.png")!)) { httpBlocked = $0 }
+        require(httpBlocked == nil, "HTTP downgrade redirect was not blocked")
+        var oversizedDisposition: URLSession.ResponseDisposition = .allow
+        let bigTask = probeSession.dataTask(with: URL(string: "https://a.example.test/big.png")!)
+        photoDelegate.register(task: bigTask, maxBytes: 1024) { _, _, _, _, _ in }
+        let bigResp = HTTPURLResponse(url: URL(string: "https://a.example.test/big.png")!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Length": "4096"])!
+        photoDelegate.urlSession(probeSession, dataTask: bigTask, didReceive: bigResp) { oversizedDisposition = $0 }
+        require(oversizedDisposition == .cancel, "Oversized marker/tile response was not cancelled before buffering")
+
         require(runtime.errors.isEmpty, "The renderer reported an unsupported control: \(runtime.errors)")
         print("PASS native maps: markers, lines, polygons, presses, tiles, sources, headers, flyTo, fitBounds, animateCamera")
     }

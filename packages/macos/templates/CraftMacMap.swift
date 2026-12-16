@@ -212,13 +212,16 @@ enum CraftMacBasemap: String {
     static let outdoorCredit = "Topography: Esri, USGS, NOAA, OpenStreetMap contributors"
 }
 
-/// Marker photos follow only https redirects, with no credentials in them.
-private final class CraftMacMarkerPhotoRedirects: NSObject, URLSessionTaskDelegate {
-    static let session = URLSession(configuration: .ephemeral, delegate: CraftMacMarkerPhotoRedirects(), delegateQueue: nil)
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        let url = request.url
-        completionHandler(url?.scheme?.lowercased() == "https" && url?.user == nil && url?.password == nil ? request : nil)
-    }
+/// Marker photos follow only bounded HTTPS redirects, strip cross-origin credentials,
+/// and abort streaming transfers above 8 MiB before buffering into memory.
+private final class CraftMacMarkerPhotoRedirects {
+    static let maxPhotoBytes = 8 * 1024 * 1024
+    static let delegate = CraftMacTileOverlayDelegate()
+    static let session: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 20
+        return URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+    }()
 }
 
 final class CraftMacMapView: MKMapView, MKMapViewDelegate {
@@ -492,7 +495,18 @@ final class CraftMacMapView: MKMapView, MKMapViewDelegate {
         removeAnnotations(Array(annotationsByID.values)); annotationsByID.removeAll()
         removeOverlays(overlays)
         overlaysByID.removeAll(); overlayCoordinatesByID.removeAll(); polygonsByID.removeAll(); polygonCoordinatesByID.removeAll()
+        overlayColors.removeAll(); overlayWidths.removeAll()
+        polygonFills.removeAll(); polygonStrokes.removeAll(); polygonWidths.removeAll()
+        (tileOverlay as? CraftMacCachedTileOverlay)?.onFailure = nil
         tileOverlay = nil; tileTemplate = nil
+    }
+
+    deinit {
+        delegate = nil
+        moveTimer?.invalidate()
+        moveTimer = nil
+        markerPhotoTasks.values.forEach { $0.cancel() }
+        (tileOverlay as? CraftMacCachedTileOverlay)?.onFailure = nil
     }
 
     private func applyBasemap(_ basemap: CraftMacBasemap) {
@@ -520,7 +534,10 @@ final class CraftMacMapView: MKMapView, MKMapViewDelegate {
         let valid = template.map { value in value.hasPrefix("https://") && ["{z}", "{x}", "{y}"].allSatisfy { value.contains($0) } } ?? false
         let next = valid && !credit.isEmpty ? template : nil
         if tileTemplate != next || tileReplacesMap != replacesMap || tileHeaders != headers {
-            if let overlay = tileOverlay { removeOverlay(overlay) }
+            if let overlay = tileOverlay {
+                (overlay as? CraftMacCachedTileOverlay)?.onFailure = nil
+                removeOverlay(overlay)
+            }
             tileOverlay = nil; tileTemplate = next; tileReplacesMap = replacesMap; tileHeaders = headers
             if let next {
                 let overlay = CraftMacCachedTileOverlay(urlTemplate: next)
@@ -811,9 +828,13 @@ final class CraftMacMapView: MKMapView, MKMapViewDelegate {
     private func loadMarkerPhoto(_ photo: MarkerPhoto, id: String) {
         let request = UUID()
         markerPhotoRequests[id] = request
-        let task = CraftMacMarkerPhotoRedirects.session.dataTask(with: photo.url) { [weak self] data, response, _ in
-            let response = response as? HTTPURLResponse
-            let accepted = response?.statusCode == 200 && response?.url?.scheme?.lowercased() == "https" && (data?.count ?? 0) <= 8 * 1024 * 1024
+        let task = CraftMacMarkerPhotoRedirects.session.dataTask(with: photo.url)
+        CraftMacMarkerPhotoRedirects.delegate.register(task: task, maxBytes: CraftMacMarkerPhotoRedirects.maxPhotoBytes) { [weak self] data, response, error, tooLarge, redirectBlocked in
+            let http = response as? HTTPURLResponse
+            let accepted = error == nil && !tooLarge && !redirectBlocked
+                && http?.statusCode == 200
+                && http?.url?.scheme?.lowercased() == "https"
+                && (data?.count ?? 0) <= CraftMacMarkerPhotoRedirects.maxPhotoBytes
             let decoded = accepted ? data.flatMap(NSImage.init(data:)) : nil
             DispatchQueue.main.async {
                 guard let self, self.markerPhotoRequests[id] == request else { return }
@@ -1030,14 +1051,16 @@ final class CraftMacMapView: MKMapView, MKMapViewDelegate {
     }
     /// MapKit draws raster tiles only: a vector style or tileset is refused with what to do instead (craft#621).
     static let vectorRefusal = "MapKit cannot draw a vector style or vector tiles. Give a raster tileOverlay (https, {z}/{x}/{y}, with its attribution), or show this map on Android built with mapProvider: 'maplibre'."
+    private static let permissionProbe = CLLocationManager()
     static func locationPermissionGranted() -> Bool {
-        let status = CLLocationManager().authorizationStatus
+        let status = permissionProbe.authorizationStatus
         return status == .authorizedAlways || status == .authorized
     }
     // Read by the fixtures and the test driver.
     var markerIDs: [String] { annotationsByID.keys.sorted() }
     var polylineIDs: [String] { overlaysByID.keys.sorted() }
     var polygonIDs: [String] { polygonsByID.keys.sorted() }
+    var overlayStyleCount: Int { overlayColors.count + overlayWidths.count + polygonFills.count + polygonStrokes.count + polygonWidths.count }
     func annotation(_ id: String) -> MKPointAnnotation? { annotationsByID[id] }
     func polylineColor(_ id: String) -> NSColor? { overlaysByID[id].flatMap { overlayColors[ObjectIdentifier($0)] } }
 }

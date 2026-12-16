@@ -108,6 +108,15 @@ describe('macOS security and minimalism', () => {
     expect(updater).toContain('if let staged = current.staged { try? FileManager.default.removeItem(at: staged) }')
     expect(updater).toContain('func stop() {')
     expect(application).toContain('#if CRAFT_UPDATER\n        updater?.stop()\n        #endif')
+
+    // CraftMacMap marker photo streaming cap + bounded redirects, overlay style cleanup on destroy/deinit, cached location permission probe
+    const mapSwift = readFileSync(join(templates, 'CraftMacMap.swift'), 'utf8')
+    expect(mapSwift).toContain('static let delegate = CraftMacTileOverlayDelegate()')
+    expect(mapSwift).toContain('CraftMacMarkerPhotoRedirects.delegate.register(task: task, maxBytes: CraftMacMarkerPhotoRedirects.maxPhotoBytes)')
+    expect(mapSwift).toContain('overlayColors.removeAll(); overlayWidths.removeAll()')
+    expect(mapSwift).toContain('polygonFills.removeAll(); polygonStrokes.removeAll(); polygonWidths.removeAll()')
+    expect(mapSwift).toContain('(tileOverlay as? CraftMacCachedTileOverlay)?.onFailure = nil')
+    expect(mapSwift).toContain('private static let permissionProbe = CLLocationManager()')
   })
 
   it.skipIf(process.platform !== 'darwin')('compiles and links Swift cleanly with -Osize -whole-module-optimization -lto=llvm-thin', () => {
