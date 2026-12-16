@@ -100,6 +100,14 @@ describe('macOS security and minimalism', () => {
     // Cached static ISO8601DateFormatter in CraftMacUpdater
     expect(updater).toContain('private static let timestampLock = NSLock()')
     expect(updater).toContain('private static let timestampFormatter: ISO8601DateFormatter')
+    // CraftMacUpdater redirect tracking cleanup, finite timer interval, staged archive cleanup, and termination stop()
+    expect(updater).toContain('self?.redirectCounts.removeValue(forKey: taskId.value)')
+    expect(updater).toContain('checkEveryHours = rawHours.isFinite && rawHours >= 0 ? rawHours : 24')
+    expect(updater).toContain('guard interval.isFinite, interval > 0, timer == nil else { return }')
+    expect(updater).toContain('current.failure = "Update download failed: insecure redirect blocked"')
+    expect(updater).toContain('if let staged = current.staged { try? FileManager.default.removeItem(at: staged) }')
+    expect(updater).toContain('func stop() {')
+    expect(application).toContain('#if CRAFT_UPDATER\n        updater?.stop()\n        #endif')
   })
 
   it.skipIf(process.platform !== 'darwin')('compiles and links Swift cleanly with -Osize -whole-module-optimization -lto=llvm-thin', () => {

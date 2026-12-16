@@ -164,6 +164,36 @@ test.skipIf(process.platform !== 'darwin')('agrees with the release tooling on w
     { bundle: folder('c/App.app', 'old'), next: folder('c/.update/Missing.app'), exchange: 'no' },
   ]
 
+  let redirectHits = 0
+  let insecureDownloadManifest: Manifest | null = null
+  const probeServer = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch(request) {
+      const url = new URL(request.url)
+      if (url.pathname === `/redirect-feed/darwin/${architecture}`) {
+        redirectHits++
+        return new Response(null, { status: 302, headers: { location: '/redirect-feed-final' } })
+      }
+      if (url.pathname === '/redirect-feed-final') {
+        return new Response(null, { status: 204 })
+      }
+      if (url.pathname === `/insecure-feed/darwin/${architecture}`) {
+        return Response.json(insecureDownloadManifest)
+      }
+      if (url.pathname === '/files/insecure-redirect.zip') {
+        return new Response(null, { status: 302, headers: { location: 'http://evil.example.com/update.zip' } })
+      }
+      return new Response('Not found', { status: 404 })
+    },
+  })
+  const probeOrigin = `http://127.0.0.1:${probeServer.port}`
+  insecureDownloadManifest = signed({
+    ...unsigned,
+    url: `${probeOrigin}/files/insecure-redirect.zip`,
+  }, main.privateKey)
+  const lifecycleBundle = folder('lifecycle/App.app', '1.0.0')
+
   const cases = join(scratch, 'cases.json')
   writeFileSync(cases, JSON.stringify({
     swaps,
@@ -172,10 +202,15 @@ test.skipIf(process.platform !== 'darwin')('agrees with the release tooling on w
     strings,
     feeds,
     urls: urls.map(([url]) => url),
+    lifecycle: {
+      redirectFeedUrl: `${probeOrigin}/redirect-feed`,
+      insecureDownloadFeedUrl: `${probeOrigin}/insecure-feed`,
+      keys,
+      bundle: lifecycleBundle,
+    },
   }))
   const executable = join(scratch, 'updater-checks')
-  await run(['swiftc', '-swift-version', '5', 'packages/macos/templates/CraftMacUpdater.swift', 'packages/macos/fixtures/UpdaterChecks.swift', '-o', executable])
-  const answers = JSON.parse(await run([executable, cases])) as {
+  let answers: {
     architecture: string
     manifests: Array<{ name: string, outcome: string, error?: string, payload?: string, version?: string }>
     versions: Array<number | string>
@@ -183,6 +218,24 @@ test.skipIf(process.platform !== 'darwin')('agrees with the release tooling on w
     feeds: string[]
     urls: boolean[]
     swaps: string[]
+    lifecycle: {
+      hours: { nan: number, inf: number, neg: number, zero: number, ok: number }
+      redirectCheckState: string
+      redirectCheckCountAfter: number
+      afterStopState: string
+      insecureCheckState: string
+      insecureInstallState: string
+      insecureInstallError: string
+      insecureRedirectCountAfter: number
+      hugeHoursStopped: boolean
+    }
+  }
+  try {
+    await run(['swiftc', '-swift-version', '5', 'packages/macos/templates/CraftMacUpdater.swift', 'packages/macos/fixtures/UpdaterChecks.swift', '-o', executable])
+    answers = JSON.parse(await run([executable, cases]))
+  }
+  finally {
+    probeServer.stop(true)
   }
 
   expect(answers.architecture).toBe(architecture)
@@ -206,6 +259,18 @@ test.skipIf(process.platform !== 'darwin')('agrees with the release tooling on w
   expect(readFileSync(join(swaps[0]!.next, 'version'), 'utf8')).toBe('old')
   expect(readdirSync(join(scratch, 'swaps/b'))).toEqual(['.update', 'App.app'])
   expect(readdirSync(join(scratch, 'swaps/c'))).toEqual(['App.app'])
+  // Updater lifecycle: non-finite/negative checkEveryHours normalize cleanly, redirected dataTask cleans up redirectCounts,
+  // insecure download redirects fail with an explicit error, and stop() suppresses subsequent checks.
+  expect(answers.lifecycle.hours).toEqual({ nan: 24, inf: 24, neg: 24, zero: 0, ok: 12.5 })
+  expect(answers.lifecycle.redirectCheckState).toBe('current')
+  expect(answers.lifecycle.redirectCheckCountAfter).toBe(0)
+  expect(answers.lifecycle.afterStopState).toBe('current')
+  expect(redirectHits).toBe(1)
+  expect(answers.lifecycle.insecureCheckState).toBe('available')
+  expect(answers.lifecycle.insecureInstallState).toBe('error')
+  expect(answers.lifecycle.insecureInstallError).toBe('Update download failed: insecure redirect blocked')
+  expect(answers.lifecycle.insecureRedirectCountAfter).toBe(0)
+  expect(answers.lifecycle.hugeHoursStopped).toBe(true)
 }, 180_000)
 
 /*

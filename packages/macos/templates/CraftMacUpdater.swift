@@ -315,7 +315,8 @@ final class CraftMacUpdater: NSObject, URLSessionDownloadDelegate {
             feedURL = feed
             keys = (raw["publicKeys"] as? [String: Any] ?? [:]).compactMapValues { $0 as? String }
             channel = raw["channel"] as? String ?? "stable"
-            checkEveryHours = (raw["checkEveryHours"] as? NSNumber)?.doubleValue ?? 24
+            let rawHours = (raw["checkEveryHours"] as? NSNumber)?.doubleValue ?? 24
+            checkEveryHours = rawHours.isFinite && rawHours >= 0 ? rawHours : 24
         }
     }
 
@@ -346,14 +347,19 @@ final class CraftMacUpdater: NSObject, URLSessionDownloadDelegate {
     private var waiters: [([String: Any]) -> Void] = []
     /// Installs asked for while a check was in flight (the hourly one, say): they run when it lands.
     private var queuedInstalls: [([String: Any]) -> Void] = []
+    private final class TaskId: @unchecked Sendable { var value = 0 }
     private var timer: Timer?
     private var download: (task: Int, manifest: CraftUpdateManifest, staged: URL?, failure: String?)?
     private var redirectCounts: [Int: Int] = [:]
+    internal var redirectTrackingCount: Int { redirectCounts.count }
     private static let maxRedirects = 10
     private let lock = NSLock()
     private var snapshot: [String: Any] = [:]
     private let worker = DispatchQueue(label: "craft.updater", qos: .utility)
+    private var sessionCreated = false
+    private var stopped = false
     private lazy var session: URLSession = {
+        sessionCreated = true
         let configuration = URLSessionConfiguration.ephemeral
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.timeoutIntervalForRequest = 60
@@ -439,9 +445,30 @@ final class CraftMacUpdater: NSObject, URLSessionDownloadDelegate {
         let waiting = waiters; waiters.removeAll()
         let status = describe()
         waiting.forEach { $0(status) }
-        if !busy, !queuedInstalls.isEmpty {
+        if !stopped, !busy, !queuedInstalls.isEmpty {
             let queued = queuedInstalls; queuedInstalls.removeAll()
             install(queued)
+        }
+    }
+
+    /// Stops periodic checks, cancels in-flight tasks, removes any staged temp archive,
+    /// and breaks the `URLSession` delegate retain cycle.
+    func stop() {
+        guard !stopped else { return }
+        stopped = true
+        timer?.invalidate()
+        timer = nil
+        if let staged = download?.staged {
+            try? FileManager.default.removeItem(at: staged)
+        }
+        download = nil
+        redirectCounts.removeAll()
+        busy = false
+        waiters.removeAll()
+        queuedInstalls.removeAll()
+        onChange = nil
+        if sessionCreated {
+            session.invalidateAndCancel()
         }
     }
 
@@ -449,10 +476,10 @@ final class CraftMacUpdater: NSObject, URLSessionDownloadDelegate {
 
     /// The check on launch, and one every `checkEveryHours` after (0 turns the timer off).
     func start() {
-        guard let config, !installation.inert else { return }
+        guard !stopped, let config, !installation.inert else { return }
         check()
-        guard config.checkEveryHours > 0, timer == nil else { return }
         let interval = config.checkEveryHours * 3600
+        guard interval.isFinite, interval > 0, timer == nil else { return }
         let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in self?.check() }
         timer.tolerance = interval / 10
         RunLoop.main.add(timer, forMode: .common)
@@ -461,7 +488,7 @@ final class CraftMacUpdater: NSObject, URLSessionDownloadDelegate {
 
     /// Asks the feed. Never fails: a failure is the `error` state.
     func check(_ reply: @escaping ([String: Any]) -> Void = { _ in }) {
-        guard let config, !installation.inert else { reply(status()); return }
+        guard !stopped, let config, !installation.inert else { reply(status()); return }
         if busy { waiters.append(reply); return }
         // An update already in place is not looked for again; the next launch runs it.
         if state == "installed" { reply(status()); return }
@@ -471,11 +498,18 @@ final class CraftMacUpdater: NSObject, URLSessionDownloadDelegate {
             let url = try CraftUpdateRules.feedURL(config.feedURL, architecture: CraftUpdateRules.architecture, channel: config.channel, currentVersion: currentVersion)
             var request = URLRequest(url: url)
             request.setValue("application/json", forHTTPHeaderField: "Accept")
-            session.dataTask(with: request) { [weak self] data, response, error in self?.checked(data, response, error, keys: config.keys) }.resume()
+            let taskId = TaskId()
+            let task = session.dataTask(with: request) { [weak self] data, response, error in
+                self?.redirectCounts.removeValue(forKey: taskId.value)
+                self?.checked(data, response, error, keys: config.keys)
+            }
+            taskId.value = task.taskIdentifier
+            task.resume()
         } catch { finish(error) }
     }
 
     private func checked(_ data: Data?, _ response: URLResponse?, _ error: Error?, keys: [String: String]) {
+        guard !stopped else { return }
         do {
             if let error { throw CraftUpdateFailure("Update check failed: \(error.localizedDescription)") }
             guard let http = response as? HTTPURLResponse else { throw CraftUpdateFailure("Update check failed: the feed did not answer over HTTP") }
@@ -508,7 +542,7 @@ final class CraftMacUpdater: NSObject, URLSessionDownloadDelegate {
 
     /// Downloads, verifies and swaps in what `check` found. Answers at `installed` or `error`.
     func install(_ reply: @escaping ([String: Any]) -> Void = { _ in }) {
-        guard config != nil, !installation.inert else { reply(status()); return }
+        guard !stopped, config != nil, !installation.inert else { reply(status()); return }
         if busy {
             if state == "checking" { queuedInstalls.append(reply) } else { waiters.append(reply) }
             return
@@ -557,11 +591,21 @@ final class CraftMacUpdater: NSObject, URLSessionDownloadDelegate {
         }
         guard let targetURL = request.url,
               (try? CraftUpdateRules.assertSecure(targetURL.absoluteString)) != nil else {
+            if var current = download, current.task == task.taskIdentifier {
+                current.failure = "Update download failed: insecure redirect blocked"
+                download = current
+                task.cancel()
+            }
             completionHandler(nil)
             return
         }
         let sourceURL = response.url ?? task.currentRequest?.url ?? task.originalRequest?.url
         if sourceURL?.scheme?.lowercased() == "https", targetURL.scheme?.lowercased() == "http" {
+            if var current = download, current.task == task.taskIdentifier {
+                current.failure = "Update download failed: insecure redirect blocked"
+                download = current
+                task.cancel()
+            }
             completionHandler(nil)
             return
         }
@@ -578,7 +622,7 @@ final class CraftMacUpdater: NSObject, URLSessionDownloadDelegate {
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
-        guard var current = download, current.task == downloadTask.taskIdentifier, current.failure == nil else { return }
+        guard !stopped, var current = download, current.task == downloadTask.taskIdentifier, current.failure == nil else { return }
         // More than the manifest promised is not this update: stop before the disk fills.
         if totalBytesWritten > current.manifest.size {
             current.failure = "Update size mismatch: expected \(current.manifest.size), received more"
@@ -591,7 +635,7 @@ final class CraftMacUpdater: NSObject, URLSessionDownloadDelegate {
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
-        guard var current = download, current.task == downloadTask.taskIdentifier else { return }
+        guard !stopped, var current = download, current.task == downloadTask.taskIdentifier, current.failure == nil else { return }
         let code = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 0
         if !(200..<300).contains(code) { current.failure = "Update download failed with HTTP \(code)" } else {
             // The file at `location` is gone once this returns.
@@ -604,13 +648,21 @@ final class CraftMacUpdater: NSObject, URLSessionDownloadDelegate {
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         redirectCounts.removeValue(forKey: task.taskIdentifier)
-        guard let current = download, current.task == task.taskIdentifier else { return }
-        if let failure = current.failure { finish(CraftUpdateFailure(failure)); return }
-        if let error { finish(CraftUpdateFailure("Update download failed: \(error.localizedDescription)")); return }
+        guard !stopped, let current = download, current.task == task.taskIdentifier else { return }
+        if let failure = current.failure {
+            if let staged = current.staged { try? FileManager.default.removeItem(at: staged) }
+            finish(CraftUpdateFailure(failure))
+            return
+        }
+        if let error {
+            if let staged = current.staged { try? FileManager.default.removeItem(at: staged) }
+            finish(CraftUpdateFailure("Update download failed: \(error.localizedDescription)"))
+            return
+        }
         guard let staged = current.staged else { finish(CraftUpdateFailure("Update download failed")); return }
         state = "installing"; publish()
         let bundle = bundle, allowAdHoc = allowAdHoc, manifest = current.manifest
-        worker.async {
+        worker.async { [weak self] in
             var failed: Error?
             do {
                 try Self.verifyDownload(staged, manifest: manifest)
@@ -618,6 +670,7 @@ final class CraftMacUpdater: NSObject, URLSessionDownloadDelegate {
             } catch { failed = error }
             try? FileManager.default.removeItem(at: staged)
             DispatchQueue.main.async {
+                guard let self, !self.stopped else { return }
                 if failed == nil { self.state = "installed" }
                 self.finish(failed)
             }

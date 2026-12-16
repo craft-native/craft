@@ -494,6 +494,9 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
         appRuntime?.dispose()
         appRuntime = nil
         scenes.values.forEach { $0.runtime.dispose() }
+        #if CRAFT_UPDATER
+        updater?.stop()
+        #endif
         #if DEBUG || CRAFT_TEST_DRIVER
         testTimer?.invalidate()
         #endif
