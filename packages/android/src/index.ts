@@ -1126,7 +1126,7 @@ import com.google.android.gms.pay.PayClient` : '')
   if (!config.enableGeolocation && !config.enableBackgroundLocation) {
     const servicesPath = join(javaDir, 'CraftNativeServices.kt')
     const servicesSource = readFileSync(servicesPath, 'utf-8')
-      .replace(/    \/\/ CRAFT_NATIVE_LOCATION_START[\s\S]*?    \/\/ CRAFT_NATIVE_LOCATION_END/, () => `    private fun location(method: String, args: JSONArray, done: (CraftNativeCapabilityResult) -> Unit) {
+      .replace(/    \/\/ CRAFT_NATIVE_LOCATION_START[\s\S]*?    \/\/ CRAFT_NATIVE_LOCATION_END/, () => `    private fun location(method: String, args: JSONArray, requestToken: String?, done: (CraftNativeCapabilityResult) -> Unit) {
         done(failure("CAPABILITY_DISABLED", "Location is disabled"))
     }`)
       .replace(/        \/\/ CRAFT_NATIVE_LOCATION_CLOSE_START[\s\S]*?        \/\/ CRAFT_NATIVE_LOCATION_CLOSE_END\n?/g, '')

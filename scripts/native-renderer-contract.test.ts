@@ -5805,6 +5805,21 @@ describe('iOS video export cancellation serialization', () => {
     expect(musicSource).toContain('if playerObserving {\n                playerObserving = false\n                player.stopObserving()\n            }')
     expect(musicSource).toContain('deinit { stopObserving() }')
   })
+
+  it('hardens Android CraftNativeServices dialog/browser/permission cancellation, share FileProvider errors, and Speech init failures', () => {
+    const androidServices = readFileSync(join(root, 'packages/android/templates/CraftNativeServices.kt.template'), 'utf8')
+    const androidIndex = readFileSync(join(root, 'packages/android/src/index.ts'), 'utf8')
+
+    expect(androidServices).toContain('private val activeDialogs = mutableMapOf<String, AlertDialog>()')
+    expect(androidServices).toContain('activeDialogs.remove(requestToken)?.let { runCatching { it.dismiss() } }')
+    expect(androidServices).toContain('if (pendingBrowser?.first == requestToken) {')
+    expect(androidServices).toContain('if (pendingPushPermission?.first == requestToken) pendingPushPermission = null')
+    expect(androidServices).toContain('if (pendingLocationPermission?.first == requestToken) pendingLocationPermission = null')
+    expect(androidServices).toContain('return done(failure("INVALID_ARGUMENT", "Shared files must live inside craft.files or craft.media"))')
+    expect(androidServices).toContain('private fun withSpeech(onUnavailable: () -> Unit, use: (TextToSpeech) -> Unit)')
+    expect(androidServices).toContain('speech?.shutdown()\n                    speech = null\n                    val queued = speechQueue.toList()\n                    speechQueue.clear()\n                    queued.forEach { it.second() }')
+    expect(androidIndex).toContain('private fun location(method: String, args: JSONArray, requestToken: String?, done: (CraftNativeCapabilityResult) -> Unit)')
+  })
 })
 
 describe('native tab route delivery and sparse Pressable release guards (#657, #658)', () => {

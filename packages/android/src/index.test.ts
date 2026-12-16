@@ -3381,7 +3381,7 @@ fun main() {
     expect(hr).toContain('stopSeeking()\n        closeGatt()\n        device = null\n        deviceId = null\n        deviceName = null')
 
     const services = readFileSync(join(enabledRoot, 'app/src/main/java/dev/craft/hron/CraftNativeServices.kt'), 'utf8')
-    expect(services).toContain('fun cancel(requestToken: String) {\n        if (heartRateEnabled) CraftHeartRate.get(context).cancel(requestToken)')
+    expect(services).toContain('if (heartRateEnabled) CraftHeartRate.get(context).cancel(requestToken)')
     expect(services).toContain('CraftHeartRate.get(context).perform(method, args.optJSONObject(0) ?: JSONObject(), activity(), requestToken)')
 
     const activity = readFileSync(join(enabledRoot, 'app/src/main/java/dev/craft/hron/MainActivity.kt'), 'utf8')
@@ -3396,5 +3396,49 @@ fun main() {
   finally {
     rmSync(enabledRoot, { recursive: true, force: true })
     rmSync(disabledRoot, { recursive: true, force: true })
+  }
+}, 30_000)
+
+it('Android CraftNativeServices cancels dialogs, browser, and permissions, guards share FileProvider, and settles Speech init failures', async () => {
+  const geoOnRoot = createTempDir('craft-android-services-geo-on-')
+  const geoOffRoot = createTempDir('craft-android-services-geo-off-')
+  try {
+    await init({
+      name: 'SvcOn',
+      packageName: 'dev.craft.svcon',
+      output: geoOnRoot,
+      runtimeDir: null,
+      config: { renderer: 'native', enableGeolocation: true, enableAudioRecording: true },
+    })
+    await init({
+      name: 'SvcOff',
+      packageName: 'dev.craft.svcoff',
+      output: geoOffRoot,
+      runtimeDir: null,
+      config: { renderer: 'native', enableGeolocation: false },
+    })
+
+    const onSvc = readFileSync(join(geoOnRoot, 'app/src/main/java/dev/craft/svcon/CraftNativeServices.kt'), 'utf8')
+    expect(onSvc).toContain('private val activeDialogs = mutableMapOf<String, AlertDialog>()')
+    expect(onSvc).toContain('activeDialogs.remove(requestToken)?.let { runCatching { it.dismiss() } }')
+    expect(onSvc).toContain('if (pendingBrowser?.first == requestToken) {')
+    expect(onSvc).toContain('if (pendingPushPermission?.first == requestToken) pendingPushPermission = null')
+    expect(onSvc).toContain('if (pendingLocationPermission?.first == requestToken) pendingLocationPermission = null')
+    expect(onSvc).toContain('done(failure("PRESENTATION_FAILED", error.message ?: "No browser is available to open this URL"))')
+    expect(onSvc).toContain('return done(failure("INVALID_ARGUMENT", "Shared files must live inside craft.files or craft.media"))')
+    expect(onSvc).toContain('done(failure("PERMISSION_ERROR", error.message ?: "Notification permission could not be requested"))')
+    expect(onSvc).toContain('done(failure("PERMISSION_ERROR", error.message ?: "Location permission could not be requested"))')
+    expect(onSvc).toContain('done(failure("PERMISSION_ERROR", error.message ?: "Microphone permission could not be requested"))')
+    expect(onSvc).toContain('private fun withSpeech(onUnavailable: () -> Unit, use: (TextToSpeech) -> Unit)')
+    expect(onSvc).toContain('speech?.shutdown()\n                    speech = null\n                    val queued = speechQueue.toList()\n                    speechQueue.clear()\n                    queued.forEach { it.second() }')
+    expect(onSvc).toContain('activeDialogs.values.toList().forEach { runCatching { it.dismiss() } }')
+    expect(onSvc).toContain('speechReady = false\n        speechQueue.clear()\n        speeches.clear()')
+
+    const offSvc = readFileSync(join(geoOffRoot, 'app/src/main/java/dev/craft/svcoff/CraftNativeServices.kt'), 'utf8')
+    expect(offSvc).toContain('private fun location(method: String, args: JSONArray, requestToken: String?, done: (CraftNativeCapabilityResult) -> Unit)')
+  }
+  finally {
+    rmSync(geoOnRoot, { recursive: true, force: true })
+    rmSync(geoOffRoot, { recursive: true, force: true })
   }
 }, 30_000)

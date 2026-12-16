@@ -75,12 +75,13 @@ internal class CraftNativeServices(
             }
         })
     } else null
-    private var pendingPushPermission: ((CraftNativeCapabilityResult) -> Unit)? = null
-    private var pendingBrowser: Pair<String?, (CraftNativeCapabilityResult) -> Unit>? = null
+    private val activeDialogs = mutableMapOf<String, AlertDialog>()
+    private var pendingPushPermission: Pair<String?, (CraftNativeCapabilityResult) -> Unit>? = null
+    private var pendingBrowser: Triple<String?, String?, (CraftNativeCapabilityResult) -> Unit>? = null
     private var browserOpened = false
     private var speech: TextToSpeech? = null
     private var speechReady = false
-    private val speechQueue = mutableListOf<() -> Unit>()
+    private val speechQueue = mutableListOf<Pair<(TextToSpeech) -> Unit, () -> Unit>>()
     private val speeches = mutableMapOf<String, (CraftNativeCapabilityResult) -> Unit>()
 {{NATIVE_WALLET_FIELDS}}
 
@@ -162,11 +163,11 @@ internal class CraftNativeServices(
         }
         try {
             when (module) {
-                "Dialog" -> dialog(method, args.optJSONObject(0) ?: JSONObject(), done)
-                "Browser" -> browser(args.optString(0), args.optJSONObject(1) ?: JSONObject(), done)
+                "Dialog" -> dialog(method, args.optJSONObject(0) ?: JSONObject(), requestToken, done)
+                "Browser" -> browser(args.optString(0), args.optJSONObject(1) ?: JSONObject(), requestToken, done)
                 "Linking" -> linking(method, args.optString(0), done)
                 "Share" -> share(args.optJSONObject(0) ?: JSONObject(), done)
-                "Push" -> push(method, done)
+                "Push" -> push(method, requestToken, done)
                 "Health" -> if (healthServices != null && method in setOf("startWorkout", "pauseWorkout", "resumeWorkout", "endWorkout")) {
                     healthServices.perform(method, args, done)
                 } else health?.perform(method, args, done) ?: done(failure("CAPABILITY_DISABLED", "Health is not enabled for this app"))
@@ -179,7 +180,7 @@ internal class CraftNativeServices(
                 "StatusBar" -> statusBar(args.optString(0, "default"), done)
                 "Speech" -> speech(method, args, done)
                 "AudioRecording" -> main.post { voiceRecording(method, args, done) }
-                "Location" -> location(method, args, done)
+                "Location" -> location(method, args, requestToken, done)
                 "HeartRate" -> heartRate(method, args, requestToken, done)
                 "Media" -> when (method) {
                     "keep" -> CraftNativeMedia.keep(context, args.optString(0), args.optJSONObject(1)?.optJSONObject("headers") ?: JSONObject(), args.optJSONObject(1)?.optBoolean("cellular", true) ?: true, cacheKey = args.optJSONObject(1)?.optString("cacheKey"), done = done)
@@ -223,7 +224,17 @@ internal class CraftNativeServices(
     }
 
     fun cancel(requestToken: String) {
-        if (heartRateEnabled) CraftHeartRate.get(context).cancel(requestToken)
+        val run = {
+            activeDialogs.remove(requestToken)?.let { runCatching { it.dismiss() } }
+            if (pendingBrowser?.first == requestToken) {
+                pendingBrowser = null
+                browserOpened = false
+            }
+            if (pendingPushPermission?.first == requestToken) pendingPushPermission = null
+            if (pendingLocationPermission?.first == requestToken) pendingLocationPermission = null
+            if (heartRateEnabled) CraftHeartRate.get(context).cancel(requestToken)
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) run() else main.post(run)
     }
 
     private fun wallet(method: String, args: JSONArray, done: (CraftNativeCapabilityResult) -> Unit) {
@@ -257,13 +268,14 @@ internal class CraftNativeServices(
 
     // MARK: Dialogs
 
-    private fun dialog(method: String, options: JSONObject, done: (CraftNativeCapabilityResult) -> Unit) {
+    private fun dialog(method: String, options: JSONObject, requestToken: String?, done: (CraftNativeCapabilityResult) -> Unit) {
         val host = activity() ?: return done(failure("NEEDS_ACTIVITY", "No screen is showing to ask on"))
         val builder = AlertDialog.Builder(host)
         options.optString("title").takeIf { it.isNotBlank() }?.let(builder::setTitle)
         options.optString("message").takeIf { it.isNotBlank() }?.let(builder::setMessage)
         var answered = false
         fun answer(result: CraftNativeCapabilityResult) {
+            if (requestToken != null) activeDialogs.remove(requestToken)
             if (answered) return
             answered = true
             done(result)
@@ -301,6 +313,7 @@ internal class CraftNativeServices(
             else -> return done(failure("UNKNOWN_ACTION", "Unsupported Dialog method"))
         }
         val shown = builder.show()
+        if (requestToken != null) activeDialogs[requestToken] = shown
         if (method == "confirm" && options.optBoolean("destructive")) {
             shown.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(android.graphics.Color.parseColor("#FF3B30"))
         }
@@ -314,29 +327,35 @@ internal class CraftNativeServices(
      * activity as a deep link and is handed here ([deepLink]). Otherwise
      * the answer comes when the person is back in the app.
      */
-    private fun browser(url: String, options: JSONObject, done: (CraftNativeCapabilityResult) -> Unit) {
+    private fun browser(url: String, options: JSONObject, requestToken: String?, done: (CraftNativeCapabilityResult) -> Unit) {
         val host = activity() ?: return done(failure("NEEDS_ACTIVITY", "No screen is showing to open a page over"))
         val uri = runCatching { Uri.parse(url) }.getOrNull()
         if (uri == null || uri.scheme?.lowercase() !in setOf("http", "https")) return done(failure("INVALID_ARGUMENT", "browser.open needs an http or https URL"))
-        pendingBrowser?.second?.invoke(success(JSONObject().put("cancelled", true)))
+        pendingBrowser?.third?.invoke(success(JSONObject().put("cancelled", true)))
         val callback = options.optString("callbackScheme").takeIf { options.optString("mode") == "auth" && it.isNotBlank() }
-        pendingBrowser = callback to done
+        pendingBrowser = Triple(requestToken, callback, done)
         browserOpened = true
         try {
-            CraftAppLinks.openBrowser(host, uri)
-        } catch (_: ActivityNotFoundException) {
-            host.startActivity(Intent(Intent.ACTION_VIEW, uri))
+            try {
+                CraftAppLinks.openBrowser(host, uri)
+            } catch (_: ActivityNotFoundException) {
+                host.startActivity(Intent(Intent.ACTION_VIEW, uri))
+            }
+        } catch (error: Exception) {
+            pendingBrowser = null
+            browserOpened = false
+            done(failure("PRESENTATION_FAILED", error.message ?: "No browser is available to open this URL"))
         }
     }
 
     /** A deep link arrived; true when it was the answer to an auth browser (and is not the app's to route). */
     fun deepLink(uri: Uri): Boolean {
         val pending = pendingBrowser ?: return false
-        val scheme = pending.first ?: return false
+        val scheme = pending.second ?: return false
         if (!uri.scheme.equals(scheme, ignoreCase = true)) return false
         pendingBrowser = null
         browserOpened = false
-        pending.second(success(JSONObject().put("cancelled", false).put("url", uri.toString())))
+        pending.third(success(JSONObject().put("cancelled", false).put("url", uri.toString())))
         return true
     }
 
@@ -348,7 +367,7 @@ internal class CraftNativeServices(
             // A sign-in's deep link resumes the activity too; it answers first.
             val pending = pendingBrowser ?: return@postDelayed
             pendingBrowser = null
-            pending.second(success(JSONObject().put("cancelled", true)))
+            pending.third(success(JSONObject().put("cancelled", true)))
         }, 400)
     }
 
@@ -390,8 +409,13 @@ internal class CraftNativeServices(
         for (index in 0 until paths.length()) {
             val path = paths.optString(index).removePrefix("file://")
             val file = File(path)
-            if (!file.exists()) continue
-            files.add(FileProvider.getUriForFile(context, "${context.packageName}.craftfiles", file))
+            if (!file.isFile) continue
+            val contentUri = try {
+                FileProvider.getUriForFile(context, "${context.packageName}.craftfiles", file)
+            } catch (_: IllegalArgumentException) {
+                return done(failure("INVALID_ARGUMENT", "Shared files must live inside craft.files or craft.media"))
+            }
+            files.add(contentUri)
         }
         val intent = when {
             files.size > 1 -> Intent(Intent.ACTION_SEND_MULTIPLE).apply {
@@ -417,12 +441,12 @@ internal class CraftNativeServices(
 
     // MARK: Push
 
-    private fun push(method: String, done: (CraftNativeCapabilityResult) -> Unit) {
+    private fun push(method: String, requestToken: String?, done: (CraftNativeCapabilityResult) -> Unit) {
         if (!config.optBoolean("enablePushNotifications")) return done(failure("CAPABILITY_DISABLED", "Push notifications are disabled"))
         when (method) {
             "getPermissionStatus" -> done(success(pushStatus()))
-            "requestPermission" -> requestPushPermission(done)
-            "register" -> requestPushPermission { status ->
+            "requestPermission" -> requestPushPermission(requestToken, done)
+            "register" -> requestPushPermission(requestToken) { status ->
                 if (status.data != "granted") done(failure("PERMISSION_DENIED", "Notifications are not allowed"))
                 else registerPush(done)
             }
@@ -444,14 +468,19 @@ internal class CraftNativeServices(
         return if (asked) "denied" else "undetermined"
     }
 
-    private fun requestPushPermission(done: (CraftNativeCapabilityResult) -> Unit) {
+    private fun requestPushPermission(requestToken: String?, done: (CraftNativeCapabilityResult) -> Unit) {
         val status = pushStatus()
         if (status != "undetermined" || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return done(success(status))
         val host = activity() ?: return done(success(status))
-        pendingPushPermission?.invoke(success(status))
-        pendingPushPermission = done
+        pendingPushPermission?.second?.invoke(success(status))
+        pendingPushPermission = requestToken to done
         context.getSharedPreferences("craft-native-push", Context.MODE_PRIVATE).edit().putBoolean("asked", true).apply()
-        ActivityCompat.requestPermissions(host, arrayOf(Manifest.permission.POST_NOTIFICATIONS), PUSH_PERMISSION_REQUEST)
+        try {
+            ActivityCompat.requestPermissions(host, arrayOf(Manifest.permission.POST_NOTIFICATIONS), PUSH_PERMISSION_REQUEST)
+        } catch (error: Exception) {
+            pendingPushPermission = null
+            done(failure("PERMISSION_ERROR", error.message ?: "Notification permission could not be requested"))
+        }
     }
 
     fun onRequestPermissionsResult(requestCode: Int): Boolean {
@@ -465,13 +494,13 @@ internal class CraftNativeServices(
         if (requestCode == LOCATION_PERMISSION_REQUEST) {
             val pending = pendingLocationPermission
             pendingLocationPermission = null
-            pending?.invoke(hasLocation())
+            pending?.second?.invoke(hasLocation())
             return true
         }
         if (requestCode != PUSH_PERMISSION_REQUEST) return false
         val pending = pendingPushPermission ?: return true
         pendingPushPermission = null
-        pending(success(pushStatus()))
+        pending.second(success(pushStatus()))
         return true
     }
 
@@ -481,7 +510,7 @@ internal class CraftNativeServices(
 
     // MARK: Location
 
-    private var pendingLocationPermission: ((Boolean) -> Unit)? = null
+    private var pendingLocationPermission: Pair<String?, (Boolean) -> Unit>? = null
 
     private fun hasLocation(): Boolean =
         ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
@@ -497,7 +526,7 @@ internal class CraftNativeServices(
         }.getOrDefault(false)
 
     /** Location, asked for once a person starts something that needs it. */
-    private fun withLocation(done: (CraftNativeCapabilityResult) -> Unit, then: () -> Unit) {
+    private fun withLocation(requestToken: String?, done: (CraftNativeCapabilityResult) -> Unit, then: () -> Unit) {
         val authorized = {
             try { then() }
             catch (error: com.craft.runtime.CraftRecordingException) { done(failure(error.code, error.message ?: "Recording failed")) }
@@ -505,9 +534,14 @@ internal class CraftNativeServices(
         }
         if (hasLocation()) return authorized()
         val host = activity() ?: return done(failure("PERMISSION_DENIED", "Location is not allowed"))
-        pendingLocationPermission?.invoke(false)
-        pendingLocationPermission = { granted -> if (granted) authorized() else done(failure("PERMISSION_DENIED", "Location is not allowed")) }
-        ActivityCompat.requestPermissions(host, arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), LOCATION_PERMISSION_REQUEST)
+        pendingLocationPermission?.second?.invoke(false)
+        pendingLocationPermission = requestToken to { granted -> if (granted) authorized() else done(failure("PERMISSION_DENIED", "Location is not allowed")) }
+        try {
+            ActivityCompat.requestPermissions(host, arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), LOCATION_PERMISSION_REQUEST)
+        } catch (error: Exception) {
+            pendingLocationPermission = null
+            done(failure("PERMISSION_ERROR", error.message ?: "Location permission could not be requested"))
+        }
     }
 
     /**
@@ -517,10 +551,10 @@ internal class CraftNativeServices(
      * (LocationRecordingService) and survives the app being closed.
      */
     @android.annotation.SuppressLint("MissingPermission")
-    private fun location(method: String, args: JSONArray, done: (CraftNativeCapabilityResult) -> Unit) {
+    private fun location(method: String, args: JSONArray, requestToken: String?, done: (CraftNativeCapabilityResult) -> Unit) {
         val store = com.craft.runtime.CraftLocationRecordingStore
         when (method) {
-            "getCurrentPosition" -> withLocation(done) {
+            "getCurrentPosition" -> withLocation(requestToken, done) {
                 if (!hasFusedLocationProvider()) return@withLocation done(failure("POSITION_UNAVAILABLE", "Google Play Services is unavailable"))
                 val options = args.optJSONObject(0) ?: JSONObject()
                 val priority = if (options.optBoolean("enableHighAccuracy", true)) com.google.android.gms.location.Priority.PRIORITY_HIGH_ACCURACY
@@ -529,7 +563,7 @@ internal class CraftNativeServices(
                     .addOnSuccessListener { location -> done(if (location != null) success(craftLocationFix(location)) else failure("POSITION_UNAVAILABLE", "No location fix")) }
                     .addOnFailureListener { error -> done(failure("POSITION_UNAVAILABLE", error.message ?: "No location fix")) }
             }
-            "watchPosition" -> withLocation(done) {
+            "watchPosition" -> withLocation(requestToken, done) {
                 if (!hasFusedLocationProvider()) return@withLocation done(failure("POSITION_UNAVAILABLE", "Google Play Services is unavailable"))
                 watchCallback?.let(locationClient::removeLocationUpdates)
                 val callback = object : com.google.android.gms.location.LocationCallback() {
@@ -556,7 +590,7 @@ internal class CraftNativeServices(
                         done(success(answer.opt("data")))
                     } else done(failure(answer.optString("code"), answer.optString("message")))
                 }
-                if (method == "startRecording") withLocation(done, invoke) else invoke()
+                if (method == "startRecording") withLocation(requestToken, done, invoke) else invoke()
             }
             else -> done(failure("UNKNOWN_ACTION", "Unsupported Location method"))
         }
@@ -753,7 +787,13 @@ internal class CraftNativeServices(
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) start(true)
         else {
             pendingVoicePermission = start
-            ActivityCompat.requestPermissions(host, arrayOf(Manifest.permission.RECORD_AUDIO), 7134)
+            try {
+                ActivityCompat.requestPermissions(host, arrayOf(Manifest.permission.RECORD_AUDIO), 7134)
+            } catch (error: Exception) {
+                pendingVoicePermission = null
+                cancelVoice()
+                done(failure("PERMISSION_ERROR", error.message ?: "Microphone permission could not be requested"))
+            }
         }
     }
 
@@ -765,7 +805,7 @@ internal class CraftNativeServices(
                 val text = args.opt(0) as? String ?: return done(failure("INVALID_ARGUMENT", "speech.speak needs some text to say"))
                 if (text.isBlank()) return done(failure("INVALID_ARGUMENT", "speech.speak needs some text to say"))
                 val options = args.optJSONObject(1) ?: JSONObject()
-                withSpeech { engine ->
+                withSpeech(onUnavailable = { done(success(false)) }) { engine ->
                     val language = options.optString("language").takeIf { it.isNotBlank() }?.let(Locale::forLanguageTag) ?: Locale.getDefault()
                     val voice = bestVoice(engine, language)
                     if (voice != null) engine.setVoice(voice) else engine.setLanguage(language)
@@ -787,6 +827,9 @@ internal class CraftNativeServices(
             }
             "stop" -> {
                 speech?.stop()
+                val queued = speechQueue.toList()
+                speechQueue.clear()
+                queued.forEach { it.second() }
                 speeches.values.toList().forEach { it(success(false)) }
                 speeches.clear()
                 done(success(JSONObject.NULL))
@@ -819,16 +862,20 @@ internal class CraftNativeServices(
         (sameCountry.ifEmpty { installed }).maxWithOrNull(compareBy<Voice>({ it.quality }, { -it.latency }, { it.name }))
     }
 
-    private fun withSpeech(use: (TextToSpeech) -> Unit) {
+    private fun withSpeech(onUnavailable: () -> Unit, use: (TextToSpeech) -> Unit) {
         val engine = speech
         if (engine != null && speechReady) return use(engine)
-        speechQueue.add { speech?.let(use) }
+        speechQueue.add(use to onUnavailable)
         if (engine != null) return
         speech = TextToSpeech(context) { status ->
             main.post {
                 speechReady = status == TextToSpeech.SUCCESS
                 if (!speechReady) {
+                    speech?.shutdown()
+                    speech = null
+                    val queued = speechQueue.toList()
                     speechQueue.clear()
+                    queued.forEach { it.second() }
                     speeches.values.toList().forEach { it(success(false)) }
                     speeches.clear()
                     return@post
@@ -842,21 +889,28 @@ internal class CraftNativeServices(
                 })
                 val queued = speechQueue.toList()
                 speechQueue.clear()
-                queued.forEach { it() }
+                val readyEngine = speech
+                if (readyEngine != null) queued.forEach { it.first(readyEngine) } else queued.forEach { it.second() }
             }
         }
     }
 
     fun close() {
         cancelVoice()
+        activeDialogs.values.toList().forEach { runCatching { it.dismiss() } }
+        activeDialogs.clear()
         // CRAFT_NATIVE_LOCATION_CLOSE_START
         watchCallback?.let(locationClient::removeLocationUpdates)
         watchCallback = null
         // CRAFT_NATIVE_LOCATION_CLOSE_END
         pendingLocationPermission = null
         health?.close()
+        speechReady = false
+        speechQueue.clear()
+        speeches.clear()
         speech?.shutdown()
         speech = null
+        browserOpened = false
         pendingBrowser = null
         pendingPushPermission = null
     }
