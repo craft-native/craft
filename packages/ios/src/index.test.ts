@@ -4428,4 +4428,69 @@ ${mediaSlice.replace(
     expect(ran.exitCode, ran.stderr.toString()).toBe(0)
     expect(ran.stdout.toString().trim()).toBe('OK_MEDIA_ATOMIC')
   }, 120_000)
+
+  it.skipIf(process.platform !== 'darwin')('stream-caps iOS marker photo loads, clears map tile failure callbacks on destroy/deinit, and caches location permission probe', () => {
+    const screenSource = readFileSync(join(import.meta.dir, '../templates/CraftNativeScreen.swift'), 'utf8')
+    expect(screenSource).toContain('static let maxPhotoBytes = 8 * 1024 * 1024')
+    expect(screenSource).toContain('static let delegate = CraftTileOverlayDelegate()')
+    expect(screenSource).toContain('CraftMarkerPhotoRedirects.delegate.register(task: task, maxBytes: CraftMarkerPhotoRedirects.maxPhotoBytes)')
+    expect(screenSource).toContain('(tileOverlay as? CraftCachedTileOverlay)?.onFailure = nil')
+    expect(screenSource).toContain('(overlay as? CraftCachedTileOverlay)?.onFailure = nil')
+    expect(screenSource).toContain('private static let permissionProbe = CLLocationManager()')
+    expect(screenSource).toContain('deinit {\n        delegate = nil\n        moveLink?.invalidate()')
+
+    // Compile and run CraftTileOverlayDelegate extracted from CraftNativeScreen.swift
+    const delStart = screenSource.indexOf('final class CraftTileOverlayDelegate: NSObject, URLSessionDataDelegate {')
+    const delEnd = screenSource.indexOf('\nfinal class CraftCachedTileOverlay: MKTileOverlay {', delStart)
+    expect(delStart).toBeGreaterThan(0)
+    expect(delEnd).toBeGreaterThan(delStart)
+    const delSlice = screenSource.slice(delStart, delEnd)
+    const dir = createTempDir('craft-ios-map-photo-probe-')
+    const probeFile = join(dir, 'map_photo_probe.swift')
+    const probeBin = join(dir, 'map_photo_probe')
+    writeFileSync(probeFile, `
+import Foundation
+
+${delSlice}
+
+@main struct MapPhotoProbe {
+    static func main() {
+        let delegate = CraftTileOverlayDelegate()
+        let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+
+        let task = session.dataTask(with: URL(string: "https://a.example.test/avatar.png")!)
+        var crossReq = URLRequest(url: URL(string: "https://b.example.test/avatar.png")!)
+        crossReq.setValue("Bearer secret", forHTTPHeaderField: "Authorization")
+        crossReq.setValue("sid=1", forHTTPHeaderField: "Cookie")
+        crossReq.setValue("Basic p", forHTTPHeaderField: "Proxy-Authorization")
+        let srcResp = HTTPURLResponse(url: URL(string: "https://a.example.test/avatar.png")!, statusCode: 302, httpVersion: "HTTP/1.1", headerFields: nil)!
+        var forwarded: URLRequest?
+        delegate.urlSession(session, task: task, willPerformHTTPRedirection: srcResp, newRequest: crossReq) { forwarded = $0 }
+        precondition(forwarded != nil)
+        precondition(forwarded?.value(forHTTPHeaderField: "Authorization") == nil)
+        precondition(forwarded?.value(forHTTPHeaderField: "Cookie") == nil)
+        precondition(forwarded?.value(forHTTPHeaderField: "Proxy-Authorization") == nil)
+
+        var downgraded: URLRequest? = crossReq
+        delegate.urlSession(session, task: task, willPerformHTTPRedirection: srcResp, newRequest: URLRequest(url: URL(string: "http://b.example.test/avatar.png")!)) { downgraded = $0 }
+        precondition(downgraded == nil, "HTTP downgrade redirect must be blocked")
+
+        var disposition: URLSession.ResponseDisposition = .allow
+        let bigTask = session.dataTask(with: URL(string: "https://a.example.test/huge.png")!)
+        delegate.register(task: bigTask, maxBytes: 1024) { _, _, _, _, _ in }
+        let bigResp = HTTPURLResponse(url: URL(string: "https://a.example.test/huge.png")!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Length": "8192"])!
+        delegate.urlSession(session, dataTask: bigTask, didReceive: bigResp) { disposition = $0 }
+        precondition(disposition == .cancel, "Oversized photo must cancel before buffering")
+
+        print("OK_IOS_MAP_PHOTO")
+    }
+}
+`)
+    const built = Bun.spawnSync(['swiftc', '-swift-version', '5', '-parse-as-library', probeFile, '-o', probeBin], { stdout: 'pipe', stderr: 'pipe', timeout: 60_000 })
+    expect(built.exitCode, built.stderr.toString()).toBe(0)
+    const ran = Bun.spawnSync([probeBin], { stdout: 'pipe', stderr: 'pipe', timeout: 10_000 })
+    expect(ran.exitCode, ran.stderr.toString()).toBe(0)
+    expect(ran.stdout.toString().trim()).toBe('OK_IOS_MAP_PHOTO')
+  }, 120_000)
 })

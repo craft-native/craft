@@ -2074,14 +2074,16 @@ enum CraftBasemap: String {
     static let outdoorCredit = "Topography: Esri, USGS, NOAA, OpenStreetMap contributors"
 }
 
-private final class CraftMarkerPhotoRedirects: NSObject, URLSessionTaskDelegate {
-    static let session = URLSession(configuration: .ephemeral, delegate: CraftMarkerPhotoRedirects(), delegateQueue: nil)
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        let url = request.url
-        completionHandler(url?.scheme?.lowercased() == "https" && url?.user == nil && url?.password == nil ? request : nil)
-    }
+/// Marker photos follow only bounded HTTPS redirects, strip cross-origin credentials,
+/// and abort streaming transfers above 8 MiB before buffering into memory.
+private final class CraftMarkerPhotoRedirects {
+    static let maxPhotoBytes = 8 * 1024 * 1024
+    static let delegate = CraftTileOverlayDelegate()
+    static let session: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 20
+        return URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+    }()
 }
 
 /// A display link holds its target strongly: this holds the map weakly, so a map that leaves is freed.
@@ -2508,12 +2510,21 @@ private final class CraftNativeMapView: MKMapView, MKMapViewDelegate {
         polygonStrokes.removeAll()
         polygonWidths.removeAll()
         if let tileOverlay {
+            (tileOverlay as? CraftCachedTileOverlay)?.onFailure = nil
             removeOverlay(tileOverlay)
             self.tileOverlay = nil
         }
         tileTemplate = nil
         tileAttribution.text = nil
         tileAttribution.isHidden = true
+    }
+
+    deinit {
+        delegate = nil
+        moveLink?.invalidate()
+        moveLink = nil
+        markerPhotoTasks.values.forEach { $0.cancel() }
+        (tileOverlay as? CraftCachedTileOverlay)?.onFailure = nil
     }
 
     /// A named basemap. Applied once per change: setting a map configuration
@@ -2548,7 +2559,10 @@ private final class CraftNativeMapView: MKMapView, MKMapViewDelegate {
         let valid = template.map { value in value.hasPrefix("https://") && ["{z}", "{x}", "{y}"].allSatisfy { value.contains($0) } } ?? false
         let next = valid && !credit.isEmpty ? template : nil
         if tileTemplate != next || tileReplacesMap != replacesMap || tileHeaders != headers {
-            if let overlay = tileOverlay { removeOverlay(overlay) }
+            if let overlay = tileOverlay {
+                (overlay as? CraftCachedTileOverlay)?.onFailure = nil
+                removeOverlay(overlay)
+            }
             tileOverlay = nil
             tileTemplate = next
             tileReplacesMap = replacesMap
@@ -2834,9 +2848,14 @@ private final class CraftNativeMapView: MKMapView, MKMapViewDelegate {
         if let local = CraftNativeMedia.local(photo.url.absoluteString) {
             DispatchQueue.global(qos: .userInitiated).async { finish(try? Data(contentsOf: local)) }
         } else {
-            let task = CraftMarkerPhotoRedirects.session.dataTask(with: photo.url) { data, response, _ in
-                let response = response as? HTTPURLResponse
-                finish(response?.statusCode == 200 && response?.url?.scheme?.lowercased() == "https" ? data : nil)
+            let task = CraftMarkerPhotoRedirects.session.dataTask(with: photo.url)
+            CraftMarkerPhotoRedirects.delegate.register(task: task, maxBytes: CraftMarkerPhotoRedirects.maxPhotoBytes) { data, response, error, tooLarge, redirectBlocked in
+                let http = response as? HTTPURLResponse
+                let accepted = error == nil && !tooLarge && !redirectBlocked
+                    && http?.statusCode == 200
+                    && http?.url?.scheme?.lowercased() == "https"
+                    && (data?.count ?? 0) <= CraftMarkerPhotoRedirects.maxPhotoBytes
+                finish(accepted ? data : nil)
             }
             markerPhotoTasks[id] = task
             task.resume()
@@ -3095,11 +3114,15 @@ private final class CraftNativeMapView: MKMapView, MKMapViewDelegate {
     /// MapKit draws raster tiles only: a vector style or tileset is refused with what to do instead (craft#621).
     static let vectorRefusal = "MapKit cannot draw a vector style or vector tiles. Give a raster tileOverlay (https, {z}/{x}/{y}, with its attribution), or show this map on Android built with mapProvider: 'maplibre'."
 
+    #if CRAFT_PERMISSION_LOCATION
+    private static let permissionProbe = CLLocationManager()
+    #endif
+
     private static func locationPermissionGranted() -> Bool {
         #if CRAFT_PERMISSION_LOCATION
         let status: CLAuthorizationStatus
         if #available(iOS 14.0, *) {
-            status = CLLocationManager().authorizationStatus
+            status = permissionProbe.authorizationStatus
         } else {
             status = CLLocationManager.authorizationStatus()
         }

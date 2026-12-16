@@ -1299,23 +1299,29 @@ internal class CraftMarkerPhotos(private val context: Context, private val chang
     private val entries = mutableMapOf<String, Entry>()
     private val executor = Executors.newFixedThreadPool(2)
     private val main = Handler(Looper.getMainLooper())
+    private var destroyed = false
 
     fun bitmap(id: String, spec: CraftMarkerPhoto? = null): Bitmap? = entries[id]?.takeIf { spec == null || it.spec == spec }?.bitmap
 
     fun reconcile(wanted: Map<String, CraftMarkerPhoto>) {
+        if (destroyed || executor.isShutdown) return
         entries.keys.filter { entries[it]?.spec != wanted[it] }.forEach { entries.remove(it)?.job?.cancel(true) }
         wanted.forEach { (id, spec) ->
             if (entries.containsKey(id)) return@forEach
             val entry = Entry(spec)
             entries[id] = entry
-            entry.job = executor.submit {
-                val bitmap = runCatching { load(spec) }.getOrNull()
-                main.post {
-                    if (entries[id] !== entry) return@post
-                    entry.bitmap = bitmap
-                    entry.job = null
-                    if (bitmap != null) changed()
+            try {
+                entry.job = executor.submit {
+                    val bitmap = runCatching { load(spec) }.getOrNull()
+                    main.post {
+                        if (destroyed || entries[id] !== entry) return@post
+                        entry.bitmap = bitmap
+                        entry.job = null
+                        if (bitmap != null) changed()
+                    }
                 }
+            } catch (_: java.util.concurrent.RejectedExecutionException) {
+                entries.remove(id, entry)
             }
         }
     }
@@ -1361,7 +1367,7 @@ internal class CraftMarkerPhotos(private val context: Context, private val chang
     private fun download(address: String): ByteArray {
         var url = URL(address)
         repeat(6) {
-            require(url.protocol.equals("https", true) && url.userInfo == null)
+            require(url.protocol.equals("https", true) && !url.host.isNullOrBlank() && url.userInfo == null)
             val connection = (url.openConnection() as HttpURLConnection).apply {
                 connectTimeout = 10_000; readTimeout = 10_000
                 instanceFollowRedirects = false; useCaches = false
@@ -1378,6 +1384,7 @@ internal class CraftMarkerPhotos(private val context: Context, private val chang
     }
 
     fun destroy() {
+        destroyed = true
         entries.values.forEach { it.job?.cancel(true) }
         entries.clear()
         executor.shutdownNow()

@@ -5872,6 +5872,16 @@ describe('iOS video export cancellation serialization', () => {
     expect(iosFiles).toContain('if let temporary, !remove(temporary.path) {')
     expect(iosFiles).toContain('_ = try fm.replaceItemAt(target, withItemAt: staging)')
   })
+
+  it('hardens iOS and Android map marker photo streaming/redirect bounds, teardown cleanup, and iOS location probe caching', () => {
+    expect(ios).toContain('static let delegate = CraftTileOverlayDelegate()')
+    expect(ios).toContain('CraftMarkerPhotoRedirects.delegate.register(task: task, maxBytes: CraftMarkerPhotoRedirects.maxPhotoBytes)')
+    expect(ios).toContain('(tileOverlay as? CraftCachedTileOverlay)?.onFailure = nil')
+    expect(ios).toContain('private static let permissionProbe = CLLocationManager()')
+    expect(android).toContain('if (destroyed || executor.isShutdown) return')
+    expect(android).toContain('if (destroyed || entries[id] !== entry) return@post')
+    expect(android).toContain('require(url.protocol.equals("https", true) && !url.host.isNullOrBlank() && url.userInfo == null)')
+  })
 })
 
 describe('native tab route delivery and sparse Pressable release guards (#657, #658)', () => {
