@@ -5853,6 +5853,16 @@ describe('iOS video export cancellation serialization', () => {
     expect(acceptIdx).toBeGreaterThan(0)
     expect(outputPublishIdx).toBeGreaterThan(acceptIdx)
   })
+
+  it('guards Android capability/activity executor submissions and shuts down preludeExecutor on destroy', () => {
+    expect(androidCapabilities).toContain('private fun submitNetwork(')
+    expect(androidCapabilities).toContain('} catch (_: java.util.concurrent.RejectedExecutionException) {\n                    complete(requestToken, failure("HOST_CLOSED", "The native capability host is closed"), completion)')
+    expect(androidCapabilities).toContain('fun vault(work: () -> Any?) = submitNetwork(requestToken, completion) {')
+    expect(androidCapabilities).toContain('if (closed.get()) return@post\n                    if (cancelled.remove(requestToken)) { complete(requestToken, success(JSONObject.NULL), completion); return@post }')
+    expect(android).toContain('private fun submitImageJob(view: ImageView, work: () -> Unit)')
+    expect(android).toContain('catch (_: java.util.concurrent.RejectedExecutionException) {\n            preludeReady.cancel(false)')
+    expect(android).toContain('imageExecutor.shutdownNow()\n        preludeExecutor.shutdownNow()\n        if (::capabilities.isInitialized) capabilities.close()')
+  })
 })
 
 describe('native tab route delivery and sparse Pressable release guards (#657, #658)', () => {

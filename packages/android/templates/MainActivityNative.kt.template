@@ -7273,22 +7273,26 @@ class MainActivity : AppCompatActivity() {
         // The stores can run to megabytes: read and laid out off the main
         // thread, then handed to the isolate.
         val preludeReady = com.google.common.util.concurrent.SettableFuture.create<String>()
-        preludeExecutor.execute {
-            preludeReady.set(runCatching {
-                val preloaded = if (routes.isEmpty) "{}" else stores.preloadText()
-                if (useMessagePorts) """
-                    (async function() {
-                      const port = await android.getNamedPort('craft');
-                      globalThis.__craftPort = port;
-                      __CRAFT_PRELUDE__
-                      $audioPrelude
-                    })()
-                """.trimIndent().replace("__CRAFT_PRELUDE__", CraftNativePrelude.script(bridgeFields, "globalThis.__craftPort.postMessage(value);", "globalThis.__craftPort.onmessage = function(event) { deliver(event.data); };", preloaded, routePrelude))
-                else CraftNativePrelude.script(bridgeFields, CraftNativeChunks.consolePost(prefix), "globalThis.__stxNativeCallback = deliver;", preloaded, routePrelude) + "\n" + audioPrelude
-            }.getOrElse { error ->
-                Log.e(TAG, "Native STX prelude failed", error)
-                ""
-            })
+        try {
+            preludeExecutor.execute {
+                preludeReady.set(runCatching {
+                    val preloaded = if (routes.isEmpty) "{}" else stores.preloadText()
+                    if (useMessagePorts) """
+                        (async function() {
+                          const port = await android.getNamedPort('craft');
+                          globalThis.__craftPort = port;
+                          __CRAFT_PRELUDE__
+                          $audioPrelude
+                        })()
+                    """.trimIndent().replace("__CRAFT_PRELUDE__", CraftNativePrelude.script(bridgeFields, "globalThis.__craftPort.postMessage(value);", "globalThis.__craftPort.onmessage = function(event) { deliver(event.data); };", preloaded, routePrelude))
+                    else CraftNativePrelude.script(bridgeFields, CraftNativeChunks.consolePost(prefix), "globalThis.__stxNativeCallback = deliver;", preloaded, routePrelude) + "\n" + audioPrelude
+                }.getOrElse { error ->
+                    Log.e(TAG, "Native STX prelude failed", error)
+                    ""
+                })
+            }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            preludeReady.cancel(false)
         }
         val setup = com.google.common.util.concurrent.Futures.transformAsync(preludeReady, { prelude ->
             isolate.evaluateJavaScriptAsync(prelude)
@@ -10024,7 +10028,7 @@ class MainActivity : AppCompatActivity() {
                 } else imageFailure(screen, view, uri, "Image data is invalid")
                 return
             }
-            imageJobs[view] = imageExecutor.submit {
+            submitImageJob(view) {
                 val bytes = runCatching { Base64.decode(payload, Base64.DEFAULT) }.getOrNull()
                 val bitmap = bytes?.let { decodeSampledBitmap(it, targetWidth, targetHeight) }
                 runOnUiThread {
@@ -10053,7 +10057,7 @@ class MainActivity : AppCompatActivity() {
             view.setImageDrawable(null)
             imageDidChange(view)
             emitImageEvent(screen, view, screen.imageLoadStartHandlers[view])
-            imageJobs[view] = imageExecutor.submit {
+            submitImageJob(view) {
                 val bitmap = runCatching { assets.open(uri).use { decodeSampledBitmap(it.readBytes(), targetWidth, targetHeight) } }.getOrNull()
                 if (bitmap != null) decodedImages.put(assetKey, bitmap)
                 runOnUiThread {
@@ -10094,7 +10098,7 @@ class MainActivity : AppCompatActivity() {
         immediateImage(imageUri(defaultSource))?.let(view::setImageBitmap)
         if (view.drawable != null) imageDidChange(view)
         emitImageEvent(screen, view, screen.imageLoadStartHandlers[view])
-        imageJobs[view] = imageExecutor.submit {
+        submitImageJob(view) {
             val bitmap = runCatching {
                 // Prefer the authored URL's private/offline copy. Never put
                 // these pixels in the public HTTP cache: media.clear owns them.
@@ -11487,6 +11491,15 @@ class MainActivity : AppCompatActivity() {
         Log.e(TAG, message)
     }
 
+    private fun submitImageJob(view: ImageView, work: () -> Unit) {
+        if (isDestroyed || imageExecutor.isShutdown) return
+        try {
+            imageJobs[view] = imageExecutor.submit(work)
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            imageJobs.remove(view)
+        }
+    }
+
     override fun onDestroy() {
         markFirstFrameRendered()
         interruptTabSwipe()
@@ -11503,7 +11516,8 @@ class MainActivity : AppCompatActivity() {
         imageJobs.values.forEach { it.cancel(true) }
         imageJobs.clear()
         imageExecutor.shutdownNow()
-        capabilities.close()
+        preludeExecutor.shutdownNow()
+        if (::capabilities.isInitialized) capabilities.close()
         super.onDestroy()
     }
 

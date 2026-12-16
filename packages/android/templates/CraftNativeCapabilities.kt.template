@@ -366,11 +366,15 @@ internal class CraftNativeCapabilities(
                 if (!config.optBoolean("enableLocalDatabase")) {
                     complete(requestToken, failure("CAPABILITY_DISABLED", "Local database is disabled"), completion)
                 }
-                else databaseExecutor.execute {
-                    // Asked before the host closed and reached after: it
-                    // must not reopen what closing is about to give back.
-                    if (closed.get()) return@execute
-                    complete(requestToken, database(requestToken, method, args), completion)
+                else try {
+                    databaseExecutor.execute {
+                        // Asked before the host closed and reached after: it
+                        // must not reopen what closing is about to give back.
+                        if (closed.get()) return@execute
+                        complete(requestToken, database(requestToken, method, args), completion)
+                    }
+                } catch (_: java.util.concurrent.RejectedExecutionException) {
+                    complete(requestToken, failure("HOST_CLOSED", "The native capability host is closed"), completion)
                 }
             }
             "Lifecycle" -> complete(requestToken, if (method == "getState") success(activity?.nativeAppState ?: "background")
@@ -382,7 +386,7 @@ internal class CraftNativeCapabilities(
                     complete(requestToken, success(networkStatus()), completion)
                 } else if (method != "fetch") {
                     complete(requestToken, failure("UNKNOWN_ACTION", "Unsupported Network method"), completion)
-                } else networkExecutor.execute {
+                } else submitNetwork(requestToken, completion) {
                     complete(requestToken, fetch(requestToken, args, onUploadProgress), completion)
                 }
             }
@@ -391,7 +395,7 @@ internal class CraftNativeCapabilities(
                 "pickVideo" -> pickVideo(requestToken, args, completion)
                 "pickFile" -> pickFile(requestToken, args, completion)
                 "exportVideo" -> exportVideo(requestToken, args, onUploadProgress, completion)
-                "download", "write", "remove" -> networkExecutor.execute {
+                "download", "write", "remove" -> submitNetwork(requestToken, completion) {
                     completeFile(requestToken, files(requestToken, method, args), completion)
                 }
                 else -> complete(requestToken, failure("UNKNOWN_ACTION", "Unsupported Files method"), completion)
@@ -520,6 +524,23 @@ internal class CraftNativeCapabilities(
     private fun onMain(work: () -> Unit) {
         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) work()
         else mainHandler.post { work() }
+    }
+
+    private fun submitNetwork(
+        requestToken: String,
+        completion: (CraftNativeCapabilityResult) -> Unit,
+        work: () -> Unit,
+    ) {
+        try {
+            networkExecutor.execute {
+                if (closed.get() || cancelled.contains(requestToken)) return@execute
+                work()
+            }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            val code = if (closed.get()) "HOST_CLOSED" else "UNAVAILABLE"
+            val message = if (closed.get()) "The native capability host is closed" else "Network worker pool is busy"
+            complete(requestToken, failure(code, message), completion)
+        }
     }
 
     private fun dismissFilePick() {
@@ -1641,6 +1662,7 @@ internal class CraftNativeCapabilities(
                             .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
                             .build())
                     } catch (error: Exception) {
+                        biometricPrompts.remove(requestToken)
                         complete(requestToken, failure("AUTHENTICATION_FAILED", error.message ?: "Biometric authentication failed"), completion)
                     }
                 }
@@ -1662,7 +1684,7 @@ internal class CraftNativeCapabilities(
             complete(requestToken, failure("INVALID_ARGUMENT", "A biometric credential needs a non-empty key"), completion)
             return
         }
-        fun vault(work: () -> Any?) = networkExecutor.execute {
+        fun vault(work: () -> Any?) = submitNetwork(requestToken, completion) {
             val result = try { success(work() ?: JSONObject.NULL) } catch (error: CraftBiometricVault.Failure) {
                 failure(error.code, error.message ?: error.code)
             } catch (error: Exception) {
@@ -1689,15 +1711,21 @@ internal class CraftNativeCapabilities(
                 }
                 val reason = (args.opt(1) as? String)?.takeIf { it.isNotBlank() } ?: "Sign in"
                 mainHandler.post {
-                    if (cancelled.contains(requestToken)) { complete(requestToken, success(JSONObject.NULL), completion); return@post }
-                    CraftBiometricVault.read(host, key, reason) { result ->
+                    if (closed.get()) return@post
+                    if (cancelled.remove(requestToken)) { complete(requestToken, success(JSONObject.NULL), completion); return@post }
+                    try {
+                        CraftBiometricVault.read(host, key, reason) { result ->
+                            biometricPrompts.remove(requestToken)
+                            val outcome = result.fold(
+                                { success(it ?: JSONObject.NULL) },
+                                { error -> if (error is CraftBiometricVault.Failure) failure(error.code, error.message ?: error.code) else failure("AUTHENTICATION_FAILED", error.message ?: "Biometric authentication failed") },
+                            )
+                            complete(requestToken, outcome, completion)
+                        }?.let { biometricPrompts[requestToken] = it }
+                    } catch (error: Exception) {
                         biometricPrompts.remove(requestToken)
-                        val outcome = result.fold(
-                            { success(it ?: JSONObject.NULL) },
-                            { error -> if (error is CraftBiometricVault.Failure) failure(error.code, error.message ?: error.code) else failure("AUTHENTICATION_FAILED", error.message ?: "Biometric authentication failed") },
-                        )
-                        complete(requestToken, outcome, completion)
-                    }?.let { biometricPrompts[requestToken] = it }
+                        complete(requestToken, failure("AUTHENTICATION_FAILED", error.message ?: "Biometric authentication failed"), completion)
+                    }
                 }
             }
         }

@@ -3442,3 +3442,35 @@ it('Android CraftNativeServices cancels dialogs, browser, and permissions, guard
     rmSync(geoOffRoot, { recursive: true, force: true })
   }
 }, 30_000)
+
+it('Android CraftNativeCapabilities and MainActivityNative guard executor rejections, shut down preludeExecutor, and clean up Biometrics state', async () => {
+  const root = createTempDir('craft-android-executors-')
+  try {
+    await init({
+      name: 'ExecGuard',
+      packageName: 'dev.craft.execguard',
+      output: root,
+      runtimeDir: null,
+      config: { renderer: 'native', enableBiometric: true, enableLocalDatabase: true },
+    })
+
+    const caps = readFileSync(join(root, 'app/src/main/java/dev/craft/execguard/CraftNativeCapabilities.kt'), 'utf8')
+    const main = readFileSync(join(root, 'app/src/main/java/dev/craft/execguard/MainActivity.kt'), 'utf8')
+
+    expect(caps).toContain('private fun submitNetwork(')
+    expect(caps).toContain('if (closed.get() || cancelled.contains(requestToken)) return@execute')
+    expect(caps).toContain('else submitNetwork(requestToken, completion) {')
+    expect(caps).toContain('"download", "write", "remove" -> submitNetwork(requestToken, completion) {')
+    expect(caps).toContain('fun vault(work: () -> Any?) = submitNetwork(requestToken, completion) {')
+    expect(caps).toContain('if (closed.get()) return@post\n                    if (cancelled.remove(requestToken)) { complete(requestToken, success(JSONObject.NULL), completion); return@post }')
+    expect(caps).toContain('biometricPrompts.remove(requestToken)\n                        complete(requestToken, failure("AUTHENTICATION_FAILED"')
+
+    expect(main).toContain('private fun submitImageJob(view: ImageView, work: () -> Unit)')
+    expect(main).toContain('if (isDestroyed || imageExecutor.isShutdown) return')
+    expect(main).toContain('catch (_: java.util.concurrent.RejectedExecutionException) {\n            preludeReady.cancel(false)')
+    expect(main).toContain('imageExecutor.shutdownNow()\n        preludeExecutor.shutdownNow()\n        if (::capabilities.isInitialized) capabilities.close()')
+  }
+  finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+}, 30_000)
