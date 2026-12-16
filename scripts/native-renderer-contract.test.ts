@@ -5863,6 +5863,15 @@ describe('iOS video export cancellation serialization', () => {
     expect(android).toContain('catch (_: java.util.concurrent.RejectedExecutionException) {\n            preludeReady.cancel(false)')
     expect(android).toContain('imageExecutor.shutdownNow()\n        preludeExecutor.shutdownNow()\n        if (::capabilities.isInitialized) capabilities.close()')
   })
+
+  it('hardens iOS CraftNativeFiles DocumentDelegate selectionLimit/cancellation, failed folder cleanup, and atomic CraftNativeMedia.store', () => {
+    const iosFiles = readFileSync(join(root, 'packages/ios/templates/CraftNativeFiles.swift'), 'utf8')
+    expect(iosFiles).toContain('let urls = video ? Array(urls.prefix(1)) : Array(urls.prefix(selectionLimit))')
+    expect(iosFiles).toContain('else if let files = value as? [[String: Any]] {')
+    expect(iosFiles).toContain('if let created { try? FileManager.default.removeItem(at: created.deletingLastPathComponent()) }')
+    expect(iosFiles).toContain('if let temporary, !remove(temporary.path) {')
+    expect(iosFiles).toContain('_ = try fm.replaceItemAt(target, withItemAt: staging)')
+  })
 })
 
 describe('native tab route delivery and sparse Pressable release guards (#657, #658)', () => {

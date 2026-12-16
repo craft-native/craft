@@ -4302,4 +4302,130 @@ ${wsSource}
     expect(ran.exitCode, ran.stderr.toString()).toBe(0)
     expect(ran.stdout.toString().trim()).toBe('OK_WS')
   }, 120_000)
+
+  it.skipIf(process.platform !== 'darwin')('hardens iOS CraftNativeFiles DocumentDelegate cancellation/selectionLimit, failed write/download folder cleanup, and atomic CraftNativeMedia.store', () => {
+    const filesSource = readFileSync(join(import.meta.dir, '../templates/CraftNativeFiles.swift'), 'utf8')
+    const ownershipSource = readFileSync(join(import.meta.dir, '../templates/CraftNativeMediaOwnership.swift'), 'utf8')
+
+    expect(filesSource).toContain('let selectionLimit = craftNativeNumber(options["maxSelections"])\n            .map { $0.doubleValue }\n            .flatMap { value in\n                guard value.isFinite else { return nil }\n                return Int(max(1, min(20, value)))\n            } ?? 1')
+    expect(filesSource).toContain('let urls = video ? Array(urls.prefix(1)) : Array(urls.prefix(selectionLimit))')
+    expect(filesSource).toContain('else if let files = value as? [[String: Any]] {')
+    expect(filesSource).toContain('if let created { try? FileManager.default.removeItem(at: created.deletingLastPathComponent()) }')
+    expect(filesSource).toContain('if let temporary, !remove(temporary.path) {')
+    expect(filesSource).toContain('_ = try fm.replaceItemAt(target, withItemAt: staging)')
+
+    // Typecheck CraftNativeFiles.swift against the iOS SDK with -warnings-as-errors (camera enabled).
+    const sdk = Bun.spawnSync(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], { stdout: 'pipe', stderr: 'pipe' })
+    expect(sdk.exitCode).toBe(0)
+    const dir = createTempDir('craft-ios-files-probe-')
+    const stubsFile = join(dir, 'stubs.swift')
+    writeFileSync(stubsFile, `
+import Foundation
+import UIKit
+struct CraftNativeActionError: Error {
+    let code: String
+    let message: String
+}
+func craftNativeNumber(_ value: Any?) -> NSNumber? {
+    guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+    return number
+}
+enum CraftPresenter {
+    static func topViewController() -> UIViewController? { nil }
+    static func present(_ controller: UIViewController, from source: UIViewController?) -> Bool { false }
+}
+final class CraftUploadBackgroundTime {
+    init(name: String) {}
+    func watch(_ expired: @escaping () -> Void) {}
+    func finish() {}
+}
+`)
+    const tc = Bun.spawnSync([
+      'swiftc',
+      '-typecheck',
+      '-warnings-as-errors',
+      '-swift-version',
+      '5',
+      '-sdk',
+      sdk.stdout.toString().trim(),
+      '-target',
+      'arm64-apple-ios15.0',
+      '-DCRAFT_PERMISSION_CAMERA',
+      join(import.meta.dir, '../templates/CraftNativeFiles.swift'),
+      join(import.meta.dir, '../templates/CraftNativeMediaOwnership.swift'),
+      stubsFile,
+    ], { stdout: 'pipe', stderr: 'pipe', timeout: 60_000 })
+    expect(tc.exitCode, tc.stderr.toString()).toBe(0)
+
+    // Compile and execute behavioral probe for CraftNativeMedia.store atomic replaceItemAt.
+    const mediaStart = filesSource.indexOf('enum CraftNativeMedia {')
+    const mediaEnd = filesSource.indexOf('\n/// The downloads `media.keep` starts', mediaStart)
+    expect(mediaStart).toBeGreaterThan(0)
+    expect(mediaEnd).toBeGreaterThan(mediaStart)
+    const mediaSlice = filesSource.slice(mediaStart, mediaEnd)
+    const probeFile = join(dir, 'media_probe.swift')
+    const probeBin = join(dir, 'media_probe')
+    writeFileSync(probeFile, `
+import CryptoKit
+import Foundation
+
+struct CraftNativeActionError: Error {
+    let code: String
+    let message: String
+}
+
+final class CraftNativeMediaTransfers {
+    static let shared = CraftNativeMediaTransfers()
+    func cancelAll() {}
+    func cancelRetired(address: String) {}
+    func cancel(except keep: [String]) {}
+}
+
+${ownershipSource}
+
+${mediaSlice.replace(
+  'static var root: URL {\n        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first\n            ?? FileManager.default.temporaryDirectory\n        return base.appendingPathComponent("craft-media", isDirectory: true)\n    }',
+  `static var root: URL { URL(fileURLWithPath: "${dir.replace(/\\/g, '\\\\')}/craft-media", isDirectory: true) }`,
+)}
+
+@main struct MediaStoreProbe {
+    static func main() throws {
+        let fm = FileManager.default
+        let addr = "https://cdn.example.test/video.mp4"
+        let response = HTTPURLResponse(url: URL(string: addr)!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
+
+        // Initial store
+        guard let flight1 = CraftNativeMedia.begin(addr, { _ in }) else { preconditionFailure("expected flight1") }
+        let tmp1 = URL(fileURLWithPath: "${dir.replace(/\\/g, '\\\\')}/dl1.mp4")
+        try Data("first-version".utf8).write(to: tmp1)
+        let r1 = CraftNativeMedia.store(addr, at: tmp1, response: response, flight: flight1)
+        guard case .success = r1 else { preconditionFailure("r1 failed: \\(r1)") }
+        CraftNativeMedia.finish(addr, flight: flight1, r1)
+        let target = CraftNativeMedia.file(for: addr)
+        let firstText = try String(contentsOf: target, encoding: .utf8)
+        precondition(firstText == "first-version")
+
+        // Atomic replacement over existing target
+        guard let flight2 = CraftNativeMedia.begin(addr, { _ in }) else { preconditionFailure("expected flight2") }
+        let tmp2 = URL(fileURLWithPath: "${dir.replace(/\\/g, '\\\\')}/dl2.mp4")
+        try Data("second-version-replaced".utf8).write(to: tmp2)
+        let r2 = CraftNativeMedia.store(addr, at: tmp2, response: response, flight: flight2)
+        guard case .success = r2 else { preconditionFailure("r2 failed: \\(r2)") }
+        CraftNativeMedia.finish(addr, flight: flight2, r2)
+        let secondText = try String(contentsOf: target, encoding: .utf8)
+        precondition(secondText == "second-version-replaced")
+
+        // No leftover .part files
+        let entries = try fm.contentsOfDirectory(at: CraftNativeMedia.root, includingPropertiesForKeys: nil)
+        precondition(entries.allSatisfy { $0.pathExtension != "part" }, "leftover staging file: \\(entries)")
+        print("OK_MEDIA_ATOMIC")
+    }
+}
+`)
+    const built = Bun.spawnSync(['swiftc', '-swift-version', '5', '-parse-as-library', probeFile, '-o', probeBin], { stdout: 'pipe', stderr: 'pipe', timeout: 60_000 })
+    expect(built.exitCode, built.stderr.toString()).toBe(0)
+    const ran = Bun.spawnSync([probeBin], { stdout: 'pipe', stderr: 'pipe', timeout: 10_000 })
+    expect(ran.exitCode, ran.stderr.toString()).toBe(0)
+    expect(ran.stdout.toString().trim()).toBe('OK_MEDIA_ATOMIC')
+  }, 120_000)
 })

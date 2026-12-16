@@ -699,8 +699,11 @@ enum CraftNativeFiles {
                 return Int(max(1, min(Double(512 * 1024 * 1024), value)))
             } ?? 512 * 1024 * 1024
         let selectionLimit = craftNativeNumber(options["maxSelections"])
-            .map { $0.intValue }
-            .map { max(1, min(20, $0)) } ?? 1
+            .map { $0.doubleValue }
+            .flatMap { value in
+                guard value.isFinite else { return nil }
+                return Int(max(1, min(20, value)))
+            } ?? 1
         let types: [UTType]
         do {
             types = try documentTypes(options["contentTypes"])
@@ -711,7 +714,7 @@ enum CraftNativeFiles {
             done(.failure(CraftNativeActionError(code: "INVALID_ARGUMENT", message: "files.pickFile contentTypes are invalid")))
             return
         }
-        let delegate = DocumentDelegate(limit: limit, video: false, requestToken: requestToken, isCancelled: isCancelled, done: done)
+        let delegate = DocumentDelegate(limit: limit, video: false, selectionLimit: selectionLimit, requestToken: requestToken, isCancelled: isCancelled, done: done)
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
         picker.allowsMultipleSelection = selectionLimit > 1
         picker.delegate = delegate
@@ -881,21 +884,34 @@ enum CraftNativeFiles {
     final class DocumentDelegate: NSObject, UIDocumentPickerDelegate, CraftPickerRequest {
         let limit: Int
         let video: Bool
+        let selectionLimit: Int
         let requestToken: String?
         let isCancelled: () -> Bool
         let done: (Result<Any, CraftNativeActionError>) -> Void
         weak var controller: UIDocumentPickerViewController?
+        private let stateLock = NSLock()
+        private var cancelled = false
         private var answered = false
         private var finished = false
         private var importing = false
 
-        init(limit: Int, video: Bool, requestToken: String?, isCancelled: @escaping () -> Bool, done: @escaping (Result<Any, CraftNativeActionError>) -> Void) {
-            self.limit = limit; self.video = video; self.requestToken = requestToken
-            self.isCancelled = isCancelled; self.done = done
+        init(limit: Int, video: Bool, selectionLimit: Int = 1, requestToken: String?, isCancelled: @escaping () -> Bool, done: @escaping (Result<Any, CraftNativeActionError>) -> Void) {
+            self.limit = limit; self.video = video; self.selectionLimit = max(1, selectionLimit)
+            self.requestToken = requestToken; self.isCancelled = isCancelled; self.done = done
+        }
+
+        private func cancellationRequested() -> Bool {
+            stateLock.lock()
+            let value = cancelled
+            stateLock.unlock()
+            return value || isCancelled()
         }
 
         func cancel() {
             guard !finished else { return }
+            stateLock.lock()
+            cancelled = true
+            stateLock.unlock()
             answered = true
             controller?.dismiss(animated: false)
             // Do not drain the cancellation token while a worker still polls
@@ -905,11 +921,21 @@ enum CraftNativeFiles {
 
         func finish(_ result: Result<Any, CraftNativeActionError>) {
             DispatchQueue.main.async {
+                let cancelled = self.cancellationRequested()
+                if self.finished || cancelled, case .success(let value) = result {
+                    if let file = value as? [String: Any], let path = file["path"] as? String {
+                        CraftNativeFiles.remove(path)
+                    } else if let files = value as? [[String: Any]] {
+                        for file in files {
+                            if let path = file["path"] as? String { CraftNativeFiles.remove(path) }
+                        }
+                    }
+                }
                 guard !self.finished else { return }
                 self.finished = true
                 self.controller?.dismiss(animated: false)
                 if activePicker === self { activePicker = nil }
-                self.done(result)
+                self.done(cancelled ? .failure(importCancelled()) : result)
             }
         }
 
@@ -931,10 +957,11 @@ enum CraftNativeFiles {
         func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
             guard !answered else { return }
             answered = true
-            guard !isCancelled() else { finish(.failure(importCancelled())); return }
+            guard !cancellationRequested() else { finish(.failure(importCancelled())); return }
+            let urls = video ? Array(urls.prefix(1)) : Array(urls.prefix(selectionLimit))
             guard !urls.isEmpty else { finish(.success(video ? NSNull() : [])); return }
             importing = true
-            let (limit, isCancelled, video) = (self.limit, self.isCancelled, self.video)
+            let (limit, isCancelled, video) = (self.limit, self.cancellationRequested, self.video)
             DispatchQueue.global(qos: .userInitiated).async {
                 let result: Result<Any, CraftNativeActionError>
                 if video {
@@ -1002,7 +1029,9 @@ enum CraftNativeFiles {
             try append("--\(boundary)--\r\n")
             return .success((destination, boundary))
         } catch {
-            if let temporary { remove(temporary.path) }
+            if let temporary, !remove(temporary.path) {
+                try? FileManager.default.removeItem(at: temporary.deletingLastPathComponent())
+            }
             return .failure((error as? CraftNativeActionError) ?? CraftNativeActionError(code: "WRITE_ERROR", message: error.localizedDescription))
         }
     }
@@ -1026,12 +1055,15 @@ enum CraftNativeFiles {
             return .failure(CraftNativeActionError(code: "RESPONSE_TOO_LARGE", message: "File downloads are limited to \(maxBytes) bytes"))
         }
         let chosen = name.flatMap { $0.isEmpty ? nil : $0 } ?? response.suggestedFilename ?? "download"
+        var created: URL?
         do {
             let url = try newFile(named: chosen)
+            created = url
             try FileManager.default.moveItem(at: location, to: url)
             let type = (response.mimeType ?? "application/octet-stream")
             return .success(describe(url, type: type, extra: ["ok": true, "status": response.statusCode]))
         } catch {
+            if let created { try? FileManager.default.removeItem(at: created.deletingLastPathComponent()) }
             return .failure(CraftNativeActionError(code: "WRITE_ERROR", message: error.localizedDescription))
         }
     }
@@ -1092,11 +1124,14 @@ enum CraftNativeFiles {
             return .failure(CraftNativeActionError(code: "INVALID_ARGUMENT", message: "files.write encoding is 'utf8' or 'base64'"))
         }
         let type = (options["type"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "application/octet-stream"
+        var created: URL?
         do {
             let url = try newFile(named: name)
+            created = url
             try bytes.write(to: url, options: .atomic)
             return .success(describe(url, type: type))
         } catch {
+            if let created { try? FileManager.default.removeItem(at: created.deletingLastPathComponent()) }
             return .failure(CraftNativeActionError(code: "WRITE_ERROR", message: error.localizedDescription))
         }
     }
@@ -1691,8 +1726,11 @@ enum CraftNativeMedia {
             }
             let target = file(for: address)
             try fm.moveItem(at: location, to: staging)
-            _ = try? fm.removeItem(at: target)
-            try fm.moveItem(at: staging, to: target)
+            if fm.fileExists(atPath: target.path) {
+                _ = try fm.replaceItemAt(target, withItemAt: staging)
+            } else {
+                try fm.moveItem(at: staging, to: target)
+            }
             return .success(describe(address, target))
         }
         catch {
