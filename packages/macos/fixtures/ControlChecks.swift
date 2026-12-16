@@ -2,10 +2,18 @@ import AppKit
 
 // The renderer's controls beyond layout: drawings and form controls, through real AppKit views and the
 // real Zig layout ABI, without a script engine. The same external boundary as LayoutChecks.
-final class FixtureNetwork {
+final class FixtureNetwork: CraftMacImageTransport {
     let session = URLSession.shared
-    func request(_ options: [String: Any]) -> URLRequest? { nil }
-    func resume(_ task: URLSessionTask) { task.resume() }
+    var cleanedTaskIds: [Int] = []
+    var allowRemoteRequests = false
+    func request(_ options: [String: Any]) -> URLRequest? {
+        guard allowRemoteRequests, let raw = options["url"] as? String, let url = URL(string: raw) else { return nil }
+        return URLRequest(url: url)
+    }
+    func resume(_ task: URLSessionTask) {
+        if !allowRemoteRequests { task.resume() }
+    }
+    func cleanupRedirectState(for taskIdentifier: Int) { cleanedTaskIds.append(taskIdentifier) }
 }
 final class CraftMacRuntime {
     var errors: [String] = []
@@ -784,6 +792,32 @@ final class CraftMacRuntime {
         require(abs(scrolledList.panel.frame.maxY - (after.minY - CraftMacSuggestions.gap)) < 1.5 && scrolledList.panel.frame != before, "The list did not follow the scrolled field: \(scrolledList.panel.frame) vs \(after)")
         clip.scroll(to: CGPoint(x: 0, y: clip.isFlipped ? 600 : clip.bounds.origin.y - 600))
         require(!scrolledList.isShowing, "The list stayed after its field scrolled out of sight")
+        renderer.render(node("root", "View", ["flexGrow": 1], []))
+
+        // Releasing a subtree closes suggestions and cleans up image task redirect tracking.
+        runtime.network.allowRemoteRequests = true
+        defer { runtime.network.allowRemoteRequests = false }
+        runtime.network.cleanedTaskIds.removeAll()
+        let releasable = node("root", "View", ["flexGrow": 1], [
+            node("rel-container", "View", ["flexDirection": "column"], [
+                node("rel-field", "TextInput", ["width": 220], props: ["suggestions": places, "value": ""], events: ["onSuggestionSelect": "select"]),
+                node("rel-img", "Image", ["width": 40, "height": 40], props: ["source": "https://example.invalid/pic.png"]),
+            ]),
+        ])
+        renderer.render(releasable)
+        renderer.root.layoutSubtreeIfNeeded()
+        let relContainer = renderer.boxes["rel-container"]!
+        let relField = renderer.boxes["rel-field"]!
+        let relImg = renderer.boxes["rel-img"]!
+        require(window.makeFirstResponder(relField.control as! NSTextField), "Releasable field did not take focus")
+        relField.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: relField.control))
+        let relList = relField.suggestions!
+        require(relList.isShowing, "Releasable field suggestions did not show")
+        let pendingImgTaskId = relImg.imageTask?.taskIdentifier
+        require(pendingImgTaskId != nil, "Releasable image did not create an imageTask")
+        renderer.release(relContainer)
+        require(relField.suggestions == nil && !relList.isShowing && relList.panel.parent == nil, "release() did not close suggestions")
+        require(relImg.imageTask == nil && runtime.network.cleanedTaskIds.contains(pendingImgTaskId!), "release() did not cancel imageTask and clean redirect state")
         renderer.render(node("root", "View", ["flexGrow": 1], []))
     }
 }

@@ -5,7 +5,16 @@ import AVKit
 import Darwin
 import ImageIO
 
+protocol CraftMacImageTransport: AnyObject {
+    func cleanupRedirectState(for taskIdentifier: Int)
+}
+
+private func craftImageTransport(_ network: AnyObject?) -> CraftMacImageTransport? {
+    network as? CraftMacImageTransport
+}
+
 enum CraftMacImageCache {
+    final class TaskId: @unchecked Sendable { var value = 0 }
     static let maxBytes = 16 * 1024 * 1024
     static let decodeQueue = DispatchQueue(label: "craft.mac.image.decode", qos: .userInitiated, attributes: .concurrent)
     static let shared: NSCache<NSString, NSImage> = {
@@ -429,6 +438,31 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
     var wantedFocus = false
     /// The list under a single-line `TextInput` with `suggestions` (craft#623); nil for every other field.
     var suggestions: CraftMacSuggestions?
+
+    func cancelImageTask() {
+        guard let task = imageTask else { return }
+        imageTask = nil
+        task.cancel()
+        craftImageTransport(renderer?.runtime.network)?.cleanupRedirectState(for: task.taskIdentifier)
+    }
+
+    func teardown() {
+        cancelImageTask()
+        suggestions?.close()
+        suggestions = nil
+        #if CRAFT_MAPS
+        // Its moves, photo downloads and marker handlers go with it.
+        (control as? CraftMacMapView)?.destroy()
+        #endif
+        #if CRAFT_MEDIA
+        if let video = control as? AVPlayerView {
+            video.player?.pause()
+            video.player = nil
+        }
+        #endif
+    }
+
+    deinit { teardown() }
     /// Measurements are pure in a box's subtree (its style, props, text and children) and the size
     /// offered, but a flex pass asks for the same ones over and over: a column measures its children
     /// twice, a row measures them again at their final widths, and each child's own layout measures its
@@ -756,11 +790,16 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             else { configureImage(image) }
         }
         #if CRAFT_MEDIA
-        if let video = control as? AVPlayerView, let source = (props["source"] as? String ?? props["src"] as? String), source != imageSource {
-            imageSource = source
-            if let url = renderer?.runtime.network.request(["url": source])?.url {
-                video.player = AVPlayer(url: url); video.controlsStyle = .inline
-                if props["autoplay"] as? Bool == true { video.player?.play() }
+        if let video = control as? AVPlayerView {
+            let source = props["source"] as? String ?? props["src"] as? String ?? ""
+            if source != imageSource {
+                video.player?.pause()
+                video.player = nil
+                imageSource = source
+                if !source.isEmpty, let url = renderer?.runtime.network.request(["url": source])?.url {
+                    video.player = AVPlayer(url: url); video.controlsStyle = .inline
+                    if props["autoplay"] as? Bool == true { video.player?.play() }
+                }
             }
         }
         #endif
@@ -891,7 +930,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             }
             return
         }
-        imageSource = source; imageTask?.cancel(); imageTask = nil; applyImageContent(image, decoded: nil)
+        imageSource = source; cancelImageTask(); applyImageContent(image, decoded: nil)
         guard !source.isEmpty else { return }
         let cacheKey = source as NSString
         if let cached = CraftMacImageCache.shared.object(forKey: cacheKey) {
@@ -920,8 +959,10 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             }
             return
         }
-        guard let request = renderer?.runtime.network.request(["url": source]), let session = renderer?.runtime.network.session else { return }
-        imageTask = session.dataTask(with: request) { [weak self, weak image] data, response, error in
+        guard let network = renderer?.runtime.network, let request = network.request(["url": source]) else { return }
+        let taskId = CraftMacImageCache.TaskId()
+        let task = network.session.dataTask(with: request) { [weak self, weak image, weak transport = craftImageTransport(network)] data, response, error in
+            transport?.cleanupRedirectState(for: taskId.value)
             guard error == nil,
                   let http = response as? HTTPURLResponse,
                   (200..<300).contains(http.statusCode),
@@ -931,6 +972,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
                   let (decoded, cost) = CraftMacImageCache.decode(data) else {
                 DispatchQueue.main.async {
                     guard let self, self.imageSource == source else { return }
+                    self.imageTask = nil
                     self.fire("onError")
                 }
                 return
@@ -938,11 +980,14 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             CraftMacImageCache.shared.setObject(decoded, forKey: cacheKey, cost: cost)
             DispatchQueue.main.async {
                 guard let self, self.imageSource == source, let image else { return }
+                self.imageTask = nil
                 self.applyImageContent(image, decoded: decoded)
                 self.fire("onLoad")
             }
         }
-        imageTask.map { renderer?.runtime.network.resume($0) }
+        taskId.value = task.taskIdentifier
+        imageTask = task
+        network.resume(task)
     }
 
     /// `style` with the pointer's layers on top: `hoverStyle` while hovered, `pressStyle` while pressed.
@@ -2419,12 +2464,7 @@ final class CraftMacRenderer {
     init(runtime: CraftMacRuntime) { self.runtime = runtime }
 
     private func discard(_ box: CraftMacBox) {
-        box.imageTask?.cancel()
-        box.suggestions?.close(); box.suggestions = nil
-        #if CRAFT_MAPS
-        // Its moves, photo downloads and marker handlers go with it.
-        (box.control as? CraftMacMapView)?.destroy()
-        #endif
+        box.teardown()
         guard box.superview != nil else { return }
         box.isHidden = true
         if leaving.isEmpty { DispatchQueue.main.async { [weak self] in self?.sweep() } }
@@ -2550,7 +2590,8 @@ final class CraftMacRenderer {
         collectIds(box, into: &ids)
         for id in ids {
             guard let gone = boxes.removeValue(forKey: id) else { continue }
-            gone.imageTask?.cancel()
+            gone.teardown()
+            dismissSheet(id)
             if let table = gone.control as? CraftMacTable { table.live.values.forEach(release) }
         }
     }
@@ -2871,6 +2912,8 @@ final class CraftMacSuggestions: NSObject, NSTableViewDataSource, NSTableViewDel
         hide()
         field?.setAccessibilitySharedFocusElements(nil)
     }
+
+    deinit { close() }
 
     private func syncSelection() {
         if highlighted >= 0 { table.selectRowIndexes(IndexSet(integer: highlighted), byExtendingSelection: false) }

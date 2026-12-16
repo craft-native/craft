@@ -1268,3 +1268,5 @@ final class CraftMacNetwork: NSObject, URLSessionDataDelegate {
         }
     }
 }
+
+extension CraftMacNetwork: CraftMacImageTransport {}

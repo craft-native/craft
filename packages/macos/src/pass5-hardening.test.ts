@@ -179,6 +179,10 @@ print("PASS CraftMacApplication.matchRoute localePrefixes")
       writeFileSync(swiftFile, `
 import Foundation
 
+protocol CraftMacImageTransport: AnyObject {
+    func cleanupRedirectState(for taskIdentifier: Int)
+}
+
 final class CraftMacRuntime {
     var answers: [(String, Any)] = []
     var failures: [(String, String, String)] = []
@@ -403,4 +407,17 @@ print("PASS CraftMacApplication.saveExportedFile")
       rmSync(dir, { recursive: true, force: true })
     }
   }, 60_000)
+
+  it('cleans up image redirect tracking, pauses Video players, and runs full teardown on CraftMacBox release/discard/deinit', () => {
+    const renderer = readFileSync(join(templates, 'CraftMacRenderer.swift'), 'utf8')
+    expect(renderer).toContain('protocol CraftMacImageTransport: AnyObject {')
+    expect(renderer).toContain('transport?.cleanupRedirectState(for: taskId.value)')
+    expect(renderer).toContain('craftImageTransport(renderer?.runtime.network)?.cleanupRedirectState(for: task.taskIdentifier)')
+    expect(renderer).toContain('func teardown() {')
+    expect(renderer).toContain('deinit { teardown() }')
+    expect(renderer).toContain('video.player?.pause()\n            video.player = nil')
+    expect(renderer).toContain('gone.teardown()\n            dismissSheet(id)')
+    expect(renderer).toContain('deinit { close() }')
+    expect(runtime).toContain('extension CraftMacNetwork: CraftMacImageTransport {}')
+  })
 })
