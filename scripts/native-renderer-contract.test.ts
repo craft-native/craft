@@ -5833,6 +5833,26 @@ describe('iOS video export cancellation serialization', () => {
     expect(iosActions).toContain('CraftNativeShare.cancel(requestToken: requestToken)')
     expect(iosActions).toContain('CraftNativePush.cancel(requestToken: requestToken)')
   })
+
+  it('guards Android CraftNativeWebSockets against post-closeAll executor rejection, handshake-in-flight sends, and socket leaks', () => {
+    const wsStart = androidCapabilities.indexOf('internal class CraftNativeWebSockets {')
+    const wsEnd = androidCapabilities.indexOf('\n/**\n * Pure on-device OCR parser', wsStart)
+    expect(wsStart).toBeGreaterThan(0)
+    expect(wsEnd).toBeGreaterThan(wsStart)
+    const wsBlock = androidCapabilities.slice(wsStart, wsEnd)
+
+    expect(wsBlock).toContain('private val closed = AtomicBoolean(false)')
+    expect(wsBlock).toContain('if (!closed.compareAndSet(false, true)) return\n        emit = null')
+    expect(wsBlock).toContain('if (sockets.putIfAbsent(id, conn) != null)')
+    expect(wsBlock).toContain('catch (_: java.util.concurrent.RejectedExecutionException)')
+    expect(wsBlock).toContain('if (closed.get()) return\n        mainHandler.post {\n            if (!closed.get()) emit?.invoke(payload)')
+    // conn.socket is published before checking closed (Dekker ordering), while conn.output is published only after Sec-WebSocket-Accept verification.
+    expect(wsBlock).toContain('conn.socket = sock\n            if (conn.closed.get() || closed.get())')
+    const acceptIdx = wsBlock.indexOf('acceptHeader != expectedAccept(wsKey)')
+    const outputPublishIdx = wsBlock.indexOf('conn.output = output')
+    expect(acceptIdx).toBeGreaterThan(0)
+    expect(outputPublishIdx).toBeGreaterThan(acceptIdx)
+  })
 })
 
 describe('native tab route delivery and sparse Pressable release guards (#657, #658)', () => {

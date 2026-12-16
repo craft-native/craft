@@ -2566,9 +2566,14 @@ internal class CraftNativeWebSockets {
     ).apply { allowCoreThreadTimeOut(true) }
     private val random = java.security.SecureRandom()
     private val sockets = ConcurrentHashMap<String, Connection>()
+    private val closed = AtomicBoolean(false)
     @Volatile var emit: ((JSONObject) -> Unit)? = null
 
     fun open(args: JSONArray, completion: (CraftNativeCapabilityResult) -> Unit) {
+        if (closed.get()) {
+            completion(CraftNativeCapabilityResult(code = "HOST_CLOSED", message = "The screen is closed"))
+            return
+        }
         val options = args.optJSONObject(0)
         val id = options?.optString("id")?.trim().orEmpty()
         val rawUrl = options?.optString("url")?.trim().orEmpty()
@@ -2597,12 +2602,34 @@ internal class CraftNativeWebSockets {
             }
         }
         val conn = Connection(id, uri, protocols)
-        sockets[id] = conn
+        if (sockets.putIfAbsent(id, conn) != null) {
+            completion(CraftNativeCapabilityResult(code = "INVALID_ARGUMENT", message = "WebSocket needs an id and a valid ws:// or wss:// URL"))
+            return
+        }
+        if (closed.get()) {
+            sockets.remove(id, conn)
+            conn.closed.set(true)
+            completion(CraftNativeCapabilityResult(code = "HOST_CLOSED", message = "The screen is closed"))
+            return
+        }
+        try {
+            readerExecutor.execute { runSocket(conn) }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            sockets.remove(id, conn)
+            conn.closed.set(true)
+            val code = if (closed.get()) "HOST_CLOSED" else "UNAVAILABLE"
+            val message = if (closed.get()) "The screen is closed" else "WebSocket connection pool is busy"
+            completion(CraftNativeCapabilityResult(code = code, message = message))
+            return
+        }
         completion(CraftNativeCapabilityResult(data = true))
-        readerExecutor.execute { runSocket(conn) }
     }
 
     fun send(args: JSONArray, completion: (CraftNativeCapabilityResult) -> Unit) {
+        if (closed.get()) {
+            completion(CraftNativeCapabilityResult(code = "HOST_CLOSED", message = "The screen is closed"))
+            return
+        }
         val id = args.optString(0)
         val text = args.optString(1)
         val conn = sockets[id]
@@ -2610,37 +2637,58 @@ internal class CraftNativeWebSockets {
             completion(CraftNativeCapabilityResult(code = "UNAVAILABLE", message = "WebSocket is not open"))
             return
         }
-        writerExecutor.execute {
-            try {
-                writeFrame(conn, 0x1, text.toByteArray(Charsets.UTF_8))
-                mainHandler.post { completion(CraftNativeCapabilityResult(data = true)) }
-            } catch (error: Exception) {
-                mainHandler.post { completion(CraftNativeCapabilityResult(code = "NETWORK_ERROR", message = error.message ?: "Send failed")) }
+        try {
+            writerExecutor.execute {
+                if (closed.get() || conn.closed.get()) {
+                    val code = if (closed.get()) "HOST_CLOSED" else "UNAVAILABLE"
+                    val message = if (closed.get()) "The screen is closed" else "WebSocket is not open"
+                    mainHandler.post { completion(CraftNativeCapabilityResult(code = code, message = message)) }
+                    return@execute
+                }
+                try {
+                    writeFrame(conn, 0x1, text.toByteArray(Charsets.UTF_8))
+                    mainHandler.post { completion(CraftNativeCapabilityResult(data = true)) }
+                } catch (error: Exception) {
+                    mainHandler.post { completion(CraftNativeCapabilityResult(code = "NETWORK_ERROR", message = error.message ?: "Send failed")) }
+                }
             }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            val code = if (closed.get()) "HOST_CLOSED" else "UNAVAILABLE"
+            val message = if (closed.get()) "The screen is closed" else "WebSocket send queue is busy"
+            completion(CraftNativeCapabilityResult(code = code, message = message))
         }
     }
 
     fun close(args: JSONArray) {
+        if (closed.get()) return
         val id = args.optString(0)
         val code = args.optInt(1, 1000)
         val reason = args.optString(2, "")
         val conn = sockets.remove(id) ?: return
         if (!conn.closed.compareAndSet(false, true)) return
-        writerExecutor.execute {
-            runCatching {
-                val reasonBytes = boundedCloseReason(reason)
-                val payload = ByteArray(2 + reasonBytes.size)
-                payload[0] = ((code ushr 8) and 0xFF).toByte()
-                payload[1] = (code and 0xFF).toByte()
-                System.arraycopy(reasonBytes, 0, payload, 2, reasonBytes.size)
-                writeFrame(conn, 0x8, payload)
+        try {
+            writerExecutor.execute {
+                if (conn.output != null) {
+                    runCatching {
+                        val reasonBytes = boundedCloseReason(reason)
+                        val payload = ByteArray(2 + reasonBytes.size)
+                        payload[0] = ((code ushr 8) and 0xFF).toByte()
+                        payload[1] = (code and 0xFF).toByte()
+                        System.arraycopy(reasonBytes, 0, payload, 2, reasonBytes.size)
+                        writeFrame(conn, 0x8, payload)
+                    }
+                }
+                runCatching { conn.socket?.close() }
             }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
             runCatching { conn.socket?.close() }
         }
         deliver(JSONObject().put("id", id).put("event", "close").put("code", code).put("reason", reason).put("wasClean", true))
     }
 
     fun closeAll() {
+        if (!closed.compareAndSet(false, true)) return
+        emit = null
         val active = sockets.values.toList()
         sockets.clear()
         for (conn in active) {
@@ -2652,7 +2700,10 @@ internal class CraftNativeWebSockets {
     }
 
     private fun deliver(payload: JSONObject) {
-        mainHandler.post { emit?.invoke(payload) }
+        if (closed.get()) return
+        mainHandler.post {
+            if (!closed.get()) emit?.invoke(payload)
+        }
     }
 
     private fun failSocket(conn: Connection, message: String) {
@@ -2676,33 +2727,47 @@ internal class CraftNativeWebSockets {
             val sock: java.net.Socket = if (isTls) {
                 val sslFactory = javax.net.ssl.SSLSocketFactory.getDefault() as javax.net.ssl.SSLSocketFactory
                 val plain = java.net.Socket()
-                plain.connect(java.net.InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
-                val ssl = sslFactory.createSocket(plain, host, port, true) as javax.net.ssl.SSLSocket
-                ssl.soTimeout = CONNECT_TIMEOUT_MS
-                val params = ssl.sslParameters
-                params.endpointIdentificationAlgorithm = "HTTPS"
-                ssl.sslParameters = params
-                ssl.startHandshake()
-                if (!javax.net.ssl.HttpsURLConnection.getDefaultHostnameVerifier().verify(host, ssl.session)) {
-                    runCatching { ssl.close() }
-                    throw javax.net.ssl.SSLPeerUnverifiedException("WebSocket TLS hostname verification failed for $host")
+                try {
+                    plain.connect(java.net.InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
+                    val ssl = sslFactory.createSocket(plain, host, port, true) as javax.net.ssl.SSLSocket
+                    try {
+                        ssl.soTimeout = CONNECT_TIMEOUT_MS
+                        val params = ssl.sslParameters
+                        params.endpointIdentificationAlgorithm = "HTTPS"
+                        ssl.sslParameters = params
+                        ssl.startHandshake()
+                        if (!javax.net.ssl.HttpsURLConnection.getDefaultHostnameVerifier().verify(host, ssl.session)) {
+                            throw javax.net.ssl.SSLPeerUnverifiedException("WebSocket TLS hostname verification failed for $host")
+                        }
+                        ssl
+                    } catch (error: Exception) {
+                        runCatching { ssl.close() }
+                        throw error
+                    }
+                } catch (error: Exception) {
+                    runCatching { plain.close() }
+                    throw error
                 }
-                ssl
             } else {
-                java.net.Socket().apply {
-                    connect(java.net.InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
-                    soTimeout = CONNECT_TIMEOUT_MS
+                val plain = java.net.Socket()
+                try {
+                    plain.connect(java.net.InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
+                    plain.soTimeout = CONNECT_TIMEOUT_MS
+                    plain
+                } catch (error: Exception) {
+                    runCatching { plain.close() }
+                    throw error
                 }
             }
-            if (conn.closed.get()) {
+            conn.socket = sock
+            if (conn.closed.get() || closed.get()) {
+                sockets.remove(conn.id, conn)
                 runCatching { sock.close() }
                 return
             }
             sock.tcpNoDelay = true
-            conn.socket = sock
             val input = java.io.BufferedInputStream(sock.getInputStream(), 32 * 1024)
             val output = sock.getOutputStream()
-            conn.output = output
 
             val keyBytes = ByteArray(16)
             random.nextBytes(keyBytes)
@@ -2748,7 +2813,13 @@ internal class CraftNativeWebSockets {
             if (!upgradeHeader.equals("websocket", ignoreCase = true) || acceptHeader != expectedAccept(wsKey)) {
                 throw IOException("WebSocket handshake failed Sec-WebSocket-Accept verification")
             }
+            if (conn.closed.get() || closed.get()) {
+                sockets.remove(conn.id, conn)
+                runCatching { sock.close() }
+                return
+            }
             sock.soTimeout = 0
+            conn.output = output
             val openEvent = JSONObject().put("id", conn.id).put("event", "open")
             if (selectedProtocol.isNotEmpty()) openEvent.put("protocol", selectedProtocol)
             deliver(openEvent)
@@ -2827,7 +2898,9 @@ internal class CraftNativeWebSockets {
                 deliver(JSONObject().put("id", conn.id).put("event", "close").put("code", 1000).put("reason", "").put("wasClean", true))
             }
         } catch (error: Exception) {
-            if (!conn.closed.get()) {
+            sockets.remove(conn.id, conn)
+            runCatching { conn.socket?.close() }
+            if (!conn.closed.get() && !closed.get()) {
                 failSocket(conn, error.message ?: "WebSocket connection failed")
             }
         }
