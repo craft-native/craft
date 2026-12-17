@@ -4676,7 +4676,13 @@ describe('native renderer component contract', () => {
     expect(android).toContain('override fun handleOnBackPressed() = handleNativeBack()')
     expect(android).toContain('override fun onBackPressed() = handleNativeBack()')
     expect(android).toContain('private fun handleNativeBack()')
+    expect(android).toContain('val imeTarget = currentFocus ?: root')
+    expect(android).toContain('WindowCompat.getInsetsController(window, imeTarget).hide(WindowInsetsCompat.Type.ime())')
     expect(androidNavigationTest).toContain('activity.onBackPressedDispatcher.onBackPressed()')
+    expect(androidNavigationTest).toContain('CraftImeTrace')
+    expect(androidNavigationTest).toContain('WindowInsetsAnimationCompat.Callback')
+    expect(androidNavigationTest).toContain('verifyKeyboardBackThenModal("system-keycode-back"')
+    expect(androidNavigationTest).toContain('instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)')
   })
 
   // #523: compact tab actions float over the trailing end of whatever

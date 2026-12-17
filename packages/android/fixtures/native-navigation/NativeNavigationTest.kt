@@ -4885,60 +4885,181 @@ class NativeNavigationTest {
             draw(inner = false, blocker = false)
             awaitView(activity, "blocker-modal") { it.visibility != View.VISIBLE }
 
-            // The keyboard takes Back before the modal it is typing in.
+            // The keyboard takes Back before the modal it is typing in (#576, #655).
+            // Capture insets, IME animations, focus, and Back delivery on the same
+            // monotonic clock so any transient visibility read is self-diagnosing,
+            // and verify both the Activity back dispatcher and a real system
+            // KEYCODE_BACK event.
             val field = awaitView(activity, "outer-field")
-            scenario.onActivity {
-                field.requestFocus()
-                androidx.core.view.WindowCompat.getInsetsController(activity.window, field).show(androidx.core.view.WindowInsetsCompat.Type.ime())
+            val traceStart = SystemClock.uptimeMillis()
+            val imeTrace = java.util.concurrent.CopyOnWriteArrayList<String>()
+            val activeImeAnimations = java.util.Collections.synchronizedSet(mutableSetOf<androidx.core.view.WindowInsetsAnimationCompat>())
+            fun recordImeTrace(event: String) {
+                val entry = "t+${SystemClock.uptimeMillis() - traceStart}ms $event"
+                imeTrace.add(entry)
+                android.util.Log.i("CraftImeTrace", entry)
             }
-            fun imeVisible(): Boolean {
-                var visible = false
-                instrumentation.runOnMainSync { visible = androidx.core.view.ViewCompat.getRootWindowInsets(field)?.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime()) == true }
-                return visible
+            fun traceSummary(): String = imeTrace.takeLast(24).joinToString(" | ")
+            class ImeSnapshot(
+                val uptimeMs: Long,
+                val fieldVisible: Boolean,
+                val fieldBottom: Int,
+                val rootVisible: Boolean,
+                val rootBottom: Int,
+                val animating: Boolean,
+                val focused: String,
+            ) {
+                fun describe(): String =
+                    "t+${uptimeMs - traceStart}ms field=(vis=$fieldVisible,bot=$fieldBottom) root=(vis=$rootVisible,bot=$rootBottom) anim=$animating focus=$focused"
             }
-            val shown = SystemClock.uptimeMillis() + 5_000
-            while (!imeVisible() && SystemClock.uptimeMillis() < shown) SystemClock.sleep(50)
-            org.junit.Assume.assumeTrue("this device shows no soft keyboard", imeVisible())
-            // Back is for a keyboard that is up, not one still arriving. The
-            // insets say "visible" as soon as the show is asked for, while a
-            // second show request from the compat controller is still in
-            // flight; a hide in that window is undone when it lands, and the
-            // next Back then goes to hiding the keyboard again.
-            fun imeHeight(): Int {
-                var height = 0
+            fun readImeState(): ImeSnapshot {
+                lateinit var snapshot: ImeSnapshot
                 instrumentation.runOnMainSync {
-                    val insets = androidx.core.view.ViewCompat.getRootWindowInsets(field)
-                    if (insets?.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime()) == true) height = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.ime()).bottom
+                    val fieldInsets = ViewCompat.getRootWindowInsets(field)
+                    val rootInsets = ViewCompat.getRootWindowInsets(activity.window.decorView)
+                    val fieldVis = fieldInsets?.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime()) == true
+                    val fieldBot = if (fieldVis) fieldInsets?.getInsets(androidx.core.view.WindowInsetsCompat.Type.ime())?.bottom ?: 0 else 0
+                    val rootVis = rootInsets?.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime()) == true
+                    val rootBot = if (rootVis) rootInsets?.getInsets(androidx.core.view.WindowInsetsCompat.Type.ime())?.bottom ?: 0 else 0
+                    val focusView = activity.currentFocus
+                    val focusLabel = focusView?.contentDescription?.toString()?.takeIf { it.isNotEmpty() }
+                        ?: focusView?.javaClass?.simpleName
+                        ?: "none"
+                    snapshot = ImeSnapshot(
+                        uptimeMs = SystemClock.uptimeMillis(),
+                        fieldVisible = fieldVis,
+                        fieldBottom = fieldBot,
+                        rootVisible = rootVis,
+                        rootBottom = rootBot,
+                        animating = activeImeAnimations.isNotEmpty(),
+                        focused = focusLabel,
+                    )
                 }
-                return height
+                return snapshot
             }
-            val steady = SystemClock.uptimeMillis() + 5_000
-            var lastHeight = imeHeight()
-            var steadySince = SystemClock.uptimeMillis()
-            while (SystemClock.uptimeMillis() < steady) {
-                SystemClock.sleep(50)
-                val height = imeHeight()
-                if (height == 0 || height != lastHeight) {
-                    lastHeight = height
-                    steadySince = SystemClock.uptimeMillis()
-                } else if (SystemClock.uptimeMillis() - steadySince >= 300) break
+            var lastObservedInsets = ""
+            scenario.onActivity {
+                ViewCompat.setOnApplyWindowInsetsListener(field) { _, insets ->
+                    val vis = insets.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime())
+                    val bot = if (vis) insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.ime()).bottom else 0
+                    val next = "vis=$vis,bot=$bot"
+                    if (next != lastObservedInsets) {
+                        lastObservedInsets = next
+                        recordImeTrace("insets($next)")
+                    }
+                    insets
+                }
+                ViewCompat.setWindowInsetsAnimationCallback(
+                    activity.window.decorView,
+                    object : androidx.core.view.WindowInsetsAnimationCompat.Callback(DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
+                        override fun onPrepare(animation: androidx.core.view.WindowInsetsAnimationCompat) {
+                            if ((animation.typeMask and androidx.core.view.WindowInsetsCompat.Type.ime()) != 0)
+                                recordImeTrace("ime-anim-prepare")
+                        }
+                        override fun onStart(
+                            animation: androidx.core.view.WindowInsetsAnimationCompat,
+                            bounds: androidx.core.view.WindowInsetsAnimationCompat.BoundsCompat,
+                        ): androidx.core.view.WindowInsetsAnimationCompat.BoundsCompat {
+                            if ((animation.typeMask and androidx.core.view.WindowInsetsCompat.Type.ime()) != 0) {
+                                activeImeAnimations.add(animation)
+                                recordImeTrace("ime-anim-start(${bounds.lowerBound.bottom}..${bounds.upperBound.bottom})")
+                            }
+                            return bounds
+                        }
+                        override fun onProgress(
+                            insets: androidx.core.view.WindowInsetsCompat,
+                            runningAnimations: MutableList<androidx.core.view.WindowInsetsAnimationCompat>,
+                        ): androidx.core.view.WindowInsetsCompat = insets
+                        override fun onEnd(animation: androidx.core.view.WindowInsetsAnimationCompat) {
+                            if ((animation.typeMask and androidx.core.view.WindowInsetsCompat.Type.ime()) != 0) {
+                                activeImeAnimations.remove(animation)
+                                recordImeTrace("ime-anim-end")
+                            }
+                        }
+                    },
+                )
             }
-            assertTrue("the keyboard settled before Back", lastHeight > 0 && SystemClock.uptimeMillis() - steadySince >= 300)
-            back()
-            val hidden = SystemClock.uptimeMillis() + 5_000
-            while (imeVisible() && SystemClock.uptimeMillis() < hidden) SystemClock.sleep(50)
-            assertFalse("Back closed the keyboard", imeVisible())
-            // If it comes back anyway, say so, rather than failing later as
-            // a missing close request.
-            instrumentation.waitForIdleSync()
-            val settled = SystemClock.uptimeMillis() + 500
-            while (SystemClock.uptimeMillis() < settled) {
-                assertFalse("the keyboard stayed hidden after Back", imeVisible())
-                SystemClock.sleep(50)
+            try {
+                fun verifyKeyboardBackThenModal(label: String, assumeSoftKeyboard: Boolean, deliverBack: () -> Unit) {
+                    scenario.onActivity {
+                        field.requestFocus()
+                        WindowCompat.getInsetsController(activity.window, field).show(androidx.core.view.WindowInsetsCompat.Type.ime())
+                    }
+                    recordImeTrace("$label:show-requested")
+                    val shown = SystemClock.uptimeMillis() + 5_000
+                    var state = readImeState()
+                    while (!state.fieldVisible && SystemClock.uptimeMillis() < shown) {
+                        SystemClock.sleep(50)
+                        state = readImeState()
+                    }
+                    recordImeTrace("$label:after-show-wait ${state.describe()}")
+                    if (assumeSoftKeyboard) org.junit.Assume.assumeTrue("this device shows no soft keyboard", state.fieldVisible)
+                    else assertTrue("$label: soft keyboard reopened (${traceSummary()})", state.fieldVisible)
+
+                    // Back is for a keyboard that is up, not one still arriving. The
+                    // insets say "visible" as soon as the show is asked for, while a
+                    // show animation or second show request may still be in flight;
+                    // a hide in that window can be undone when it lands.
+                    val steady = SystemClock.uptimeMillis() + 5_000
+                    var lastHeight = state.fieldBottom
+                    var lastAnimating = state.animating
+                    var steadySince = SystemClock.uptimeMillis()
+                    while (SystemClock.uptimeMillis() < steady) {
+                        SystemClock.sleep(50)
+                        state = readImeState()
+                        lastAnimating = state.animating
+                        if (state.fieldBottom == 0 || state.fieldBottom != lastHeight || state.animating) {
+                            lastHeight = state.fieldBottom
+                            steadySince = SystemClock.uptimeMillis()
+                        } else if (SystemClock.uptimeMillis() - steadySince >= 300) break
+                    }
+                    recordImeTrace("$label:before-back ${state.describe()}")
+                    assertTrue(
+                        "$label: the keyboard settled before Back (${traceSummary()})",
+                        lastHeight > 0 && !lastAnimating && SystemClock.uptimeMillis() - steadySince >= 300,
+                    )
+
+                    deliverBack()
+                    recordImeTrace("$label:back-delivered ${readImeState().describe()}")
+                    val hidden = SystemClock.uptimeMillis() + 5_000
+                    var hideState = readImeState()
+                    while ((hideState.fieldVisible || hideState.animating) && SystemClock.uptimeMillis() < hidden) {
+                        SystemClock.sleep(50)
+                        hideState = readImeState()
+                    }
+                    recordImeTrace("$label:hide-loop-exit ${hideState.describe()}")
+                    val postHide = readImeState()
+                    recordImeTrace("$label:post-hide-read ${postHide.describe()}")
+                    assertFalse("$label: Back closed the keyboard (${traceSummary()})", postHide.fieldVisible)
+                    // If it comes back anyway, say so, rather than failing later as
+                    // a missing close request.
+                    instrumentation.waitForIdleSync()
+                    val settled = SystemClock.uptimeMillis() + 500
+                    while (SystemClock.uptimeMillis() < settled) {
+                        val check = readImeState()
+                        if (check.fieldVisible) recordImeTrace("$label:reappeared ${check.describe()}")
+                        assertFalse("$label: the keyboard stayed hidden after Back (${traceSummary()})", check.fieldVisible)
+                        SystemClock.sleep(50)
+                    }
+                    assertEquals("$label: and asked no modal to close (${traceSummary()})", expected, events())
+                    recordImeTrace("$label:second-back-for-modal ${readImeState().describe()}")
+                    deliverBack()
+                    expected += "|request-outer"
+                    awaitEvents(expected)
+                }
+
+                verifyKeyboardBackThenModal("dispatcher-back", assumeSoftKeyboard = true) { back() }
+                verifyKeyboardBackThenModal("system-keycode-back", assumeSoftKeyboard = false) {
+                    instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                }
+            } finally {
+                runCatching {
+                    scenario.onActivity {
+                        ViewCompat.setOnApplyWindowInsetsListener(field, null)
+                        ViewCompat.setWindowInsetsAnimationCallback(activity.window.decorView, null)
+                    }
+                }
             }
-            assertEquals("and asked no modal to close", expected, events())
-            back()
-            awaitEvents("$expected|request-outer")
         } finally { scenario.close() }
     }
 

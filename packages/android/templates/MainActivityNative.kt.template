@@ -7029,7 +7029,7 @@ class MainActivity : AppCompatActivity() {
 
     /** A page the app does not draw, in a Custom Tab over the app. */
     private fun openExternal(url: String) {
-        services.perform("Browser", "open", JSONArray().put(url), {})
+        services.perform("Browser", "open", JSONArray().put(url), null) {}
     }
 
     private fun openScreen(route: String?, params: JSONObject = JSONObject(), props: JSONObject = JSONObject(), headless: Boolean = false, showImmediately: Boolean = true): Screen? {
@@ -11467,8 +11467,10 @@ class MainActivity : AppCompatActivity() {
     override fun onBackPressed() = handleNativeBack()
 
     private fun handleNativeBack() {
-        if (ViewCompat.getRootWindowInsets(root)?.isVisible(WindowInsetsCompat.Type.ime()) == true) {
-            WindowCompat.getInsetsController(window, root).hide(WindowInsetsCompat.Type.ime())
+        val imeTarget = currentFocus ?: root
+        val rootInsets = ViewCompat.getRootWindowInsets(imeTarget) ?: ViewCompat.getRootWindowInsets(root)
+        if (rootInsets?.isVisible(WindowInsetsCompat.Type.ime()) == true) {
+            WindowCompat.getInsetsController(window, imeTarget).hide(WindowInsetsCompat.Type.ime())
             return
         }
         val screen = visibleScreen ?: return back()

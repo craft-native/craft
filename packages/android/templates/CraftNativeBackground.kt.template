@@ -385,7 +385,7 @@ internal class CraftNativeHeadlessApp(
             else response.put("code", result.code).put("message", result.message ?: "Native API failed")
             send(if (result.code == null) "API_RESPONSE" else "API_ERROR", response, requestId)
         }
-        if (services.handles(module)) services.perform(module, method, args, reply)
+        if (services.handles(module)) services.perform(module, method, args, "$scope/$requestId", reply)
         else capabilities.perform("$scope/$requestId", payload.optInt("version", CRAFT_NATIVE_CAPABILITY_PROTOCOL_VERSION), module, method, args, reply,
             onUploadProgress = { progress -> main.post { if (!closed) send((progress.remove("_event") as? String) ?: "NETWORK_UPLOAD_PROGRESS", progress) } })
     }
