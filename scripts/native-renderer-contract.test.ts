@@ -5918,6 +5918,20 @@ describe('iOS video export cancellation serialization', () => {
     expect(androidCrash).toContain('handler.removeCallbacks(retryFlush)')
     expect(androidCrash).toContain('for (candidate in candidates) {')
   })
+
+  it('hardens iOS CraftRemoteSiteChooser and CraftNotificationService with streaming caps, credentialed origin rejection, bounded redirects, and cancellation', () => {
+    const chooser = readFileSync(join(root, 'packages/ios/templates/CraftRemoteSiteChooser.swift'), 'utf8')
+    const notif = readFileSync(join(root, 'packages/ios/templates/CraftNotificationService.swift'), 'utf8')
+    expect(chooser).toContain('url.user == nil, url.password == nil')
+    expect(chooser).toContain('static let maxResponseBytes = 1 * 1024 * 1024')
+    expect(chooser).toContain('static let maxRedirects = 5')
+    expect(chooser).toContain('withTaskCancellationHandler')
+    expect(chooser).toContain('func cancelPendingVerification()')
+    expect(chooser).toContain('verifyTask?.cancel()')
+    expect(notif).toContain('static let maxRedirects = 5')
+    expect(notif).toContain('self.redirectCount <= Self.maxRedirects')
+    expect(notif).toContain('sanitized.httpShouldHandleCookies = false')
+  })
 })
 
 describe('native tab route delivery and sparse Pressable release guards (#657, #658)', () => {

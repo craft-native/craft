@@ -45,6 +45,7 @@ struct CraftRemoteSiteOrigin: Equatable {
 
     func matches(_ url: URL?) -> Bool {
         guard let url, url.scheme?.lowercased() == "https",
+              url.user == nil, url.password == nil,
               let candidateHost = url.host?.lowercased(), !candidateHost.isEmpty else {
             return false
         }
@@ -100,6 +101,7 @@ struct CraftRemoteSiteOrigin: Equatable {
 enum CraftRemoteSiteError: LocalizedError, Equatable {
     case invalidURL(String)
     case crossOriginRedirect
+    case cancelled
     case network(String)
     case unexpectedStatus(Int)
     case invalidResponse(String)
@@ -108,6 +110,7 @@ enum CraftRemoteSiteError: LocalizedError, Equatable {
         switch self {
         case .invalidURL(let message): return message
         case .crossOriginRedirect: return "The server redirected away from the selected origin."
+        case .cancelled: return "Verification was cancelled."
         case .network(let message): return message
         case .unexpectedStatus(let code): return "Workspace verification failed (HTTP \(code))."
         case .invalidResponse(let message): return message
@@ -118,12 +121,69 @@ enum CraftRemoteSiteError: LocalizedError, Equatable {
 /// Performs a credential-free HTTPS verification request against the selected
 /// origin before opening it in WebKit.
 final class CraftRemoteSiteVerifier {
-    private final class SameOriginRedirectDelegate: NSObject, URLSessionTaskDelegate {
-        let origin: CraftRemoteSiteOrigin
-        private(set) var blockedCrossOriginRedirect = false
+    static let maxResponseBytes = 1 * 1024 * 1024
+    static let maxRedirects = 5
 
-        init(origin: CraftRemoteSiteOrigin) {
+    private final class TaskBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var task: URLSessionDataTask?
+        private var cancelled = false
+
+        func setAndCheckCancelled(_ task: URLSessionDataTask) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            if cancelled { return true }
+            self.task = task
+            return false
+        }
+
+        func cancel() {
+            lock.lock()
+            cancelled = true
+            let current = task
+            lock.unlock()
+            current?.cancel()
+        }
+    }
+
+    private final class SameOriginRedirectDelegate: NSObject, URLSessionDataDelegate {
+        let origin: CraftRemoteSiteOrigin
+        let maxResponseBytes: Int
+        let maxRedirects: Int
+
+        private let lock = NSLock()
+        private var blockedCrossOriginRedirect = false
+        private var tooManyRedirects = false
+        private var tooLarge = false
+        private var redirectCount = 0
+        private var buffer = Data()
+        private var response: URLResponse?
+        private var continuation: CheckedContinuation<(Data, URLResponse), Error>?
+
+        init(origin: CraftRemoteSiteOrigin, maxResponseBytes: Int, maxRedirects: Int) {
             self.origin = origin
+            self.maxResponseBytes = maxResponseBytes
+            self.maxRedirects = maxRedirects
+        }
+
+        func attach(continuation: CheckedContinuation<(Data, URLResponse), Error>) {
+            lock.lock()
+            self.continuation = continuation
+            lock.unlock()
+        }
+
+        func completeIfUnstarted(with error: Error) {
+            lock.lock()
+            let pending = continuation
+            continuation = nil
+            lock.unlock()
+            pending?.resume(throwing: error)
+        }
+
+        func snapshotFlags() -> (crossOrigin: Bool, tooManyRedirects: Bool, tooLarge: Bool) {
+            lock.lock()
+            defer { lock.unlock() }
+            return (blockedCrossOriginRedirect, tooManyRedirects, tooLarge)
         }
 
         func urlSession(
@@ -133,61 +193,179 @@ final class CraftRemoteSiteVerifier {
             newRequest request: URLRequest,
             completionHandler: @escaping (URLRequest?) -> Void
         ) {
-            guard origin.matches(request.url) else {
-                blockedCrossOriginRedirect = true
+            lock.lock()
+            redirectCount += 1
+            let exceeded = redirectCount > maxRedirects
+            if exceeded {
+                tooManyRedirects = true
+            }
+            lock.unlock()
+
+            if exceeded {
+                task.cancel()
                 completionHandler(nil)
                 return
             }
+
+            guard origin.matches(request.url) else {
+                lock.lock()
+                blockedCrossOriginRedirect = true
+                lock.unlock()
+                task.cancel()
+                completionHandler(nil)
+                return
+            }
+
             var sanitized = request
             sanitized.httpShouldHandleCookies = false
+            if let fields = sanitized.allHTTPHeaderFields {
+                for key in fields.keys {
+                    let lower = key.lowercased()
+                    if lower == "authorization" || lower == "cookie" || lower == "proxy-authorization" {
+                        sanitized.setValue(nil, forHTTPHeaderField: key)
+                    }
+                }
+            }
             completionHandler(sanitized)
+        }
+
+        func urlSession(
+            _ session: URLSession,
+            dataTask: URLSessionDataTask,
+            didReceive response: URLResponse,
+            completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+        ) {
+            lock.lock()
+            self.response = response
+            if response.expectedContentLength > Int64(maxResponseBytes) {
+                tooLarge = true
+                lock.unlock()
+                completionHandler(.cancel)
+                return
+            }
+            lock.unlock()
+            completionHandler(.allow)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+            lock.lock()
+            if tooLarge || buffer.count + data.count > maxResponseBytes {
+                tooLarge = true
+                lock.unlock()
+                dataTask.cancel()
+                return
+            }
+            buffer.append(data)
+            lock.unlock()
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            lock.lock()
+            let pending = continuation
+            continuation = nil
+            let collected = buffer
+            let finalResponse = response ?? task.response
+            lock.unlock()
+
+            guard let pending else { return }
+            if let error {
+                pending.resume(throwing: error)
+            } else if let finalResponse {
+                pending.resume(returning: (collected, finalResponse))
+            } else {
+                pending.resume(throwing: URLError(.badServerResponse))
+            }
         }
     }
 
     static func verify(
         origin: CraftRemoteSiteOrigin,
         chooser: CraftConfig.RemoteSiteChooser,
-        timeoutSeconds: Double
+        timeoutSeconds: Double,
+        configuration: URLSessionConfiguration = .ephemeral
     ) async -> Result<Void, CraftRemoteSiteError> {
         guard let verifyURL = origin.url(path: chooser.verifyPath) else {
             return .failure(.invalidURL("Could not construct verification URL."))
         }
 
-        let sessionConfig = URLSessionConfiguration.ephemeral
+        let timeout = timeoutSeconds.isFinite ? max(1, timeoutSeconds) : 15
+        let sessionConfig = (configuration.copy() as? URLSessionConfiguration) ?? URLSessionConfiguration.ephemeral
         sessionConfig.httpCookieStorage = nil
         sessionConfig.httpShouldSetCookies = false
         sessionConfig.urlCredentialStorage = nil
         sessionConfig.urlCache = nil
         sessionConfig.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        sessionConfig.timeoutIntervalForRequest = max(1, timeoutSeconds)
-        sessionConfig.timeoutIntervalForResource = max(1, timeoutSeconds)
+        sessionConfig.timeoutIntervalForRequest = timeout
+        sessionConfig.timeoutIntervalForResource = timeout
 
-        let delegate = SameOriginRedirectDelegate(origin: origin)
+        let delegate = SameOriginRedirectDelegate(
+            origin: origin,
+            maxResponseBytes: maxResponseBytes,
+            maxRedirects: maxRedirects
+        )
         let session = URLSession(configuration: sessionConfig, delegate: delegate, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
 
         var request = URLRequest(
             url: verifyURL,
             cachePolicy: .reloadIgnoringLocalAndRemoteCacheData,
-            timeoutInterval: max(1, timeoutSeconds)
+            timeoutInterval: timeout
         )
         request.httpMethod = "GET"
         request.httpShouldHandleCookies = false
         request.setValue("application/json", forHTTPHeaderField: "Accept")
 
+        let taskBox = TaskBox()
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    if Task.isCancelled {
+                        continuation.resume(throwing: CancellationError())
+                        return
+                    }
+                    delegate.attach(continuation: continuation)
+                    let task = session.dataTask(with: request)
+                    if taskBox.setAndCheckCancelled(task) {
+                        task.cancel()
+                        delegate.completeIfUnstarted(with: CancellationError())
+                        return
+                    }
+                    task.resume()
+                }
+            } onCancel: {
+                taskBox.cancel()
+            }
         } catch {
-            if delegate.blockedCrossOriginRedirect {
+            let flags = delegate.snapshotFlags()
+            if flags.crossOrigin {
                 return .failure(.crossOriginRedirect)
+            }
+            if flags.tooManyRedirects {
+                return .failure(.network("Workspace verification exceeded the redirect limit."))
+            }
+            if flags.tooLarge {
+                return .failure(.invalidResponse("Workspace verification response was too large."))
+            }
+            if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
+                return .failure(.cancelled)
             }
             return .failure(.network(error.localizedDescription))
         }
 
-        if delegate.blockedCrossOriginRedirect {
+        if Task.isCancelled {
+            return .failure(.cancelled)
+        }
+        let flags = delegate.snapshotFlags()
+        if flags.crossOrigin {
             return .failure(.crossOriginRedirect)
+        }
+        if flags.tooManyRedirects {
+            return .failure(.network("Workspace verification exceeded the redirect limit."))
+        }
+        if flags.tooLarge {
+            return .failure(.invalidResponse("Workspace verification response was too large."))
         }
         guard let http = response as? HTTPURLResponse else {
             return .failure(.invalidResponse("Verification did not return an HTTP response."))
@@ -230,6 +408,7 @@ final class CraftRemoteSiteController: ObservableObject {
     let config: CraftConfig
     let chooser: CraftConfig.RemoteSiteChooser
     private let defaults: UserDefaults
+    private var verificationGeneration: UInt64 = 0
 
     init(config: CraftConfig, chooser: CraftConfig.RemoteSiteChooser, defaults: UserDefaults = .standard) {
         self.config = config
@@ -241,6 +420,10 @@ final class CraftRemoteSiteController: ObservableObject {
         }
     }
 
+    func cancelPendingVerification() {
+        verificationGeneration &+= 1
+    }
+
     func verifyAndSelect(_ rawInput: String) async -> String? {
         let origin: CraftRemoteSiteOrigin
         switch CraftRemoteSiteOrigin.parse(rawInput) {
@@ -250,16 +433,23 @@ final class CraftRemoteSiteController: ObservableObject {
             return error.localizedDescription
         }
 
+        verificationGeneration &+= 1
+        let generation = verificationGeneration
         let result = await CraftRemoteSiteVerifier.verify(
             origin: origin,
             chooser: chooser,
             timeoutSeconds: config.requestTimeoutSeconds
         )
+        guard !Task.isCancelled, generation == verificationGeneration else {
+            return nil
+        }
         switch result {
         case .success:
             defaults.set(origin.originString, forKey: Self.selectedOriginDefaultsKey)
             selectedOrigin = origin
             isShowingSwitcher = false
+            return nil
+        case .failure(.cancelled):
             return nil
         case .failure(let error):
             return error.localizedDescription
@@ -326,6 +516,7 @@ private struct CraftRemoteSiteChooserForm: View {
     @State private var inputURL: String
     @State private var errorMessage: String?
     @State private var isVerifying = false
+    @State private var verifyTask: Task<Void, Never>?
     let allowCancel: Bool
 
     init(controller: CraftRemoteSiteController, initialInput: String, allowCancel: Bool) {
@@ -390,22 +581,36 @@ private struct CraftRemoteSiteChooserForm: View {
                 if allowCancel {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("Cancel") {
+                            cancelVerification()
                             controller.isShowingSwitcher = false
                         }
                         .accessibilityIdentifier("craft-site-cancel")
                     }
                 }
             }
+            .onDisappear {
+                cancelVerification()
+            }
         }
+    }
+
+    private func cancelVerification() {
+        verifyTask?.cancel()
+        verifyTask = nil
+        controller.cancelPendingVerification()
+        isVerifying = false
     }
 
     private func submit() {
         guard !isVerifying else { return }
+        verifyTask?.cancel()
         errorMessage = nil
         isVerifying = true
         let candidate = inputURL
-        Task {
+        verifyTask = Task {
             let failure = await controller.verifyAndSelect(candidate)
+            guard !Task.isCancelled else { return }
+            verifyTask = nil
             isVerifying = false
             errorMessage = failure
         }

@@ -29,6 +29,7 @@ final class CraftNotificationService: UNNotificationServiceExtension {
 /// Any failure returns the original alert, without partially attached media.
 final class CraftRemoteNotificationDelivery: NSObject, URLSessionDataDelegate {
     static let maximumBytes = 10 * 1024 * 1024
+    static let maxRedirects = 5
     private let queue = DispatchQueue(label: "craft.notification-service")
     private let configuration: URLSessionConfiguration
     private let root: URL
@@ -45,6 +46,7 @@ final class CraftRemoteNotificationDelivery: NSObject, URLSessionDataDelegate {
     private var file: URL?
     private var stream: FileHandle?
     private var received = 0
+    private var redirectCount = 0
 
     init(configuration: URLSessionConfiguration = .ephemeral,
          root: URL = FileManager.default.temporaryDirectory.appendingPathComponent("craft-remote-notifications", isDirectory: true),
@@ -112,6 +114,7 @@ final class CraftRemoteNotificationDelivery: NSObject, URLSessionDataDelegate {
     private func downloadNext() {
         guard attachments.count < entries.count else { finish(true); return }
         file = nil
+        redirectCount = 0
         task = session?.dataTask(with: entries[attachments.count].1)
         task?.resume()
     }
@@ -119,10 +122,14 @@ final class CraftRemoteNotificationDelivery: NSObject, URLSessionDataDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         queue.async {
-            guard self.handler != nil, let url = request.url, Self.permitted(url) else {
+            self.redirectCount += 1
+            guard self.handler != nil, self.redirectCount <= Self.maxRedirects,
+                  let url = request.url, Self.permitted(url) else {
                 completionHandler(nil); self.finish(false); return
             }
-            completionHandler(request)
+            var sanitized = request
+            sanitized.httpShouldHandleCookies = false
+            completionHandler(sanitized)
         }
     }
 

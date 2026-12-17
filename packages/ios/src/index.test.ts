@@ -4043,11 +4043,13 @@ describe('Craft iOS remote site chooser (#601)', () => {
     ], { stdout: 'pipe', stderr: 'pipe', timeout: 180_000 })
     expect(typecheck.exitCode, typecheck.stderr.toString()).toBe(0)
 
-    // Execute CraftRemoteSiteOrigin and strict JSONValue matching on macOS Swift.
+    // Execute CraftRemoteSiteOrigin, CraftRemoteSiteVerifier, and strict JSONValue matching on macOS Swift.
     const chooserTemplate = readFileSync(join(import.meta.dir, '../templates/CraftRemoteSiteChooser.swift'), 'utf8')
     const originStart = chooserTemplate.indexOf('struct CraftRemoteSiteOrigin')
-    const originEnd = chooserTemplate.indexOf('/// Performs a credential-free HTTPS verification')
-    const originCode = chooserTemplate.slice(originStart, originEnd)
+    const verifierEnd = chooserTemplate.indexOf('@MainActor\nfinal class CraftRemoteSiteController')
+    expect(originStart).toBeGreaterThan(0)
+    expect(verifierEnd).toBeGreaterThan(originStart)
+    const chooserCoreCode = chooserTemplate.slice(originStart, verifierEnd)
 
     const appTemplate = readFileSync(join(import.meta.dir, '../templates/CraftApp.swift'), 'utf8')
     const jsonStart = appTemplate.indexOf('enum JSONValue: Codable, Equatable {')
@@ -4060,11 +4062,105 @@ describe('Craft iOS remote site chooser (#601)', () => {
     writeFileSync(probeFile, `import Foundation
 import CryptoKit
 
-${originCode}
-${jsonCode}
+struct CraftConfig {
+    struct RemoteSiteChooser {
+        ${jsonCode}
+        var verifyPath: String
+        var expectedJson: [String: JSONValue]?
+    }
+}
+typealias JSONValue = CraftConfig.RemoteSiteChooser.JSONValue
+
+${chooserCoreCode}
 
 func check(_ cond: Bool, _ msg: String) {
     if !cond { fputs("FAIL: \\(msg)\\n", stderr); exit(1) }
+}
+
+final class MockVerifyProtocol: URLProtocol {
+    private static let stateLock = NSLock()
+    static var stallStarted = false
+    static let stallStopped = DispatchSemaphore(value: 0)
+    static var loopHops = 0
+    static var streamedChunks = 0
+
+    static func isStallStarted() -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return stallStarted
+    }
+
+    private let lock = NSLock()
+    private var stopped = false
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func stopLoading() {
+        lock.lock()
+        stopped = true
+        lock.unlock()
+        if request.url?.path == "/stall" {
+            Self.stallStopped.signal()
+        }
+    }
+
+    override func startLoading() {
+        guard let url = request.url else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        switch url.path {
+        case "/ok":
+            let body = Data(#"{"product":"postline","protocol":1}"#.utf8)
+            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: body)
+            client?.urlProtocolDidFinishLoading(self)
+        case "/redir-1":
+            let response = HTTPURLResponse(url: url, statusCode: 302, httpVersion: "HTTP/1.1", headerFields: ["Location": "/ok"])!
+            client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: URL(string: "https://127.0.0.1:41601/ok")!), redirectResponse: response)
+        case "/redir-cross":
+            let response = HTTPURLResponse(url: url, statusCode: 302, httpVersion: "HTTP/1.1", headerFields: ["Location": "https://evil.example/ok"])!
+            client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: URL(string: "https://evil.example/ok")!), redirectResponse: response)
+        case "/redir-creds":
+            let response = HTTPURLResponse(url: url, statusCode: 302, httpVersion: "HTTP/1.1", headerFields: ["Location": "https://user:pass@127.0.0.1:41601/ok"])!
+            client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: URL(string: "https://user:pass@127.0.0.1:41601/ok")!), redirectResponse: response)
+        case "/redir-loop":
+            Self.stateLock.lock()
+            Self.loopHops += 1
+            let hop = Self.loopHops
+            Self.stateLock.unlock()
+            let response = HTTPURLResponse(url: url, statusCode: 302, httpVersion: "HTTP/1.1", headerFields: ["Location": "/redir-loop?hop=\\(hop)"])!
+            client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: URL(string: "https://127.0.0.1:41601/redir-loop?hop=\\(hop)")!), redirectResponse: response)
+        case "/large-header":
+            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json", "Content-Length": "\\(CraftRemoteSiteVerifier.maxResponseBytes + 1)"])!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocolDidFinishLoading(self)
+        case "/large-stream":
+            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            let chunk = Data(repeating: 0x61, count: 256 * 1024)
+            for _ in 0..<12 {
+                lock.lock(); let cancelled = stopped; lock.unlock()
+                if cancelled { return }
+                Self.stateLock.lock(); Self.streamedChunks += 1; Self.stateLock.unlock()
+                client?.urlProtocol(self, didLoad: chunk)
+                Thread.sleep(forTimeInterval: 0.01)
+            }
+            client?.urlProtocolDidFinishLoading(self)
+        case "/stall":
+            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            Self.stateLock.lock()
+            Self.stallStarted = true
+            Self.stateLock.unlock()
+        default:
+            let response = HTTPURLResponse(url: url, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: nil)!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocolDidFinishLoading(self)
+        }
+    }
 }
 
 // Strict HTTPS-only origin parsing
@@ -4084,6 +4180,7 @@ check(bare.originString == "https://workspace.example.com", "port 443 normalizes
 check(a.storeIdentifier != b.storeIdentifier, "different ports on same host must get distinct store UUIDs")
 check(a.storeIdentifier == CraftRemoteSiteOrigin(host: "127.0.0.1", port: 41601).storeIdentifier, "store UUID must be deterministic")
 check(a.matches(URL(string: "https://127.0.0.1:41601/api/postline/workspace/connection")), "same origin matches")
+check(!a.matches(URL(string: "https://user:pass@127.0.0.1:41601/api/postline/workspace/connection")), "credentialed same host rejected")
 check(!a.matches(URL(string: "https://127.0.0.1:41602/api/postline/workspace/connection")), "different port rejected")
 check(!a.matches(URL(string: "http://127.0.0.1:41601/api/postline/workspace/connection")), "http downgrade rejected")
 
@@ -4094,13 +4191,134 @@ check(JSONValue.number(1).matches(obj["protocol"]!), "number match")
 check(!JSONValue.bool(true).matches(obj["protocol"]!), "bool must not match number 1")
 check(!JSONValue.number(1).matches(obj["flag"]!), "number 1 must not match bool true")
 check(JSONValue.bool(true).matches(obj["flag"]!), "bool match")
+
+// Live URLProtocol verification of streaming caps, redirects, and cancellation
+let config = URLSessionConfiguration.ephemeral
+config.protocolClasses = [MockVerifyProtocol.self]
+let expected: [String: CraftConfig.RemoteSiteChooser.JSONValue] = ["product": .string("postline"), "protocol": .number(1)]
+
+let done = DispatchSemaphore(value: 0)
+Task {
+    let ok = await CraftRemoteSiteVerifier.verify(origin: a, chooser: .init(verifyPath: "/ok", expectedJson: expected), timeoutSeconds: 5, configuration: config)
+    if case .success = ok {} else { check(false, "valid JSON verification must pass, got \\(ok)") }
+
+    let redirOk = await CraftRemoteSiteVerifier.verify(origin: a, chooser: .init(verifyPath: "/redir-1", expectedJson: expected), timeoutSeconds: 5, configuration: config)
+    if case .success = redirOk {} else { check(false, "same-origin redirect must pass, got \\(redirOk)") }
+
+    let cross = await CraftRemoteSiteVerifier.verify(origin: a, chooser: .init(verifyPath: "/redir-cross", expectedJson: expected), timeoutSeconds: 5, configuration: config)
+    if case .failure(.crossOriginRedirect) = cross {} else { check(false, "cross-origin redirect must fail with crossOriginRedirect, got \\(cross)") }
+
+    let creds = await CraftRemoteSiteVerifier.verify(origin: a, chooser: .init(verifyPath: "/redir-creds", expectedJson: expected), timeoutSeconds: 5, configuration: config)
+    if case .failure(.crossOriginRedirect) = creds {} else { check(false, "credentialed redirect must fail with crossOriginRedirect, got \\(creds)") }
+
+    let loop = await CraftRemoteSiteVerifier.verify(origin: a, chooser: .init(verifyPath: "/redir-loop", expectedJson: expected), timeoutSeconds: 5, configuration: config)
+    if case .failure(.network) = loop {} else { check(false, "redirect loop must fail with network error, got \\(loop)") }
+    check(MockVerifyProtocol.loopHops == CraftRemoteSiteVerifier.maxRedirects + 1, "redirect loop must stop at maxRedirects + 1, got \\(MockVerifyProtocol.loopHops)")
+
+    let largeHeader = await CraftRemoteSiteVerifier.verify(origin: a, chooser: .init(verifyPath: "/large-header", expectedJson: expected), timeoutSeconds: 5, configuration: config)
+    if case .failure(.invalidResponse) = largeHeader {} else { check(false, "oversized Content-Length must fail, got \\(largeHeader)") }
+
+    let largeStream = await CraftRemoteSiteVerifier.verify(origin: a, chooser: .init(verifyPath: "/large-stream", expectedJson: expected), timeoutSeconds: 5, configuration: config)
+    if case .failure(.invalidResponse) = largeStream {} else { check(false, "oversized streamed body must fail, got \\(largeStream)") }
+    check(MockVerifyProtocol.streamedChunks < 12, "streamed overflow must cancel before reading all chunks, got \\(MockVerifyProtocol.streamedChunks)")
+
+    let task = Task {
+        await CraftRemoteSiteVerifier.verify(origin: a, chooser: .init(verifyPath: "/stall", expectedJson: expected), timeoutSeconds: 10, configuration: config)
+    }
+    for _ in 0..<200 {
+        if MockVerifyProtocol.isStallStarted() { break }
+        try? await Task.sleep(nanoseconds: 10_000_000)
+    }
+    check(MockVerifyProtocol.isStallStarted(), "stall request must start")
+    task.cancel()
+    let cancelled = await task.value
+    if case .failure(.cancelled) = cancelled {} else { check(false, "cancelled verification must return .cancelled, got \\(cancelled)") }
+
+    done.signal()
+}
+check(done.wait(timeout: .now() + 10) == .success, "async verification probe timed out")
+check(MockVerifyProtocol.stallStopped.wait(timeout: .now() + 3) == .success, "cancelling verification must abort the underlying URLSession task")
 print("OK")
 `)
-    const buildProbe = Bun.spawnSync(['swiftc', probeFile, '-o', probeBin], { stdout: 'pipe', stderr: 'pipe', timeout: 180_000 })
+    const buildProbe = Bun.spawnSync(['swiftc', '-warnings-as-errors', probeFile, '-o', probeBin], { stdout: 'pipe', stderr: 'pipe', timeout: 180_000 })
     expect(buildProbe.exitCode, buildProbe.stderr.toString()).toBe(0)
     const runProbe = Bun.spawnSync([probeBin], { stdout: 'pipe', stderr: 'pipe' })
     expect(runProbe.exitCode, runProbe.stderr.toString()).toBe(0)
     expect(runProbe.stdout.toString().trim()).toBe('OK')
+
+    // Also type-check CraftNotificationService.swift with warnings-as-errors for iphoneos and verify bounded redirects.
+    const notifServicePath = join(import.meta.dir, '../templates/CraftNotificationService.swift')
+    const notifTypecheck = Bun.spawnSync([
+      'swiftc',
+      '-typecheck',
+      '-warnings-as-errors',
+      '-target', 'arm64-apple-ios15.0',
+      '-sdk', sdk.stdout.toString().trim(),
+      notifServicePath,
+    ], { stdout: 'pipe', stderr: 'pipe', timeout: 180_000 })
+    expect(notifTypecheck.exitCode, notifTypecheck.stderr.toString()).toBe(0)
+
+    const notifProbeDir = createTempDir('craft-ios-notif-probe-')
+    const notifProbeFile = join(notifProbeDir, 'main.swift')
+    const notifProbeBin = join(notifProbeDir, 'probe')
+    writeFileSync(notifProbeFile, `import Foundation
+import ImageIO
+import UserNotifications
+
+final class MockNotifRedirectProtocol: URLProtocol {
+    static var loopCount = 0
+    static let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=")!
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        let url = request.url!
+        if url.path == "/loop" {
+            Self.loopCount += 1
+            let next = URL(string: "https://media.example/loop?hop=\\(Self.loopCount)")!
+            let response = HTTPURLResponse(url: url, statusCode: 302, httpVersion: "HTTP/1.1", headerFields: ["Location": next.absoluteString])!
+            client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: next), redirectResponse: response)
+            return
+        }
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "image/png"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Self.png)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+let root = FileManager.default.temporaryDirectory.appendingPathComponent("craft-notif-redir-\\(UUID().uuidString)", isDirectory: true)
+defer { try? FileManager.default.removeItem(at: root) }
+let cfg = URLSessionConfiguration.ephemeral
+cfg.protocolClasses = [MockNotifRedirectProtocol.self]
+let worker = CraftRemoteNotificationDelivery(configuration: cfg, root: root, timeout: 5)
+let original = UNMutableNotificationContent()
+original.title = "Alert"
+original.userInfo = ["craftAttachments": [["id": "a", "url": "https://media.example/loop"]]]
+let sema = DispatchSemaphore(value: 0)
+var delivered: UNNotificationContent?
+worker.start(original) { content in
+    delivered = content
+    sema.signal()
+}
+precondition(sema.wait(timeout: .now() + 5) == .success, "notification delivery timed out")
+precondition(delivered === original, "redirect loop must return original content")
+precondition(MockNotifRedirectProtocol.loopCount == CraftRemoteNotificationDelivery.maxRedirects + 1, "redirect loop must stop at maxRedirects + 1")
+let leftover = (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []
+precondition(leftover.isEmpty, "failed redirect loop must clean up temp folder")
+print("OK")
+`)
+    const buildNotifProbe = Bun.spawnSync([
+      'swiftc',
+      '-warnings-as-errors',
+      notifServicePath,
+      notifProbeFile,
+      '-o', notifProbeBin,
+    ], { stdout: 'pipe', stderr: 'pipe', timeout: 180_000 })
+    expect(buildNotifProbe.exitCode, buildNotifProbe.stderr.toString()).toBe(0)
+    const runNotifProbe = Bun.spawnSync([notifProbeBin], { stdout: 'pipe', stderr: 'pipe' })
+    expect(runNotifProbe.exitCode, runNotifProbe.stderr.toString()).toBe(0)
+    expect(runNotifProbe.stdout.toString().trim()).toBe('OK')
   }, 180_000)
 
   it('delivers native tab route params and structured props before mounting or revealing the destination tab (#657)', () => {
