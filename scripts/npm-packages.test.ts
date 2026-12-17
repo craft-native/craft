@@ -45,7 +45,11 @@ test('exports every verified npm archive with its exact digest', async () => {
   try {
     await verifyNpmPackages(false, output)
     const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')) as { packages: { name: string, version: string, file: string, sha256: string }[] }
-    expect(manifest.packages).toHaveLength(8)
+    expect(manifest.packages.map(archive => archive.name).sort()).toEqual([
+      '@craft-native/android', '@craft-native/ios', '@craft-native/react',
+      '@craft-native/svelte', '@craft-native/ts-maps', '@craft-native/tvos',
+      '@craft-native/vue', 'craft-native', 'create-craft',
+    ])
     for (const archive of manifest.packages) {
       const path = join(output, archive.file)
       expect(existsSync(path)).toBe(true)

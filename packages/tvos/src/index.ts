@@ -1,5 +1,6 @@
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
+import mutationSource from '../../ios/templates/CraftNativeMutation.swift' with { type: 'text' }
 import { generateTvosBrandAssets } from './brand-assets.js'
 import { buildTvosLayoutXCFramework } from './xcframework.js'
 
@@ -61,7 +62,6 @@ export interface CraftTvosBuildOptions {
 }
 
 const TEMPLATES_DIR = resolve(dirname(import.meta.dir), 'templates')
-const SHARED_MUTATION_SWIFT = resolve(dirname(import.meta.dir), '../ios/templates/CraftNativeMutation.swift')
 
 function sanitizeTargetName(name: string): string {
   const cleaned = name.replace(/[^A-Za-z0-9]/g, '')
@@ -99,8 +99,7 @@ export async function init(options: CraftTvosInitOptions): Promise<{ output: str
   ]) {
     cpSync(join(TEMPLATES_DIR, swiftFile), join(sourcesDir, swiftFile))
   }
-  if (existsSync(SHARED_MUTATION_SWIFT))
-    cpSync(SHARED_MUTATION_SWIFT, join(sourcesDir, 'CraftNativeMutation.swift'))
+  writeFileSync(join(sourcesDir, 'CraftNativeMutation.swift'), mutationSource)
 
   // 2. Build CraftLayout.xcframework from shared Zig 2D Grid layout core
   await buildTvosLayoutXCFramework({

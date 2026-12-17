@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import layoutSource from '../../zig/src/native_layout.zig' with { type: 'text' }
 import { resolveZig } from '../../macos/src/toolchain'
 
 export interface BuildTvosLayoutOptions {
@@ -130,15 +131,11 @@ async function runChecked(args: string[], label: string): Promise<void> {
 export async function buildTvosLayoutXCFramework(options: BuildTvosLayoutOptions): Promise<string> {
   const outdir = resolve(options.outdir)
   const xcframeworkPath = join(outdir, 'CraftLayout.xcframework')
-  const zigSource = resolve(import.meta.dir, '../../zig/src/native_layout.zig')
-  if (!existsSync(zigSource))
-    throw new Error(`Missing Craft Zig layout source: ${zigSource}`)
-
   const zig = options.zig ?? await resolveZig({ log: options.log })
   const stamp = createHash('sha256')
     .update(zig)
     .update(options.simulatorOnly ? 'sim-only' : 'sim+device')
-    .update(readFileSync(zigSource))
+    .update(layoutSource)
     .digest('hex')
     .slice(0, 16)
   const stampFile = join(xcframeworkPath, '.craft-layout-stamp')
@@ -155,6 +152,8 @@ export async function buildTvosLayoutXCFramework(options: BuildTvosLayoutOptions
   writeFileSync(join(headersDir, 'CraftLayout.h'), CRAFT_LAYOUT_HEADER)
   writeFileSync(join(headersDir, 'module.modulemap'), CRAFT_LAYOUT_MODULEMAP)
 
+  const zigSource = join(workDir, 'native_layout.zig')
+  writeFileSync(zigSource, layoutSource)
   const simLib = join(workDir, 'libcraft-layout-tvossim.a')
   options.log?.('Compiling CraftLayout (aarch64-tvos-simulator)...')
   await runChecked([
