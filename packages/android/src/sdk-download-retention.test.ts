@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test'
+import { createHash } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createTempDir, removeTempDir } from '../../typescript/src/temp-dir'
-import { createAndroidEmulator, truncatedSdkDownload } from './emulator'
+import { createAndroidEmulator, describeDownloadedArchives, parseSdkProvisioningDetails, truncatedSdkDownload } from './emulator'
 
 /**
  * A provisioning failure actually writes the receipt, not just can.
@@ -192,6 +193,178 @@ test.skipIf(!['darwin', 'linux'].includes(process.platform))('any other sdkmanag
 
     expect(sdkmanagerCalls(artifacts)).toHaveLength(1)
     expect(existsSync(join(artifacts, 'android-sdk-download-retry.json'))).toBe(false)
+    const provisioning = JSON.parse(readFileSync(join(artifacts, 'android-sdk-provisioning.json'), 'utf8')) as { attempts: { code: number, packages: string[] }[] }
+    expect(provisioning.attempts).toHaveLength(1)
+    expect(provisioning.attempts[0]!.code).toBe(1)
+  }
+  finally { removeTempDir(dir) }
+}, 120_000)
+
+test('describeDownloadedArchives hashes .downloadIntermediates across multiple 64 KiB chunks (#451)', () => {
+  const root = createTempDir('craft-sdk-intermediates-')
+  try {
+    const intermediates = join(root, '.downloadIntermediates')
+    mkdirSync(intermediates, { recursive: true })
+    const payload = Buffer.alloc(150_000, 0x41)
+    payload[0] = 0x50
+    payload[1] = 0x4B
+    payload[2] = 0x03
+    payload[3] = 0x04
+    const archivePath = join(intermediates, 'emulator-linux_x64-16740729.zip')
+    writeFileSync(archivePath, payload)
+
+    const [found] = describeDownloadedArchives(root)
+    expect(found).toEqual({
+      path: join('.downloadIntermediates', 'emulator-linux_x64-16740729.zip'),
+      bytes: payload.length,
+      sha256: createHash('sha256').update(payload).digest('hex'),
+      leadingHex: payload.subarray(0, 8).toString('hex'),
+      looksLike: 'zip',
+    })
+  }
+  finally { removeTempDir(root) }
+})
+
+test('parseSdkProvisioningDetails extracts package/version, download URL, and CR-delimited error without deprecation links (#451)', () => {
+  const sample = [
+    'WARNING: The SDK Manager CLI tool (sdkmanager) is deprecated. Use Android CLI instead.',
+    'To learn more about the Android CLI and how to use it, see the documentation (https://d.android.com/tools/agents/android-cli)',
+    'https://dl.google.com/android/repository/repository2-3.xml : fetch: 200 => OK',
+    'Info: Preparing "Install Android Emulator v.37.2.13".',
+    'https://dl.google.com/android/repository/emulator-linux_x64-16740729.zip : Direct download',
+    '[=====                                   ] 14% Unzipping...\rjava.io.IOException: Error reading Zip content from a SeekableByteChannel',
+  ].join('\n')
+
+  expect(parseSdkProvisioningDetails(sample)).toEqual({
+    selectedPackages: ['Install Android Emulator v.37.2.13'],
+    downloadUrls: ['https://dl.google.com/android/repository/emulator-linux_x64-16740729.zip'],
+    repositoryUrls: ['https://dl.google.com/android/repository/repository2-3.xml'],
+    reason: 'java.io.IOException: Error reading Zip content from a SeekableByteChannel',
+  })
+})
+
+test.skipIf(!['darwin', 'linux'].includes(process.platform))('provisioning retains selected package, download URL, and SDKMAN_DEBUG_CACHE even when sdkmanager cleans .temp (#451)', async () => {
+  const dir = createTempDir('craft-android-provisioning-cleaned-')
+  try {
+    const sdk = join(dir, 'sdk'), artifacts = join(dir, 'artifacts')
+    mkdirSync(sdk, { recursive: true })
+    const sdkmanager = join(dir, 'sdkmanager'), avdmanager = join(dir, 'avdmanager')
+    writeFileSync(sdkmanager, `#!/bin/sh
+if [ "$SDKMAN_DEBUG_CACHE" != "1" ]; then
+  echo 'missing SDKMAN_DEBUG_CACHE=1' >&2
+  exit 2
+fi
+echo 'https://dl.google.com/android/repository/repository2-3.xml : fetch: 200 => OK'
+echo 'Info: Preparing "Install Android Emulator v.37.2.13".'
+echo 'https://dl.google.com/android/repository/emulator-linux_x64-16740729.zip : Direct download'
+printf '[=====] 14%% Unzipping...\\rjava.io.IOException: Error reading Zip content from a SeekableByteChannel\\n' >&2
+exit 1
+`)
+    chmodSync(sdkmanager, 0o755)
+    writeFileSync(avdmanager, '#!/bin/sh\nexit 0\n')
+    chmodSync(avdmanager, 0o755)
+
+    await expect(createAndroidEmulator({
+      sdkRoot: sdk,
+      sdkmanager,
+      avdmanager,
+      image: `system-images;android-35;google_apis;${abi}`,
+      acceleration: 'hardware',
+      artifactsDirectory: artifacts,
+      temporaryDirectory: join(dir, 'tmp'),
+      bootTimeoutMs: 1000,
+    })).rejects.toThrow(/sdkmanager failed with exit 1/)
+
+    expect(existsSync(join(artifacts, 'android-sdk-downloads.json'))).toBe(false)
+    const retry = JSON.parse(readFileSync(join(artifacts, 'android-sdk-download-retry.json'), 'utf8')) as {
+      selectedPackages: string[]
+      downloadUrls: string[]
+      repositoryUrls: string[]
+      retries: unknown[]
+    }
+    expect(retry.selectedPackages).toEqual(['Install Android Emulator v.37.2.13'])
+    expect(retry.downloadUrls).toEqual(['https://dl.google.com/android/repository/emulator-linux_x64-16740729.zip'])
+    expect(retry.repositoryUrls).toEqual(['https://dl.google.com/android/repository/repository2-3.xml'])
+    expect(retry.retries).toHaveLength(1)
+
+    const provisioning = JSON.parse(readFileSync(join(artifacts, 'android-sdk-provisioning.json'), 'utf8')) as {
+      attempts: { attempt: number, selectedPackages: string[], downloadUrls: string[], reason?: string }[]
+      stagedAtFailure: unknown[]
+    }
+    expect(provisioning.attempts).toHaveLength(2)
+    expect(provisioning.attempts.map(entry => entry.attempt)).toEqual([1, 2])
+    expect(provisioning.attempts[0]!.downloadUrls).toEqual(['https://dl.google.com/android/repository/emulator-linux_x64-16740729.zip'])
+    expect(provisioning.stagedAtFailure).toEqual([])
+    expect(logged.find(line => line.startsWith('::warning title=Android SDK download arrived truncated (#451)::'))).toContain('emulator-linux_x64-16740729.zip')
+  }
+  finally { removeTempDir(dir) }
+}, 120_000)
+
+test.skipIf(!['darwin', 'linux'].includes(process.platform))('retrying both emulator and system-image installs preserves both retry records (#451)', async () => {
+  const dir = createTempDir('craft-android-provisioning-multi-retry-')
+  try {
+    const sdk = join(dir, 'sdk'), artifacts = join(dir, 'artifacts')
+    mkdirSync(sdk, { recursive: true })
+    const sdkmanager = join(dir, 'sdkmanager'), avdmanager = join(dir, 'avdmanager')
+    const image = `system-images;android-35;google_apis;${abi}`
+    writeFileSync(sdkmanager, `#!/bin/sh
+case "$*" in
+  *emulator*)
+    if [ ! -f "${dir}/tried-emu" ]; then
+      touch "${dir}/tried-emu"
+      mkdir -p "${sdk}/.downloadIntermediates"
+      printf 'PK\\003\\004short-emu' > "${sdk}/.downloadIntermediates/emulator.zip"
+      echo 'Info: Preparing "Install Android Emulator v.37.2.13".'
+      echo 'https://dl.google.com/android/repository/emulator-linux_x64-16740729.zip : Direct download'
+      echo 'java.io.IOException: Error reading Zip content from a SeekableByteChannel' >&2
+      exit 1
+    fi
+    mkdir -p "${sdk}/emulator" "${sdk}/platform-tools"
+    printf '#!/bin/sh\\nexit 0\\n' > "${sdk}/emulator/emulator"
+    printf '#!/bin/sh\\nexit 1\\n' > "${sdk}/platform-tools/adb"
+    chmod +x "${sdk}/emulator/emulator" "${sdk}/platform-tools/adb"
+    exit 0
+    ;;
+  *system-images*)
+    if [ ! -f "${dir}/tried-img" ]; then
+      touch "${dir}/tried-img"
+      mkdir -p "${sdk}/.downloadIntermediates"
+      printf 'PK\\003\\004short-img' > "${sdk}/.downloadIntermediates/sysimg.zip"
+      echo 'Info: Preparing "Install Google APIs Intel x86_64 Atom System Image v.9".'
+      echo 'https://dl.google.com/android/repository/sys-img/google_apis/x86_64-35_r09.zip : Direct download'
+      echo 'java.io.IOException: Error reading Zip content from a SeekableByteChannel' >&2
+      exit 1
+    fi
+    exit 0
+    ;;
+esac
+exit 0
+`)
+    chmodSync(sdkmanager, 0o755)
+    writeFileSync(avdmanager, '#!/bin/sh\nexit 0\n')
+    chmodSync(avdmanager, 0o755)
+
+    await expect(createAndroidEmulator({
+      sdkRoot: sdk,
+      sdkmanager,
+      avdmanager,
+      image,
+      acceleration: 'hardware',
+      artifactsDirectory: artifacts,
+      temporaryDirectory: join(dir, 'tmp'),
+      bootTimeoutMs: 1000,
+    })).rejects.toThrow(/adb failed with exit 1/)
+
+    const retry = JSON.parse(readFileSync(join(artifacts, 'android-sdk-download-retry.json'), 'utf8')) as {
+      packages: string[]
+      retries: { packages: string[], downloadUrls: string[], staged: { path: string }[] }[]
+    }
+    expect(retry.retries).toHaveLength(2)
+    expect(retry.retries[0]!.packages).toEqual(['platform-tools', 'emulator'])
+    expect(retry.retries[0]!.downloadUrls).toEqual(['https://dl.google.com/android/repository/emulator-linux_x64-16740729.zip'])
+    expect(retry.retries[1]!.packages).toEqual([image])
+    expect(retry.retries[1]!.downloadUrls).toEqual(['https://dl.google.com/android/repository/sys-img/google_apis/x86_64-35_r09.zip'])
+    expect(retry.retries[1]!.staged.some(entry => entry.path.endsWith('sysimg.zip'))).toBe(true)
   }
   finally { removeTempDir(dir) }
 }, 120_000)

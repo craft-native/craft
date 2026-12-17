@@ -1,7 +1,7 @@
-import { appendFileSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, rmSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { availableParallelism, cpus, tmpdir, totalmem } from 'node:os'
-import { basename, isAbsolute, join, resolve } from 'node:path'
+import { basename, isAbsolute, join, relative, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
 export interface AndroidEmulatorOptions {
@@ -41,6 +41,20 @@ export interface DownloadedArchiveIdentity {
   sha256: string
   leadingHex: string
   looksLike: 'zip' | 'gzip' | 'markup' | 'empty' | 'unknown'
+}
+
+export interface SdkProvisioningDetails {
+  selectedPackages: string[]
+  downloadUrls: string[]
+  repositoryUrls: string[]
+  reason?: string
+}
+
+export interface SdkProvisioningAttempt extends SdkProvisioningDetails {
+  packages: string[]
+  attempt: number
+  code: number
+  staged: DownloadedArchiveIdentity[]
 }
 
 export interface ProcessGroupMember {
@@ -198,6 +212,8 @@ export function inspectProcessGroup(pgid: number): ProcessGroupMember[] {
   catch { return [] }
 }
 
+const SDK_ANSI = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*[A-Za-z]`, 'g')
+
 /**
  * Identify what the vendor actually sent when SDK provisioning rejects it.
  *
@@ -207,62 +223,133 @@ export function inspectProcessGroup(pgid: number): ProcessGroupMember[] {
  * are indistinguishable after the fact (#451). The leading bytes separate them
  * immediately: a ZIP opens `50 4b`, gzip `1f 8b`, and an error page `<`.
  *
- * Reads only the owned SDK root's staging directory, and only enough of each
- * file to classify it; the archive contents are never retained.
+ * Reads both `.temp` and `.downloadIntermediates` under the owned SDK root
+ * using a bounded 64 KiB streaming buffer so large emulator or system-image
+ * archives cannot OOM the diagnostic step; archive contents are never retained.
  */
 export function describeDownloadedArchives(sdkRoot: string, limit = 20): DownloadedArchiveIdentity[] {
-  const staging = join(sdkRoot, '.temp')
-  if (!existsSync(staging)) return []
   const found: DownloadedArchiveIdentity[] = []
+  const chunk = Buffer.allocUnsafe(65_536)
   const walk = (directory: string): void => {
-    if (found.length >= limit) return
+    if (found.length >= limit || !existsSync(directory)) return
     let entries: string[]
-    try { entries = readdirSync(directory) }
+    try { entries = readdirSync(directory).sort() }
     catch { return }
     for (const entry of entries) {
       if (found.length >= limit) return
       const path = join(directory, entry)
-      let stats: ReturnType<typeof statSync>
-      try { stats = statSync(path) }
+      let stats: ReturnType<typeof lstatSync>
+      try { stats = lstatSync(path) }
       catch { continue }
       if (stats.isDirectory()) { walk(path); continue }
       if (!stats.isFile()) continue
+      let fd: number | undefined
       try {
-        const bytes = readFileSync(path)
-        const lead = bytes.subarray(0, 8)
-        const looksLike = bytes.length === 0
+        fd = openSync(path, 'r')
+        const hash = createHash('sha256')
+        const lead = Buffer.alloc(8)
+        let leadLength = 0
+        let totalBytes = 0
+        for (;;) {
+          const read = readSync(fd, chunk, 0, chunk.length, null)
+          if (read === 0) break
+          hash.update(chunk.subarray(0, read))
+          if (leadLength < 8) {
+            const copy = Math.min(8 - leadLength, read)
+            chunk.copy(lead, leadLength, 0, copy)
+            leadLength += copy
+          }
+          totalBytes += read
+        }
+        const header = lead.subarray(0, leadLength)
+        const looksLike = totalBytes === 0
           ? 'empty' as const
-          : lead[0] === 0x50 && lead[1] === 0x4B
+          : header[0] === 0x50 && header[1] === 0x4B
             ? 'zip' as const
-            : lead[0] === 0x1F && lead[1] === 0x8B
+            : header[0] === 0x1F && header[1] === 0x8B
               ? 'gzip' as const
-              : [0x3C, 0x20, 0x0A, 0x0D, 0x09].includes(lead[0]!)
+              : [0x3C, 0x20, 0x0A, 0x0D, 0x09].includes(header[0]!)
                 ? 'markup' as const
                 : 'unknown' as const
         found.push({
-          path: path.slice(sdkRoot.length + 1),
-          bytes: stats.size,
-          sha256: createHash('sha256').update(bytes).digest('hex'),
-          leadingHex: lead.toString('hex'),
+          path: relative(sdkRoot, path),
+          bytes: totalBytes,
+          sha256: hash.digest('hex'),
+          leadingHex: header.toString('hex'),
           looksLike,
         })
       }
       catch { /* An unreadable staging file is itself not evidence. */ }
+      finally {
+        if (fd !== undefined) {
+          try { closeSync(fd) }
+          catch {}
+        }
+      }
     }
   }
-  walk(staging)
+  walk(join(sdkRoot, '.temp'))
+  walk(join(sdkRoot, '.downloadIntermediates'))
   return found
 }
 
-/** Provision and own a real Android emulator on a macOS or Linux SDK host. */
 /**
  * The line that says sdkmanager could not read an archive it downloaded, or
  * undefined. These are the forms #451 recorded: an archive that is not a ZIP
  * at all, and one that ends early.
  */
 export function truncatedSdkDownload(output: string): string | undefined {
-  return output.split('\n').map(line => line.trim()).find(line => /Archive is not a ZIP archive|Error reading Zip content|Unexpected end of ZLIB input stream|java\.io\.EOFException/i.test(line))
+  return output.replace(SDK_ANSI, '').split(/\r?\n|\r/).map(line => line.trim()).find(line => /Archive is not a ZIP archive|Error reading Zip content|Unexpected end of ZLIB input stream|java\.io\.EOFException/i.test(line))
 }
+
+/**
+ * Extract selected package/version lines and vendor URLs from `sdkmanager`
+ * output (`--verbose`, and `SDKMAN_DEBUG_CACHE=1` when enabled) so #451
+ * failures keep package and URL identity even when `sdkmanager` deletes its
+ * temporary staging directory before exiting.
+ */
+export function parseSdkProvisioningDetails(output: string): SdkProvisioningDetails {
+  const selectedPackages: string[] = []
+  const downloadUrls: string[] = []
+  const repositoryUrls: string[] = []
+  const addUnique = (list: string[], value: string) => {
+    if (value && !list.includes(value)) list.push(value)
+  }
+  const classifyUrl = (rawUrl: string, line: string) => {
+    const url = rawUrl.replace(/[.,:;)]+$/, '')
+    if (!url) return
+    if (/^https?:\/\/(?:d\.android\.com|developer\.android\.com)\//i.test(url)) return
+    const isDirectDownload = /:\s*Direct download\b/i.test(line)
+    const isDownloadCacheLine = isDirectDownload || /:\s*(?:fetch:|Use cached file|Too fresh|file not in cache|cache disabled)/i.test(line)
+    const isVerboseTransfer = /\b(?:Downloading|Fetching|Parsing)\s+https?:/i.test(line)
+    const isAndroidRepoUrl = /\/android\/repository\//i.test(url)
+    if (!isDownloadCacheLine && !isVerboseTransfer && !isAndroidRepoUrl) return
+    const pathname = url.split(/[?#]/, 1)[0] ?? ''
+    if (!isDirectDownload && (/\.xml$/i.test(pathname) || /\bParsing\s+https?:/i.test(line)))
+      addUnique(repositoryUrls, url)
+    else
+      addUnique(downloadUrls, url)
+  }
+  for (const rawLine of output.replace(SDK_ANSI, '').split(/\r?\n|\r/)) {
+    const line = rawLine.trim()
+    if (!line) continue
+    const preparing = line.match(/Preparing "([^"]+)"/)
+    if (preparing) addUnique(selectedPackages, preparing[1]!.trim())
+    const installing = line.match(/\bInstalling ([^"\n]+?) in \S/)
+    if (installing) {
+      const pkg = installing[1]!.trim()
+      if (!selectedPackages.some(entry => entry.includes(pkg))) addUnique(selectedPackages, pkg)
+    }
+    for (const match of line.matchAll(/https?:\/\/[^\s"'<>)\]]+/g))
+      classifyUrl(match[0]!, line)
+  }
+  const reason = truncatedSdkDownload(output)
+  return reason
+    ? { selectedPackages, downloadUrls, repositoryUrls, reason }
+    : { selectedPackages, downloadUrls, repositoryUrls }
+}
+
+/** Provision and own a real Android emulator on a macOS or Linux SDK host. */
 
 export async function createAndroidEmulator(options: AndroidEmulatorOptions): Promise<AndroidEmulatorSession> {
   options.signal?.throwIfAborted()
@@ -296,7 +383,11 @@ export async function createAndroidEmulator(options: AndroidEmulatorOptions): Pr
   const name = basename(owned)
   const serial = `emulator-${port}`
   const env: Record<string, string | undefined> = {
-    ...process.env, ...options.env,
+    ...process.env,
+    // #451: ask sdkmanager's DownloadCache to print the exact archive/repo URL
+    // (`<url> : Direct download`) without changing caching or retry behavior.
+    SDKMAN_DEBUG_CACHE: '1',
+    ...options.env,
     ANDROID_HOME: sdk,
     ANDROID_SDK_ROOT: sdk,
     ANDROID_SDK_HOME: owned,
@@ -457,7 +548,7 @@ export async function createAndroidEmulator(options: AndroidEmulatorOptions): Pr
     void attempt.catch(() => { if (record.closing === attempt) record.closing = undefined })
     return attempt
   }
-  async function run(args: string[], input?: string, timeout = 900_000, allowFailure = false): Promise<{ code: number, stdout: string, stderr: string }> {
+  async function run(args: string[], input?: string, timeout = 900_000, allowFailure = false): Promise<{ code: number, stdout: string, stderr: string, timedOut: boolean }> {
     options.signal?.throwIfAborted()
     const startedAt = new Date().toISOString()
     const command = Bun.spawn(args, { env, detached: true, stdin: input === undefined ? 'ignore' : new TextEncoder().encode(input), stdout: 'pipe', stderr: 'pipe' })
@@ -484,7 +575,7 @@ export async function createAndroidEmulator(options: AndroidEmulatorOptions): Pr
       if (code !== 0 && !allowFailure) throw new Error(`${basename(args[0]!)} failed with exit ${code}; inspect ${artifacts}`)
       // Readiness probes retry transient timeouts within the original boot
       // deadline. Even a process handling TERM with exit zero is not ready.
-      return { code: timedOut ? code || 1 : code, stdout, stderr }
+      return { code: timedOut ? code || 1 : code, stdout, stderr, timedOut }
     }
     finally {
       clearTimeout(timer)
@@ -513,27 +604,52 @@ export async function createAndroidEmulator(options: AndroidEmulatorOptions): Pr
     void attempt.catch(() => { if (disposal === attempt) disposal = undefined })
     return attempt
   }
+  const provisioningAttempts: SdkProvisioningAttempt[] = []
+  const downloadRetries: (SdkProvisioningAttempt & { reason: string })[] = []
   /**
    * #451: dl.google.com now and then serves an SDK archive short, often to
    * several runners in the same few minutes, and sdkmanager fails before any
    * test can run. Only that failure is retried, once. The first attempt stays
-   * on record (its command in device-commands.jsonl, what it staged in
-   * android-sdk-download-retry.json) and is announced as a warning, so a
-   * retried download is never silent. Anything else fails as before.
+   * on record (its command in device-commands.jsonl, selected package/URL and
+   * staged archive identity in android-sdk-download-retry.json) and is
+   * announced as a warning, so a retried download is never silent. Anything
+   * else fails as before.
    */
   async function install(packages: string[]): Promise<void> {
     const args = [options.sdkmanager, `--sdk_root=${sdk}`, '--verbose', ...packages]
     const input = options.acceptLicenses ? 'y\n'.repeat(100) : undefined
     const first = await run(args, input, undefined, true)
     if (first.code === 0) return
-    const reason = truncatedSdkDownload(`${first.stdout}\n${first.stderr}`)
-    if (!reason) throw new Error(`sdkmanager failed with exit ${first.code}; inspect ${artifacts}`)
+    const firstDetails = parseSdkProvisioningDetails(`${first.stdout}\n${first.stderr}`)
     let staged: DownloadedArchiveIdentity[] = []
     try { staged = describeDownloadedArchives(sdk) }
     catch (diagnostic) { console.error(`Could not describe the first SDK download: ${diagnostic}`) }
-    await Bun.write(join(artifacts, 'android-sdk-download-retry.json'), `${JSON.stringify({ packages, reason, staged }, null, 2)}\n`)
-    console.log(`::warning title=Android SDK download arrived truncated (#451)::sdkmanager could not read what it downloaded for ${packages.join(' ')} (${reason}); retrying once. See android-sdk-download-retry.json`)
-    await run(args, input)
+    const firstRecord: SdkProvisioningAttempt = { packages, attempt: 1, code: first.code, ...firstDetails, staged }
+    provisioningAttempts.push(firstRecord)
+    if (first.timedOut) throw new Error(`sdkmanager timed out; inspect ${artifacts}`)
+    const reason = firstDetails.reason
+    if (!reason) throw new Error(`sdkmanager failed with exit ${first.code}; inspect ${artifacts}`)
+    downloadRetries.push({ ...firstRecord, reason })
+    await Bun.write(join(artifacts, 'android-sdk-download-retry.json'), `${JSON.stringify({
+      packages,
+      reason,
+      selectedPackages: firstDetails.selectedPackages,
+      downloadUrls: firstDetails.downloadUrls,
+      repositoryUrls: firstDetails.repositoryUrls,
+      staged,
+      retries: downloadRetries,
+    }, null, 2)}\n`)
+    const context = [...firstDetails.selectedPackages, ...firstDetails.downloadUrls].join(', ')
+    console.log(`::warning title=Android SDK download arrived truncated (#451)::sdkmanager could not read what it downloaded for ${packages.join(' ')}${context ? ` [${context}]` : ''} (${reason}); retrying once. See android-sdk-download-retry.json`)
+    const second = await run(args, input, undefined, true)
+    if (second.code === 0) return
+    const secondDetails = parseSdkProvisioningDetails(`${second.stdout}\n${second.stderr}`)
+    let secondStaged: DownloadedArchiveIdentity[] = []
+    try { secondStaged = describeDownloadedArchives(sdk) }
+    catch (diagnostic) { console.error(`Could not describe the retried SDK download: ${diagnostic}`) }
+    provisioningAttempts.push({ packages, attempt: 2, code: second.code, ...secondDetails, staged: secondStaged })
+    if (second.timedOut) throw new Error(`sdkmanager timed out; inspect ${artifacts}`)
+    throw new Error(`sdkmanager failed with exit ${second.code}; inspect ${artifacts}`)
   }
   const onAbort = (): void => { void dispose().catch(() => {}) }
   options.signal?.addEventListener('abort', onAbort, { once: true })
@@ -651,11 +767,18 @@ export async function createAndroidEmulator(options: AndroidEmulatorOptions): Pr
       ? new AggregateError([options.signal.reason, error], `Android emulator setup failed: ${String(options.signal.reason)}`)
       : error
     // Provisioning fails before any emulator exists, so this runs first and
-    // unconditionally: by the time a caller sees the ZipException the staging
-    // directory is the only record of what the vendor actually sent.
+    // unconditionally: retain staged download identity (when files remain) and
+    // parsed package/version/URL details even when sdkmanager cleaned `.temp`.
     try {
       const archives = describeDownloadedArchives(sdk)
       if (archives.length) await Bun.write(join(artifacts, 'android-sdk-downloads.json'), `${JSON.stringify(archives, null, 2)}\n`)
+      if (provisioningAttempts.length || archives.length) {
+        await Bun.write(join(artifacts, 'android-sdk-provisioning.json'), `${JSON.stringify({
+          recordedAt: new Date().toISOString(),
+          attempts: provisioningAttempts,
+          stagedAtFailure: archives,
+        }, null, 2)}\n`)
+      }
     }
     catch (diagnostic) { console.error(`Could not retain SDK download identity: ${diagnostic}`) }
     if (child) {

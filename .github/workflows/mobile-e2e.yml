@@ -627,6 +627,8 @@ jobs:
       # flagged retry for exactly that failure, leaves the action nothing to
       # download.
       - name: Install the emulator and its system image
+        env:
+          CRAFT_ANDROID_SDK_ARTIFACTS: artifacts/mobile-e2e/android-emulator/diagnostics
         run: bun packages/android/scripts/sdk-install.ts emulator 'system-images;android-34;default;x86_64'
 
       - name: AVD cache
