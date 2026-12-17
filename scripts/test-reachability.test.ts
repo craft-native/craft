@@ -102,7 +102,7 @@ function covering(source: string, pkg: string): string[] {
 describe('darwin-gated tests', () => {
   it('finds the packages that have them', () => {
     // A floor, so a broken scan cannot make this file vacuously pass.
-    expect(gatedPackages()).toEqual(['ios', 'macos', 'typescript'])
+    expect(gatedPackages()).toEqual(['ios', 'macos', 'tvos', 'typescript'])
   })
 
   for (const pkg of gatedPackages()) {

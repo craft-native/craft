@@ -57,16 +57,17 @@ await build(['../tvos/src/index.ts'], 'dist/tvos/src')
 // scripts/tsc.ts, not `bunx tsc`: PATH is not trustworthy in CI. See that file.
 await Bun.$`bun ${resolve(root, 'scripts/tsc.ts')} ${resolve(root, '../ios/src/index.ts')} --declaration --emitDeclarationOnly --module esnext --target esnext --moduleResolution bundler --types bun --skipLibCheck --ignoreConfig --rootDir ${resolve(root, '..')} --outDir ${dist}`
 await Bun.$`bun ${resolve(root, 'scripts/tsc.ts')} ${resolve(root, '../android/src/index.ts')} --declaration --emitDeclarationOnly --module esnext --target esnext --moduleResolution bundler --types bun --skipLibCheck --ignoreConfig --rootDir ${resolve(root, '..')} --outDir ${dist}`
-// Point ios/android declarations at dist/*.d.ts directly and remove the leaked dist/typescript tree.
+await Bun.$`bun ${resolve(root, 'scripts/tsc.ts')} ${resolve(root, '../tvos/src/index.ts')} --declaration --emitDeclarationOnly --module esnext --target esnext --moduleResolution bundler --types bun --skipLibCheck --ignoreConfig --rootDir ${resolve(root, '..')} --outDir ${dist}`
+// Point mobile declarations at dist/*.d.ts directly and remove the leaked dist/typescript tree.
 await rewriteEmittedMobileDeclarations(resolve(dist, 'ios/src'))
 await rewriteEmittedMobileDeclarations(resolve(dist, 'android/src'))
+await rewriteEmittedMobileDeclarations(resolve(dist, 'tvos/src'))
 await rm(resolve(dist, 'typescript'), { recursive: true, force: true })
 
 await cp(resolve(root, '../ios/templates'), resolve(dist, 'ios/templates'), { recursive: true, filter: excludeDsStore })
 await cp(resolve(root, '../android/templates'), resolve(dist, 'android/templates'), { recursive: true, filter: excludeDsStore })
 await Bun.$`bun ${resolve(root, 'scripts/tsc.ts')} ${resolve(root, '../macos/src/index.ts')} --declaration --emitDeclarationOnly --module esnext --target esnext --moduleResolution bundler --types bun --skipLibCheck --ignoreConfig --outDir ${resolve(dist, 'macos/src')}`
 await cp(resolve(root, '../macos/templates'), resolve(dist, 'macos/templates'), { recursive: true, filter: excludeDsStore })
-await Bun.$`bun ${resolve(root, 'scripts/tsc.ts')} ${resolve(root, '../tvos/src/index.ts')} --declaration --emitDeclarationOnly --module esnext --target esnext --moduleResolution bundler --types bun --skipLibCheck --ignoreConfig --outDir ${resolve(dist, 'tvos/src')}`
 await cp(resolve(root, '../tvos/templates'), resolve(dist, 'tvos/templates'), { recursive: true, filter: excludeDsStore })
 await cp(resolve(root, '../zig/src/native_layout.zig'), resolve(dist, 'macos/templates/native_layout.zig'))
 await cp(resolve(root, '../ios/templates/CraftNativeMutation.swift'), resolve(dist, 'macos/templates/CraftNativeMutation.swift'))

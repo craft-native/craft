@@ -1,11 +1,11 @@
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import { generateTvosBrandAssets } from './brand-assets'
-import { buildTvosLayoutXCFramework } from './xcframework'
+import { generateTvosBrandAssets } from './brand-assets.js'
+import { buildTvosLayoutXCFramework } from './xcframework.js'
 
-export { generateTvosBrandAssets } from './brand-assets'
-export { auditTvosTemplates, FORBIDDEN_TVOS_PATTERNS } from './source-audit'
-export { buildTvosLayoutXCFramework } from './xcframework'
+export { generateTvosBrandAssets } from './brand-assets.js'
+export { auditTvosTemplates, FORBIDDEN_TVOS_PATTERNS } from './source-audit.js'
+export { buildTvosLayoutXCFramework } from './xcframework.js'
 
 export const nativeRouteBundles = true
 export const nativeRouteRuntime = true

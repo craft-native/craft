@@ -32,7 +32,7 @@
       "name": "create-craft",
       "version": "0.0.595",
       "bin": {
-        "create-craft": "./bin/cli.ts",
+        "create-craft": "./dist/cli.js",
       },
       "dependencies": {
         "@stacksjs/clapp": "^0.2.0",
@@ -101,6 +101,24 @@
         "@types/bun": "^1.2.0",
         "very-happy-dom": "^0.1.4",
       },
+      "peerDependencies": {
+        "craft-native": ">=0.0.1",
+        "ts-maps": "^0.3.9",
+      },
+      "optionalPeers": [
+        "craft-native",
+      ],
+    },
+    "packages/tvos": {
+      "name": "@craft-native/tvos",
+      "version": "0.0.595",
+      "bin": {
+        "craft-tvos": "./dist/cli.js",
+      },
+      "devDependencies": {
+        "@types/bun": "^1.2.0",
+        "@types/node": "^22.0.0",
+      },
     },
     "packages/typescript": {
       "name": "craft-native",
@@ -152,6 +170,8 @@
     "@craft-native/svelte": ["@craft-native/svelte@workspace:packages/svelte"],
 
     "@craft-native/ts-maps": ["@craft-native/ts-maps@workspace:packages/ts-maps"],
+
+    "@craft-native/tvos": ["@craft-native/tvos@workspace:packages/tvos"],
 
     "@craft-native/vue": ["@craft-native/vue@workspace:packages/vue"],
 
