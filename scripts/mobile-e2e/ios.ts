@@ -370,6 +370,8 @@ async function runLeg(leg: Leg, options: RunnerOptions): Promise<LegOutcome> {
     'test-without-building',
   ]
   const link = `${DEEP_LINK_SCHEME}://e2e/cold?run=${encodeURIComponent(nonce)}`
+  const deepLinkEvidence = `${label}/xcodebuild-deeplink.log`
+  const deepLinkStartedAt = new Date()
   const coldStart = await command(uiTest('DeepLinkColdStartTests'), {
     cwd: project,
     // xcodebuild hands TEST_RUNNER_-prefixed variables to the runner without
@@ -379,8 +381,19 @@ async function runLeg(leg: Leg, options: RunnerOptions): Promise<LegOutcome> {
     allowFailure: true,
   })
   await command(['xcrun', 'simctl', 'io', device.udid, 'screenshot', join(evidence, 'deeplink-screen.png')], { allowFailure: true })
+  await captureLaunchLog(device.udid, deepLinkStartedAt, join(evidence, 'springboard-deeplink.log'))
   await command(['xcrun', 'simctl', 'terminate', device.udid, BUNDLE_ID], { allowFailure: true })
-  failures.push(...deepLinkProblems(deepLinkResults(`${coldStart.stdout}\n${coldStart.stderr}`), link))
+  const deepLinkOutput = `${coldStart.stdout}\n${coldStart.stderr}`
+  const deepLinkFailures = deepLinkProblems(deepLinkResults(deepLinkOutput), link)
+  if (coldStart.exitCode !== 0 && !deepLinkFailures.length)
+    deepLinkFailures.push(`deep-link UI test exited ${coldStart.exitCode}; see ${deepLinkEvidence}`)
+  if (deepLinkFailures.length) {
+    const deepLinkSpringboard = join(evidence, 'springboard-deeplink.log')
+    if (existsSync(deepLinkSpringboard)) deepLinkFailures.push(...droppedTapProblems(readFileSync(deepLinkSpringboard, 'utf8'), deepLinkSpringboard))
+    const deepLinkInfra = xctestBackgroundAssertionReport(deepLinkOutput, deepLinkEvidence)
+    if (deepLinkInfra) deepLinkFailures.push(deepLinkInfra)
+    failures.push(...deepLinkFailures)
+  }
 
   // #255 and #256: a tap on a push that launches the app, then a push that
   // arrives while it is open, each judged by what the page was handed. The UI

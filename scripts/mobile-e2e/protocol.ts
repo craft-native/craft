@@ -563,20 +563,56 @@ export function notificationTapProblems(
  */
 export function droppedSimulatorTaps(log: string): string[] {
   const dropped: string[] = []
+  const seen = new Set<string>()
   const raced = new Map<string, string>()
-  for (const line of log.split('\n')) {
+  const detachedRaced = new Map<string, string>()
+  const record = (sender: string, at: string) => {
+    const entry = `digitizer ${sender} at ${at}`
+    if (seen.has(entry)) return
+    seen.add(entry)
+    dropped.push(entry)
+  }
+  for (const rawLine of log.split('\n')) {
+    const line = rawLine.replace(ANSI, '').replace(/\r$/, '')
     if (!line.includes('[com.apple.BackBoard:TouchEvents]')) continue
     const time = line.split(' ')[1] ?? ''
+    const attached = line.match(/digitizer attached \(sender ([0-9A-F]+)\)/i)
+    if (attached) {
+      const sender = attached[1]!.toLowerCase()
+      raced.delete(sender)
+      detachedRaced.delete(sender)
+      continue
+    }
     const unknown = line.match(/\*\*\* unknown digitizer .*?id:0x([0-9a-f]+)/i)
-    if (unknown) { raced.set(unknown[1]!.toLowerCase(), time); continue }
+    if (unknown) {
+      const sender = unknown[1]!.toLowerCase()
+      raced.set(sender, time)
+      detachedRaced.delete(sender)
+      continue
+    }
     if (line.includes("didn't see a previous touch down or range-in event")) {
-      for (const [sender, at] of raced) {
-        if (!dropped.some(entry => entry.includes(sender))) dropped.push(`digitizer ${sender} at ${at}`)
-      }
+      for (const [sender, at] of raced) record(sender, at)
       continue
     }
     const detached = line.match(/digitizer detached \(sender ([0-9A-F]+)\)/i)
-    if (detached) raced.delete(detached[1]!.toLowerCase())
+    if (detached) {
+      const sender = detached[1]!.toLowerCase()
+      const at = raced.get(sender)
+      raced.delete(sender)
+      if (at !== undefined) detachedRaced.set(sender, at)
+      continue
+    }
+    // `log show --style compact` truncates long BKDirectTouchState descriptions
+    // before the closing `]`, so match from `[` up to `]` or end-of-line.
+    const cancelled = line.match(/cancel -- digitizer did disappear:.*?senderID:\s*0x([0-9a-f]+);.*?(?:contacts:\s*)+\[([^\]]*)/i)
+    if (cancelled) {
+      const sender = cancelled[1]!.toLowerCase()
+      const contacts = cancelled[2] ?? ''
+      const at = raced.get(sender) ?? detachedRaced.get(sender)
+      if (at !== undefined && /\btouching\b/i.test(contacts))
+        record(sender, at)
+      continue
+    }
   }
   return dropped
 }

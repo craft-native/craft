@@ -823,6 +823,78 @@ describe('a synthesized tap the simulator dropped', () => {
     const later = rest[0]!.replace('11:46:06', '11:47:06')
     expect(droppedSimulatorTaps([raced, detach, later].join('\n'))).toEqual([])
   })
+
+  it('catches a zero-move dropped tap cancelled with an active touching contact on detach (#450)', () => {
+    const lines = fixture('dropped-tap-backboard.txt')
+      .split('\n')
+      .filter(line => !line.includes("didn't see a previous touch down or range-in event"))
+    expect(droppedSimulatorTaps(lines.join('\n'))).toEqual(['digitizer 104e140e00002 at 11:46:06.935'])
+
+    // Even if the empty duplicate BKDirectTouchState detaches and cancels first,
+    // the second state cancelling with an active touching contact is still caught.
+    const detachIndex = lines.findIndex(line => line.includes('digitizer detached (sender 104E140E00002)'))
+    const secondDetachIndex = lines.findIndex((line, i) => i > detachIndex && line.includes('digitizer detached (sender 104E140E00002)'))
+    const reversedDetach = [
+      ...lines.slice(0, detachIndex),
+      ...lines.slice(secondDetachIndex),
+      ...lines.slice(detachIndex, secondDetachIndex),
+    ]
+    expect(droppedSimulatorTaps(reversedDetach.join('\n'))).toEqual(['digitizer 104e140e00002 at 11:46:06.935'])
+
+    // If the cancel line has an empty contacts list, no touch was lost.
+    const emptyCancel = lines.map(line => line.replace(/contacts: \[.*$/, 'contacts: []'))
+    expect(droppedSimulatorTaps(emptyCancel.join('\n'))).toEqual([])
+  })
+
+  it('dropped-taps.ts deduplicates across multiple logs and ios-simulator wires #450/#598 diagnostics', () => {
+    const workflow = readFileSync(join(import.meta.dir, '..', '..', '.github', 'workflows', 'mobile-e2e.yml'), 'utf8')
+    expect(workflow).toContain('artifacts/mobile-e2e/ios-simulator/ios-shim/springboard-notification.log')
+    expect(workflow).toContain('artifacts/mobile-e2e/ios-simulator/ios-runtime/springboard-notification.log')
+    expect(workflow).toContain('artifacts/mobile-e2e/ios-simulator/ios-shim/springboard-deeplink.log')
+    expect(workflow).toContain('artifacts/mobile-e2e/ios-simulator/ios-runtime/springboard-deeplink.log')
+    expect(workflow).toContain('artifacts/mobile-e2e/ios-simulator/ios-shim/xcodebuild-notification.log')
+
+    const harness = readFileSync(join(import.meta.dir, 'ios.ts'), 'utf8')
+    expect(harness).toContain("join(evidence, 'springboard-deeplink.log')")
+    expect(harness).toContain('droppedTapProblems(readFileSync(deepLinkSpringboard')
+
+    const dir = mkdtempSync(join(tmpdir(), 'craft-dropped-taps-'))
+    try {
+      const notifLog = join(dir, 'springboard-notification.log')
+      const touchLog = join(dir, 'backboard-touch.log')
+      const cleanLog = join(dir, 'clean.log')
+      const missingLog = join(dir, 'missing.log')
+      const summaryPath = join(dir, 'summary.md')
+      const droppedContent = fixture('dropped-tap-backboard.txt')
+      writeFileSync(notifLog, droppedContent)
+      writeFileSync(touchLog, droppedContent)
+      writeFileSync(cleanLog, fixture('delivered-tap-backboard.txt'))
+
+      const run = Bun.spawnSync(
+        ['bun', join(import.meta.dir, 'dropped-taps.ts'), missingLog, notifLog, touchLog],
+        {
+          env: { ...process.env, GITHUB_STEP_SUMMARY: summaryPath },
+          stdout: 'pipe',
+          stderr: 'pipe',
+        },
+      )
+      expect(run.exitCode, run.stderr.toString()).toBe(0)
+      const warnings = run.stdout.toString().split('\n').filter(line => line.startsWith('::warning '))
+      expect(warnings).toHaveLength(1)
+      expect(warnings[0]).toContain('digitizer 104e140e00002 at 11:46:06.935')
+      expect(readFileSync(summaryPath, 'utf8')).toContain('#450')
+
+      const cleanRun = Bun.spawnSync(
+        ['bun', join(import.meta.dir, 'dropped-taps.ts'), cleanLog],
+        { stdout: 'pipe', stderr: 'pipe' },
+      )
+      expect(cleanRun.exitCode, cleanRun.stderr.toString()).toBe(0)
+      expect(cleanRun.stdout.toString()).toContain('backboardd delivered every synthesized touch')
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }, 30_000)
 })
 
 describe('XCTest background assertion timeout (#598)', () => {

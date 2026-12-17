@@ -493,6 +493,21 @@ jobs:
             run_bounded 20 xcrun simctl list devices || true
           } > "$evidence_dir/simulator.txt" 2>&1
           run_bounded 20 xcrun simctl spawn booted log show --last 10m --style compact > "$evidence_dir/system.log" 2>&1 || true
+          # Keep backboardd's touch stream and surface any #450 dropped taps or
+          # #598 XCTest background-assertion timeouts in warnings and step summary
+          # without altering the job's pass/fail outcome.
+          run_bounded 90 xcrun simctl spawn booted log show --last 60m --style compact --predicate 'process == "backboardd" AND category == "TouchEvents"' > "$evidence_dir/backboard-touch.log" 2>&1 || true
+          bun scripts/mobile-e2e/dropped-taps.ts \
+            artifacts/mobile-e2e/ios-simulator/ios-shim/springboard-notification.log \
+            artifacts/mobile-e2e/ios-simulator/ios-runtime/springboard-notification.log \
+            artifacts/mobile-e2e/ios-simulator/ios-shim/springboard-deeplink.log \
+            artifacts/mobile-e2e/ios-simulator/ios-runtime/springboard-deeplink.log \
+            "$evidence_dir/backboard-touch.log" || true
+          bun scripts/mobile-e2e/xctest-infra.ts \
+            artifacts/mobile-e2e/ios-simulator/ios-shim/xcodebuild-notification.log \
+            artifacts/mobile-e2e/ios-simulator/ios-runtime/xcodebuild-notification.log \
+            artifacts/mobile-e2e/ios-simulator/ios-shim/xcodebuild-deeplink.log \
+            artifacts/mobile-e2e/ios-simulator/ios-runtime/xcodebuild-deeplink.log || true
           {
             find "$HOME/Library/Logs/DiagnosticReports" -maxdepth 1 -type f \
               \( -name '*NativeNavigation*' -o -name '*Craft*' \) -print 2>/dev/null || true
