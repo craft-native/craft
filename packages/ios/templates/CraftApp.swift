@@ -9562,7 +9562,10 @@ struct CraftWebView: UIViewRepresentable {
         private func scanQRCode(callbackId: String?) {
             #if CRAFT_PERMISSION_CAMERA && CRAFT_FEATURE_ML
             DispatchQueue.main.async {
-                guard let rootVC = CraftPresenter.topViewController() else { return }
+                guard let rootVC = CraftPresenter.topViewController() else {
+                    self.rejectCallback(callbackId, error: "Unable to present scanner", code: "PRESENTATION_FAILED")
+                    return
+                }
 
                 if #available(iOS 16.0, *) {
                     let scannerVC = DataScannerViewController(
@@ -9588,11 +9591,15 @@ struct CraftWebView: UIViewRepresentable {
         // MARK: - File Picker
         private func pickFile(types: [String]?, callbackId: String?) {
             DispatchQueue.main.async {
-                guard let rootVC = CraftPresenter.topViewController() else { return }
+                guard let rootVC = CraftPresenter.topViewController() else {
+                    self.rejectCallback(callbackId, error: "Unable to present file picker", code: "PRESENTATION_FAILED")
+                    return
+                }
 
                 var allowedTypes: [UTType] = [.item]
                 if let types = types {
-                    allowedTypes = types.compactMap { UTType(mimeType: $0) ?? UTType(filenameExtension: $0) }
+                    let parsed = types.compactMap { UTType(mimeType: $0) ?? UTType(filenameExtension: $0) }
+                    if !parsed.isEmpty { allowedTypes = parsed }
                 }
 
                 let picker = UIDocumentPickerViewController(forOpeningContentTypes: allowedTypes)
@@ -9604,15 +9611,42 @@ struct CraftWebView: UIViewRepresentable {
         }
 
         // MARK: - File Download
-        private final class CraftDownloadSessionDelegate: NSObject, URLSessionTaskDelegate {
+        private final class CraftDownloadSessionDelegate: NSObject, URLSessionDownloadDelegate {
+            struct Failure: Error {
+                let message: String
+                let code: String?
+            }
+
             static let maxRedirects = 10
+            static let defaultMaxBytes: Int64 = 100 * 1024 * 1024
             private let isAllowed: (URL) -> Bool
+            private let maxBytes: Int64
+            private let destinationURL: URL?
+            private let onComplete: ((Result<String, Failure>) -> Void)?
             private let lock = NSLock()
             private var redirectCount = 0
-            private(set) var redirectError: String?
+            private var _redirectError: String?
+            private var tooLarge = false
+            private var savedPath: String?
+            private var finishError: Failure?
+            private var completed = false
 
-            init(isAllowed: @escaping (URL) -> Bool) {
+            var redirectError: String? {
+                lock.lock()
+                defer { lock.unlock() }
+                return _redirectError
+            }
+
+            init(
+                isAllowed: @escaping (URL) -> Bool,
+                maxBytes: Int64 = defaultMaxBytes,
+                destinationURL: URL? = nil,
+                onComplete: ((Result<String, Failure>) -> Void)? = nil
+            ) {
                 self.isAllowed = isAllowed
+                self.maxBytes = maxBytes
+                self.destinationURL = destinationURL
+                self.onComplete = onComplete
             }
 
             static func sameOrigin(_ a: URL?, _ b: URL?) -> Bool {
@@ -9635,14 +9669,14 @@ struct CraftWebView: UIViewRepresentable {
                 redirectCount += 1
                 let count = redirectCount
                 if count > Self.maxRedirects {
-                    redirectError = "Too many redirects"
+                    _redirectError = "Too many redirects"
                     lock.unlock()
                     task.cancel()
                     completionHandler(nil)
                     return
                 }
                 guard let targetURL = request.url, isAllowed(targetURL) else {
-                    redirectError = "Blocked or invalid redirect target"
+                    _redirectError = "Blocked or invalid redirect target"
                     lock.unlock()
                     task.cancel()
                     completionHandler(nil)
@@ -9650,7 +9684,7 @@ struct CraftWebView: UIViewRepresentable {
                 }
                 let sourceURL = response.url ?? task.currentRequest?.url ?? task.originalRequest?.url
                 if sourceURL?.scheme?.lowercased() == "https", targetURL.scheme?.lowercased() == "http" {
-                    redirectError = "Blocked or invalid redirect target"
+                    _redirectError = "Blocked or invalid redirect target"
                     lock.unlock()
                     task.cancel()
                     completionHandler(nil)
@@ -9668,11 +9702,103 @@ struct CraftWebView: UIViewRepresentable {
                 }
                 completionHandler(forwarded)
             }
+
+            func urlSession(
+                _ session: URLSession,
+                downloadTask: URLSessionDownloadTask,
+                didWriteData bytesWritten: Int64,
+                totalBytesWritten: Int64,
+                totalBytesExpectedToWrite: Int64
+            ) {
+                if totalBytesWritten > maxBytes || (totalBytesExpectedToWrite > 0 && totalBytesExpectedToWrite > maxBytes) {
+                    lock.lock()
+                    tooLarge = true
+                    lock.unlock()
+                    downloadTask.cancel()
+                }
+            }
+
+            func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+                lock.lock()
+                let blocked = _redirectError != nil || tooLarge
+                lock.unlock()
+                guard !blocked else { return }
+
+                guard let http = downloadTask.response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                    let status = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 0
+                    lock.lock()
+                    finishError = Failure(message: "Download failed with HTTP status \(status)", code: "NETWORK_ERROR")
+                    lock.unlock()
+                    return
+                }
+                let fileSize = ((try? FileManager.default.attributesOfItem(atPath: location.path)[.size] as? NSNumber)?.int64Value) ?? 0
+                if fileSize > maxBytes || (http.expectedContentLength > 0 && http.expectedContentLength > maxBytes) {
+                    lock.lock()
+                    tooLarge = true
+                    lock.unlock()
+                    return
+                }
+                guard let destinationURL else {
+                    lock.lock()
+                    finishError = Failure(message: "Download failed", code: nil)
+                    lock.unlock()
+                    return
+                }
+                do {
+                    let fm = FileManager.default
+                    if fm.fileExists(atPath: destinationURL.path) {
+                        _ = try fm.replaceItemAt(destinationURL, withItemAt: location)
+                    } else {
+                        try fm.moveItem(at: location, to: destinationURL)
+                    }
+                    lock.lock()
+                    savedPath = destinationURL.path
+                    lock.unlock()
+                } catch {
+                    lock.lock()
+                    finishError = Failure(message: error.localizedDescription, code: nil)
+                    lock.unlock()
+                }
+            }
+
+            func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+                lock.lock()
+                guard !completed else { lock.unlock(); return }
+                completed = true
+                let redirErr = _redirectError
+                let oversized = tooLarge
+                let moveErr = finishError
+                let path = savedPath
+                lock.unlock()
+
+                guard let onComplete else { return }
+                if let redirErr {
+                    onComplete(.failure(Failure(message: redirErr, code: "NETWORK_ERROR")))
+                    return
+                }
+                if oversized {
+                    onComplete(.failure(Failure(message: "File downloads are limited to \(maxBytes) bytes", code: "RESPONSE_TOO_LARGE")))
+                    return
+                }
+                if let moveErr {
+                    onComplete(.failure(moveErr))
+                    return
+                }
+                if let error {
+                    onComplete(.failure(Failure(message: error.localizedDescription, code: nil)))
+                    return
+                }
+                guard let path else {
+                    onComplete(.failure(Failure(message: "Download failed", code: nil)))
+                    return
+                }
+                onComplete(.success(path))
+            }
         }
 
         private func isAllowedDownloadURL(_ url: URL) -> Bool {
             guard let scheme = url.scheme?.lowercased() else { return false }
-            if scheme == "https" { return url.host?.isEmpty == false }
+            if scheme == "https" { return url.host?.isEmpty == false && url.user == nil && url.password == nil }
             if scheme == "http" {
                 return url.user == nil && url.password == nil && isLoopbackHost(url.host)
             }
@@ -9710,40 +9836,26 @@ struct CraftWebView: UIViewRepresentable {
                 return
             }
 
-            let delegate = CraftDownloadSessionDelegate(isAllowed: { [weak self] candidate in
-                self?.isAllowedDownloadURL(candidate) ?? false
-            })
-            let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
-            let task = session.downloadTask(with: downloadURL) { [weak self] localURL, response, error in
-                if let redirectError = delegate.redirectError {
-                    self?.rejectCallback(callbackId, error: redirectError, code: "NETWORK_ERROR")
-                    return
-                }
-                if let error = error {
-                    self?.rejectCallback(callbackId, error: error.localizedDescription)
-                    return
-                }
-                guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                    let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-                    self?.rejectCallback(callbackId, error: "Download failed with HTTP status \(status)", code: "NETWORK_ERROR")
-                    return
-                }
-
-                guard let localURL = localURL else {
-                    self?.rejectCallback(callbackId, error: "Download failed")
-                    return
-                }
-
-                do {
-                    if FileManager.default.fileExists(atPath: destinationURL.path) {
-                        try FileManager.default.removeItem(at: destinationURL)
+            let delegate = CraftDownloadSessionDelegate(
+                isAllowed: { [weak self] candidate in
+                    self?.isAllowedDownloadURL(candidate) ?? false
+                },
+                destinationURL: destinationURL,
+                onComplete: { [weak self] result in
+                    switch result {
+                    case .success(let path):
+                        self?.resolveCallback(callbackId, result: path)
+                    case .failure(let failure):
+                        if let code = failure.code {
+                            self?.rejectCallback(callbackId, error: failure.message, code: code)
+                        } else {
+                            self?.rejectCallback(callbackId, error: failure.message)
+                        }
                     }
-                    try FileManager.default.moveItem(at: localURL, to: destinationURL)
-                    self?.resolveCallback(callbackId, result: destinationURL.path)
-                } catch {
-                    self?.rejectCallback(callbackId, error: error.localizedDescription)
                 }
-            }
+            )
+            let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
+            let task = session.downloadTask(with: downloadURL)
             task.resume()
             session.finishTasksAndInvalidate()
         }
@@ -9797,9 +9909,16 @@ struct CraftWebView: UIViewRepresentable {
                 }
 
                 DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.audioRecorder?.stop()
+                    self.audioRecorder = nil
+                    if let stale = self.recordingURL {
+                        try? FileManager.default.removeItem(at: stale)
+                        self.recordingURL = nil
+                    }
+
                     let documentsPath = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-                    let audioFilename = documentsPath.appendingPathComponent("recording_\(Date().timeIntervalSince1970).m4a")
-                    self?.recordingURL = audioFilename
+                    let audioFilename = documentsPath.appendingPathComponent("recording_\(UUID().uuidString).m4a")
 
                     let settings: [String: Any] = [
                         AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
@@ -9812,11 +9931,20 @@ struct CraftWebView: UIViewRepresentable {
                         try AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .default)
                         try AVAudioSession.sharedInstance().setActive(true)
 
-                        self?.audioRecorder = try AVAudioRecorder(url: audioFilename, settings: settings)
-                        self?.audioRecorder?.record()
-                        self?.resolveCallback(callbackId, result: true)
+                        let recorder = try AVAudioRecorder(url: audioFilename, settings: settings)
+                        guard recorder.record() else {
+                            try? FileManager.default.removeItem(at: audioFilename)
+                            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+                            self.rejectCallback(callbackId, error: "Failed to start audio recording")
+                            return
+                        }
+                        self.audioRecorder = recorder
+                        self.recordingURL = audioFilename
+                        self.resolveCallback(callbackId, result: true)
                     } catch {
-                        self?.rejectCallback(callbackId, error: error.localizedDescription)
+                        try? FileManager.default.removeItem(at: audioFilename)
+                        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+                        self.rejectCallback(callbackId, error: error.localizedDescription)
                     }
                 }
             }
@@ -9830,9 +9958,11 @@ struct CraftWebView: UIViewRepresentable {
             #if CRAFT_PERMISSION_MICROPHONE
             audioRecorder?.stop()
             audioRecorder = nil
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
 
             if let url = recordingURL, FileManager.default.fileExists(atPath: url.path) {
                 if let data = try? Data(contentsOf: url) {
+                    try? FileManager.default.removeItem(at: url)
                     let base64 = "data:audio/m4a;base64," + data.base64EncodedString()
                     resolveCallback(callbackId, result: base64)
                 } else {
@@ -9857,7 +9987,10 @@ struct CraftWebView: UIViewRepresentable {
                     return
                 }
 
-                guard let rootVC = CraftPresenter.topViewController() else { return }
+                guard let rootVC = CraftPresenter.topViewController() else {
+                    self.rejectCallback(callbackId, error: "Unable to present camera", code: "PRESENTATION_FAILED")
+                    return
+                }
 
                 let picker = UIImagePickerController()
                 picker.sourceType = .camera

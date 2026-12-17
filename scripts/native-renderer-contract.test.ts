@@ -5882,6 +5882,18 @@ describe('iOS video export cancellation serialization', () => {
     expect(android).toContain('if (destroyed || entries[id] !== entry) return@post')
     expect(android).toContain('require(url.protocol.equals("https", true) && !url.host.isNullOrBlank() && url.userInfo == null)')
   })
+
+  it('hardens iOS CraftApp downloads with streaming byte caps, atomic replacement, picker fallback/rejection, and audio recording cleanup', () => {
+    const iosApp = readFileSync(join(root, 'packages/ios/templates/CraftApp.swift'), 'utf8')
+    expect(iosApp).toContain('private final class CraftDownloadSessionDelegate: NSObject, URLSessionDownloadDelegate {')
+    expect(iosApp).toContain('static let defaultMaxBytes: Int64 = 100 * 1024 * 1024')
+    expect(iosApp).toContain('onComplete(.failure(Failure(message: "File downloads are limited to \\(maxBytes) bytes", code: "RESPONSE_TOO_LARGE")))')
+    expect(iosApp).toContain('_ = try fm.replaceItemAt(destinationURL, withItemAt: location)')
+    expect(iosApp).toContain('if scheme == "https" { return url.host?.isEmpty == false && url.user == nil && url.password == nil }')
+    expect(iosApp).toContain('if !parsed.isEmpty { allowedTypes = parsed }')
+    expect(iosApp).toContain('guard recorder.record() else {')
+    expect(iosApp).toContain('try? FileManager.default.removeItem(at: url)\n                    let base64 = "data:audio/m4a;base64,"')
+  })
 })
 
 describe('native tab route delivery and sparse Pressable release guards (#657, #658)', () => {

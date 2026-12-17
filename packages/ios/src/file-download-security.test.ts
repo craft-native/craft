@@ -232,6 +232,41 @@ var eleventh: URLRequest? = sameReq
 appDelegate4.urlSession(dummySession, task: downTask, willPerformHTTPRedirection: httpsResp, newRequest: sameReq) { eleventh = $0 }
 precondition(eleventh == nil && appDelegate4.redirectError == "Too many redirects")
 
+// 8. Live CraftDownloadSessionDelegate download: atomic overwrite over existing file and mid-stream RESPONSE_TOO_LARGE abort leaving existing file intact.
+func runAppDownload(path: String, maxBytes: Int64, destination: URL) -> Result<String, CraftDownloadSessionDelegate.Failure> {
+    let sem = DispatchSemaphore(value: 0)
+    var outcome: Result<String, CraftDownloadSessionDelegate.Failure>!
+    let appDel = CraftDownloadSessionDelegate(isAllowed: allowed, maxBytes: maxBytes, destinationURL: destination) { result in
+        outcome = result
+        sem.signal()
+    }
+    let appSession = URLSession(configuration: .ephemeral, delegate: appDel, delegateQueue: nil)
+    let task = appSession.downloadTask(with: URL(string: "${base}" + path)!)
+    task.resume()
+    appSession.finishTasksAndInvalidate()
+    precondition(sem.wait(timeout: .now() + 5) == .success, "app download timed out for \\(path)")
+    return outcome
+}
+
+let destFile = URL(fileURLWithPath: "${dir}/downloaded.txt")
+try! Data("prior-content".utf8).write(to: destFile)
+let appOk = runAppDownload(path: "/ok", maxBytes: 1024, destination: destFile)
+guard case .success(let saved) = appOk, saved == destFile.path else {
+    preconditionFailure("Expected atomic overwrite success, got \\(appOk)")
+}
+precondition((try? String(contentsOf: destFile, encoding: .utf8)) == "hello-download")
+
+let appOversized = runAppDownload(path: "/too-large-chunked", maxBytes: 16 * 1024, destination: destFile)
+guard case .failure(let bigErr) = appOversized, bigErr.code == "RESPONSE_TOO_LARGE" else {
+    preconditionFailure("Expected RESPONSE_TOO_LARGE, got \\(appOversized)")
+}
+precondition((try? String(contentsOf: destFile, encoding: .utf8)) == "hello-download", "Failed oversized download must leave prior file intact")
+
+let app404 = runAppDownload(path: "/refused", maxBytes: 1024, destination: destFile)
+guard case .failure(let err404) = app404, err404.code == "NETWORK_ERROR" else {
+    preconditionFailure("Expected NETWORK_ERROR for 404, got \\(app404)")
+}
+
 print("PASS CraftNativeFetchDelegate & CraftDownloadSessionDelegate security")
 `)
       const compiled = Bun.spawnSync(['swiftc', '-swift-version', '5', swiftFile, '-o', bin], { stdout: 'pipe', stderr: 'pipe', timeout: 60_000 })
