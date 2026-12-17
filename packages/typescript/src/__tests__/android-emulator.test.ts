@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createAndroidEmulator, parseElapsedTime, parsePsProcessGroup, readLinuxProcGroup } from '../../../android/src/emulator'
+import { createAndroidEmulator, parseElapsedTime, parsePsProcessGroup, parsePsProcessOwnership, readLinuxProcGroup, readLinuxProcOwnership } from '../../../android/src/emulator'
 import type { AndroidEmulatorOptions, ProcessGroupDisposalFailure } from '../../../android/src/emulator'
 
 function fixture(hardware: boolean, delayedSettings = false, delayedEvents = false, delayedHome = false, connection: 'normal' | 'stale' | 'offline' = 'normal', bootstrapHome = 'com.android.sdksetup/.DefaultActivity', playStore: 'ready' | 'delayed' | 'missing' = 'ready', homeFocus: 'ready' | 'delayed' | 'foreign' = 'ready'): { root: string, options: AndroidEmulatorOptions } {
@@ -994,3 +994,121 @@ test('a surviving direct child records childExited=false with member metadata an
     rmSync(root, { recursive: true, force: true })
   }
 }, 15_000)
+
+test('Linux /proc and POSIX ps ownership parsers capture UID/PGID for group members and recycled leader PID without leaking secrets (#659)', () => {
+  const root = mkdtempSync(join(tmpdir(), 'craft-proc-ownership-'))
+  try {
+    writeFileSync(join(root, 'uptime'), '1000.50 2000.00\n')
+    const makeProc = (pid: number, stat: string, uid: number, exe?: string): void => {
+      const dir = join(root, String(pid))
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(join(dir, 'stat'), stat)
+      writeFileSync(join(dir, 'status'), `Name:\tproc\nUid:\t${uid}\t${uid}\t${uid}\t${uid}\n`)
+      writeFileSync(join(dir, 'cmdline'), '/opt/sdk/adb\0--token=OWNERSHIP_CMDLINE_SECRET\0')
+      writeFileSync(join(dir, 'environ'), 'OWNERSHIP_ENV_SECRET=1\0')
+      if (exe) symlinkSync(exe, join(dir, 'exe'))
+    }
+    const tail = (startTicks: number): string => `${'0 '.repeat(13)}${startTicks} 0 0`
+    // Leader PID 4120 recycled into a root-owned daemon group (pgid 1, uid 0).
+    makeProc(4120, `4120 (system-daemon) S 1 1 1 0 -1 ${tail(99000)}`, 0)
+    // Surviving descendant still in target pgid 4120 under user uid 501.
+    makeProc(4125, `4125 (adb-helper) Z 4120 4120 4120 0 -1 ${tail(99500)}`, 501)
+    // Unrelated process must never be reported.
+    makeProc(9001, `9001 (unrelated) S 1 9001 9001 0 -1 ${tail(90000)}`, 501)
+
+    const linuxOwnership = readLinuxProcOwnership(4120, { childPid: 4120, procRoot: root, clkTck: 100 })
+    expect(linuxOwnership).toEqual([
+      { pid: 4120, ppid: 1, pgid: 1, uid: 0, state: 'S', executable: 'system-daemon', elapsedSeconds: 10.5 },
+      { pid: 4125, ppid: 4120, pgid: 4120, uid: 501, state: 'Z', executable: 'adb-helper', elapsedSeconds: 5.5 },
+    ])
+    const serialized = JSON.stringify(linuxOwnership)
+    expect(serialized).not.toContain('OWNERSHIP_CMDLINE_SECRET')
+    expect(serialized).not.toContain('OWNERSHIP_ENV_SECRET')
+
+    const psOutput = [
+      '  4120     1     1     0 Ss   00:10 /usr/libexec/system-daemon',
+      '  4125  4120  4120   501 Z    00:05 (adb-helper)',
+      '  9001     1  9001   501 S    01:00 /usr/bin/unrelated',
+    ].join('\n')
+    expect(parsePsProcessOwnership(psOutput, 4120, 4120)).toEqual([
+      { pid: 4120, ppid: 1, pgid: 1, uid: 0, state: 'Ss', executable: 'system-daemon', elapsedSeconds: 10 },
+      { pid: 4125, ppid: 4120, pgid: 4120, uid: 501, state: 'Z', executable: 'adb-helper', elapsedSeconds: 5 },
+    ])
+  }
+  finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+test('transient EPERM when disposing a detached ADB command records sanitized ownership diagnostics in both artifact and error (#659)', async () => {
+  const { root, options } = fixture(true)
+  const adb = join(options.sdkRoot, 'platform-tools/adb')
+  const adbSource = readFileSync(adb, 'utf8')
+  // Record the exact PID of the `shell pm path android` command so the test
+  // injects the exact #659 macOS EPERM sequence (probe EPERM -> SIGTERM EPERM
+  // -> SIGKILL EPERM -> ESRCH) on that command alone.
+  const patchedAdb = adbSource.replace(
+    "    *'pm path android') printf 'package:/system/framework/framework-res.apk\\n' ;;",
+    () => "    *'pm path android') printf '%s' \"$$\" > \"$ANDROID_HOME/pm-path.pid\"; printf 'package:/system/framework/framework-res.apk\\n' ;;",
+  )
+  expect(patchedAdb).not.toBe(adbSource)
+  writeFileSync(adb, patchedAdb, { mode: 0o755 })
+  const originalKill = process.kill
+  let session: Awaited<ReturnType<typeof createAndroidEmulator>> | undefined
+  let injected = false
+  let deniedSignals = 0
+  try {
+    process.kill = ((selected: number, signal?: NodeJS.Signals | number) => {
+      const pidFile = join(options.sdkRoot, 'pm-path.pid')
+      if (!injected && existsSync(pidFile)) {
+        const pmPid = Number(readFileSync(pidFile, 'utf8').trim())
+        if (pmPid > 0 && selected === -pmPid) {
+          if (signal === 0 && deniedSignals < 2)
+            throw Object.assign(new Error('Transient macOS group probe denied'), { code: 'EPERM', errno: -1 })
+          if (signal === 'SIGTERM' || signal === 'SIGKILL') {
+            deniedSignals += 1
+            if (deniedSignals >= 2) injected = true
+            throw Object.assign(new Error(`Transient macOS ${signal} denied`), { code: 'EPERM', errno: -1 })
+          }
+        }
+      }
+      return originalKill(selected, signal)
+    }) as typeof process.kill
+
+    let failure: unknown
+    try { session = await createAndroidEmulator({ ...options, env: { ...options.env, CRAFT_SECRET_ENV: 'PM_PATH_ENV_SECRET' } }) }
+    catch (error) { failure = error }
+
+    expect(injected).toBe(true)
+    expect(failure).toBeInstanceOf(AggregateError)
+    const message = String(failure)
+    expect(message).toContain('Owned Android process cleanup encountered an error')
+    expect(message).toContain('cmd=adb')
+    expect(message).toContain('probeBeforeTerm=eperm')
+    expect(message).toContain('probeAfterKill=esrch')
+    expect(message).toContain('termError=EPERM')
+    expect(message).toContain('killError=EPERM')
+    expect(message).not.toContain('PM_PATH_ENV_SECRET')
+
+    const reportPath = join(options.artifactsDirectory, 'android-emulator-disposal-failure.json')
+    expect(existsSync(reportPath)).toBe(true)
+    const rawReport = readFileSync(reportPath, 'utf8')
+    const parsed = JSON.parse(rawReport) as { failures: ProcessGroupDisposalFailure[] }
+    expect(parsed.failures).toHaveLength(1)
+    const record = parsed.failures[0]!
+    expect(record.commandExecutable).toBe('adb')
+    expect(record.groupRemained).toBe(false)
+    expect(record.probeBeforeTerm).toBe('eperm')
+    expect(record.probeAfterKill).toBe('esrch')
+    expect(record.termSent).toBe(false)
+    expect(record.killSent).toBe(false)
+    expect(record.termError).toEqual({ code: 'EPERM', errno: -1 })
+    expect(record.killError).toEqual({ code: 'EPERM', errno: -1 })
+    expect(record.callerPid).toBe(process.pid)
+    expect(Array.isArray(record.signalDeniedOwnership)).toBe(true)
+    expect(rawReport).not.toContain('PM_PATH_ENV_SECRET')
+  }
+  finally {
+    process.kill = originalKill
+    await session?.dispose().catch(() => {})
+    rmSync(root, { recursive: true, force: true })
+  }
+}, 20_000)

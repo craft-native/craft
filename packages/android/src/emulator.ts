@@ -65,6 +65,21 @@ export interface ProcessGroupMember {
   elapsedSeconds: number | null
 }
 
+export interface ProcessOwnershipSnapshot {
+  pid: number
+  ppid: number
+  pgid: number
+  uid: number | null
+  state: string
+  executable: string
+  elapsedSeconds: number | null
+}
+
+export interface SignalErrorInfo {
+  code: string | null
+  errno: number | null
+}
+
 export interface ProcessGroupDisposalFailure {
   recordedAt: string
   pgid: number
@@ -81,6 +96,23 @@ export interface ProcessGroupDisposalFailure {
   killElapsedMs: number
   totalElapsedMs: number
   members: ProcessGroupMember[]
+  /** Sanitized executable basename of the owned process/command (never args or paths, #659). */
+  commandExecutable?: string
+  /** Host caller PID and numeric UID when signals were attempted (#659). */
+  callerPid?: number
+  callerUid?: number | null
+  /** Outcome of kill(-pgid, 0) before SIGTERM and after SIGKILL (#659). */
+  probeBeforeTerm?: 'alive' | 'eperm' | 'esrch'
+  probeAfterKill?: 'alive' | 'eperm' | 'esrch'
+  /** Structured OS error code/errno when SIGTERM or SIGKILL was rejected (#659). */
+  termError?: SignalErrorInfo | null
+  killError?: SignalErrorInfo | null
+  /** Whether the group still existed when disposal finished (#659). */
+  groupRemained?: boolean
+  /** Sanitized ownership snapshot taken immediately when SIGTERM or SIGKILL failed (#659). */
+  signalDeniedOwnership?: ProcessOwnershipSnapshot[]
+  /** Sanitized ownership snapshot taken at disposal failure (#659). */
+  ownership?: ProcessOwnershipSnapshot[]
 }
 
 function executableBasename(raw: string): string {
@@ -192,6 +224,116 @@ export function readLinuxProcGroup(pgid: number, options: { procRoot?: string, c
     members.push({ pid, ppid, state, executable, elapsedSeconds })
   }
   return members.sort((a, b) => a.pid - b.pid)
+}
+
+/**
+ * Parse `ps -o pid=,ppid=,pgid=,uid=,stat=,etime=,comm=` output for one process
+ * group and its leader PID (even if recycled into another group), keeping only
+ * numeric PID/PPID/PGID/UID, state, executable basename and elapsed time (#659).
+ */
+export function parsePsProcessOwnership(output: string, pgid: number, childPid: number = pgid): ProcessOwnershipSnapshot[] {
+  const members: ProcessOwnershipSnapshot[] = []
+  for (const line of output.split(/\r?\n/)) {
+    const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(.+)$/.exec(line)
+    if (!match) continue
+    const pid = Number(match[1])
+    const ppid = Number(match[2])
+    const memberPgid = Number(match[3])
+    const uid = Number(match[4])
+    if ((memberPgid !== pgid && pid !== childPid) || !Number.isSafeInteger(pid) || !Number.isSafeInteger(ppid)) continue
+    members.push({
+      pid,
+      ppid,
+      pgid: memberPgid,
+      uid: Number.isSafeInteger(uid) ? uid : null,
+      state: match[5]!,
+      executable: executableBasename(match[7]!),
+      elapsedSeconds: parseElapsedTime(match[6]!),
+    })
+  }
+  return members.sort((a, b) => a.pid - b.pid)
+}
+
+/**
+ * Inspect Linux `/proc` for members of one process group and its leader PID,
+ * reading only `stat`, `status` (numeric `Uid:` line) and `exe` basename.
+ * Never reads `/proc/<pid>/cmdline` or `/proc/<pid>/environ` (#659).
+ */
+export function readLinuxProcOwnership(
+  pgid: number,
+  options: { childPid?: number, procRoot?: string, clkTck?: number } = {},
+): ProcessOwnershipSnapshot[] {
+  const childPid = options.childPid ?? pgid
+  const procRoot = options.procRoot ?? '/proc'
+  const clkTck = options.clkTck ?? linuxClkTck()
+  let uptimeSeconds: number | null = null
+  try {
+    const first = Number(readFileSync(join(procRoot, 'uptime'), 'utf8').trim().split(/\s+/)[0])
+    if (Number.isFinite(first) && first >= 0) uptimeSeconds = first
+  }
+  catch { /* Elapsed time remains null if uptime is unreadable. */ }
+  let entries: string[]
+  try { entries = readdirSync(procRoot) }
+  catch { return [] }
+  const members: ProcessOwnershipSnapshot[] = []
+  for (const entry of entries) {
+    if (!/^\d+$/.test(entry)) continue
+    let stat: string
+    try { stat = readFileSync(join(procRoot, entry, 'stat'), 'utf8') }
+    catch { continue }
+    const open = stat.indexOf('(')
+    const close = stat.lastIndexOf(')')
+    if (open <= 0 || close <= open) continue
+    const pid = Number(stat.slice(0, open).trim())
+    const comm = stat.slice(open + 1, close)
+    const fields = stat.slice(close + 1).trim().split(/\s+/)
+    const state = fields[0]
+    const ppid = Number(fields[1])
+    const memberPgid = Number(fields[2])
+    if (!state || (memberPgid !== pgid && pid !== childPid) || !Number.isSafeInteger(pid) || !Number.isSafeInteger(ppid)) continue
+    let executable = executableBasename(comm)
+    if (comm.length >= 15) {
+      try {
+        const exeName = executableBasename(readlinkSync(join(procRoot, entry, 'exe')))
+        if (exeName.startsWith(comm)) executable = exeName
+      }
+      catch { /* Unreadable /proc/<pid>/exe falls back to stat comm. */ }
+    }
+    let uid: number | null = null
+    try {
+      const status = readFileSync(join(procRoot, entry, 'status'), 'utf8')
+      const uidMatch = /^Uid:\s+(\d+)/m.exec(status)
+      if (uidMatch?.[1]) {
+        const parsed = Number(uidMatch[1])
+        if (Number.isSafeInteger(parsed)) uid = parsed
+      }
+    }
+    catch { /* Unreadable /proc/<pid>/status leaves uid null. */ }
+    const startTicks = Number(fields[19])
+    const elapsedSeconds = uptimeSeconds !== null && Number.isFinite(startTicks) && startTicks >= 0 && clkTck > 0
+      ? Math.max(0, Math.round((uptimeSeconds - startTicks / clkTck) * 1000) / 1000)
+      : null
+    members.push({ pid, ppid, pgid: memberPgid, uid, state, executable, elapsedSeconds })
+  }
+  return members.sort((a, b) => a.pid - b.pid)
+}
+
+/**
+ * Snapshot read-only process and group ownership for one owned process group
+ * and its leader PID on signal denial or disposal failure (#659).
+ */
+export function inspectProcessGroupOwnership(pgid: number, childPid: number = pgid): ProcessOwnershipSnapshot[] {
+  try {
+    if (process.platform === 'linux' && existsSync('/proc'))
+      return readLinuxProcOwnership(pgid, { childPid })
+    const args = process.platform === 'linux'
+      ? ['ps', '-eo', 'pid=,ppid=,pgid=,uid=,stat=,etime=,comm=']
+      : ['ps', '-ax', '-o', 'pid=,ppid=,pgid=,uid=,stat=,etime=,comm=']
+    const result = Bun.spawnSync(args, { stdout: 'pipe', stderr: 'pipe', timeout: 2000 })
+    if (result.exitCode !== 0) return []
+    return parsePsProcessOwnership(result.stdout.toString(), pgid, childPid)
+  }
+  catch { return [] }
 }
 
 /**
@@ -412,6 +554,7 @@ export async function createAndroidEmulator(options: AndroidEmulatorOptions): Pr
   interface OwnedProcess {
     process: ReturnType<typeof Bun.spawn>
     graceMs: number
+    executable: string
     output?: Promise<PromiseSettledResult<string>[]>
     stdout?: string
     closing?: Promise<void>
@@ -434,17 +577,33 @@ export async function createAndroidEmulator(options: AndroidEmulatorOptions): Pr
       hostCpuInterval: { totalDeltaMs, idleDeltaMs, busyDeltaMs: totalDeltaMs - idleDeltaMs },
     }, null, 2) + '\n')
   }
-  function groupExists(pid: number): boolean {
-    try { process.kill(-pid, 0); return true }
+  function probeGroup(pid: number): 'alive' | 'eperm' | 'esrch' {
+    try { process.kill(-pid, 0); return 'alive' }
     catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false
-      if ((error as NodeJS.ErrnoException).code === 'EPERM') return true
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'ESRCH') return 'esrch'
+      if (code === 'EPERM') return 'eperm'
       throw error
     }
+  }
+  function groupExists(pid: number): boolean {
+    return probeGroup(pid) !== 'esrch'
   }
   function signalGroup(pid: number, signal: NodeJS.Signals): void {
     try { process.kill(-pid, signal) }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error }
+  }
+  function toSignalErrorInfo(error: unknown): SignalErrorInfo {
+    const err = error as NodeJS.ErrnoException | undefined
+    return {
+      code: typeof err?.code === 'string' ? err.code : null,
+      errno: typeof err?.errno === 'number' ? err.errno : null,
+    }
+  }
+  function formatOwnershipSummary(entries: ProcessOwnershipSnapshot[]): string {
+    return entries
+      .map(member => `pid=${member.pid} ppid=${member.ppid} pgid=${member.pgid} uid=${member.uid ?? 'unknown'} state=${member.state} exe=${member.executable} elapsed=${member.elapsedSeconds === null ? 'unknown' : `${member.elapsedSeconds}s`}`)
+      .join(', ')
   }
   function recordDisposalFailure(failure: ProcessGroupDisposalFailure): void {
     try {
@@ -459,12 +618,13 @@ export async function createAndroidEmulator(options: AndroidEmulatorOptions): Pr
     }
     catch { /* Diagnostic recording must never replace the disposal failure. */ }
   }
-  async function disposeGroup(record: OwnedProcess): Promise<unknown[]> {
+  async function disposeGroup(record: OwnedProcess): Promise<{ errors: unknown[], diagnosticSummary?: string }> {
     const pid = record.process.pid
     const graceMs = record.graceMs
     const killWaitMs = 1000
     const errors: unknown[] = []
     const startedAt = performance.now()
+    const callerUid = typeof process.getuid === 'function' ? process.getuid() : null
     let childExited = record.process.exitCode !== null || record.process.signalCode !== null
     let childExitCode: number | null = record.process.exitCode
     let childSignalCode: string | null = record.process.signalCode
@@ -479,25 +639,82 @@ export async function createAndroidEmulator(options: AndroidEmulatorOptions): Pr
       if (!childExited) await Promise.race([childSettled, Bun.sleep(10)])
       else await Bun.sleep(10)
     }
-    if (!groupExists(pid)) return errors
+    const probeBeforeTerm = probeGroup(pid)
+    if (probeBeforeTerm === 'esrch') return { errors }
     let termSent = false
-    try { signalGroup(pid, 'SIGTERM'); termSent = true } catch (error) { errors.push(error) }
+    let termError: SignalErrorInfo | null = null
+    let signalDeniedOwnership: ProcessOwnershipSnapshot[] | undefined
+    try { signalGroup(pid, 'SIGTERM'); termSent = true }
+    catch (error) {
+      errors.push(error)
+      termError = toSignalErrorInfo(error)
+      // #659: snapshot read-only group/leader ownership at the instant the OS
+      // rejects a signal, before a transient macOS group disappears.
+      signalDeniedOwnership = inspectProcessGroupOwnership(pid, pid)
+    }
     if (termSent) {
       const grace = performance.now() + graceMs
       while (groupExists(pid) && performance.now() < grace) await waitSlice()
     }
     const termElapsedMs = Math.round(performance.now() - startedAt)
-    if (!groupExists(pid)) return errors
+    const probeBeforeKill = probeGroup(pid)
+    if (probeBeforeKill === 'esrch') {
+      if (errors.length) {
+        const totalElapsedMs = Math.round(performance.now() - startedAt)
+        const denied = signalDeniedOwnership ?? []
+        recordDisposalFailure({
+          recordedAt: new Date().toISOString(),
+          pgid: pid,
+          childPid: pid,
+          childExited,
+          childExitCode,
+          childSignalCode,
+          childExitedElapsedMs,
+          graceMs,
+          killWaitMs,
+          termSent,
+          killSent: false,
+          termElapsedMs,
+          killElapsedMs: 0,
+          totalElapsedMs,
+          members: [],
+          commandExecutable: record.executable,
+          callerPid: process.pid,
+          callerUid,
+          probeBeforeTerm,
+          probeAfterKill: 'esrch',
+          termError,
+          killError: null,
+          groupRemained: false,
+          signalDeniedOwnership: denied,
+          ownership: [],
+        })
+        const diagnosticSummary = `cmd=${record.executable} pgid=${pid} childExited=${childExited} callerUid=${callerUid ?? 'unknown'} probeBeforeTerm=${probeBeforeTerm} probeAfterKill=esrch termError=${termError?.code ?? 'none'} killError=none deniedOwnership=[${formatOwnershipSummary(denied)}]`
+        return { errors, diagnosticSummary }
+      }
+      return { errors }
+    }
     let killSent = false
+    let killError: SignalErrorInfo | null = null
     const killStartedAt = performance.now()
-    try { signalGroup(pid, 'SIGKILL'); killSent = true } catch (error) { errors.push(error) }
+    try { signalGroup(pid, 'SIGKILL'); killSent = true }
+    catch (error) {
+      errors.push(error)
+      killError = toSignalErrorInfo(error)
+      if (!signalDeniedOwnership || signalDeniedOwnership.length === 0)
+        signalDeniedOwnership = inspectProcessGroupOwnership(pid, pid)
+    }
     const deadline = killStartedAt + killWaitMs
     while (groupExists(pid) && performance.now() < deadline) await waitSlice()
     if (groupExists(pid) && !childExited) await Promise.race([childSettled, Bun.sleep(0)])
     const killElapsedMs = Math.round(performance.now() - killStartedAt)
     const totalElapsedMs = Math.round(performance.now() - startedAt)
-    if (groupExists(pid)) {
-      const members = inspectProcessGroup(pid)
+    const probeAfterKill = probeGroup(pid)
+    const groupRemained = probeAfterKill !== 'esrch'
+    if (groupRemained || errors.length) {
+      const members = groupRemained ? inspectProcessGroup(pid) : []
+      const ownership = groupRemained ? inspectProcessGroupOwnership(pid, pid) : []
+      const denied = signalDeniedOwnership ?? []
       recordDisposalFailure({
         recordedAt: new Date().toISOString(),
         pgid: pid,
@@ -514,19 +731,33 @@ export async function createAndroidEmulator(options: AndroidEmulatorOptions): Pr
         killElapsedMs,
         totalElapsedMs,
         members,
+        commandExecutable: record.executable,
+        callerPid: process.pid,
+        callerUid,
+        probeBeforeTerm,
+        probeAfterKill,
+        termError,
+        killError,
+        groupRemained,
+        signalDeniedOwnership: denied,
+        ownership,
       })
-      const summary = members.map(member => `pid=${member.pid} ppid=${member.ppid} state=${member.state} exe=${member.executable} elapsed=${member.elapsedSeconds === null ? 'unknown' : `${member.elapsedSeconds}s`}`).join(', ')
-      throw new AggregateError(
-        [...errors, new Error(`Owned Android process group ${pid} remained after disposal (childExited=${childExited}, totalElapsedMs=${totalElapsedMs}, members=[${summary}])`)],
-        `Android cleanup failed; private registry retained at ${owned}`,
-      )
+      const diagnosticSummary = `cmd=${record.executable} pgid=${pid} childExited=${childExited} callerUid=${callerUid ?? 'unknown'} probeBeforeTerm=${probeBeforeTerm} probeAfterKill=${probeAfterKill} termError=${termError?.code ?? 'none'} killError=${killError?.code ?? 'none'} deniedOwnership=[${formatOwnershipSummary(denied)}]`
+      if (groupRemained) {
+        const summary = members.map(member => `pid=${member.pid} ppid=${member.ppid} state=${member.state} exe=${member.executable} elapsed=${member.elapsedSeconds === null ? 'unknown' : `${member.elapsedSeconds}s`}`).join(', ')
+        throw new AggregateError(
+          [...errors, new Error(`Owned Android process group ${pid} remained after disposal (childExited=${childExited}, totalElapsedMs=${totalElapsedMs}, members=[${summary}], ${diagnosticSummary})`)],
+          `Android cleanup failed; private registry retained at ${owned}`,
+        )
+      }
+      return { errors, diagnosticSummary }
     }
-    return errors
+    return { errors }
   }
   function closeProcess(record: OwnedProcess): Promise<void> {
     if (record.closing) return record.closing
     const attempt = (async () => {
-      const errors = await disposeGroup(record)
+      const { errors, diagnosticSummary } = await disposeGroup(record)
       await record.process.exited
       if (record.output) {
         let timer: ReturnType<typeof setTimeout> | undefined
@@ -542,7 +773,12 @@ export async function createAndroidEmulator(options: AndroidEmulatorOptions): Pr
         finally { if (timer) clearTimeout(timer) }
       }
       processes.delete(record)
-      if (errors.length) throw new AggregateError(errors, 'Owned Android process cleanup encountered an error')
+      if (errors.length) {
+        const message = diagnosticSummary
+          ? `Owned Android process cleanup encountered an error (${diagnosticSummary})`
+          : 'Owned Android process cleanup encountered an error'
+        throw new AggregateError(errors, message)
+      }
     })()
     record.closing = attempt
     void attempt.catch(() => { if (record.closing === attempt) record.closing = undefined })
@@ -552,7 +788,7 @@ export async function createAndroidEmulator(options: AndroidEmulatorOptions): Pr
     options.signal?.throwIfAborted()
     const startedAt = new Date().toISOString()
     const command = Bun.spawn(args, { env, detached: true, stdin: input === undefined ? 'ignore' : new TextEncoder().encode(input), stdout: 'pipe', stderr: 'pipe' })
-    const record: OwnedProcess = { process: command, graceMs: 250, output: Promise.allSettled([new Response(command.stdout).text(), new Response(command.stderr).text()]) }
+    const record: OwnedProcess = { process: command, graceMs: 250, executable: executableBasename(args[0]!), output: Promise.allSettled([new Response(command.stdout).text(), new Response(command.stderr).text()]) }
     processes.add(record)
     let stop!: (reason: 'aborted' | 'timeout') => void
     const stopping = new Promise<'aborted' | 'timeout'>((resolve) => { stop = resolve })
@@ -675,7 +911,7 @@ export async function createAndroidEmulator(options: AndroidEmulatorOptions): Pr
     child = Bun.spawn([executable, '-avd', name, '-port', String(port), '-no-window', '-no-snapshot', '-no-audio', '-no-boot-anim', '-gpu', 'software', '-memory', String(memoryMb), '-cores', String(virtualCpus), '-accel', options.acceleration === 'software' ? 'off' : 'on'], { env, detached: true, stdout: log, stderr: log })
     // Keep the established ten-second guest shutdown budget, and own every
     // descendant before the caller can cancel or receive the session.
-    processes.add({ process: child, graceMs: 10_000 })
+    processes.add({ process: child, graceMs: 10_000, executable: executableBasename(executable) })
     if (options.signal?.aborted) onAbort()
     identity = {
       image: options.image, acceleration: options.acceleration, accelerationProbeExitCode: acceleration.code,

@@ -58,7 +58,7 @@ export const nativeMessages = true
 export const nativeMapProviders = ['google', 'maplibre'] as const
 export { runKotlinFixture } from './testing.js'
 export { createAndroidEmulator } from './emulator.js'
-export type { AndroidEmulatorOptions, AndroidEmulatorSession, ProcessGroupDisposalFailure, ProcessGroupMember } from './emulator.js'
+export type { AndroidEmulatorOptions, AndroidEmulatorSession, ProcessGroupDisposalFailure, ProcessGroupMember, ProcessOwnershipSnapshot, SignalErrorInfo } from './emulator.js'
 
 /** Package custom fonts and their licenses; removed fonts cannot linger in the app. */
 export function syncNativeFonts(fonts: CraftAndroidConfig['nativeFonts'], output: string): string[] {
