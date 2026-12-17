@@ -1435,9 +1435,9 @@ writeFileSync(join(dir, 'ios-permissions.json'), JSON.stringify({ version: 1, ma
     expect(source).toContain('guard key != scrollTargetKey else { return }')
     // A target created by the same render is retried until it is laid out.
     expect(source).toContain('pendingScrollTarget = (target.id, target.animated, target.attempts + 1)')
-    // A transformed child is placed without its (undefined) frame.
-    expect(source).toContain('if child.transform.isIdentity {')
-    expect(source).toContain('if child.center != center { child.center = center; moved = true }')
+    // A transformed child (2D or 3D, with any transformOrigin) is placed without its (undefined) frame (#665).
+    expect(source).toContain('if CATransform3DIsIdentity(child.layer.transform) {')
+    expect(source).toContain('if child.layer.position != position { child.layer.position = position; moved = true }')
     // Snapping never takes a pixel off a label, which would truncate it.
     expect(source).toContain('snapped.size = CraftNativeFlexLayout.ceiled(frame.size, scale: scale, atLeast: snapped.size)')
   })

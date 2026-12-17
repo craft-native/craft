@@ -8934,6 +8934,153 @@ final class NativeAnimationNextUnitTests: XCTestCase {
     }
 }
 
+/// Real UIKit verification of `transformOrigin` (`CALayer.anchorPoint` with
+/// frame/position compensation across layout passes) and 3D `perspective`
+/// (`CATransform3D.m34 = -1 / perspective`) (#665).
+final class NativeTransformOriginAndPerspectiveUnitTests: XCTestCase {
+    private func find(_ testID: String, in root: UIView) -> UIView? {
+        if root.accessibilityIdentifier == testID { return root }
+        for child in root.subviews { if let found = find(testID, in: child) { return found } }
+        return nil
+    }
+
+    private func positionedBox(width: CGFloat = 100, height: CGFloat = 40, extra: [String: Any]) -> [String: Any] {
+        var boxStyle: [String: Any] = [
+            "position": "absolute",
+            "left": 20,
+            "top": 30,
+            "width": width,
+            "height": height,
+            "backgroundColor": "#111827",
+        ]
+        for (k, v) in extra { boxStyle[k] = v }
+        return [
+            "id": "root",
+            "type": "View",
+            "style": ["width": 320, "height": 240, "backgroundColor": "#ffffff"],
+            "children": [
+                ["id": "menu", "type": "View", "props": ["testID": "origin-box"], "style": boxStyle],
+            ],
+        ]
+    }
+
+    private func assertFrame(_ actual: CGRect, x: CGFloat, y: CGFloat, width: CGFloat, height: CGFloat, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(actual.minX, x, accuracy: 0.01, file: file, line: line)
+        XCTAssertEqual(actual.minY, y, accuracy: 0.01, file: file, line: line)
+        XCTAssertEqual(actual.width, width, accuracy: 0.01, file: file, line: line)
+        XCTAssertEqual(actual.height, height, accuracy: 0.01, file: file, line: line)
+    }
+
+    func testTransformOriginKeywordsPercentagesAndPointsPreserveLayoutFrame() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 320, height: 240)
+        let host = CraftNativeScreenController(config: CraftConfig())
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.rootViewController = nil; window.isHidden = true }
+
+        // Origin-aware menu anchored at top-right, scaled 0.5x around (120, 30).
+        host.render(positionedBox(extra: [
+            "transformOrigin": "top right",
+            "transform": [["scale": 0.5]],
+        ]))
+        host.view.layoutIfNeeded()
+        let box = try XCTUnwrap(find("origin-box", in: host.view))
+        XCTAssertEqual(box.layer.anchorPoint.x, 1.0, accuracy: 0.001)
+        XCTAssertEqual(box.layer.anchorPoint.y, 0.0, accuracy: 0.001)
+        XCTAssertEqual(box.bounds.size.width, 100, accuracy: 0.5)
+        XCTAssertEqual(box.bounds.size.height, 40, accuracy: 0.5)
+        XCTAssertEqual(box.layer.position.x, 120, accuracy: 0.5)
+        XCTAssertEqual(box.layer.position.y, 30, accuracy: 0.5)
+        // Visual scaled frame stays pinned to top-right (120, 30): [70..120, 30..50].
+        assertFrame(box.frame, x: 70, y: 30, width: 50, height: 20)
+
+        // Changing transformOrigin on the retained view preserves its untransformed frame.
+        host.render(positionedBox(extra: ["transformOrigin": "25% 75%"]))
+        host.view.layoutIfNeeded()
+        XCTAssertEqual(box.layer.anchorPoint.x, 0.25, accuracy: 0.001)
+        XCTAssertEqual(box.layer.anchorPoint.y, 0.75, accuracy: 0.001)
+        assertFrame(box.frame, x: 20, y: 30, width: 100, height: 40)
+
+        // Point offsets resolve against current bounds and update when resized.
+        host.render(positionedBox(width: 100, height: 40, extra: ["transformOrigin": "20px 10px"]))
+        host.view.layoutIfNeeded()
+        XCTAssertEqual(box.layer.anchorPoint.x, 0.2, accuracy: 0.001)
+        XCTAssertEqual(box.layer.anchorPoint.y, 0.25, accuracy: 0.001)
+        assertFrame(box.frame, x: 20, y: 30, width: 100, height: 40)
+
+        host.render(positionedBox(width: 200, height: 40, extra: ["transformOrigin": "20px 10px"]))
+        host.view.layoutIfNeeded()
+        XCTAssertEqual(box.layer.anchorPoint.x, 0.1, accuracy: 0.001)
+        XCTAssertEqual(box.layer.anchorPoint.y, 0.25, accuracy: 0.001)
+        assertFrame(box.frame, x: 20, y: 30, width: 200, height: 40)
+
+        // Tuple and single-keyword forms, plus removing transformOrigin restores center.
+        host.render(positionedBox(width: 200, height: 40, extra: ["transformOrigin": [40, "bottom"]]))
+        host.view.layoutIfNeeded()
+        XCTAssertEqual(box.layer.anchorPoint.x, 0.2, accuracy: 0.001)
+        XCTAssertEqual(box.layer.anchorPoint.y, 1.0, accuracy: 0.001)
+        assertFrame(box.frame, x: 20, y: 30, width: 200, height: 40)
+
+        host.render(positionedBox(width: 200, height: 40, extra: ["transformOrigin": "NaN% Infinitypx"]))
+        host.view.layoutIfNeeded()
+        XCTAssertEqual(box.layer.anchorPoint.x, 0.5, accuracy: 0.001)
+        XCTAssertEqual(box.layer.anchorPoint.y, 0.5, accuracy: 0.001)
+        assertFrame(box.frame, x: 20, y: 30, width: 200, height: 40)
+    }
+
+    func testPerspectiveSetsM34On3DRotationsAndRejectsInvalidValues() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 320, height: 240)
+        let host = CraftNativeScreenController(config: CraftConfig())
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.rootViewController = nil; window.isHidden = true }
+
+        // Top-level perspective + rotateY applies real foreshortening (non-zero m34 and m14).
+        host.render(positionedBox(extra: [
+            "perspective": 800,
+            "transform": [["rotateY": "30deg"]],
+        ]))
+        host.view.layoutIfNeeded()
+        let box = try XCTUnwrap(find("origin-box", in: host.view))
+        let cos30 = cos(CGFloat.pi / 6)
+        XCTAssertEqual(box.layer.transform.m34, cos30 * (-1.0 / 800.0), accuracy: 0.0001)
+        XCTAssertGreaterThan(abs(box.layer.transform.m14), 0.0001, "3D Y-rotation with perspective must foreshorten X")
+
+        // Inline `{ perspective }` transform entry overrides top-level perspective.
+        host.render(positionedBox(extra: [
+            "perspective": 800,
+            "transform": [["perspective": 500], ["rotateY": "30deg"]],
+        ]))
+        host.view.layoutIfNeeded()
+        XCTAssertEqual(box.layer.transform.m34, cos30 * (-1.0 / 500.0), accuracy: 0.0001)
+
+        // Non-positive or non-finite perspective is ignored (orthographic fallback).
+        host.render(positionedBox(extra: [
+            "perspective": -200,
+            "transform": [["rotateY": "30deg"]],
+        ]))
+        host.view.layoutIfNeeded()
+        XCTAssertEqual(box.layer.transform.m34, 0, accuracy: 0.00001)
+        XCTAssertEqual(box.layer.transform.m14, 0, accuracy: 0.00001)
+
+        // Changing transformOrigin alone during craft.animation.next() does not spuriously animate position.
+        if !UIAccessibility.isReduceMotionEnabled {
+            host.render(positionedBox(extra: ["transformOrigin": "center"]))
+            host.view.layoutIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            host.beginAnimatedChange(["duration": 0.35, "curve": "spring"])
+            host.render(positionedBox(extra: ["transformOrigin": "top right", "transform": [["scale": 0.85]]]))
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            XCTAssertNil(box.layer.animation(forKey: "craft.change.position"), "anchor compensation without frame movement must not animate position")
+            XCTAssertNotNil(box.layer.animation(forKey: "craft.change.transform"))
+        }
+    }
+}
+
 /// Tells a test when a refresh control is asked to end, before UIKit acts on
 /// it: `endRefreshing` is exchanged for the life of one observer.
 enum RefreshEndProbe {

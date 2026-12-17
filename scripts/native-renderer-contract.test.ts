@@ -2742,7 +2742,7 @@ describe('native renderer component contract', () => {
     expect(ios).toContain('private func layoutFrame(of view: UIView) -> CGRect')
     expect(ios).toContain('view.craftLayoutStyle = .empty\n        // Detaching a retained child must invalidate')
     expect(ios).toContain('invalidateMeasurements()\n    }\n\n    /// Forgets measured sizes')
-    expect(ios).toContain('guard !view.transform.isIdentity else { return view.frame }')
+    expect(ios).toContain('guard !CATransform3DIsIdentity(view.layer.transform) else { return view.frame }')
     expect(ios).toContain('let frame = layoutFrame(of: node.view)')
     expect(ios).toContain('if !applied.isEmpty {')
     expect(ios).toContain('scheduleLayoutEvents()')

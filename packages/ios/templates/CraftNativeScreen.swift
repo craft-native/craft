@@ -3332,6 +3332,106 @@ private var craftNativeCornerRadiusKey: UInt8 = 0
 private var craftNativeCornerRadiiKey: UInt8 = 0
 private var craftNativeBorderLayerKey: UInt8 = 0
 private var craftNativeSideBorderLayersKey: UInt8 = 0
+private var craftNativeTransformOriginKey: UInt8 = 0
+private var craftNativePerspectiveKey: UInt8 = 0
+
+/// Parsed `transformOrigin` style value (#665). Keywords and percentages map
+/// directly to normalized `CALayer.anchorPoint` fractions; point offsets
+/// resolve against the view's laid-out bounds size.
+struct CraftNativeTransformOrigin: Equatable {
+    enum Axis: Equatable {
+        case fraction(CGFloat)
+        case points(CGFloat)
+    }
+
+    let x: Axis
+    let y: Axis
+
+    static let center = CraftNativeTransformOrigin(x: .fraction(0.5), y: .fraction(0.5))
+
+    func anchorPoint(for size: CGSize) -> CGPoint {
+        let ax: CGFloat
+        switch x {
+        case .fraction(let value): ax = value
+        case .points(let value): ax = size.width > 0 ? value / size.width : 0.5
+        }
+        let ay: CGFloat
+        switch y {
+        case .fraction(let value): ay = value
+        case .points(let value): ay = size.height > 0 ? value / size.height : 0.5
+        }
+        return CGPoint(
+            x: ax.isFinite ? min(max(ax, -1_000), 1_000) : 0.5,
+            y: ay.isFinite ? min(max(ay, -1_000), 1_000) : 0.5
+        )
+    }
+
+    static func parse(_ raw: Any?) -> CraftNativeTransformOrigin {
+        guard let raw, !(raw is NSNull) else { return .center }
+        if let list = raw as? [Any], !list.isEmpty {
+            let x = parseAxis(list[0], horizontal: true) ?? .fraction(0.5)
+            let y = list.count > 1 ? (parseAxis(list[1], horizontal: false) ?? .fraction(0.5)) : .fraction(0.5)
+            return CraftNativeTransformOrigin(x: x, y: y)
+        }
+        guard let text = raw as? String else { return .center }
+        let tokens = text.split(whereSeparator: { $0.isWhitespace }).map { $0.lowercased() }
+        guard !tokens.isEmpty else { return .center }
+        if tokens.count == 1 {
+            let token = tokens[0]
+            switch token {
+            case "top": return CraftNativeTransformOrigin(x: .fraction(0.5), y: .fraction(0))
+            case "bottom": return CraftNativeTransformOrigin(x: .fraction(0.5), y: .fraction(1))
+            case "left": return CraftNativeTransformOrigin(x: .fraction(0), y: .fraction(0.5))
+            case "right": return CraftNativeTransformOrigin(x: .fraction(1), y: .fraction(0.5))
+            case "center": return .center
+            default:
+                return CraftNativeTransformOrigin(x: parseAxis(token, horizontal: true) ?? .fraction(0.5), y: .fraction(0.5))
+            }
+        }
+        let first = tokens[0]
+        let second = tokens[1]
+        let firstVerticalOnly = first == "top" || first == "bottom"
+        let secondHorizontalOnly = second == "left" || second == "right"
+        let swap = (firstVerticalOnly && (secondHorizontalOnly || second == "center"))
+            || (first == "center" && secondHorizontalOnly)
+        let xToken = swap ? second : first
+        let yToken = swap ? first : second
+        return CraftNativeTransformOrigin(
+            x: parseAxis(xToken, horizontal: true) ?? .fraction(0.5),
+            y: parseAxis(yToken, horizontal: false) ?? .fraction(0.5)
+        )
+    }
+
+    private static func parseAxis(_ raw: Any, horizontal: Bool) -> Axis? {
+        if let value = styleNumber(raw) { return .points(value) }
+        guard let text = (raw as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !text.isEmpty else {
+            return nil
+        }
+        if horizontal {
+            if text == "left" { return .fraction(0) }
+            if text == "center" { return .fraction(0.5) }
+            if text == "right" { return .fraction(1) }
+        } else {
+            if text == "top" { return .fraction(0) }
+            if text == "center" { return .fraction(0.5) }
+            if text == "bottom" { return .fraction(1) }
+        }
+        if text.hasSuffix("%"), let rawPercent = Double(text.dropLast()), rawPercent.isFinite {
+            let fraction = CGFloat(rawPercent / 100.0)
+            return fraction.isFinite ? .fraction(min(max(fraction, -1_000), 1_000)) : nil
+        }
+        let numericText = text.hasSuffix("px") ? String(text.dropLast(2)) : text
+        if let rawPoints = Double(numericText), rawPoints.isFinite {
+            return .points(craftNativeLayoutNumber(CGFloat(rawPoints)))
+        }
+        return nil
+    }
+}
+
+private final class CraftNativeTransformOriginBox: NSObject {
+    let origin: CraftNativeTransformOrigin
+    init(_ origin: CraftNativeTransformOrigin) { self.origin = origin }
+}
 
 private let craftAllCorners: CACornerMask = [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMaxXMaxYCorner, .layerMinXMaxYCorner]
 
@@ -3403,6 +3503,36 @@ extension UIView {
             objc_setAssociatedObject(self, &craftNativeCornerRadiiKey, newValue?.map { NSNumber(value: Double($0)) }, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
             craftApplyCornerRadius()
         }
+    }
+
+    var craftTransformOrigin: CraftNativeTransformOrigin {
+        get { (objc_getAssociatedObject(self, &craftNativeTransformOriginKey) as? CraftNativeTransformOriginBox)?.origin ?? .center }
+        set { objc_setAssociatedObject(self, &craftNativeTransformOriginKey, CraftNativeTransformOriginBox(newValue), .OBJC_ASSOCIATION_RETAIN_NONATOMIC) }
+    }
+
+    var craftPerspective: CGFloat? {
+        get { (objc_getAssociatedObject(self, &craftNativePerspectiveKey) as? NSNumber).map { CGFloat(truncating: $0) } }
+        set { objc_setAssociatedObject(self, &craftNativePerspectiveKey, newValue.map { NSNumber(value: Double($0)) }, .OBJC_ASSOCIATION_RETAIN_NONATOMIC) }
+    }
+
+    /// Updates `layer.anchorPoint` while adjusting `layer.position` so the
+    /// view's untransformed frame stays fixed in its parent (#665).
+    func craftSetAnchorPointPreservingFrame(_ anchor: CGPoint) {
+        guard layer.anchorPoint != anchor else { return }
+        let old = layer.anchorPoint
+        let saved = layer.transform
+        let hasTransform = !CATransform3DIsIdentity(saved)
+        if hasTransform { layer.transform = CATransform3DIdentity }
+        let size = bounds.size
+        let originX = layer.position.x - size.width * old.x
+        let originY = layer.position.y - size.height * old.y
+        layer.anchorPoint = anchor
+        layer.position = CGPoint(x: originX + size.width * anchor.x, y: originY + size.height * anchor.y)
+        if hasTransform { layer.transform = saved }
+    }
+
+    func craftSyncTransformOriginAnchor() {
+        craftSetAnchorPointPreservingFrame(craftTransformOrigin.anchorPoint(for: bounds.size))
     }
 
     func craftApplyCornerRadius() {
@@ -4139,15 +4269,22 @@ private class CraftNativeFlowView: UIStackView {
             if child is UILabel {
                 snapped.size = CraftNativeFlexLayout.ceiled(frame.size, scale: scale, atLeast: snapped.size)
             }
-            if child.transform.isIdentity {
+            let anchor = child.craftTransformOrigin.anchorPoint(for: snapped.size)
+            if child.layer.anchorPoint != anchor { child.layer.anchorPoint = anchor }
+            if CATransform3DIsIdentity(child.layer.transform) {
                 if child.frame != snapped { child.frame = snapped; moved = true }
             } else {
-                // A transformed child (a sticky header, a scaled spinner) is
-                // placed by bounds and center: its frame is undefined then.
+                // A transformed child (a sticky header, a scaled spinner, a
+                // 3D-tilted card, or an origin-anchored menu) is placed by
+                // bounds and anchor-adjusted position: UIView.frame is
+                // undefined while transformed (#665).
                 let size = CGRect(origin: child.bounds.origin, size: snapped.size)
-                let center = CGPoint(x: snapped.midX, y: snapped.midY)
+                let position = CGPoint(
+                    x: snapped.minX + snapped.width * anchor.x,
+                    y: snapped.minY + snapped.height * anchor.y
+                )
                 if child.bounds != size { child.bounds = size; moved = true }
-                if child.center != center { child.center = center; moved = true }
+                if child.layer.position != position { child.layer.position = position; moved = true }
             }
             child.craftApplyCornerRadius()
         }
@@ -13287,6 +13424,8 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
                 scale = 1
             }
             indicator.indicatorScale = scale
+            indicator.craftTransformOrigin = CraftNativeTransformOrigin.parse(style["transformOrigin"])
+            indicator.craftPerspective = transformPerspective(style["perspective"])
             applyTransform(style["transform"], to: indicator)
             indicator.color = color(props["color"]) ?? color(style["color"]) ?? .tintColor
             indicator.hidesWhenStopped = props["hidesWhenStopped"] as? Bool ?? true
@@ -14206,10 +14345,11 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
     /// the authored layout in the parent coordinate space, matching Android's
     /// left/top/right/bottom values rather than the transformed visual bounds.
     private func layoutFrame(of view: UIView) -> CGRect {
-        guard !view.transform.isIdentity else { return view.frame }
+        guard !CATransform3DIsIdentity(view.layer.transform) else { return view.frame }
+        let anchor = view.layer.anchorPoint
         return CGRect(
-            x: view.center.x - view.bounds.width / 2,
-            y: view.center.y - view.bounds.height / 2,
+            x: view.layer.position.x - view.bounds.width * anchor.x,
+            y: view.layer.position.y - view.bounds.height * anchor.y,
             width: view.bounds.width,
             height: view.bounds.height
         )
@@ -14874,6 +15014,8 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
             colors: sideColorKeys.map { color(style[$0]) ?? borderColor }
         )
         view.layer.zPosition = styleNumber(style["zIndex"]) ?? 0
+        view.craftTransformOrigin = CraftNativeTransformOrigin.parse(style["transformOrigin"])
+        view.craftPerspective = transformPerspective(style["perspective"])
         applyTransform(style["transform"], to: view)
         let elevation = max(0, styleNumber(style["elevation"]) ?? 0)
         let shadowColor = color(style["shadowColor"]) ?? .black
@@ -14930,9 +15072,18 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         let intrinsicScale = (view as? CraftNativeActivityIndicatorView)?.indicatorScale ?? 1
         view.layer.transform = CATransform3DIdentity
         view.transform = CGAffineTransform(scaleX: intrinsicScale, y: intrinsicScale)
-        guard let transforms = raw as? [[String: Any]] else { return }
+        view.craftSyncTransformOriginAnchor()
+        let transforms = raw as? [[String: Any]] ?? []
+        var perspective = view.craftPerspective
+        for transform in transforms {
+            if let value = transformPerspective(transform["perspective"]) { perspective = value }
+        }
         var affine = CGAffineTransform.identity
         var threeDimensional = CATransform3DIdentity
+        if let perspective {
+            let m34 = -1.0 / perspective
+            if m34.isFinite { threeDimensional.m34 = m34 }
+        }
         var hasThreeDimensionalRotation = false
         for transform in transforms {
             if let value = styleNumber(transform["translateX"]) { affine = affine.translatedBy(x: value, y: 0) }
@@ -14953,11 +15104,25 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
             }
         }
         affine = affine.scaledBy(x: intrinsicScale, y: intrinsicScale)
-        if hasThreeDimensionalRotation {
-            view.layer.transform = CATransform3DConcat(CATransform3DMakeAffineTransform(affine), threeDimensional)
+        if hasThreeDimensionalRotation || threeDimensional.m34 != 0 {
+            view.layer.transform = CATransform3DConcat(threeDimensional, CATransform3DMakeAffineTransform(affine))
         } else {
             view.transform = affine
         }
+    }
+
+    private func transformPerspective(_ raw: Any?) -> CGFloat? {
+        let candidate: CGFloat?
+        if let value = number(raw) {
+            candidate = value
+        } else if let text = (raw as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !text.isEmpty {
+            let numeric = text.hasSuffix("px") ? String(text.dropLast(2)) : text
+            candidate = Double(numeric).map { CGFloat($0) }
+        } else {
+            candidate = nil
+        }
+        guard let value = candidate, value.isFinite, value > 0, (-1.0 / value).isFinite else { return nil }
+        return value
     }
 
     private func transformAngle(_ raw: Any?) -> CGFloat? {
@@ -16432,6 +16597,7 @@ final class CraftNativeAnimationRecord {
     let frame: CGRect
     let frameOnScreen: CGRect
     let position: CGPoint
+    let anchorPoint: CGPoint
     let boundsSize: CGSize
     let transform: CATransform3D
     let cornerRadius: CGFloat
@@ -16453,6 +16619,7 @@ final class CraftNativeAnimationRecord {
         frame = view.frame
         frameOnScreen = view.superview?.convert(view.frame, to: screen) ?? view.frame
         position = view.layer.position
+        anchorPoint = view.layer.anchorPoint
         boundsSize = view.bounds.size
         transform = view.layer.transform
         cornerRadius = view.layer.cornerRadius
@@ -16763,8 +16930,19 @@ extension CraftNativeScreenController {
                 // Use untransformed layer position and bounds.size so transform
                 // changes never double-scale layout bounds (#664).
                 if record.superview === stays.superview {
-                    if record.position != stays.layer.position {
-                        animate(stays.layer, "position", from: record.position)
+                    let startPosition: CGPoint
+                    if record.anchorPoint == stays.layer.anchorPoint {
+                        startPosition = record.position
+                    } else {
+                        let oldOriginX = record.position.x - record.boundsSize.width * record.anchorPoint.x
+                        let oldOriginY = record.position.y - record.boundsSize.height * record.anchorPoint.y
+                        startPosition = CGPoint(
+                            x: oldOriginX + record.boundsSize.width * stays.layer.anchorPoint.x,
+                            y: oldOriginY + record.boundsSize.height * stays.layer.anchorPoint.y
+                        )
+                    }
+                    if startPosition != stays.layer.position {
+                        animate(stays.layer, "position", from: startPosition)
                     }
                     if record.boundsSize != stays.bounds.size {
                         animate(stays.layer, "bounds.size", from: record.boundsSize)
