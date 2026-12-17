@@ -1403,6 +1403,19 @@ final class CraftWebAudio {
 
     deinit {
         pump?.invalidate()
+        if let engineObserver { NotificationCenter.default.removeObserver(engineObserver) }
+        observers.forEach(NotificationCenter.default.removeObserver)
+        engine?.stop()
+        if claimedSession {
+            let respectedSilentSwitch = !claimedPlayback
+            if Thread.isMainThread {
+                CraftNativeSounds.releaseSession(respectedSilentSwitch: respectedSilentSwitch)
+            } else {
+                DispatchQueue.main.async {
+                    CraftNativeSounds.releaseSession(respectedSilentSwitch: respectedSilentSwitch)
+                }
+            }
+        }
     }
 
     /// Installs the native half and the `AudioContext` API in a screen's
@@ -1453,15 +1466,19 @@ final class CraftWebAudio {
     func close() {
         for id in Array(contexts.keys) { closeContext(id) }
         buffers.removeAll()
+        pump?.invalidate()
+        pump = nil
+        script = nil
         stopEngine()
     }
 
     // MARK: Contexts
 
     private func open(_ id: Int, requestedRate: Double) -> [String: Any]? {
+        if contexts[id] != nil { closeContext(id) }
         let session = AVAudioSession.sharedInstance()
         let hardware = session.sampleRate > 0 ? session.sampleRate : 44_100
-        let rate = (3_000...768_000).contains(requestedRate) ? requestedRate : hardware
+        let rate = requestedRate.isFinite && (3_000...768_000).contains(requestedRate) ? requestedRate : hardware
         let graph = CraftAudioGraph(sampleRate: rate)
         let context = Context(graph: graph)
         contexts[id] = context
@@ -1757,9 +1774,9 @@ final class CraftWebAudio {
 
     /// An AudioBuffer's channels, copied straight out of its Float32Arrays.
     private static func copyBuffer(_ rate: Double, _ length: Int, _ channels: JSValue) -> CraftAudioBufferData? {
-        guard length > 0, rate > 0, let context = JSContext.current() else { return nil }
+        guard length > 0, rate.isFinite, rate > 0, let context = JSContext.current() else { return nil }
         let count = Int(channels.objectForKeyedSubscript("length")?.toInt32() ?? 0)
-        guard count > 0 else { return nil }
+        guard count > 0, count <= 32 else { return nil }
         let data = CraftAudioBufferData(sampleRate: rate, length: length, channelCount: count)
         let script = context.jsGlobalContextRef
         for index in 0..<count {

@@ -5932,6 +5932,22 @@ describe('iOS video export cancellation serialization', () => {
     expect(notif).toContain('self.redirectCount <= Self.maxRedirects')
     expect(notif).toContain('sanitized.httpShouldHandleCookies = false')
   })
+
+  it('hardens iOS CraftWebAudio and CraftNativeServices teardown, non-finite fade guards, and stream/share cancellation', () => {
+    const webAudio = readFileSync(join(root, 'packages/ios/templates/CraftWebAudio.swift'), 'utf8')
+    const services = readFileSync(join(root, 'packages/ios/templates/CraftNativeServices.swift'), 'utf8')
+    expect(webAudio).toContain('observers.forEach(NotificationCenter.default.removeObserver)\n        engine?.stop()')
+    expect(webAudio).toContain('if contexts[id] != nil { closeContext(id) }')
+    expect(webAudio).toContain('guard length > 0, rate.isFinite, rate > 0, let context = JSContext.current() else { return nil }')
+    expect(webAudio).toContain('guard count > 0, count <= 32 else { return nil }')
+    expect(services).toContain('guard let sound = sounds[id], volume.isFinite, fade.isFinite, fade >= 0 else { return false }')
+    expect(services).toContain('guard fadeOut.isFinite else { remove(id); return true }')
+    expect(services).toContain('guard seconds.isFinite, seconds > 0 else {')
+    expect(services).toContain('let pendingHeads = Array(heads.values)')
+    expect(services).toContain('pendingHeads.forEach { $0(.failure(error)) }')
+    expect(services).toContain('func unregister(task: URLSessionDataTask)')
+    expect(services).toContain('imageDelegate.unregister(task: task)')
+  })
 })
 
 describe('native tab route delivery and sparse Pressable release guards (#657, #658)', () => {

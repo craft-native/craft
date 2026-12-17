@@ -52,6 +52,15 @@ describe('iOS CraftNativeEventStreams security and parity', () => {
             },
           }), { status: 200 })
         }
+        if (pathname === '/slow-head') {
+          return new Promise<Response>((resolve) => {
+            const timer = setTimeout(() => resolve(new Response('late', { status: 200 })), 5000)
+            req.signal.addEventListener('abort', () => {
+              clearTimeout(timer)
+              resolve(new Response('', { status: 499 }))
+            }, { once: true })
+          })
+        }
         return new Response('ok', { status: 200 })
       },
     })
@@ -203,13 +212,18 @@ precondition(joined == "hi \\u{1F680}\\u{FFFD}", "Expected split emoji + flushed
 precondition(loopError?.code == "NETWORK_ERROR" && loopError?.message == "Too many redirects", "Expected Too many redirects, got \\(String(describing: loopError))")
 precondition(badSchemeError?.code == "NETWORK_ERROR" && badSchemeError?.message == "Blocked or invalid redirect target", "Expected Blocked or invalid redirect target, got \\(String(describing: badSchemeError))")
 
-// 4. Closing the screen rejects late open() calls with HOST_CLOSED.
+// 4. Closing the screen settles in-flight pending heads and rejects late open() calls with HOST_CLOSED.
+var pendingCloseError: CraftNativeActionError?
+streams.open(id: "slow-head", options: ["url": "${base}/slow-head"]) { result in
+    if case .failure(let error) = result { pendingCloseError = error }
+}
 streams.close()
+precondition(pendingCloseError?.code == "HOST_CLOSED", "close() must settle pending heads with HOST_CLOSED, got \\(String(describing: pendingCloseError))")
 expectSyncFailure(streams, id: "after-close", options: ["url": "${base}/utf8-stream"], code: "HOST_CLOSED", message: "The screen is closed", label: "after close")
 
 print("PASS CraftNativeEventStreams security")
 `)
-      const compiled = Bun.spawnSync(['swiftc', '-swift-version', '5', swiftFile, '-o', bin], { stdout: 'pipe', stderr: 'pipe', timeout: 60_000 })
+      const compiled = Bun.spawnSync(['swiftc', '-swift-version', '5', '-warnings-as-errors', swiftFile, '-o', bin], { stdout: 'pipe', stderr: 'pipe', timeout: 60_000 })
       expect(compiled.exitCode, compiled.stderr.toString()).toBe(0)
       const proc = Bun.spawn([bin], { stdout: 'pipe', stderr: 'pipe' })
       const [exitCode, stdout, stderr] = await Promise.all([

@@ -362,6 +362,20 @@ final class CraftNativeSounds {
         Self.services.add(self)
     }
 
+    deinit {
+        let remaining = Array(sounds.values)
+        guard !remaining.isEmpty else { return }
+        let cleanup = {
+            for sound in remaining {
+                sound.end()
+                Self.releaseSession(respectedSilentSwitch: sound.respectsSilentSwitch)
+                sound.settle(.failure(CraftNativeActionError(code: "CANCELLED", message: "Audio playback was stopped or replaced")))
+            }
+        }
+        if Thread.isMainThread { cleanup() }
+        else { DispatchQueue.main.async(execute: cleanup) }
+    }
+
     /// Sound services and their playback controls are used on main.
     private static func handleInterruption(_ note: Notification) {
         let type = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? NSNumber)?.uintValue
@@ -494,10 +508,10 @@ final class CraftNativeSounds {
     /// Changes the volume, over `fade` seconds when given.
     @discardableResult
     func setVolume(id: String, volume: Double, fade: Double) -> Bool {
-        guard let sound = sounds[id] else { return false }
+        guard let sound = sounds[id], volume.isFinite, fade.isFinite, fade >= 0 else { return false }
         sound.volume = Float(min(max(volume, 0), 1))
         if fade > 0, !sound.paused { ramp(sound, to: sound.volume, over: fade) }
-        else { sound.fade?.invalidate(); sound.player.volume = sound.volume }
+        else { sound.fade?.invalidate(); sound.fade = nil; sound.player.volume = sound.volume }
         return true
     }
 
@@ -505,6 +519,7 @@ final class CraftNativeSounds {
     @discardableResult
     func stop(id: String, fadeOut: Double) -> Bool {
         guard let sound = sounds[id] else { return false }
+        guard fadeOut.isFinite else { remove(id); return true }
         guard fadeOut > 0, !sound.paused else { remove(id); return true }
         ramp(sound, to: 0, over: fadeOut) { [weak self, weak sound] in
             guard let self, let sound, self.sounds[id] === sound else { return }
@@ -522,6 +537,7 @@ final class CraftNativeSounds {
     /// The screen closed: everything stops at once.
     func close() {
         for id in Array(sounds.keys) { remove(id) }
+        emit = nil
     }
 
     private func remove(_ id: String, result: Result<Any, CraftNativeActionError> = .failure(CraftNativeActionError(code: "CANCELLED", message: "Audio playback was stopped or replaced"))) {
@@ -537,6 +553,12 @@ final class CraftNativeSounds {
     /// apart: AVPlayer has no fade of its own for a playing item.
     private func ramp(_ sound: Sound, to target: Float, over seconds: Double, then done: (() -> Void)? = nil) {
         sound.fade?.invalidate()
+        guard seconds.isFinite, seconds > 0 else {
+            sound.fade = nil
+            sound.player.volume = target
+            done?()
+            return
+        }
         let start = sound.player.volume
         let began = CACurrentMediaTime()
         let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak sound] timer in
@@ -798,6 +820,7 @@ final class CraftNativeEventStreams: NSObject, URLSessionDataDelegate {
     func close() {
         closed = true
         emit = nil
+        let pendingHeads = Array(heads.values)
         tasks.removeAll()
         streamIds.removeAll()
         heads.removeAll()
@@ -806,6 +829,8 @@ final class CraftNativeEventStreams: NSObject, URLSessionDataDelegate {
         redirectErrors.removeAll()
         redirectedTasks.removeAll()
         if started { session.invalidateAndCancel() }
+        let error = CraftNativeActionError(code: "HOST_CLOSED", message: "The screen is closed")
+        pendingHeads.forEach { $0(.failure(error)) }
     }
 
     func urlSession(
@@ -1113,6 +1138,13 @@ final class CraftNativeShareImageDelegate: NSObject, URLSessionDataDelegate {
         lock.unlock()
     }
 
+    func unregister(task: URLSessionDataTask) {
+        lock.lock()
+        states.removeValue(forKey: task.taskIdentifier)
+        redirectCounts.removeValue(forKey: task.taskIdentifier)
+        lock.unlock()
+    }
+
     func urlSession(
         _ session: URLSession,
         task: URLSessionTask,
@@ -1135,7 +1167,8 @@ final class CraftNativeShareImageDelegate: NSObject, URLSessionDataDelegate {
         guard let targetURL = request.url,
               let targetScheme = targetURL.scheme?.lowercased(),
               (targetScheme == "http" || targetScheme == "https"),
-              targetURL.host?.isEmpty == false else {
+              targetURL.host?.isEmpty == false,
+              targetURL.user == nil, targetURL.password == nil else {
             state?.redirectBlocked = true
             task.cancel()
             completionHandler(nil)
@@ -1288,25 +1321,33 @@ enum CraftNativeShare {
                 items.append(safeURL)
             }
         }
+        var settled = false
+        let finish: (Result<Any, CraftNativeActionError>) -> Void = { result in
+            stateLock.lock()
+            let first = !settled
+            settled = true
+            stateLock.unlock()
+            if first { done(result) }
+        }
         let present: ([Any]) -> Void = { items in
             guard !isCancelled() else {
-                done(.failure(CraftNativeActionError(code: "CANCELLED", message: "Share cancelled")))
+                finish(.failure(CraftNativeActionError(code: "CANCELLED", message: "Share cancelled")))
                 return
             }
             guard !items.isEmpty else {
-                done(.failure(CraftNativeActionError(code: "INVALID_ARGUMENT", message: "Nothing to share")))
+                finish(.failure(CraftNativeActionError(code: "INVALID_ARGUMENT", message: "Nothing to share")))
                 return
             }
             let sheet = UIActivityViewController(activityItems: items, applicationActivities: nil)
             if let requestToken { activeSheets[requestToken] = sheet }
             sheet.completionWithItemsHandler = { _, completed, _, error in
                 if let requestToken, activeSheets[requestToken] === sheet { activeSheets.removeValue(forKey: requestToken) }
-                if let error { done(.failure(CraftNativeActionError(code: "SHARE_ERROR", message: error.localizedDescription))) }
-                else { done(.success(completed)) }
+                if let error { finish(.failure(CraftNativeActionError(code: "SHARE_ERROR", message: error.localizedDescription))) }
+                else { finish(.success(completed)) }
             }
             if !CraftPresenter.present(sheet, from: nil, anchor: CraftPresenter.rect(options["anchor"])) {
                 if let requestToken, activeSheets[requestToken] === sheet { activeSheets.removeValue(forKey: requestToken) }
-                done(.failure(CraftNativeActionError(code: "SHARE_ERROR", message: "Unable to present the share sheet")))
+                finish(.failure(CraftNativeActionError(code: "SHARE_ERROR", message: "Unable to present the share sheet")))
             }
         }
         guard let address = options["image"] as? String, let url = URL(string: address) else {
@@ -1317,11 +1358,11 @@ enum CraftNativeShare {
         let load: (Data?) -> Void = { data in
             DispatchQueue.main.async {
                 guard !isCancelled() else {
-                    done(.failure(CraftNativeActionError(code: "CANCELLED", message: "Share cancelled")))
+                    finish(.failure(CraftNativeActionError(code: "CANCELLED", message: "Share cancelled")))
                     return
                 }
                 guard let data, data.count <= maxImageBytes, let image = UIImage(data: data) else {
-                    done(.failure(CraftNativeActionError(code: "INVALID_ARGUMENT", message: "The image to share could not be loaded")))
+                    finish(.failure(CraftNativeActionError(code: "INVALID_ARGUMENT", message: "The image to share could not be loaded")))
                     return
                 }
                 present([image] + items)
@@ -1348,7 +1389,8 @@ enum CraftNativeShare {
             }
         } else {
             guard let scheme = url.scheme?.lowercased(), (scheme == "http" || scheme == "https"),
-                  url.host?.isEmpty == false else {
+                  url.host?.isEmpty == false,
+                  url.user == nil, url.password == nil else {
                 load(nil)
                 return
             }
@@ -1375,6 +1417,7 @@ enum CraftNativeShare {
                 stateLock.lock()
                 if isCancelled() {
                     stateLock.unlock()
+                    imageDelegate.unregister(task: task)
                     task.cancel()
                     load(nil)
                     return

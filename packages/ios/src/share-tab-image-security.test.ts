@@ -119,6 +119,22 @@ var shareDownOut: URLRequest? = URLRequest(url: URL(string: "http://api.example.
 shareDelegate.urlSession(dummySession, task: shareDownTask, willPerformHTTPRedirection: httpsResp, newRequest: shareDownOut!) { shareDownOut = $0 }
 precondition(shareDownOut == nil, "Share delegate must block HTTPS -> HTTP downgrade")
 
+let shareCredsTask = dummySession.dataTask(with: URL(string: "https://api.example.test/pic.png")!)
+var shareCredsOut: URLRequest? = URLRequest(url: URL(string: "https://user:pass@api.example.test/pic.png")!)
+shareDelegate.urlSession(dummySession, task: shareCredsTask, willPerformHTTPRedirection: httpsResp, newRequest: shareCredsOut!) { shareCredsOut = $0 }
+precondition(shareCredsOut == nil, "Share delegate must block userinfo redirects")
+
+// Pre-resume cancellation must clean up registered state and prevent stale completion callbacks.
+let cancelledTask = shareSession.dataTask(with: URL(string: "${base}/ok.png")!)
+var cancelledCalled = false
+shareDelegate.register(task: cancelledTask, maxBytes: 1024) { _, _, _, _, _ in
+    cancelledCalled = true
+}
+shareDelegate.unregister(task: cancelledTask)
+cancelledTask.cancel()
+shareDelegate.urlSession(shareSession, task: cancelledTask, didCompleteWithError: URLError(.cancelled))
+precondition(!cancelledCalled, "Unregistered share task must not invoke its completion callback")
+
 var crossReq = URLRequest(url: URL(string: "https://cdn.other.test/pic.png")!)
 crossReq.setValue("Bearer secret", forHTTPHeaderField: "Authorization")
 crossReq.setValue("sid=1", forHTTPHeaderField: "Cookie")
@@ -172,7 +188,7 @@ precondition(loopSem.wait(timeout: .now() + 5) == .success && loopData == nil)
 
 print("PASS CraftNativeShareImageDelegate & CraftTabPictureSessionDelegate security")
 `)
-      const compiled = Bun.spawnSync(['swiftc', '-swift-version', '5', swiftFile, '-o', bin], { stdout: 'pipe', stderr: 'pipe', timeout: 60_000 })
+      const compiled = Bun.spawnSync(['swiftc', '-swift-version', '5', '-warnings-as-errors', swiftFile, '-o', bin], { stdout: 'pipe', stderr: 'pipe', timeout: 60_000 })
       expect(compiled.exitCode, compiled.stderr.toString()).toBe(0)
       const proc = Bun.spawn([bin], { stdout: 'pipe', stderr: 'pipe' })
       const [exitCode, stdout, stderr] = await Promise.all([
