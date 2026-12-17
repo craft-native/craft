@@ -100,4 +100,11 @@ print("PASS CraftCrashReporterSessionDelegate security")
       rmSync(dir, { recursive: true, force: true })
     }
   }, 60_000)
+
+  it('iterates malformed outbox entries without recursion and deduplicates retry work items', () => {
+    expect(crashSwift).toContain('private var retryWork: DispatchWorkItem?')
+    expect(crashSwift).toContain('self.retryWork?.cancel()\n                    self.retryWork = nil')
+    expect(crashSwift).toContain('for next in files {')
+    expect(crashSwift).toContain('let work = DispatchWorkItem { [weak self] in')
+  })
 })

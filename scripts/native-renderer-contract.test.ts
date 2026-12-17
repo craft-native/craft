@@ -5905,6 +5905,19 @@ describe('iOS video export cancellation serialization', () => {
     expect(androidShell).toContain('if (!parsed.protocol.equals("https", true) || parsed.host.isNullOrBlank() || !parsed.userInfo.isNullOrEmpty())')
     expect(androidShell).toContain('if (!staging.renameTo(target) && !(target.delete() && staging.renameTo(target)))')
   })
+
+  it('hardens iOS and Android CraftCrashReporter with iterative outbox flush, cancellable retry timers, lazy Android HandlerThread, and atomic temp cleanup', () => {
+    const iosCrash = readFileSync(join(root, 'packages/ios/templates/CraftCrashReporter.swift'), 'utf8')
+    const androidCrash = readFileSync(join(root, 'packages/android/templates/CraftCrashReporter.kt.template'), 'utf8')
+    expect(iosCrash).toContain('private var retryWork: DispatchWorkItem?')
+    expect(iosCrash).toContain('for next in files {')
+    expect(iosCrash).toContain('let work = DispatchWorkItem { [weak self] in')
+    expect(androidCrash).toContain('private val thread by lazy { HandlerThread("craft-crash-reporter").apply { start() } }')
+    expect(androidCrash).toContain('val temp = File(directory, "breadcrumbs.json.tmp")')
+    expect(androidCrash).toContain('outbox.listFiles { file -> file.name.endsWith(".tmp") }?.forEach')
+    expect(androidCrash).toContain('handler.removeCallbacks(retryFlush)')
+    expect(androidCrash).toContain('for (candidate in candidates) {')
+  })
 })
 
 describe('native tab route delivery and sparse Pressable release guards (#657, #658)', () => {

@@ -309,6 +309,7 @@ final class CraftCrashReporter: NSObject, MXMetricManagerSubscriber {
     private var online = true
     private var flushing = false
     private var retryAt = Date.distantPast
+    private var retryWork: DispatchWorkItem?
     private var failures = 0
     private var breadcrumbs: [[String: Any]] = []
     private var breadcrumbsDirty = false
@@ -899,6 +900,8 @@ final class CraftCrashReporter: NSObject, MXMetricManagerSubscriber {
                 self.online = path.status == .satisfied
                 if self.online && !wasOnline {
                     // Back online: whatever waited goes now.
+                    self.retryWork?.cancel()
+                    self.retryWork = nil
                     self.retryAt = .distantPast
                     self.failures = 0
                     self.flush()
@@ -913,27 +916,32 @@ final class CraftCrashReporter: NSObject, MXMetricManagerSubscriber {
     func flush() {
         guard enabled, !flushing, online, Date() >= retryAt, let outbox, let settings else { return }
         let files = ((try? FileManager.default.contentsOfDirectory(atPath: outbox.path)) ?? []).filter { $0.hasSuffix(".json") }.sorted()
-        guard let next = files.first else { return }
-        let fileURL = outbox.appendingPathComponent(next)
-        guard let data = try? Data(contentsOf: fileURL),
-              let item = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let endpoint = item["endpoint"] as? String, var body = item["body"] as? [String: Any] else {
-            try? FileManager.default.removeItem(at: fileURL)
-            flush()
-            return
+        var chosen: (fileURL: URL, url: URL, payload: Data)?
+        for next in files {
+            let fileURL = outbox.appendingPathComponent(next)
+            guard let data = try? Data(contentsOf: fileURL),
+                  let item = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                  let endpoint = item["endpoint"] as? String, var body = item["body"] as? [String: Any] else {
+                try? FileManager.default.removeItem(at: fileURL)
+                continue
+            }
+            body["key"] = settings.key
+            guard CraftCrashReporterSessionDelegate.isValidKey(settings.key),
+                  let url = CraftCrashReporterSessionDelegate.validatedEndpointURL(host: settings.host, endpoint: endpoint),
+                  let payload = try? JSONSerialization.data(withJSONObject: body) else {
+                try? FileManager.default.removeItem(at: fileURL)
+                continue
+            }
+            chosen = (fileURL, url, payload)
+            break
         }
-        body["key"] = settings.key
-        guard CraftCrashReporterSessionDelegate.isValidKey(settings.key),
-              let url = CraftCrashReporterSessionDelegate.validatedEndpointURL(host: settings.host, endpoint: endpoint),
-              let payload = try? JSONSerialization.data(withJSONObject: body) else {
-            try? FileManager.default.removeItem(at: fileURL)
-            return
-        }
-        var request = URLRequest(url: url)
+        guard let chosen else { return }
+        let fileURL = chosen.fileURL
+        var request = URLRequest(url: chosen.url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(settings.key, forHTTPHeaderField: "X-BugHQ-Key")
-        request.httpBody = payload
+        request.httpBody = chosen.payload
         flushing = true
         urlSession.dataTask(with: request) { [weak self] _, response, error in
             guard let self else { return }
@@ -950,7 +958,13 @@ final class CraftCrashReporter: NSObject, MXMetricManagerSubscriber {
                     self.failures += 1
                     let delay = min(3600, 15 * pow(2, Double(min(self.failures, 8))))
                     self.retryAt = Date().addingTimeInterval(delay)
-                    self.queue.asyncAfter(deadline: .now() + delay) { self.flush() }
+                    self.retryWork?.cancel()
+                    let work = DispatchWorkItem { [weak self] in
+                        self?.retryWork = nil
+                        self?.flush()
+                    }
+                    self.retryWork = work
+                    self.queue.asyncAfter(deadline: .now() + delay, execute: work)
                 }
             }
         }.resume()

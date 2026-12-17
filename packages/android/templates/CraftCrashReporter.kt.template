@@ -63,13 +63,14 @@ object CraftCrashReporter {
     private var environment = "production"
     private var releaseOverride: String? = null
     private var sendSessions = true
-    private val thread = HandlerThread("craft-crash-reporter").apply { start() }
-    private val handler = Handler(thread.looper)
+    private val thread by lazy { HandlerThread("craft-crash-reporter").apply { start() } }
+    private val handler by lazy { Handler(thread.looper) }
     private var flushing = false
     private var retryAt = 0L
     private var failures = 0
+    private val retryFlush = Runnable { flush() }
     private val breadcrumbs = ArrayList<JSONObject>()
-    private var breadcrumbsDirty = false
+    private val breadcrumbsDirty = java.util.concurrent.atomic.AtomicBoolean(false)
     @Volatile private var userId: String? = null
     private var lastJsError: Pair<String, Long>? = null
 
@@ -353,8 +354,7 @@ object CraftCrashReporter {
             breadcrumbs.add(crumb)
             while (breadcrumbs.size > 100) breadcrumbs.removeAt(0)
         }
-        if (!breadcrumbsDirty) {
-            breadcrumbsDirty = true
+        if (breadcrumbsDirty.compareAndSet(false, true)) {
             handler.postDelayed({ saveBreadcrumbs() }, 1_000)
         }
     }
@@ -378,9 +378,16 @@ object CraftCrashReporter {
 
     private fun saveBreadcrumbs() {
         if (!enabled) return
-        breadcrumbsDirty = false
+        breadcrumbsDirty.set(false)
         val copy = synchronized(breadcrumbs) { JSONArray(breadcrumbs) }
-        runCatching { File(directory, "breadcrumbs.json").writeText(copy.toString()) }
+        val target = File(directory, "breadcrumbs.json")
+        val temp = File(directory, "breadcrumbs.json.tmp")
+        runCatching {
+            temp.writeText(copy.toString())
+            if (!temp.renameTo(target) && !(target.delete() && temp.renameTo(target))) {
+                temp.delete()
+            }
+        }.onFailure { temp.delete() }
     }
 
     fun maskUrl(raw: String): String = runCatching {
@@ -424,16 +431,26 @@ object CraftCrashReporter {
     private fun writeOutbox(endpoint: String, body: JSONObject) {
         val item = JSONObject().put("endpoint", endpoint).put("body", body)
         val name = String.format(Locale.ROOT, "%013d-%s.json", System.currentTimeMillis(), UUID.randomUUID())
+        val temp = File(outbox, "$name.tmp")
         runCatching {
-            val temp = File(outbox, "$name.tmp")
             temp.writeText(item.toString())
-            temp.renameTo(File(outbox, name))
-        }.onFailure { Log.w(TAG, "could not queue an event", it) }
+            if (!temp.renameTo(File(outbox, name))) {
+                temp.delete()
+                Log.w(TAG, "could not move queued event into outbox")
+            }
+        }.onFailure {
+            temp.delete()
+            Log.w(TAG, "could not queue an event", it)
+        }
     }
 
     private fun pruneOutbox() {
+        val now = System.currentTimeMillis()
+        outbox.listFiles { file -> file.name.endsWith(".tmp") }?.forEach { stale ->
+            if (now - stale.lastModified() > 3_600_000L) stale.delete()
+        }
         val files = outbox.listFiles { file -> file.name.endsWith(".json") }?.sortedBy { it.name } ?: return
-        val cutoff = System.currentTimeMillis() - MAX_AGE_MS
+        val cutoff = now - MAX_AGE_MS
         files.forEachIndexed { index, file ->
             val stamp = file.name.take(13).toLongOrNull() ?: 0L
             if (index < files.size - MAX_OUTBOX || stamp < cutoff) file.delete()
@@ -449,6 +466,7 @@ object CraftCrashReporter {
                 override fun onAvailable(network: Network) {
                     // Back online: what waited goes now.
                     handler.post {
+                        handler.removeCallbacks(retryFlush)
                         retryAt = 0L
                         failures = 0
                         flush()
@@ -461,23 +479,35 @@ object CraftCrashReporter {
     /** Sends the outbox, oldest first, one at a time, on the reporter's thread. */
     private fun flush() {
         if (!enabled || flushing || System.currentTimeMillis() < retryAt) return
-        val next = outbox.listFiles { file -> file.name.endsWith(".json") }?.minByOrNull { it.name } ?: return
-        val item = runCatching { JSONObject(next.readText()) }.getOrNull()
-        val endpoint = item?.optString("endpoint")
-        val body = item?.optJSONObject("body")
-        if (item == null || body == null || endpoint.isNullOrBlank()) {
-            next.delete()
-            return flush()
+        val candidates = outbox.listFiles { file -> file.name.endsWith(".json") }?.sortedBy { it.name } ?: return
+        var selectedFile: File? = null
+        var selectedUrl: URL? = null
+        var selectedPayload: ByteArray? = null
+        for (candidate in candidates) {
+            val item = runCatching { JSONObject(candidate.readText()) }.getOrNull()
+            val endpoint = item?.optString("endpoint")
+            val body = item?.optJSONObject("body")
+            if (item == null || body == null || endpoint.isNullOrBlank()) {
+                candidate.delete()
+                continue
+            }
+            body.put("key", key)
+            val endpointUrl = CraftCrashReporterHttp.validatedEndpointUrl(host, endpoint)
+            if (endpointUrl == null || !CraftCrashReporterHttp.isValidKey(key)) {
+                candidate.delete()
+                continue
+            }
+            selectedFile = candidate
+            selectedUrl = endpointUrl
+            selectedPayload = body.toString().toByteArray(Charsets.UTF_8)
+            break
         }
-        body.put("key", key)
-        val endpointUrl = CraftCrashReporterHttp.validatedEndpointUrl(host, endpoint)
-        if (endpointUrl == null || !CraftCrashReporterHttp.isValidKey(key)) {
-            next.delete()
-            return flush()
-        }
+        val next = selectedFile ?: return
+        val endpointUrl = selectedUrl ?: return
+        val payload = selectedPayload ?: return
         flushing = true
         val status = runCatching {
-            CraftCrashReporterHttp.post(endpointUrl, key, body.toString().toByteArray(Charsets.UTF_8))
+            CraftCrashReporterHttp.post(endpointUrl, key, payload)
         }.getOrDefault(0)
         flushing = false
         if (status in 200..299 || (status in 400..499 && status != 408 && status != 429)) {
@@ -489,7 +519,8 @@ object CraftCrashReporter {
             failures += 1
             val delay = minOf(3_600_000L, 15_000L shl minOf(failures, 8))
             retryAt = System.currentTimeMillis() + delay
-            handler.postDelayed({ flush() }, delay)
+            handler.removeCallbacks(retryFlush)
+            handler.postDelayed(retryFlush, delay)
         }
     }
 

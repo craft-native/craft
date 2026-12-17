@@ -94,4 +94,14 @@ fun main() {
 }
 `)
   }, 180_000)
+
+  it('lazily starts HandlerThread, writes breadcrumbs/outbox atomically with .tmp cleanup, and iterates flush without recursion', () => {
+    expect(crashKt).toContain('private val thread by lazy { HandlerThread("craft-crash-reporter").apply { start() } }')
+    expect(crashKt).toContain('private val breadcrumbsDirty = java.util.concurrent.atomic.AtomicBoolean(false)')
+    expect(crashKt).toContain('val temp = File(directory, "breadcrumbs.json.tmp")')
+    expect(crashKt).toContain('if (!temp.renameTo(File(outbox, name))) {\n                temp.delete()')
+    expect(crashKt).toContain('outbox.listFiles { file -> file.name.endsWith(".tmp") }?.forEach')
+    expect(crashKt).toContain('handler.removeCallbacks(retryFlush)')
+    expect(crashKt).toContain('for (candidate in candidates) {')
+  })
 })
