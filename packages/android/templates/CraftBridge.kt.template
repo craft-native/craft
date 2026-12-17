@@ -332,7 +332,7 @@ class CraftBridge(
         val scheme = uri.scheme?.lowercase() ?: return false
         val host = uri.host?.lowercase() ?: return false
         if (host.isBlank()) return false
-        if (scheme == "https") return true
+        if (scheme == "https") return uri.userInfo.isNullOrEmpty()
         if (scheme == "http") {
             return uri.userInfo.isNullOrEmpty() && host in setOf("localhost", "127.0.0.1", "10.0.2.2", "::1", "[::1]")
         }
@@ -4691,24 +4691,39 @@ class CraftBridge(
         // stops the promise being settled twice.
         if (CraftNative.saveFile(activity, data, file.name)) return
 
+        val parentDir = file.parentFile ?: run {
+            rejectSaveFile("Invalid filename")
+            return
+        }
+        var tempFile: File? = null
         try {
-            if (data.startsWith("data:")) {
+            parentDir.mkdirs()
+            val bytes = if (data.startsWith("data:")) {
                 // Base64 data URL
                 val parts = data.split(",")
                 if (parts.size != 2) {
                     rejectSaveFile("Malformed data URL")
                     return
                 }
-                val bytes = Base64.decode(parts[1], Base64.DEFAULT)
-                file.writeBytes(bytes)
+                Base64.decode(parts[1], Base64.DEFAULT)
             } else {
-                file.writeText(data)
+                data.toByteArray(Charsets.UTF_8)
             }
+            tempFile = File.createTempFile(".craft-save-", ".tmp", parentDir)
+            tempFile.writeBytes(bytes)
+            if (!tempFile.renameTo(file)) {
+                file.delete()
+                if (!tempFile.renameTo(file)) {
+                    throw java.io.IOException("File could not be moved into place")
+                }
+            }
+            tempFile = null
 
             evaluatePromiseJavascript(
                 "window._craftSaveResolve && window._craftSaveResolve(${jsQuote(file.absolutePath)})"
             )
         } catch (e: Exception) {
+            tempFile?.delete()
             rejectSaveFile(e.message)
         }
     }
@@ -4731,6 +4746,18 @@ class CraftBridge(
 
     // ==================== Audio Recording ====================
 
+    private fun releaseAudioRecorder(deleteFile: Boolean) {
+        mediaRecorder?.let { recorder ->
+            runCatching { recorder.stop() }
+            runCatching { recorder.release() }
+        }
+        mediaRecorder = null
+        if (deleteFile) {
+            audioFile?.delete()
+            audioFile = null
+        }
+    }
+
     @JavascriptInterface
     fun startAudioRecording() {
         if (!requireTrustedPage("startAudioRecording")) {
@@ -4746,28 +4773,36 @@ class CraftBridge(
             return
         }
 
+        var createdFile: File? = null
         try {
+            releaseAudioRecorder(deleteFile = true)
             val cacheDir = activity.cacheDir
-            audioFile = File.createTempFile("recording_", ".m4a", cacheDir)
+            createdFile = File.createTempFile("recording_", ".m4a", cacheDir)
+            audioFile = createdFile
 
-            mediaRecorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 MediaRecorder(activity)
             } else {
                 @Suppress("DEPRECATION")
                 MediaRecorder()
             }
+            mediaRecorder = recorder
 
-            mediaRecorder?.apply {
+            recorder.apply {
                 setAudioSource(MediaRecorder.AudioSource.MIC)
                 setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
                 setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                setOutputFile(audioFile?.absolutePath)
+                setOutputFile(createdFile.absolutePath)
                 prepare()
                 start()
             }
 
             evaluatePromiseJavascript("window._craftAudioResolve && window._craftAudioResolve(true)")
         } catch (e: Exception) {
+            mediaRecorder?.let { runCatching { it.release() } }
+            mediaRecorder = null
+            createdFile?.delete()
+            if (audioFile === createdFile) audioFile = null
             evaluatePromiseJavascript(
                 "window._craftAudioReject && window._craftAudioReject(${jsQuote(e.message ?: "Audio recording could not start")})"
             )
@@ -4782,18 +4817,26 @@ class CraftBridge(
         }
         if (CraftNative.stopAudioRecording(activity)) return
 
+        val recorder = mediaRecorder
+        mediaRecorder = null
+        val recorded = audioFile
+        audioFile = null
         try {
-            mediaRecorder?.stop()
-            mediaRecorder?.release()
-            mediaRecorder = null
+            if (recorder != null) {
+                try {
+                    recorder.stop()
+                } finally {
+                    runCatching { recorder.release() }
+                }
+            }
 
-            audioFile?.let { file ->
-                val bytes = file.readBytes()
+            if (recorded != null && recorded.exists()) {
+                val bytes = recorded.readBytes()
                 val base64 = "data:audio/m4a;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
                 evaluatePromiseJavascript(
                     "window._craftAudioStopResolve && window._craftAudioStopResolve(${jsQuote(base64)})"
                 )
-            } ?: run {
+            } else {
                 evaluatePromiseJavascript(
                     "window._craftAudioStopReject && window._craftAudioStopReject('No recording')"
                 )
@@ -4802,6 +4845,8 @@ class CraftBridge(
             evaluatePromiseJavascript(
                 "window._craftAudioStopReject && window._craftAudioStopReject(${jsQuote(e.message ?: "Audio recording could not stop")})"
             )
+        } finally {
+            recorded?.delete()
         }
     }
 

@@ -576,5 +576,13 @@ describe('Android minimalism', () => {
     expect(nativeShell).toContain('if (scaled !== bitmap) bitmap.recycle()')
     expect(nativeShell).not.toContain('androidx.security.crypto')
     expect(nativeShell).toContain('CraftSecurePreferences.create(appContext, "craft_secure_prefs")')
+    expect(nativeShell).toContain('if (!parsed.protocol.equals("https", true) || parsed.host.isNullOrBlank() || !parsed.userInfo.isNullOrEmpty())')
+    expect(nativeShell).toContain('if (!staging.renameTo(target) && !(target.delete() && staging.renameTo(target)))')
+
+    expect(fullBridge).toContain('if (scheme == "https") return uri.userInfo.isNullOrEmpty()')
+    expect(fullBridge).toContain('tempFile = File.createTempFile(".craft-save-", ".tmp", parentDir)')
+    expect(fullBridge).toContain('private fun releaseAudioRecorder(deleteFile: Boolean)')
+    expect(fullBridge).toContain('releaseAudioRecorder(deleteFile = true)')
+    expect(fullBridge).toContain('recorded?.delete()')
   })
 })

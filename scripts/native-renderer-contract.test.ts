@@ -5894,6 +5894,17 @@ describe('iOS video export cancellation serialization', () => {
     expect(iosApp).toContain('guard recorder.record() else {')
     expect(iosApp).toContain('try? FileManager.default.removeItem(at: url)\n                    let base64 = "data:audio/m4a;base64,"')
   })
+
+  it('hardens Android CraftBridge HTTPS credential rejection, atomic saveFile, audio recorder cleanup, and CraftNativeShell tab icon/atomic media rename', () => {
+    const androidBridge = readFileSync(join(root, 'packages/android/templates/CraftBridge.kt.template'), 'utf8')
+    const androidShell = readFileSync(join(root, 'packages/android/templates/CraftNativeShell.kt.template'), 'utf8')
+    expect(androidBridge).toContain('if (scheme == "https") return uri.userInfo.isNullOrEmpty()')
+    expect(androidBridge).toContain('tempFile = File.createTempFile(".craft-save-", ".tmp", parentDir)')
+    expect(androidBridge).toContain('private fun releaseAudioRecorder(deleteFile: Boolean)')
+    expect(androidBridge).toContain('recorded?.delete()')
+    expect(androidShell).toContain('if (!parsed.protocol.equals("https", true) || parsed.host.isNullOrBlank() || !parsed.userInfo.isNullOrEmpty())')
+    expect(androidShell).toContain('if (!staging.renameTo(target) && !(target.delete() && staging.renameTo(target)))')
+  })
 })
 
 describe('native tab route delivery and sparse Pressable release guards (#657, #658)', () => {

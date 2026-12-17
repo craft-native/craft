@@ -1863,7 +1863,11 @@ internal class CraftNativeChrome(
                     runCatching {
                         craftTabIconExecutor.execute {
                             val image = runCatching {
-                                val connection = (java.net.URL(address).openConnection() as? java.net.HttpURLConnection)?.apply {
+                                val parsed = java.net.URL(address)
+                                if (!parsed.protocol.equals("https", true) || parsed.host.isNullOrBlank() || !parsed.userInfo.isNullOrEmpty()) {
+                                    return@runCatching null
+                                }
+                                val connection = (parsed.openConnection() as? java.net.HttpURLConnection)?.apply {
                                     connectTimeout = 5000
                                     readTimeout = 5000
                                     instanceFollowRedirects = false
@@ -2516,8 +2520,7 @@ internal object CraftNativeMedia {
                     staging.delete()
                     return Outcome.DONE
                 }
-                target.delete()
-                if (!staging.renameTo(target)) {
+                if (!staging.renameTo(target) && !(target.delete() && staging.renameTo(target))) {
                     answer(CraftNativeCapabilityResult(code = "IO_ERROR", message = "media.keep could not store the file"))
                     return Outcome.DONE
                 }
