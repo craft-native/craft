@@ -67,8 +67,10 @@ import android.transition.TransitionValues
 import android.util.Rational
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.EditorInfo
 import android.text.InputType
 import android.text.Layout
@@ -139,10 +141,14 @@ import kotlin.math.min
 import kotlin.math.PI
 import kotlin.math.ceil
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.exp
+import kotlin.math.hypot
 import kotlin.math.ln
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
+import kotlin.math.sin
+import kotlin.math.sqrt
 import kotlin.math.sin
 import kotlin.math.pow
 
@@ -507,6 +513,11 @@ private object CraftNativePressHolds {
     private class Hold(val fire: Runnable, val x: Float, val y: Float)
     private val pending = WeakHashMap<View, Hold>()
     private val handled = WeakHashMap<View, Boolean>()
+    private val customDelays = WeakHashMap<View, Long>()
+
+    fun setCustomDelay(view: View, delayMs: Long?) {
+        if (delayMs != null) customDelays[view] = delayMs else customDelays.remove(view)
+    }
 
     fun began(view: View, event: MotionEvent) {
         cancel(view)
@@ -517,7 +528,12 @@ private object CraftNativePressHolds {
             if (view.isAttachedToWindow && view.isLongClickable && view.performLongClick()) handled[view] = true
         }
         pending[view] = Hold(fire, event.x, event.y)
-        view.postDelayed(fire, android.view.ViewConfiguration.getLongPressTimeout().toLong())
+        val customDelay = customDelays[view]
+        if (customDelay != null) {
+            view.postDelayed(fire, customDelay)
+        } else {
+            view.postDelayed(fire, android.view.ViewConfiguration.getLongPressTimeout().toLong())
+        }
     }
 
     fun moved(view: View, event: MotionEvent) {
@@ -1793,6 +1809,663 @@ internal class CraftNativePointerSwitch(context: Context) : Switch(context) {
     override fun dispatchTouchEvent(event: MotionEvent): Boolean =
         CraftNativePointers.dispatch(this, event) { super.dispatchTouchEvent(it) }
 
+}
+
+/**
+ * Android solid-switch parity with iOS `CraftNativeSolidSwitch` (#667):
+ * opaque pill thumb that stretches while held (`pressAmount`), travels along
+ * the same underdamped spring (`damping = 0.68`, `frequency = 15.0`), blends
+ * the track colour with the thumb position, supports tap and drag with haptic
+ * feedback, and respects Reduce Motion (`ValueAnimator.areAnimatorsEnabled()`).
+ */
+internal class CraftNativeSolidSwitch(context: Context) : View(context) {
+    var isChecked: Boolean = false
+        private set
+    var onColor: Int? = null
+        set(value) { field = value; invalidate() }
+    var offColor: Int? = null
+        set(value) { field = value; invalidate() }
+    var thumbColor: Int? = null
+        set(value) { field = value; invalidate() }
+    var onCheckedChangeListener: ((Boolean) -> Unit)? = null
+
+    private val density = resources.displayMetrics.density
+    private val naturalWidth = (63f * density).roundToInt()
+    private val naturalHeight = (28f * density).roundToInt()
+    private val insetPx = 2f * density
+    private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val thumbPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 0.5f * density
+        color = Color.argb(15, 0, 0, 0)
+    }
+    private val argbEvaluator = ArgbEvaluator()
+    private val trackRect = RectF()
+    private val thumbRectBuf = RectF()
+
+    internal var drawnPosition: Float = 0f
+        private set
+    internal var pressAmount: Float = 0f
+        private set
+    private var pressTarget: Float = 0f
+    private var pressFrom: Float = 0f
+    private var travelFrom: Float = 0f
+    private var dragPosition: Float? = null
+    private var dragCrossedOn: Boolean? = null
+    private var touchDownX: Float = 0f
+    private var travelAnimator: ValueAnimator? = null
+    private var pressAnimator: ValueAnimator? = null
+
+    init {
+        isClickable = true
+        isFocusable = true
+    }
+
+    private fun isRtl(): Boolean = layoutDirection == LAYOUT_DIRECTION_RTL
+
+    internal fun restingPosition(): Float = if (isChecked != isRtl()) 1f else 0f
+
+    internal fun visualPosition(): Float =
+        dragPosition ?: if (travelAnimator?.isRunning == true) drawnPosition else restingPosition()
+
+    fun setCheckedState(value: Boolean, animated: Boolean = true) {
+        val previous = visualPosition()
+        val changed = isChecked != value
+        isChecked = value
+        if (!changed) {
+            invalidate()
+            return
+        }
+        drawnPosition = previous
+        if (animated && canAnimate()) {
+            startTravel(previous, restingPosition())
+        } else {
+            settleMotion(cancelTracking = false)
+        }
+    }
+
+    private fun canAnimate(): Boolean =
+        ValueAnimator.areAnimatorsEnabled() && isAttachedToWindow && visibility == VISIBLE
+
+    internal fun settleMotion(cancelTracking: Boolean = false) {
+        travelAnimator?.cancel()
+        travelAnimator = null
+        pressAnimator?.cancel()
+        pressAnimator = null
+        drawnPosition = restingPosition()
+        pressAmount = 0f
+        pressTarget = 0f
+        if (cancelTracking) {
+            dragPosition = null
+            dragCrossedOn = null
+        }
+        invalidate()
+    }
+
+    private fun startTravel(from: Float, target: Float) {
+        travelAnimator?.cancel()
+        travelFrom = from
+        if (abs(from - target) < 0.0005f) {
+            drawnPosition = target
+            invalidate()
+            return
+        }
+        travelAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = TRAVEL_DURATION_MS
+            interpolator = LinearInterpolator()
+            addUpdateListener { anim ->
+                val f = (anim.animatedValue as Float).toDouble()
+                drawnPosition = travelFrom + (target - travelFrom) * spring(f).toFloat()
+                invalidate()
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    drawnPosition = restingPosition()
+                    invalidate()
+                }
+            })
+            start()
+        }
+    }
+
+    internal fun setPressedAmount(target: Float, animated: Boolean = true) {
+        if (abs(pressTarget - target) < 0.001f) return
+        pressTarget = target
+        pressFrom = pressAmount
+        pressAnimator?.cancel()
+        if (!animated || !canAnimate()) {
+            pressAmount = target
+            invalidate()
+            return
+        }
+        pressAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = PRESS_DURATION_MS
+            interpolator = LinearInterpolator()
+            addUpdateListener { anim ->
+                val t = anim.animatedValue as Float
+                val smooth = t * t * (3f - 2f * t)
+                pressAmount = pressFrom + (pressTarget - pressFrom) * smooth
+                invalidate()
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    pressAmount = pressTarget
+                    invalidate()
+                }
+            })
+            start()
+        }
+    }
+
+    internal fun computedThumbRect(position: Float = visualPosition(), squash: Float = pressAmount): RectF {
+        computeTrackRect()
+        val innerLeft = trackRect.left + insetPx
+        val innerTop = trackRect.top + insetPx
+        val innerWidth = max(0f, trackRect.width() - insetPx * 2f)
+        val innerHeight = max(0f, trackRect.height() - insetPx * 2f)
+        val baseWidth = min(innerWidth, innerHeight * THUMB_ASPECT)
+        val baseX = innerLeft + (innerWidth - baseWidth) * position
+        val stretch = baseWidth * 0.18f * squash.coerceIn(0f, 1f)
+        val rawX = if (position < 0.5f) baseX else baseX - stretch
+        val maxX = max(innerLeft, innerLeft + innerWidth - baseWidth - stretch)
+        val clampedX = rawX.coerceIn(innerLeft, maxX)
+        return RectF(clampedX, innerTop, clampedX + baseWidth + stretch, innerTop + innerHeight)
+    }
+
+    private fun computeTrackRect() {
+        val w = min(width.toFloat(), naturalWidth.toFloat()).takeIf { it > 0f } ?: naturalWidth.toFloat()
+        val h = min(height.toFloat(), naturalHeight.toFloat()).takeIf { it > 0f } ?: naturalHeight.toFloat()
+        val cx = width / 2f
+        val cy = height / 2f
+        trackRect.set(cx - w / 2f, cy - h / 2f, cx + w / 2f, cy + h / 2f)
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        setMeasuredDimension(
+            resolveSize(naturalWidth, widthMeasureSpec),
+            resolveSize(naturalHeight, heightMeasureSpec),
+        )
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        computeTrackRect()
+        if (trackRect.width() <= 4f || trackRect.height() <= 4f) return
+        val position = visualPosition()
+        val onness = (if (!isRtl()) position else 1f - position).coerceIn(0f, 1f)
+        val nightMode = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        val fallbackOff = if (nightMode) 0x5C787880 else 0x33787880
+        val dim = if (isEnabled) (offColor ?: fallbackOff) else fallbackOff
+        val lit = if (isEnabled) (onColor ?: 0xFF34C759.toInt()) else fallbackOff
+        trackPaint.color = argbEvaluator.evaluate(onness, dim, lit) as Int
+        val trackRadius = trackRect.height() / 2f
+        canvas.drawRoundRect(trackRect, trackRadius, trackRadius, trackPaint)
+
+        val thumb = computedThumbRect(position, pressAmount)
+        thumbRectBuf.set(thumb)
+        val thumbRadius = thumbRectBuf.height() / 2f
+        thumbPaint.color = (thumbColor ?: Color.WHITE) or (0xFF shl 24)
+        canvas.drawRoundRect(thumbRectBuf, thumbRadius, thumbRadius, thumbPaint)
+        canvas.drawRoundRect(thumbRectBuf, thumbRadius, thumbRadius, rimPaint)
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean =
+        CraftNativePointers.dispatch(this, event) { super.dispatchTouchEvent(it) }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!isEnabled) return false
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                parent?.requestDisallowInterceptTouchEvent(true)
+                touchDownX = event.x
+                dragPosition = null
+                dragCrossedOn = isChecked
+                setPressedAmount(1f)
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val slop = android.view.ViewConfiguration.get(context).scaledTouchSlop
+                if (dragPosition != null || abs(event.x - touchDownX) > slop * 0.5f) {
+                    computeTrackRect()
+                    val span = max(1f, trackRect.width() - insetPx * 2f)
+                    val pos = ((event.x - (trackRect.left + insetPx)) / span).coerceIn(0f, 1f)
+                    dragPosition = pos
+                    val crossed = if (!isRtl()) pos >= 0.5f else pos < 0.5f
+                    if (dragCrossedOn != crossed) {
+                        dragCrossedOn = crossed
+                        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    }
+                    invalidate()
+                }
+                return true
+            }
+            MotionEvent.ACTION_UP -> {
+                val targetOn = dragPosition?.let { pos -> if (!isRtl()) pos >= 0.5f else pos < 0.5f } ?: !isChecked
+                val startPos = dragPosition ?: visualPosition()
+                dragPosition = null
+                dragCrossedOn = null
+                setPressedAmount(0f)
+                val changed = targetOn != isChecked
+                isChecked = targetOn
+                if (changed) {
+                    performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    onCheckedChangeListener?.invoke(isChecked)
+                }
+                if (canAnimate()) startTravel(startPos, restingPosition()) else settleMotion()
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                val startPos = dragPosition ?: visualPosition()
+                dragPosition = null
+                dragCrossedOn = null
+                setPressedAmount(0f)
+                if (canAnimate()) startTravel(startPos, restingPosition()) else settleMotion()
+                return true
+            }
+        }
+        return super.onTouchEvent(event)
+    }
+
+    override fun performClick(): Boolean {
+        if (!isEnabled) return false
+        super.performClick()
+        setCheckedState(!isChecked)
+        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        onCheckedChangeListener?.invoke(isChecked)
+        return true
+    }
+
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        settleMotion(cancelTracking = true)
+    }
+
+    override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+        super.onInitializeAccessibilityNodeInfo(info)
+        info.className = Switch::class.java.name
+        info.isCheckable = true
+        info.isChecked = isChecked
+        info.isEnabled = isEnabled
+    }
+
+    companion object {
+        private const val TRAVEL_DURATION_MS = 380L
+        private const val PRESS_DURATION_MS = 140L
+        private const val THUMB_ASPECT = 37f / 24f
+
+        internal fun spring(fraction: Double): Double {
+            if (fraction >= 1.0) return 1.0
+            if (fraction <= 0.0) return 0.0
+            val damping = 0.68
+            val frequency = 15.0
+            val damped = frequency * sqrt(1.0 - damping * damping)
+            val decay = exp(-damping * frequency * fraction)
+            return 1.0 - decay * (cos(damped * fraction) + (damping * frequency / damped) * sin(damped * fraction))
+        }
+    }
+}
+
+/**
+ * Directional gradient sweep overlay for `pulse="shimmer"` / `shimmer={true}` (#667).
+ * Clips to the view's rounded corners, honours `ValueAnimator.areAnimatorsEnabled()`,
+ * and stops automatically when detached or hidden (#632).
+ */
+internal class CraftNativeShimmerDrawable(private val target: View) : Drawable() {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val shaderMatrix = Matrix()
+    private val clipPath = Path()
+    private val rectF = RectF()
+    private var shaderWidth = 0
+    private var sweepFraction = -1f
+    private var animator: ValueAnimator? = null
+    private val attachListener = object : View.OnAttachStateChangeListener {
+        override fun onViewAttachedToWindow(v: View) = syncRunning()
+        override fun onViewDetachedFromWindow(v: View) = stop()
+    }
+    private val layoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+        setBounds(0, 0, target.width, target.height)
+        invalidateSelf()
+    }
+
+    fun attach() {
+        setBounds(0, 0, target.width, target.height)
+        target.overlay.add(this)
+        target.addOnAttachStateChangeListener(attachListener)
+        target.addOnLayoutChangeListener(layoutListener)
+        syncRunning()
+    }
+
+    fun detach() {
+        stop()
+        target.removeOnAttachStateChangeListener(attachListener)
+        target.removeOnLayoutChangeListener(layoutListener)
+        target.overlay.remove(this)
+    }
+
+    internal fun syncRunning(animatorsEnabled: Boolean = ValueAnimator.areAnimatorsEnabled()) {
+        val active = animatorsEnabled && target.visibility == View.VISIBLE
+        if (active) {
+            if (animator == null || animator?.isRunning != true) {
+                animator?.cancel()
+                animator = ValueAnimator.ofFloat(-1f, 2f).apply {
+                    duration = 1250L
+                    repeatCount = ValueAnimator.INFINITE
+                    repeatMode = ValueAnimator.RESTART
+                    interpolator = LinearInterpolator()
+                    addUpdateListener { anim ->
+                        sweepFraction = anim.animatedValue as Float
+                        invalidateSelf()
+                    }
+                    start()
+                }
+            }
+        } else {
+            stop()
+        }
+    }
+
+    internal fun isRunning(): Boolean = animator?.isRunning == true
+
+    private fun stop() {
+        animator?.cancel()
+        animator = null
+    }
+
+    override fun draw(canvas: Canvas) {
+        val w = bounds.width()
+        val h = bounds.height()
+        if (w <= 0 || h <= 0) return
+        if (shaderWidth != w || paint.shader == null) {
+            shaderWidth = w
+            paint.shader = LinearGradient(
+                0f, 0f, w.toFloat(), h * 0.25f,
+                intArrayOf(Color.TRANSPARENT, Color.argb(92, 255, 255, 255), Color.TRANSPARENT),
+                floatArrayOf(0f, 0.5f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+        }
+        shaderMatrix.setTranslate(w * sweepFraction, 0f)
+        paint.shader.setLocalMatrix(shaderMatrix)
+        rectF.set(0f, 0f, w.toFloat(), h.toFloat())
+        val radii = CraftNativeSurfaceTransition.extractCornerRadii(target.background)
+        if (radii != null) {
+            clipPath.reset()
+            clipPath.addRoundRect(rectF, radii, Path.Direction.CW)
+            canvas.save()
+            canvas.clipPath(clipPath)
+            canvas.drawRect(rectF, paint)
+            canvas.restore()
+        } else {
+            canvas.drawRect(rectF, paint)
+        }
+    }
+
+    override fun setAlpha(alpha: Int) { paint.alpha = alpha; invalidateSelf() }
+    override fun setColorFilter(colorFilter: ColorFilter?) { paint.colorFilter = colorFilter; invalidateSelf() }
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+}
+
+/**
+ * UI-thread hold-to-confirm overlay & controller on Android (#667):
+ * smoothly renders linear or radial fill while held, cancels & rolls back on
+ * early release or drag outside touch slop, and fires threshold confirmation
+ * haptic + callback once at 100%.
+ */
+internal class CraftNativeHoldProgressDrawable(private val target: View) : Drawable() {
+    var radial: Boolean = false
+    var progress: Float = 0f
+        set(value) { field = value.coerceIn(0f, 1f); invalidateSelf() }
+    var originX: Float = 0f
+    var originY: Float = 0f
+    var fillColor: Int = Color.argb(72, 255, 255, 255)
+        set(value) { field = value; paint.color = value; invalidateSelf() }
+
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = fillColor }
+    private val clipPath = Path()
+    private val rectF = RectF()
+
+    override fun draw(canvas: Canvas) {
+        val w = bounds.width().toFloat()
+        val h = bounds.height().toFloat()
+        if (w <= 0f || h <= 0f || progress <= 0.001f) return
+        rectF.set(0f, 0f, w, h)
+        val radii = CraftNativeSurfaceTransition.extractCornerRadii(target.background)
+        val clipped = radii != null
+        if (clipped) {
+            clipPath.reset()
+            clipPath.addRoundRect(rectF, radii!!, Path.Direction.CW)
+            canvas.save()
+            canvas.clipPath(clipPath)
+        }
+        if (radial) {
+            val cx = if (originX > 0f || originY > 0f) originX else w / 2f
+            val cy = if (originX > 0f || originY > 0f) originY else h / 2f
+            val maxR = hypot(max(cx, w - cx).toDouble(), max(cy, h - cy).toDouble()).toFloat()
+            canvas.drawCircle(cx, cy, maxR * progress, paint)
+        } else {
+            canvas.drawRect(0f, 0f, w * progress, h, paint)
+        }
+        if (clipped) canvas.restore()
+    }
+
+    override fun setAlpha(alpha: Int) { paint.alpha = alpha; invalidateSelf() }
+    override fun setColorFilter(colorFilter: ColorFilter?) { paint.colorFilter = colorFilter; invalidateSelf() }
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+}
+
+internal class CraftNativeHoldConfirmController(private val view: View) {
+    internal var durationMs: Long = 800L
+        private set
+    internal var radial: Boolean = false
+        private set
+    private var hapticEnabled: Boolean = true
+    private var onComplete: (() -> Unit)? = null
+    private var onCancel: (() -> Unit)? = null
+
+    internal val overlay = CraftNativeHoldProgressDrawable(view)
+    internal var progress: Float = 0f
+        private set
+    internal var confirmed: Boolean = false
+        private set
+    private var holding: Boolean = false
+    private var overlayAdded: Boolean = false
+    private var animator: ValueAnimator? = null
+    private val attachListener = object : View.OnAttachStateChangeListener {
+        override fun onViewAttachedToWindow(v: View) {}
+        override fun onViewDetachedFromWindow(v: View) = resetImmediate()
+    }
+
+    init {
+        view.addOnAttachStateChangeListener(attachListener)
+    }
+
+    fun configure(
+        radial: Boolean,
+        durationMs: Long,
+        tintColor: Int?,
+        haptic: Boolean,
+        onComplete: () -> Unit,
+        onCancel: (() -> Unit)?,
+    ) {
+        this.radial = radial
+        this.durationMs = durationMs
+        this.hapticEnabled = haptic
+        this.onComplete = onComplete
+        this.onCancel = onCancel
+        overlay.radial = radial
+        overlay.fillColor = tintColor ?: Color.argb(72, 255, 255, 255)
+    }
+
+    fun detach() {
+        resetImmediate()
+        view.removeOnAttachStateChangeListener(attachListener)
+        onComplete = null
+        onCancel = null
+    }
+
+    internal fun onTouch(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                beginHold(event.x, event.y)
+                return false
+            }
+            MotionEvent.ACTION_MOVE -> {
+                moveHold(event.x, event.y)
+                return false
+            }
+            MotionEvent.ACTION_UP -> {
+                val suppressClick = confirmed
+                endHold()
+                return suppressClick
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                cancelHold()
+                return false
+            }
+        }
+        return false
+    }
+
+    internal fun beginHold(x: Float, y: Float) {
+        animator?.cancel()
+        holding = true
+        confirmed = false
+        overlay.originX = x
+        overlay.originY = y
+        overlay.setBounds(0, 0, view.width, view.height)
+        if (!overlayAdded) {
+            view.overlay.add(overlay)
+            overlayAdded = true
+        }
+        val start = progress
+        val spanMs = max(16L, (durationMs * (1f - start)).roundToLong())
+        animator = ValueAnimator.ofFloat(start, 1f).apply {
+            duration = spanMs
+            interpolator = LinearInterpolator()
+            addUpdateListener { anim ->
+                val value = anim.animatedValue as Float
+                progress = value
+                overlay.progress = if (ValueAnimator.areAnimatorsEnabled()) value else if (value >= 1f) 1f else 0.35f
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    if (holding && !confirmed && progress >= 0.999f) completeHold()
+                }
+            })
+            start()
+        }
+    }
+
+    internal fun moveHold(x: Float, y: Float) {
+        if (!holding || confirmed) return
+        val slop = android.view.ViewConfiguration.get(view.context).scaledTouchSlop.toFloat()
+        if (!craftNativePointInView(x, y, view.width, view.height, slop)) {
+            cancelHold()
+        }
+    }
+
+    internal fun endHold() {
+        if (!holding) return
+        holding = false
+        val wasConfirmed = confirmed
+        rollback(notifyCancel = !wasConfirmed)
+    }
+
+    internal fun cancelHold() {
+        if (!holding) return
+        holding = false
+        rollback(notifyCancel = !confirmed)
+    }
+
+    internal fun advanceFractionForTest(fraction: Float) {
+        val current = animator ?: return
+        current.setCurrentFraction(fraction.coerceIn(0f, 1f))
+        if (fraction >= 1f && holding && !confirmed) completeHold()
+    }
+
+    private fun completeHold() {
+        confirmed = true
+        progress = 1f
+        overlay.progress = 1f
+        if (hapticEnabled) {
+            val feedback = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.LONG_PRESS
+            view.performHapticFeedback(feedback)
+        }
+        onComplete?.invoke()
+    }
+
+    private fun rollback(notifyCancel: Boolean) {
+        animator?.cancel()
+        if (notifyCancel) onCancel?.invoke()
+        val start = progress
+        if (start <= 0.001f || !ValueAnimator.areAnimatorsEnabled()) {
+            resetImmediate()
+            return
+        }
+        animator = ValueAnimator.ofFloat(start, 0f).apply {
+            duration = 180L
+            interpolator = LinearInterpolator()
+            addUpdateListener { anim ->
+                progress = anim.animatedValue as Float
+                overlay.progress = progress
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) = resetImmediate()
+                override fun onAnimationCancel(animation: Animator) = resetImmediate()
+            })
+            start()
+        }
+    }
+
+    private fun resetImmediate() {
+        animator?.cancel()
+        animator = null
+        holding = false
+        confirmed = false
+        progress = 0f
+        overlay.progress = 0f
+        if (overlayAdded) {
+            view.overlay.remove(overlay)
+            overlayAdded = false
+        }
+    }
+
+    companion object {
+        internal fun parseMode(raw: Any?): String? = when (raw) {
+            is Boolean -> if (raw) "linear" else null
+            is String -> when (raw.trim().lowercase()) {
+                "true", "linear", "bar" -> "linear"
+                "radial", "circle" -> "radial"
+                else -> null
+            }
+            else -> null
+        }
+
+        internal fun parseDurationMs(raw: Any?, defaultMs: Long): Long {
+            val number = craftNativeNumber(raw) ?: return defaultMs
+            if (!number.isFinite() || number <= 0.0) return defaultMs
+            return number.roundToLong().coerceIn(100L, 10_000L)
+        }
+    }
+}
+
+internal object CraftNativeHoldConfirms {
+    private val controllers = WeakHashMap<View, CraftNativeHoldConfirmController>()
+
+    fun get(view: View): CraftNativeHoldConfirmController? = controllers[view]
+
+    fun getOrCreate(view: View): CraftNativeHoldConfirmController =
+        controllers.getOrPut(view) { CraftNativeHoldConfirmController(view) }
+
+    fun remove(view: View) {
+        controllers.remove(view)?.detach()
+    }
+
+    fun onTouch(view: View, event: MotionEvent): Boolean =
+        controllers[view]?.onTouch(event) == true
 }
 
 internal class CraftNativePointerSeekBar(context: Context) : SeekBar(context) {
@@ -8945,7 +9618,35 @@ class MainActivity : AppCompatActivity() {
                 screen.pressBaseBackgrounds[this] = this.background
                 reconcileChildren(screen, this, children, identity, next, style, previousControls)
             }
-            "Switch" -> (previous as? Switch ?: CraftNativePointerSwitch(this)).apply {
+            "Switch" -> if (craftNativeBoolean(props.opt("solid"))) {
+                (previous as? CraftNativeSolidSwitch ?: CraftNativeSolidSwitch(this)).apply {
+                    onCheckedChangeListener = null
+                    val requestedValue = props.opt("value")
+                    val requestedChecked = props.opt("checked")
+                    if (requestedValue != null && requestedValue != JSONObject.NULL) {
+                        setCheckedState(requestedValue as? Boolean ?: false, animated = false)
+                    } else if (requestedChecked is Boolean) {
+                        setCheckedState(requestedChecked, animated = false)
+                    }
+                    isEnabled = !craftNativeBoolean(props.opt("disabled"))
+                    val track = props.optJSONObject("trackColor")
+                    onColor = if (track == null) {
+                        craftNativeOptionalString(style.opt("color"))?.let { runCatching { craftNativeColor(it) }.getOrNull() }
+                    } else {
+                        craftNativeOptionalString(track.opt("true"))?.let { runCatching { craftNativeColor(it) }.getOrNull() }
+                    }
+                    offColor = track?.let { craftNativeOptionalString(it.opt("false")) }?.let { runCatching { craftNativeColor(it) }.getOrNull() }
+                    thumbColor = craftNativeOptionalString(props.opt("thumbColor"))?.let { runCatching { craftNativeColor(it) }.getOrNull() }
+                    val handler = craftNativeEventName(events, "onValueChange", "onChange")
+                    if (handler.isNotBlank()) screen.handlers[this] = handler else screen.handlers.remove(this)
+                    onCheckedChangeListener = { checked ->
+                        val current = screen.handlers[this]
+                        if (current != null) {
+                            send(screen, "EVENT", JSONObject().put("handlerName", current).put("nativeEvent", JSONObject().put("value", checked)))
+                        }
+                    }
+                }
+            } else (previous as? Switch ?: CraftNativePointerSwitch(this)).apply {
                 setOnCheckedChangeListener(null)
                 val requestedValue = props.opt("value")
                 val requestedChecked = props.opt("checked")
@@ -9310,6 +10011,7 @@ class MainActivity : AppCompatActivity() {
             control.content.onLayoutChanged = { if (screen.active) emitLayoutEvents(screen) }
         }
         applyNativePulse(control, props.opt("pulse"))
+        applyNativeShimmer(control, props.opt("pulse"), props.opt("shimmer"))
         val pressInHandler = craftNativeEventName(events, "onPressIn").takeIf { it.isNotBlank() }
         val pressOutHandler = craftNativeEventName(events, "onPressOut").takeIf { it.isNotBlank() }
         if (pressInHandler != null) screen.pressInHandlers[control] = pressInHandler else screen.pressInHandlers.remove(control)
@@ -9341,6 +10043,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     control.setOnTouchListener { view, event ->
                         if (!CraftNativePointers.ownsTouch(view) && event.actionMasked != MotionEvent.ACTION_CANCEL) return@setOnTouchListener false
+                        val holdSuppressed = CraftNativeHoldConfirms.onTouch(view, event)
                         when (event.actionMasked) {
                             android.view.MotionEvent.ACTION_DOWN -> {
                                 val active = screen.pressActiveOpacities[view] ?: 1f
@@ -9386,7 +10089,7 @@ class MainActivity : AppCompatActivity() {
                                 // outside the control before lifting, is not a press.
                                 val inside = event.x in 0f..view.width.toFloat() && event.y in 0f..view.height.toFloat()
                                 if (event.actionMasked == android.view.MotionEvent.ACTION_UP && !held && inside) {
-                                    dispatchNativePress(screen, view)
+                                    if (!holdSuppressed) dispatchNativePress(screen, view)
                                 }
                                 true
                             }
@@ -9397,6 +10100,7 @@ class MainActivity : AppCompatActivity() {
                     applyPressHighlight(control, style, false)
                 } else {
                     control.setOnTouchListener { view, event ->
+                        val holdSuppressed = CraftNativeHoldConfirms.onTouch(view, event)
                         when (event.actionMasked) {
                             android.view.MotionEvent.ACTION_DOWN -> screen.pressInHandlers[view]?.let { current ->
                                 send(screen, "EVENT", JSONObject().put("handlerName", current).put("nativeEvent", JSONObject()))
@@ -9404,6 +10108,16 @@ class MainActivity : AppCompatActivity() {
                             android.view.MotionEvent.ACTION_UP -> {
                                 screen.pressOutHandlers[view]?.let { current ->
                                     send(screen, "EVENT", JSONObject().put("handlerName", current).put("nativeEvent", JSONObject()))
+                                }
+                                if (holdSuppressed) {
+                                    val cancel = android.view.MotionEvent.obtain(event)
+                                    try {
+                                        cancel.action = android.view.MotionEvent.ACTION_CANCEL
+                                        view.onTouchEvent(cancel)
+                                    } finally {
+                                        cancel.recycle()
+                                    }
+                                    return@setOnTouchListener true
                                 }
                                 // Android's View.onTouchEvent checks bounds on ACTION_MOVE, not
                                 // ACTION_UP: a sparse gesture whose first outside sample is the
@@ -9461,7 +10175,26 @@ class MainActivity : AppCompatActivity() {
             })
         }
         val longPressHandler = craftNativeEventName(events, "onLongPress").takeUnless { longPressDisabled } ?: ""
-        if (longPressHandler.isNotBlank()) {
+        val holdMode = CraftNativeHoldConfirmController.parseMode(props.opt("holdProgress"))
+        val holdDelayRaw = props.opt("holdDuration").takeUnless { it == null || it == JSONObject.NULL } ?: props.opt("delayLongPress")
+        val holdDurationMs = CraftNativeHoldConfirmController.parseDurationMs(holdDelayRaw, if (holdMode != null) 800L else 500L)
+        val explicitCustomDelay = if (holdDelayRaw != null && holdDelayRaw != JSONObject.NULL) holdDurationMs else null
+        CraftNativePressHolds.setCustomDelay(control, explicitCustomDelay)
+        val holdCompleteHandler = craftNativeEventName(events, "onHoldComplete").ifBlank { longPressHandler }.takeUnless { longPressDisabled }.orEmpty()
+        val holdCancelHandler = craftNativeEventName(events, "onHoldCancel").takeUnless { longPressDisabled }.orEmpty()
+        // STX emits @contextmenu as onLongPress and lowercases unknown bound props.
+        val menuHandler = craftNativeEventName(events, "onContextMenuAction").ifBlank { longPressHandler }.takeUnless { longPressDisabled }.orEmpty()
+        val authoredMenu = props.optJSONArray("contextMenu") ?: props.optJSONArray("contextmenu")
+        val menuItems = (0 until (authoredMenu?.length() ?: 0)).mapNotNull { index ->
+            val item = authoredMenu?.optJSONObject(index) ?: return@mapNotNull null
+            val id = craftNativeOptionalString(item.opt("id"))?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val title = craftNativeOptionalString(item.opt("title"))?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            CraftNativeMenuItem(id, title, craftNativeOptionalString(item.opt("symbol")).orEmpty(),
+                craftNativeBoolean(item.opt("destructive")), craftNativeBoolean(item.opt("disabled")))
+        }
+        val hasConfiguredMenu = menuHandler.isNotBlank() && menuItems.isNotEmpty()
+        val useHoldConfirm = !longPressDisabled && !hasConfiguredMenu && holdMode != null && holdCompleteHandler.isNotBlank()
+        if (longPressHandler.isNotBlank() && !useHoldConfirm) {
             screen.longPressHandlers[control] = longPressHandler
             control.setOnLongClickListener {
                 val current = screen.longPressHandlers[control] ?: return@setOnLongClickListener false
@@ -9473,17 +10206,33 @@ class MainActivity : AppCompatActivity() {
             control.setOnLongClickListener(null)
             control.isLongClickable = false
         }
-        // STX emits @contextmenu as onLongPress and lowercases unknown bound props.
-        val menuHandler = craftNativeEventName(events, "onContextMenuAction").ifBlank { longPressHandler }.takeUnless { longPressDisabled }.orEmpty()
-        val authoredMenu = props.optJSONArray("contextMenu") ?: props.optJSONArray("contextmenu")
-        val menuItems = (0 until (authoredMenu?.length() ?: 0)).mapNotNull { index ->
-            val item = authoredMenu?.optJSONObject(index) ?: return@mapNotNull null
-            val id = craftNativeOptionalString(item.opt("id"))?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            val title = craftNativeOptionalString(item.opt("title"))?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            CraftNativeMenuItem(id, title, craftNativeOptionalString(item.opt("symbol")).orEmpty(),
-                craftNativeBoolean(item.opt("destructive")), craftNativeBoolean(item.opt("disabled")))
+        if (useHoldConfirm) {
+            val tint = craftNativeOptionalString(props.opt("holdProgressColor"))?.let { runCatching { craftNativeColor(it) }.getOrNull() }
+            val haptic = craftNativeBoolean(props.opt("holdHaptic"), true)
+            val holdController = CraftNativeHoldConfirms.getOrCreate(control)
+            holdController.configure(
+                radial = holdMode == "radial",
+                durationMs = holdDurationMs,
+                tintColor = tint,
+                haptic = haptic,
+                onComplete = {
+                    send(screen, "EVENT", JSONObject().put("handlerName", holdCompleteHandler).put("nativeEvent", JSONObject()))
+                },
+                onCancel = if (holdCancelHandler.isNotBlank()) {
+                    { send(screen, "EVENT", JSONObject().put("handlerName", holdCancelHandler).put("nativeEvent", JSONObject())) }
+                } else null,
+            )
+            if (!control.isClickable) {
+                control.isClickable = true
+                control.setOnTouchListener { view, event ->
+                    CraftNativeHoldConfirms.onTouch(view, event)
+                    true
+                }
+            }
+        } else {
+            CraftNativeHoldConfirms.remove(control)
         }
-        if (menuHandler.isNotBlank() && menuItems.isNotEmpty()) {
+        if (hasConfiguredMenu) {
             val menu = screen.contextMenus.getOrPut(control) { CraftNativeContextMenu(control) }
             menu.update(menuItems, menuHandler) { id ->
                 send(screen, "EVENT", JSONObject().put("handlerName", menuHandler).put("nativeEvent", JSONObject().put("id", id)))
@@ -9571,6 +10320,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private val pulseAnimators = java.util.WeakHashMap<View, android.animation.ObjectAnimator>()
+    private val shimmerDrawables = java.util.WeakHashMap<View, CraftNativeShimmerDrawable>()
 
     private fun applyNativePulse(view: View, raw: Any?) {
         val enabled = craftNativeBoolean(raw) && ValueAnimator.areAnimatorsEnabled()
@@ -9590,6 +10340,24 @@ class MainActivity : AppCompatActivity() {
             existing.cancel()
             pulseAnimators.remove(view)
             view.alpha = 1f
+        }
+    }
+
+    private fun applyNativeShimmer(view: View, pulseRaw: Any?, shimmerRaw: Any?) {
+        val enabled = (craftNativeBoolean(shimmerRaw) || craftNativeOptionalString(pulseRaw)?.lowercase() == "shimmer") &&
+            ValueAnimator.areAnimatorsEnabled()
+        val existing = shimmerDrawables[view]
+        if (enabled) {
+            if (existing == null) {
+                val drawable = CraftNativeShimmerDrawable(view)
+                shimmerDrawables[view] = drawable
+                drawable.attach()
+            } else {
+                existing.syncRunning()
+            }
+        } else if (existing != null) {
+            existing.detach()
+            shimmerDrawables.remove(view)
         }
     }
 

@@ -10,3 +10,10 @@ test('Android native renderer animates pulse skeleton placeholders while honouri
   expect(template).toContain('android.animation.ObjectAnimator.ofFloat(view, View.ALPHA, 1f, 0.42f)')
   expect(template).toContain('repeatMode = ValueAnimator.REVERSE')
 })
+
+test('Android native renderer supports directional gradient shimmer while honouring animator settings and detach (#667)', () => {
+  expect(template).toContain('applyNativeShimmer(control, props.opt("pulse"), props.opt("shimmer"))')
+  expect(template).toContain('internal class CraftNativeShimmerDrawable(private val target: View) : Drawable()')
+  expect(template).toContain('onViewDetachedFromWindow(v: View) = stop()')
+  expect(template).toContain('ValueAnimator.areAnimatorsEnabled()')
+})

@@ -6047,3 +6047,37 @@ describe('transformOrigin and 3D perspective across TypeScript, iOS, Android, an
     expect(macos).toContain('threeDimensional.m34 = m34')
   })
 })
+
+describe('hold-to-confirm press progress, gradient skeleton shimmer, and Android solid switch parity (#667)', () => {
+  it('exposes shimmer, hold-to-confirm, and solid switch contracts across TypeScript, iOS, and Android (#667)', () => {
+    // TypeScript public props
+    expect(componentTypes).toContain("pulse?: boolean | 'shimmer'")
+    expect(componentTypes).toContain('shimmer?: boolean')
+    expect(componentTypes).toContain('delayLongPress?: number')
+    expect(componentTypes).toContain('holdDuration?: number')
+    expect(componentTypes).toContain("holdProgress?: boolean | 'linear' | 'radial'")
+    expect(componentTypes).toContain('holdProgressColor?: string')
+    expect(componentTypes).toContain('holdHaptic?: boolean')
+    expect(componentTypes).toContain('onHoldComplete?: () => void')
+    expect(componentTypes).toContain('onHoldCancel?: () => void')
+    expect(componentTypes).toContain('solid?: boolean')
+
+    // iOS: gradient shimmer, hold-to-confirm, and solid switch opt-in
+    expect(ios).toContain('final class CraftNativeShimmerLayer: CAGradientLayer')
+    expect(ios).toContain('applyShimmerAnimation(props["shimmer"], pulseRaw: props["pulse"], to: result)')
+    expect(ios).toContain('final class CraftNativeHoldConfirmController: NSObject, UIGestureRecognizerDelegate')
+    expect(ios).toContain('final class CraftNativeHoldProgressLayer: CALayer')
+    expect(ios).toContain('if props["ios_solid"] as? Bool == true || props["solid"] as? Bool == true')
+    expect(iosNativeUnitTests).toContain('final class NativePolishControlsUnitTests: XCTestCase')
+
+    // Android: gradient shimmer, hold-to-confirm, and CraftNativeSolidSwitch squash/spring parity
+    expect(android).toContain('internal class CraftNativeShimmerDrawable(private val target: View) : Drawable()')
+    expect(android).toContain('applyNativeShimmer(control, props.opt("pulse"), props.opt("shimmer"))')
+    expect(android).toContain('internal class CraftNativeHoldConfirmController(private val view: View)')
+    expect(android).toContain('internal class CraftNativeHoldProgressDrawable(private val target: View) : Drawable()')
+    expect(android).toContain('internal class CraftNativeSolidSwitch(context: Context) : View(context)')
+    expect(android).toContain('val damping = 0.68')
+    expect(android).toContain('val stretch = baseWidth * 0.18f * squash.coerceIn(0f, 1f)')
+    expect(androidNavigationTest).toContain('fun polishControlsSupportSolidSwitchSquashGradientShimmerAndHoldToConfirm()')
+  })
+})

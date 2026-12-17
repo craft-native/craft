@@ -6046,6 +6046,77 @@ class NativePointerEventsTest {
         }
     }
 
+    @Test
+    fun polishControlsSupportSolidSwitchSquashGradientShimmerAndHoldToConfirm() {
+        instrumentation.runOnMainSync {
+            val ctx = instrumentation.targetContext
+
+            // 1. Solid switch thumb squash & underdamped spring parity (#667).
+            val toggle = CraftNativeSolidSwitch(ctx)
+            toggle.measure(
+                View.MeasureSpec.makeMeasureSpec(200, View.MeasureSpec.AT_MOST),
+                View.MeasureSpec.makeMeasureSpec(100, View.MeasureSpec.AT_MOST),
+            )
+            toggle.layout(0, 0, toggle.measuredWidth, toggle.measuredHeight)
+            val restingOff = toggle.computedThumbRect(position = 0f, squash = 0f)
+            val squashedOff = toggle.computedThumbRect(position = 0f, squash = 1f)
+            assertTrue("thumb widens while pressed (off)", squashedOff.width() > restingOff.width() * 1.15f)
+            assertEquals(restingOff.left, squashedOff.left, 0.5f)
+            val restingOn = toggle.computedThumbRect(position = 1f, squash = 0f)
+            val squashedOn = toggle.computedThumbRect(position = 1f, squash = 1f)
+            assertTrue("thumb widens toward destination while pressed (on)", squashedOn.width() > restingOn.width() * 1.15f)
+            assertEquals(restingOn.right, squashedOn.right, 0.5f)
+            assertTrue("spring overshoots slightly before settling at 1.0", CraftNativeSolidSwitch.spring(0.32) > 1.0)
+            assertEquals(1.0, CraftNativeSolidSwitch.spring(1.0), 0.0001)
+            var toggledTo: Boolean? = null
+            toggle.onCheckedChangeListener = { toggledTo = it }
+            toggle.performClick()
+            assertEquals(true, toggle.isChecked)
+            assertEquals(true, toggledTo)
+
+            // 2. Gradient skeleton shimmer drawable respects Reduce Motion flag (#667).
+            val skeleton = View(ctx).apply {
+                background = GradientDrawable().apply { cornerRadius = 12f }
+                layout(0, 0, 200, 32)
+            }
+            val shimmer = CraftNativeShimmerDrawable(skeleton)
+            shimmer.attach()
+            shimmer.syncRunning(animatorsEnabled = false)
+            assertFalse("shimmer must pause when animators are disabled", shimmer.isRunning())
+            shimmer.detach()
+
+            // 3. Hold-to-confirm advances progress, cancels outside touch slop, and confirms at 100% (#667).
+            val holdButton = View(ctx).apply { layout(0, 0, 160, 48) }
+            var completed = 0
+            var cancelled = 0
+            val hold = CraftNativeHoldConfirmController(holdButton)
+            hold.configure(
+                radial = false,
+                durationMs = 400L,
+                tintColor = Color.argb(80, 34, 197, 94),
+                haptic = false,
+                onComplete = { completed += 1 },
+                onCancel = { cancelled += 1 },
+            )
+            hold.beginHold(80f, 24f)
+            hold.advanceFractionForTest(0.5f)
+            assertEquals(0.5f, hold.progress, 0.05f)
+            // Drag outside bounds + touch slop cancels hold and notifies onCancel.
+            hold.moveHold(80f, 300f)
+            assertEquals(1, cancelled)
+            assertEquals(0, completed)
+
+            // Completing the hold fires onComplete once and suppresses click.
+            hold.beginHold(80f, 24f)
+            hold.advanceFractionForTest(1.0f)
+            assertEquals(1, completed)
+            assertTrue(hold.confirmed)
+            hold.endHold()
+            assertEquals(1, cancelled)
+            hold.detach()
+        }
+    }
+
 }
 
 @RunWith(AndroidJUnit4::class)
