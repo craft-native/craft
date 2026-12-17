@@ -376,6 +376,43 @@ final class CraftMacRuntime {
         renderer.render(node("root", "View", ["flexGrow": 1], [node("plainEdge", "View", ["height": 20])]))
         require(lateEdge.edgeBorders["Top"]?.isHidden == true, "An edge border stayed after its width went")
 
+        // #665: transformOrigin (`layer.anchorPoint` with frame compensation) and 3D perspective (`m34`).
+        func close(_ a: CGFloat, _ b: CGFloat, _ tol: CGFloat = 0.05) -> Bool { abs(a - b) <= tol }
+        func originBox(width: CGFloat = 100, height: CGFloat = 40, extra: [String: Any]) -> [String: Any] {
+            var style: [String: Any] = ["position": "absolute", "left": 20, "top": 30, "width": width, "height": height, "backgroundColor": "#111827"]
+            for (k, v) in extra { style[k] = v }
+            return node("root", "View", ["flexGrow": 1], [node("originBox", "View", style)])
+        }
+        renderer.render(originBox(extra: ["transformOrigin": "top right", "transform": [["scale": 0.5]]]))
+        renderer.root.layoutSubtreeIfNeeded()
+        let originView = renderer.boxes["originBox"]!
+        let originLayer = originView.layer!
+        require(close(originLayer.anchorPoint.x, 1.0, 0.001) && close(originLayer.anchorPoint.y, 0.0, 0.001), "macOS transformOrigin 'top right' did not map to anchorPoint (1, 0)")
+        require(close(originLayer.frame.minX, 70) && close(originLayer.frame.minY, 30) && close(originLayer.frame.width, 50) && close(originLayer.frame.height, 20), "macOS top-right 0.5x scale drifted from its pinned corner: \(originLayer.frame)")
+
+        renderer.render(originBox(extra: ["transformOrigin": "25% 75%"]))
+        renderer.root.layoutSubtreeIfNeeded()
+        require(close(originLayer.anchorPoint.x, 0.25, 0.001) && close(originLayer.anchorPoint.y, 0.75, 0.001), "macOS percentage transformOrigin did not update anchorPoint")
+        require(close(originLayer.frame.minX, 20) && close(originLayer.frame.minY, 30) && close(originLayer.frame.width, 100) && close(originLayer.frame.height, 40), "macOS transformOrigin change shifted the untransformed frame: \(originLayer.frame)")
+
+        renderer.render(originBox(width: 200, height: 40, extra: ["transformOrigin": "20px 10px"]))
+        renderer.root.layoutSubtreeIfNeeded()
+        require(close(originLayer.anchorPoint.x, 0.1, 0.001) && close(originLayer.anchorPoint.y, 0.25, 0.001), "macOS point-offset transformOrigin did not resolve against resized bounds")
+        require(close(originLayer.frame.minX, 20) && close(originLayer.frame.minY, 30) && close(originLayer.frame.width, 200) && close(originLayer.frame.height, 40), "macOS resized point-offset transformOrigin shifted frame: \(originLayer.frame)")
+
+        let cos30 = cos(CGFloat.pi / 6)
+        renderer.render(originBox(extra: ["perspective": 800, "transform": [["rotateY": "30deg"]]]))
+        renderer.root.layoutSubtreeIfNeeded()
+        require(close(originLayer.transform.m34, cos30 * (-1.0 / 800.0), 0.0001) && abs(originLayer.transform.m14) > 0.0001, "macOS 3D perspective did not apply m34 foreshortening")
+
+        renderer.render(originBox(extra: ["perspective": 800, "transform": [["perspective": 500], ["rotateY": "30deg"]]]))
+        renderer.root.layoutSubtreeIfNeeded()
+        require(close(originLayer.transform.m34, cos30 * (-1.0 / 500.0), 0.0001), "macOS inline transform perspective did not override top-level perspective")
+
+        renderer.render(originBox(extra: ["perspective": -200, "transform": [["rotateY": "30deg"]]]))
+        renderer.root.layoutSubtreeIfNeeded()
+        require(close(originLayer.transform.m34, 0, 0.00001) && close(originLayer.transform.m14, 0, 0.00001), "macOS non-positive perspective was not rejected")
+
         require(runtime.errors.isEmpty, "The renderer reported an unsupported control")
         print("PASS native component sizing, text limits, overlays, borders, toolbar actions, filtered scrolling, gradients, pointer styles, remembered measurements, in-place updates, one-pass nested layout, buttons, shared symbols, control sizes, top-down attachment and edge borders")
     }

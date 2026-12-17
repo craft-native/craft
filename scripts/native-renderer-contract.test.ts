@@ -6011,3 +6011,39 @@ describe('animated transform, cornerRadius, and staying-view opacity in craft.an
     expect(android).toContain('if (view.clipToOutline) view.invalidateOutline()')
   })
 })
+
+describe('transformOrigin and 3D perspective across TypeScript, iOS, Android, and macOS (#665)', () => {
+  it('exposes transformOrigin and perspective in TransformStyle and implements them across iOS, Android, and macOS (#665)', () => {
+    const macos = readFileSync(join(root, 'packages/macos/templates/CraftMacRenderer.swift'), 'utf8')
+
+    // TypeScript public style types
+    expect(componentTypes).toContain('export type TransformOriginKeyword =')
+    expect(componentTypes).toContain('export type TransformOriginValue =')
+    expect(componentTypes).toContain('| { perspective: number }')
+    expect(componentTypes).toContain('transformOrigin?: TransformOriginValue')
+    expect(componentTypes).toContain('perspective?: number')
+
+    // iOS: anchorPoint with frame/position compensation + m34 perspective
+    expect(ios).toContain('struct CraftNativeTransformOrigin: Equatable')
+    expect(ios).toContain('func craftSetAnchorPointPreservingFrame(_ anchor: CGPoint)')
+    expect(ios).toContain('view.craftTransformOrigin = CraftNativeTransformOrigin.parse(style["transformOrigin"])')
+    expect(ios).toContain('view.craftPerspective = transformPerspective(style["perspective"])')
+    expect(ios).toContain('threeDimensional.m34 = m34')
+    expect(iosNativeUnitTests).toContain('final class NativeTransformOriginAndPerspectiveUnitTests: XCTestCase')
+
+    // Android: layout-synced pivotX/pivotY, skew pivot, and density-scaled cameraDistance
+    expect(android).toContain('internal data class CraftNativeTransformOrigin(')
+    expect(android).toContain('internal object CraftNativeTransformOrigins')
+    expect(android).toContain('CraftNativeTransformOrigins.apply(view, CraftNativeTransformOrigin.parse(style.opt("transformOrigin")))')
+    expect(android).toContain('CraftNativeTransformOrigins.applyPerspective(view, style)')
+    expect(android).toContain('val (pivotX, pivotY) = CraftNativeTransformOrigins.pivot(view)')
+    expect(android).toContain('view.cameraDistance = distance')
+    expect(androidNavigationTest).toContain('fun transformOriginUpdatesPivotAcrossLayoutsAndPerspectiveScalesCameraDistance()')
+
+    // macOS: AppKit layer anchorPoint/frame compensation + m34 perspective
+    expect(macos).toContain('struct CraftMacTransformOrigin: Equatable')
+    expect(macos).toContain('func applyTransform(_ look: [String: Any])')
+    expect(macos).toContain('layer.anchorPoint = anchor')
+    expect(macos).toContain('threeDimensional.m34 = m34')
+  })
+})

@@ -52,10 +52,10 @@ final class HostileNumbersUnitTests: XCTestCase {
         "letterSpacing", "lineHeight", "margin", "marginBottom", "marginHorizontal", "marginLeft", "marginRight",
         "marginTop", "marginVertical", "maxHeight", "maxWidth", "minHeight", "minWidth", "opacity", "order",
         "overflow", "padding", "paddingBottom", "paddingHorizontal", "paddingLeft", "paddingRight", "paddingTop",
-        "paddingVertical", "pitch", "pointerEvents", "position", "resizeMode", "right", "rowGap", "shadowColor",
+        "paddingVertical", "perspective", "pitch", "pointerEvents", "position", "resizeMode", "right", "rowGap", "shadowColor",
         "shadowOffset", "shadowOpacity", "shadowRadius", "stroke", "strokeWidth", "textAlign",
         "textDecorationColor", "textDecorationLine", "textDecorationStyle", "textShadowColor", "textShadowOffset",
-        "textShadowRadius", "textTransform", "tintColor", "top", "transform", "width", "zIndex",
+        "textShadowRadius", "textTransform", "tintColor", "top", "transform", "transformOrigin", "width", "zIndex",
     ]
 
     static let types: [String] = [
@@ -235,7 +235,7 @@ final class HostileNumbersUnitTests: XCTestCase {
                     draw(parent("View", childStyle: [name: length]), in: controller, window)
                 }
             }
-            for transform in ["translateX", "translateY", "scale", "scaleX", "scaleY"] {
+            for transform in ["perspective", "translateX", "translateY", "scale", "scaleX", "scaleY"] {
                 draw(node("View", props: [:], style: ["transform": [[transform: number]]]), in: controller, window)
                 draw(node("Text", props: [:], style: ["transform": [[transform: number], ["rotate": "\(text)deg"], ["skewX": "\(text)rad"]]]), in: controller, window)
             }

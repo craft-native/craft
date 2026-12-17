@@ -280,6 +280,130 @@ final class CraftMacFlow: NSView {
     }
 }
 
+/// Parsed `transformOrigin` style value on macOS (#665). Keywords and
+/// percentages map directly to normalized `CALayer.anchorPoint` fractions;
+/// point offsets resolve against the box's laid-out bounds size.
+struct CraftMacTransformOrigin: Equatable {
+    enum Axis: Equatable {
+        case fraction(CGFloat)
+        case points(CGFloat)
+    }
+
+    let x: Axis
+    let y: Axis
+
+    static let center = CraftMacTransformOrigin(x: .fraction(0.5), y: .fraction(0.5))
+
+    func anchorPoint(for size: CGSize) -> CGPoint {
+        let ax: CGFloat
+        switch x {
+        case .fraction(let value): ax = value
+        case .points(let value): ax = size.width > 0 ? value / size.width : 0.5
+        }
+        let ay: CGFloat
+        switch y {
+        case .fraction(let value): ay = value
+        case .points(let value): ay = size.height > 0 ? value / size.height : 0.5
+        }
+        return CGPoint(
+            x: ax.isFinite ? min(max(ax, -1_000), 1_000) : 0.5,
+            y: ay.isFinite ? min(max(ay, -1_000), 1_000) : 0.5
+        )
+    }
+
+    static func parse(_ raw: Any?) -> CraftMacTransformOrigin {
+        guard let raw, !(raw is NSNull) else { return .center }
+        if let list = raw as? [Any], !list.isEmpty {
+            let x = parseAxis(list[0], horizontal: true) ?? .fraction(0.5)
+            let y = list.count > 1 ? (parseAxis(list[1], horizontal: false) ?? .fraction(0.5)) : .fraction(0.5)
+            return CraftMacTransformOrigin(x: x, y: y)
+        }
+        guard let text = raw as? String else { return .center }
+        let tokens = text.split(whereSeparator: { $0.isWhitespace }).map { $0.lowercased() }
+        guard !tokens.isEmpty else { return .center }
+        if tokens.count == 1 {
+            let token = tokens[0]
+            switch token {
+            case "top": return CraftMacTransformOrigin(x: .fraction(0.5), y: .fraction(0))
+            case "bottom": return CraftMacTransformOrigin(x: .fraction(0.5), y: .fraction(1))
+            case "left": return CraftMacTransformOrigin(x: .fraction(0), y: .fraction(0.5))
+            case "right": return CraftMacTransformOrigin(x: .fraction(1), y: .fraction(0.5))
+            case "center": return .center
+            default:
+                return CraftMacTransformOrigin(x: parseAxis(token, horizontal: true) ?? .fraction(0.5), y: .fraction(0.5))
+            }
+        }
+        let first = tokens[0]
+        let second = tokens[1]
+        let firstVerticalOnly = first == "top" || first == "bottom"
+        let secondHorizontalOnly = second == "left" || second == "right"
+        let swap = (firstVerticalOnly && (secondHorizontalOnly || second == "center"))
+            || (first == "center" && secondHorizontalOnly)
+        let xToken = swap ? second : first
+        let yToken = swap ? first : second
+        return CraftMacTransformOrigin(
+            x: parseAxis(xToken, horizontal: true) ?? .fraction(0.5),
+            y: parseAxis(yToken, horizontal: false) ?? .fraction(0.5)
+        )
+    }
+
+    static func parsePerspective(_ raw: Any?) -> CGFloat? {
+        let candidate: CGFloat?
+        if let n = raw as? NSNumber, !(raw is Bool) {
+            candidate = CGFloat(truncating: n)
+        } else if let text = (raw as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !text.isEmpty {
+            let numeric = text.hasSuffix("px") ? String(text.dropLast(2)) : text
+            candidate = Double(numeric).map { CGFloat($0) }
+        } else {
+            candidate = nil
+        }
+        guard let value = candidate, value.isFinite, value > 0, (-1.0 / value).isFinite else { return nil }
+        return value
+    }
+
+    static func parseAngle(_ raw: Any?) -> CGFloat? {
+        if let n = raw as? NSNumber, !(raw is Bool) {
+            let value = CGFloat(truncating: n)
+            return value.isFinite ? value : nil
+        }
+        guard let text = (raw as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !text.isEmpty else {
+            return nil
+        }
+        if text.hasSuffix("rad"), let value = Double(text.dropLast(3)), value.isFinite { return CGFloat(value) }
+        if text.hasSuffix("deg"), let value = Double(text.dropLast(3)), value.isFinite { return CGFloat(value * .pi / 180) }
+        guard let value = Double(text), value.isFinite else { return nil }
+        return CGFloat(value)
+    }
+
+    private static func parseAxis(_ raw: Any, horizontal: Bool) -> Axis? {
+        if let n = raw as? NSNumber, !(raw is Bool) {
+            let value = CGFloat(truncating: n)
+            return value.isFinite ? .points(min(max(value, -33_554_432), 33_554_432)) : nil
+        }
+        guard let text = (raw as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !text.isEmpty else {
+            return nil
+        }
+        if horizontal {
+            if text == "left" { return .fraction(0) }
+            if text == "center" { return .fraction(0.5) }
+            if text == "right" { return .fraction(1) }
+        } else {
+            if text == "top" { return .fraction(0) }
+            if text == "center" { return .fraction(0.5) }
+            if text == "bottom" { return .fraction(1) }
+        }
+        if text.hasSuffix("%"), let percent = Double(text.dropLast()), percent.isFinite {
+            let fraction = CGFloat(percent / 100.0)
+            return fraction.isFinite ? .fraction(min(max(fraction, -1_000), 1_000)) : nil
+        }
+        let numeric = text.hasSuffix("px") ? String(text.dropLast(2)) : text
+        if let points = Double(numeric), points.isFinite {
+            return .points(min(max(CGFloat(points), -33_554_432), 33_554_432))
+        }
+        return nil
+    }
+}
+
 func number(_ value: Any?) -> CGFloat? { (value as? NSNumber).map { CGFloat(truncating: $0) } }
 func dimension(_ value: Any?, base: CGFloat) -> CGFloat? {
     if let number = number(value), number.isFinite { return max(0, number) }
@@ -1014,6 +1138,73 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         if duration > 0, abs(alphaValue - opacity) > 0.001 {
             NSAnimationContext.runAnimationGroup { context in context.duration = duration; animator().alphaValue = opacity }
         } else { alphaValue = opacity }
+        applyTransform(look)
+    }
+
+    /// Applies `transform`, `transformOrigin` (`layer.anchorPoint` with frame
+    /// compensation), and 3D `perspective` (`CATransform3D.m34`) on macOS (#665).
+    func applyTransform(_ look: [String: Any]) {
+        guard let layer else { return }
+        let transforms = look["transform"] as? [[String: Any]] ?? []
+        let hasTransformOrigin = look["transformOrigin"] != nil && !(look["transformOrigin"] is NSNull)
+        var perspective = CraftMacTransformOrigin.parsePerspective(look["perspective"])
+        for entry in transforms {
+            if let value = CraftMacTransformOrigin.parsePerspective(entry["perspective"]) { perspective = value }
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        layer.transform = CATransform3DIdentity
+        guard !transforms.isEmpty || hasTransformOrigin || perspective != nil else {
+            if layer.anchorPoint != .zero {
+                layer.anchorPoint = .zero
+                layer.frame = frame
+            }
+            return
+        }
+        let origin = CraftMacTransformOrigin.parse(look["transformOrigin"])
+        let anchor = origin.anchorPoint(for: bounds.size)
+        layer.anchorPoint = anchor
+        layer.frame = frame
+        var affine = CGAffineTransform.identity
+        var threeDimensional = CATransform3DIdentity
+        if let perspective {
+            let m34 = -1.0 / perspective
+            if m34.isFinite { threeDimensional.m34 = m34 }
+        }
+        var hasThreeDimensional = threeDimensional.m34 != 0
+        func finiteNumber(_ raw: Any?) -> CGFloat? {
+            guard let n = raw as? NSNumber, !(raw is Bool) else { return nil }
+            let value = CGFloat(truncating: n)
+            return value.isFinite ? min(max(value, -33_554_432), 33_554_432) : nil
+        }
+        for entry in transforms {
+            if let value = finiteNumber(entry["translateX"]) { affine = affine.translatedBy(x: value, y: 0) }
+            if let value = finiteNumber(entry["translateY"]) { affine = affine.translatedBy(x: 0, y: value) }
+            if let value = finiteNumber(entry["scale"]) { affine = affine.scaledBy(x: value, y: value) }
+            if let value = finiteNumber(entry["scaleX"]) { affine = affine.scaledBy(x: value, y: 1) }
+            if let value = finiteNumber(entry["scaleY"]) { affine = affine.scaledBy(x: 1, y: value) }
+            if let value = CraftMacTransformOrigin.parseAngle(entry["rotate"] ?? entry["rotateZ"]) { affine = affine.rotated(by: value) }
+            if let value = CraftMacTransformOrigin.parseAngle(entry["skewX"]) {
+                affine = affine.concatenating(CGAffineTransform(a: 1, b: 0, c: tan(value), d: 1, tx: 0, ty: 0))
+            }
+            if let value = CraftMacTransformOrigin.parseAngle(entry["skewY"]) {
+                affine = affine.concatenating(CGAffineTransform(a: 1, b: tan(value), c: 0, d: 1, tx: 0, ty: 0))
+            }
+            if let value = CraftMacTransformOrigin.parseAngle(entry["rotateX"]) {
+                threeDimensional = CATransform3DRotate(threeDimensional, value, 1, 0, 0)
+                hasThreeDimensional = true
+            }
+            if let value = CraftMacTransformOrigin.parseAngle(entry["rotateY"]) {
+                threeDimensional = CATransform3DRotate(threeDimensional, value, 0, 1, 0)
+                hasThreeDimensional = true
+            }
+        }
+        if hasThreeDimensional {
+            layer.transform = CATransform3DConcat(threeDimensional, CATransform3DMakeAffineTransform(affine))
+        } else if !affine.isIdentity {
+            layer.transform = CATransform3DMakeAffineTransform(affine)
+        }
     }
 
     private func ease(_ key: String, to value: CGColor, _ duration: CFTimeInterval) {
@@ -1278,6 +1469,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             }
             if let text = scroll.documentView as? NSTextView { text.frame.size.width = scroll.contentSize.width; text.textContainer?.containerSize = CGSize(width: scroll.contentSize.width, height: .greatestFiniteMagnitude) }
         } else if let flow { flow.layoutBoxes(in: bounds.size) }
+        applyTransform(appearanceStyle)
     }
     private func restoreScrollPosition(_ scroll: NSScrollView) {
         guard let position = (props["scrollPosition"] ?? props["scroll-position"]) as? [String: Any] else {
