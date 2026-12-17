@@ -6395,6 +6395,23 @@ private final class CraftNativeScrollView: UIScrollView, UIGestureRecognizerDele
         refresh.configure(in: self, handler: handler, refreshing: refreshing)
     }
 
+    func setRefreshHostVisible(_ visible: Bool) {
+        refresh.setHostVisible(visible)
+    }
+
+    func refreshDragEnded() {
+        refresh.scrollDragEnded()
+    }
+
+    func refreshMotionEnded() {
+        refresh.scrollMotionEnded()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        refresh.syncVisibility()
+    }
+
     /// Applies the shared RefreshControl appearance props. UIKit's refresh
     /// control owns the spinner and optional title; keep the authored values
     /// on the control so a later reconciliation can clear them as well.
@@ -6699,9 +6716,12 @@ final class CraftRefreshLifecycle {
     private weak var scroll: UIScrollView?
     private var handler: (() -> Void)?
     private var refreshing = false
+    private var hostVisible = true
     // An unrelated render may arrive before the script answers a native pull.
     private var awaitingAnswer = false
     private var endTimer: Timer?
+    /// Test hook: simulate active user drag tracking without synthetic touch injection.
+    static var trackingOverrideForTesting: [ObjectIdentifier: Bool] = [:]
 
     init(control: UIRefreshControl) {
         self.control = control
@@ -6709,6 +6729,35 @@ final class CraftRefreshLifecycle {
     }
 
     deinit { endTimer?.invalidate() }
+
+    private var isScrollTracking: Bool {
+        if let scroll, let override = Self.trackingOverrideForTesting[ObjectIdentifier(scroll)] { return override }
+        return scroll?.isTracking == true || scroll?.isDragging == true
+    }
+
+    private static func canShowRefresh(in scroll: UIScrollView?) -> Bool {
+        guard let scroll, scroll.window != nil else { return false }
+        var current: UIView? = scroll
+        while let view = current {
+            if view.isHidden || view.alpha <= 0 { return false }
+            current = view.superview
+        }
+        return true
+    }
+
+    private var canDisplay: Bool { hostVisible && Self.canShowRefresh(in: scroll) }
+
+    private static func clearHiddenAnimations(in layer: CALayer) {
+        layer.removeAllAnimations()
+        layer.sublayers?.forEach(clearHiddenAnimations(in:))
+    }
+
+    private static func stripStuckTransformAnimations(in layer: CALayer) {
+        if let keys = layer.animationKeys(), keys.contains("transform") {
+            layer.removeAnimation(forKey: "transform")
+        }
+        layer.sublayers?.forEach(stripStuckTransformAnimations(in:))
+    }
 
     func configure(in scroll: UIScrollView, handler: (() -> Void)?, refreshing: Bool) {
         self.scroll = scroll
@@ -6718,6 +6767,7 @@ final class CraftRefreshLifecycle {
             awaitingAnswer = false
             cancelEnd()
             if control.isRefreshing { control.endRefreshing() }
+            Self.clearHiddenAnimations(in: control.layer)
             if scroll.refreshControl === control { scroll.refreshControl = nil }
             indicator.update()
             return
@@ -6726,10 +6776,80 @@ final class CraftRefreshLifecycle {
         if refreshing {
             awaitingAnswer = false
             cancelEnd()
-            if !control.isRefreshing { control.beginRefreshing() }
+            if canDisplay {
+                if !control.isRefreshing { control.beginRefreshing() }
+            } else if control.isRefreshing {
+                end()
+            }
+        } else if !canDisplay, control.isRefreshing {
+            awaitingAnswer = false
+            cancelEnd()
+            end()
         }
         indicator.update()
         finishIfReady()
+    }
+
+    func setHostVisible(_ visible: Bool) {
+        hostVisible = visible
+        guard handler != nil else { return }
+        if !visible {
+            awaitingAnswer = false
+            cancelEnd()
+            if control.isRefreshing {
+                control.endRefreshing()
+                indicator.update()
+            }
+            Self.clearHiddenAnimations(in: control.layer)
+            return
+        }
+        if refreshing, !control.isRefreshing {
+            if canDisplay {
+                control.beginRefreshing()
+                indicator.update()
+            } else {
+                // Tab stacks may unhide right after screenVisibilityChanged(true).
+                DispatchQueue.main.async { [weak self] in self?.syncVisibility() }
+            }
+            return
+        }
+        finishIfReady()
+    }
+
+    func syncVisibility() {
+        guard handler != nil else { return }
+        if !canDisplay {
+            if control.isRefreshing {
+                awaitingAnswer = false
+                cancelEnd()
+                control.endRefreshing()
+                indicator.update()
+            }
+            Self.clearHiddenAnimations(in: control.layer)
+            return
+        }
+        if refreshing, !control.isRefreshing {
+            control.beginRefreshing()
+            indicator.update()
+        } else {
+            finishIfReady()
+        }
+    }
+
+    func scrollDragEnded() {
+        guard !refreshing, !awaitingAnswer, control.isRefreshing else { return }
+        if isScrollTracking {
+            DispatchQueue.main.async { [weak self] in self?.finishIfReady() }
+        } else {
+            finishIfReady()
+        }
+    }
+
+    func scrollMotionEnded() {
+        scrollDragEnded()
+        if !control.isRefreshing, control.isHidden {
+            Self.stripStuckTransformAnimations(in: control.layer)
+        }
     }
 
     func setIndicator(_ node: [String: Any]?) {
@@ -6749,7 +6869,7 @@ final class CraftRefreshLifecycle {
         }
     }
 
-    private var isReadyToEnd: Bool { !refreshing && !awaitingAnswer && control.isRefreshing }
+    private var isReadyToEnd: Bool { !refreshing && !awaitingAnswer && !isScrollTracking && control.isRefreshing }
 
     private func finishIfReady() {
         guard isReadyToEnd else { return }
@@ -6778,6 +6898,7 @@ final class CraftRefreshLifecycle {
     private func end() {
         control.endRefreshing()
         indicator.update()
+        if !canDisplay { Self.clearHiddenAnimations(in: control.layer) }
     }
 
     private func cancelEnd() {
@@ -9097,6 +9218,8 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
     private var reportedVisible: Bool?
     // Remember authored pulses without retaining removed or recycled views.
     private let pulsingViews = NSHashTable<UIView>.weakObjects()
+    // Remember refresh-capable scroll views so off-screen/hidden tabs never spin.
+    private let refreshScrollViews = NSHashTable<UIScrollView>.weakObjects()
     private var voiceRecordingOwner: String?
     private let capabilityScope = UUID().uuidString
     private var pendingCapabilityRequests = Set<String>()
@@ -9427,6 +9550,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         let first = reportedVisible == nil
         reportedVisible = visible
         refreshPulseAnimations()
+        refreshPullToRefreshVisibility()
         if visible { DeepLinkManager.shared.replayNativeLinks() }
         if first, visible { return }
         send(type: "SCREEN_FOCUS", payload: ["focused": visible])
@@ -9451,6 +9575,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
     private func disposeRuntime() {
         guard !runtimeDisposed else { return }
         runtimeDisposed = true
+        refreshPullToRefreshVisibility()
         // Again here, and forgetting the input this time: a screen can be torn
         // down without ever appearing (one prepared and then replaced), so
         // viewWillDisappear is not guaranteed to have run. Nothing comes back
@@ -13337,6 +13462,12 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
             let refreshHandlerName = nonEmptyHandler(refreshEvents["onRefresh"])
                 ?? nonEmptyHandler(events["onRefresh"])
             let refreshing = (refreshProps["refreshing"] ?? props["refreshing"]) as? Bool == true
+            if refreshHandlerName != nil {
+                refreshScrollViews.add(scroll)
+            } else {
+                refreshScrollViews.remove(scroll)
+            }
+            scroll.setRefreshHostVisible(reportedVisible != false && !runtimeDisposed)
             scroll.setRefreshHandler(refreshHandlerName.map { [weak self] handler in
                 { self?.send(type: "EVENT", payload: ["handlerName": handler, "nativeEvent": [:]]) }
             }, refreshing: refreshing)
@@ -13438,6 +13569,14 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
     func refreshPulseAnimations(reduceMotion: Bool = UIAccessibility.isReduceMotionEnabled) {
         for view in pulsingViews.allObjects {
             updatePulseAnimation(true, on: view, reduceMotion: reduceMotion)
+        }
+    }
+
+    private func refreshPullToRefreshVisibility() {
+        let visible = reportedVisible != false && !runtimeDisposed
+        for scroll in refreshScrollViews.allObjects {
+            (scroll as? CraftNativeScrollView)?.setRefreshHostVisible(visible)
+            (scroll as? CraftNativeFlatList)?.setRefreshHostVisible(visible)
         }
     }
 
@@ -13747,6 +13886,12 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         }
         list.setKeyboardShouldPersistTaps(props["keyboardShouldPersistTaps"])
         list.setContentContainerStyle(props["contentContainerStyle"] as? [String: Any])
+        if refreshHandler != nil {
+            refreshScrollViews.add(list)
+        } else {
+            refreshScrollViews.remove(list)
+        }
+        list.setRefreshHostVisible(reportedVisible != false && !runtimeDisposed)
         list.setRefreshHandler(refreshHandler.map { [weak self] handler in
             { self?.send(type: "EVENT", payload: ["handlerName": handler, "nativeEvent": [:]]) }
         }, refreshing: refreshing)
@@ -13908,7 +14053,10 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
     }
 
     private func forgetHandlers(_ node: RenderedNode, preservingInputDrafts: Bool = false) {
-        (node.view as? CraftNativeScrollView)?.setRefreshHandler(nil, refreshing: false)
+        if let scroll = node.view as? CraftNativeScrollView {
+            refreshScrollViews.remove(scroll)
+            scroll.setRefreshHandler(nil, refreshing: false)
+        }
         // Recycled list rows keep their native delegates and targets until
         // they are rebound. A permanently detached node must release those
         // UIKit hooks as well as the handler maps below, otherwise a picker,
@@ -13922,6 +14070,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         }
         if let list = node.view as? CraftNativeFlatList {
             let listKey = ObjectIdentifier(list)
+            refreshScrollViews.remove(list)
             list.setRefreshHandler(nil, refreshing: false)
             list.discardAll()
             if !preservingInputDrafts { list.resetForTeardown() }
@@ -16079,10 +16228,12 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
     }
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        (scrollView as? CraftNativeScrollView)?.refreshDragEnded()
         if !decelerate {
             flushPendingScrollEvent(scrollView)
             CraftFramePacing.shared.end(pacingName)
             (scrollView as? CraftNativeScrollView)?.finishPageMotion()
+            (scrollView as? CraftNativeScrollView)?.refreshMotionEnded()
         }
         guard let handler = scrollEndHandlers[ObjectIdentifier(scrollView)] else { return }
         send(type: "EVENT", payload: ["handlerName": handler, "nativeEvent": scrollEvent(scrollView)])
@@ -16097,6 +16248,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         flushPendingScrollEvent(scrollView)
         CraftFramePacing.shared.end(pacingName)
         (scrollView as? CraftNativeScrollView)?.finishPageMotion()
+        (scrollView as? CraftNativeScrollView)?.refreshMotionEnded()
         guard let handler = scrollMomentumEndHandlers[ObjectIdentifier(scrollView)] else { return }
         send(type: "EVENT", payload: ["handlerName": handler, "nativeEvent": scrollEvent(scrollView)])
     }

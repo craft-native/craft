@@ -359,6 +359,7 @@ final class CraftNativeFlatList: UICollectionView, UICollectionViewDelegateFlowL
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        refresh.syncVisibility()
         guard window != nil, !isApplyingSnapshot else { return }
         repairVisibleRowsAndLayout()
     }
@@ -550,6 +551,10 @@ final class CraftNativeFlatList: UICollectionView, UICollectionViewDelegateFlowL
 
     func setRefreshHandler(_ handler: (() -> Void)?, refreshing: Bool) {
         refresh.configure(in: self, handler: handler, refreshing: refreshing)
+    }
+
+    func setRefreshHostVisible(_ visible: Bool) {
+        refresh.setHostVisible(visible)
     }
 
     func setRefreshAppearance(_ props: [String: Any]) {
@@ -790,6 +795,8 @@ final class CraftNativeFlatList: UICollectionView, UICollectionViewDelegateFlowL
     }
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        refresh.scrollDragEnded()
+        if !decelerate { refresh.scrollMotionEnded() }
         onScrollEndDrag?(scrollView)
     }
 
@@ -798,6 +805,7 @@ final class CraftNativeFlatList: UICollectionView, UICollectionViewDelegateFlowL
     }
 
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        refresh.scrollMotionEnded()
         onMomentumScrollEnd?(scrollView)
     }
 

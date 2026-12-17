@@ -4173,6 +4173,86 @@ final class NativeRenderUnitTests: XCTestCase {
         }
     }
 
+    func testPreparedHiddenScreenDoesNotSpinRefreshControlUntilVisibleAndClearsAnimationsWhenHidden() throws {
+        func activeLayerAnimations(in layer: CALayer) -> [String] {
+            var found: [String] = []
+            if let keys = layer.animationKeys(), !keys.isEmpty {
+                found.append(contentsOf: keys)
+            }
+            layer.sublayers?.forEach { found.append(contentsOf: activeLayerAnimations(in: $0)) }
+            return found
+        }
+
+        for type in ["ScrollView", "FlatList"] {
+            let controller = CraftNativeScreenController(config: CraftConfig())
+            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+            window.rootViewController = controller
+            window.isHidden = false
+            defer { window.isHidden = true; controller.viewDidDisappear(false) }
+
+            func screen(_ refreshing: Bool) -> [String: Any] {
+                document([[
+                    "type": type, "props": ["key": "pull", "refreshing": refreshing],
+                    "events": ["onRefresh": "refresh-people"],
+                    "children": [["type": "Text", "children": ["People"]]],
+                ]])
+            }
+
+            controller.screenVisibilityChanged(false)
+            controller.render(screen(true))
+            controller.view.layoutIfNeeded()
+            let scroll = try XCTUnwrap(find(UIScrollView.self, key: "pull", below: controller.view))
+            let control = try XCTUnwrap(scroll.refreshControl)
+            XCTAssertFalse(control.isRefreshing, "\(type) must not beginRefreshing while the screen is hidden (#522)")
+            XCTAssertEqual(activeLayerAnimations(in: control.layer), [], "\(type) must not leave animations on a hidden refresh control (#522)")
+
+            controller.screenVisibilityChanged(true)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            XCTAssertTrue(control.isRefreshing, "\(type) should beginRefreshing once the refreshing screen becomes visible")
+
+            controller.screenVisibilityChanged(false)
+            XCTAssertFalse(control.isRefreshing, "\(type) must endRefreshing when the screen leaves visibility (#522)")
+            XCTAssertEqual(activeLayerAnimations(in: control.layer), [], "\(type) must clear residual animations when hidden (#522)")
+        }
+    }
+
+    func testFastRefreshCompletionWhileDraggingDefersEndRefreshingUntilDragEnds() throws {
+        for type in ["ScrollView", "FlatList"] {
+            let controller = CraftNativeScreenController(config: CraftConfig())
+            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+            window.rootViewController = controller
+            window.isHidden = false
+            defer { window.isHidden = true; controller.viewDidDisappear(false) }
+
+            func screen(_ refreshing: Bool) -> [String: Any] {
+                document([[
+                    "type": type, "props": ["key": "pull", "refreshing": refreshing],
+                    "events": ["onRefresh": "refresh-people"],
+                    "children": [["type": "Text", "children": ["People"]]],
+                ]])
+            }
+
+            controller.render(screen(false))
+            controller.view.layoutIfNeeded()
+            let scroll = try XCTUnwrap(find(UIScrollView.self, key: "pull", below: controller.view))
+            let control = try XCTUnwrap(scroll.refreshControl)
+
+            CraftRefreshLifecycle.trackingOverrideForTesting[ObjectIdentifier(scroll)] = true
+            defer { CraftRefreshLifecycle.trackingOverrideForTesting.removeValue(forKey: ObjectIdentifier(scroll)) }
+
+            control.beginRefreshing()
+            control.sendActions(for: .valueChanged)
+            controller.render(screen(true))
+            controller.render(screen(false))
+            XCTAssertTrue(control.isRefreshing, "\(type) must defer endRefreshing while the scroll view is still dragging (#522)")
+
+            CraftRefreshLifecycle.trackingOverrideForTesting[ObjectIdentifier(scroll)] = false
+            scroll.delegate?.scrollViewDidEndDragging?(scroll, willDecelerate: false)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            XCTAssertFalse(control.isRefreshing, "\(type) must endRefreshing once the drag finishes (#522)")
+        }
+    }
+
     func testImageBackgroundRetainsImageAccessibilityAcrossRoleMutations() throws {
         let controller = CraftNativeScreenController(config: CraftConfig())
         controller.loadViewIfNeeded()

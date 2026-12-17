@@ -5948,6 +5948,20 @@ describe('iOS video export cancellation serialization', () => {
     expect(services).toContain('func unregister(task: URLSessionDataTask)')
     expect(services).toContain('imageDelegate.unregister(task: task)')
   })
+
+  it('defers iOS UIRefreshControl endRefreshing while dragging and gates refresh animations on visibility (#522)', () => {
+    expect(ios).toContain('private var isScrollTracking: Bool {')
+    expect(ios).toContain('private static func canShowRefresh(in scroll: UIScrollView?) -> Bool {')
+    expect(ios).toContain('private static func clearHiddenAnimations(in layer: CALayer) {')
+    expect(ios).toContain('private static func stripStuckTransformAnimations(in layer: CALayer) {')
+    expect(ios).toContain('private var isReadyToEnd: Bool { !refreshing && !awaitingAnswer && !isScrollTracking && control.isRefreshing }')
+    expect(ios).toContain('private func refreshPullToRefreshVisibility() {')
+    expect(ios).toContain('(scrollView as? CraftNativeScrollView)?.refreshDragEnded()')
+    expect(ios).toContain('(scrollView as? CraftNativeScrollView)?.refreshMotionEnded()')
+    expect(iosFlatList).toContain('func setRefreshHostVisible(_ visible: Bool)')
+    expect(iosFlatList).toContain('refresh.scrollDragEnded()')
+    expect(iosFlatList).toContain('refresh.scrollMotionEnded()')
+  })
 })
 
 describe('native tab route delivery and sparse Pressable release guards (#657, #658)', () => {
