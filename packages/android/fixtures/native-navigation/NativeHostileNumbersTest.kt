@@ -76,10 +76,10 @@ class NativeHostileNumbersTest {
             "letterSpacing", "lineHeight", "margin", "marginBottom", "marginHorizontal", "marginLeft", "marginRight",
             "marginTop", "marginVertical", "maxHeight", "maxWidth", "minHeight", "minWidth", "north", "objectFit", "objectPosition", "opacity", "order",
             "overflow", "padding", "paddingBottom", "paddingHorizontal", "paddingLeft", "paddingRight", "paddingTop",
-            "paddingVertical", "pointerEvents", "position", "resizeMode", "right", "rowGap", "shadowColor",
+            "paddingVertical", "perspective", "pointerEvents", "position", "resizeMode", "right", "rowGap", "shadowColor",
             "shadowOffset", "shadowOpacity", "shadowRadius", "south", "stroke", "strokeWidth", "textAlign", "textDecorationColor",
             "textDecorationLine", "textDecorationStyle", "textShadowColor", "textShadowOffset", "textShadowRadius",
-            "textTransform", "tintColor", "top", "transform", "west", "width", "zIndex",
+            "textTransform", "tintColor", "top", "transform", "transformOrigin", "west", "width", "zIndex",
         )
 
         val types = listOf(
@@ -312,7 +312,7 @@ class NativeHostileNumbersTest {
                 }
             }
             draw(documents)
-            draw(listOf("translateX", "translateY", "scale", "scaleX", "scaleY").flatMap { transform ->
+            draw(listOf("perspective", "translateX", "translateY", "scale", "scaleX", "scaleY").flatMap { transform ->
                 listOf(
                     "View, transform $transform $number" to
                         node("View", emptyMap(), mapOf("transform" to JSONArray().put(JSONObject().put(transform, number)))),

@@ -194,6 +194,8 @@ export type {
   BorderStyle,
   ColorStyle,
   ShadowStyle,
+  TransformOriginKeyword,
+  TransformOriginValue,
   TransformStyle,
   ViewStyle,
   TextStyleProps,

@@ -568,12 +568,184 @@ private object CraftNativeSkewTransforms {
 
     fun matrix(view: View): Matrix? {
         val (x, y) = values[view] ?: return null
-        val pivotX = view.width / 2f
-        val pivotY = view.height / 2f
+        val (pivotX, pivotY) = CraftNativeTransformOrigins.pivot(view)
         return Matrix().apply {
             setTranslate(-pivotX, -pivotY)
             postSkew(x, y)
             postTranslate(pivotX, pivotY)
+        }
+    }
+}
+
+/**
+ * Parsed `transformOrigin` style value (#665). Keywords and percentages resolve
+ * against the laid-out view size; point/dp offsets scale by display density.
+ */
+internal data class CraftNativeTransformOrigin(
+    val xIsFraction: Boolean,
+    val xValue: Float,
+    val yIsFraction: Boolean,
+    val yValue: Float,
+) {
+    fun resolveX(width: Int, density: Float): Float =
+        craftNativeLayoutNumber(if (xIsFraction) width * xValue else xValue * density)
+
+    fun resolveY(height: Int, density: Float): Float =
+        craftNativeLayoutNumber(if (yIsFraction) height * yValue else yValue * density)
+
+    companion object {
+        val CENTER = CraftNativeTransformOrigin(true, 0.5f, true, 0.5f)
+
+        fun parse(raw: Any?): CraftNativeTransformOrigin? {
+            if (raw == null || raw === JSONObject.NULL) return null
+            if (raw is JSONArray) {
+                if (raw.length() == 0) return CENTER
+                val (xIsFraction, xValue) = parseAxis(raw.opt(0), horizontal = true) ?: (true to 0.5f)
+                val (yIsFraction, yValue) = if (raw.length() > 1) {
+                    parseAxis(raw.opt(1), horizontal = false) ?: (true to 0.5f)
+                } else {
+                    true to 0.5f
+                }
+                return CraftNativeTransformOrigin(xIsFraction, xValue, yIsFraction, yValue)
+            }
+            val text = (raw as? String)?.trim() ?: return CENTER
+            if (text.isEmpty()) return CENTER
+            val tokens = text.split(Regex("\\s+")).map { it.lowercase() }
+            if (tokens.size == 1) {
+                return when (val token = tokens[0]) {
+                    "top" -> CraftNativeTransformOrigin(true, 0.5f, true, 0f)
+                    "bottom" -> CraftNativeTransformOrigin(true, 0.5f, true, 1f)
+                    "left" -> CraftNativeTransformOrigin(true, 0f, true, 0.5f)
+                    "right" -> CraftNativeTransformOrigin(true, 1f, true, 0.5f)
+                    "center" -> CENTER
+                    else -> {
+                        val (xIsFraction, xValue) = parseAxis(token, horizontal = true) ?: (true to 0.5f)
+                        CraftNativeTransformOrigin(xIsFraction, xValue, true, 0.5f)
+                    }
+                }
+            }
+            val first = tokens[0]
+            val second = tokens[1]
+            val firstVerticalOnly = first == "top" || first == "bottom"
+            val secondHorizontalOnly = second == "left" || second == "right"
+            val swap = (firstVerticalOnly && (secondHorizontalOnly || second == "center")) ||
+                (first == "center" && secondHorizontalOnly)
+            val xToken = if (swap) second else first
+            val yToken = if (swap) first else second
+            val (xIsFraction, xValue) = parseAxis(xToken, horizontal = true) ?: (true to 0.5f)
+            val (yIsFraction, yValue) = parseAxis(yToken, horizontal = false) ?: (true to 0.5f)
+            return CraftNativeTransformOrigin(xIsFraction, xValue, yIsFraction, yValue)
+        }
+
+        internal fun parsePerspective(raw: Any?): Double? {
+            val candidate: Double? = when (raw) {
+                is Number -> raw.toDouble()
+                is String -> {
+                    val trimmed = raw.trim().lowercase()
+                    if (trimmed.isEmpty()) null
+                    else (if (trimmed.endsWith("px")) trimmed.dropLast(2) else trimmed).toDoubleOrNull()
+                }
+                else -> null
+            }
+            if (candidate == null || !candidate.isFinite() || candidate <= 0.0) return null
+            if (!(-1.0 / candidate).isFinite()) return null
+            return candidate
+        }
+
+        private fun parseAxis(raw: Any?, horizontal: Boolean): Pair<Boolean, Float>? {
+            if (raw is Number) {
+                val value = raw.toDouble()
+                return if (value.isFinite()) false to craftNativeLayoutNumber(value.toFloat()) else null
+            }
+            val text = (raw as? String)?.trim()?.lowercase() ?: return null
+            if (text.isEmpty()) return null
+            if (horizontal) {
+                if (text == "left") return true to 0f
+                if (text == "center") return true to 0.5f
+                if (text == "right") return true to 1f
+            } else {
+                if (text == "top") return true to 0f
+                if (text == "center") return true to 0.5f
+                if (text == "bottom") return true to 1f
+            }
+            if (text.endsWith("%")) {
+                val percent = text.dropLast(1).toDoubleOrNull() ?: return null
+                if (!percent.isFinite()) return null
+                val fraction = (percent / 100.0).toFloat()
+                return if (fraction.isFinite()) true to fraction.coerceIn(-1_000f, 1_000f) else null
+            }
+            val numericText = if (text.endsWith("px")) text.dropLast(2) else text
+            val points = numericText.toDoubleOrNull() ?: return null
+            return if (points.isFinite()) false to craftNativeLayoutNumber(points.toFloat()) else null
+        }
+    }
+}
+
+/**
+ * Applies `transformOrigin` (`view.pivotX`/`view.pivotY`, re-synced across
+ * layout changes) and 3D `perspective` (`view.cameraDistance`) on Android (#665).
+ */
+internal object CraftNativeTransformOrigins {
+    private val origins = WeakHashMap<View, CraftNativeTransformOrigin>()
+    private val listeners = WeakHashMap<View, View.OnLayoutChangeListener>()
+
+    fun apply(view: View, origin: CraftNativeTransformOrigin?) {
+        if (origin == null || origin == CraftNativeTransformOrigin.CENTER) {
+            origins.remove(view)
+            listeners.remove(view)?.let { view.removeOnLayoutChangeListener(it) }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                view.resetPivot()
+            } else {
+                view.pivotX = view.width / 2f
+                view.pivotY = view.height / 2f
+            }
+            view.invalidate()
+            return
+        }
+        origins[view] = origin
+        if (!listeners.containsKey(view)) {
+            val listener = View.OnLayoutChangeListener { changed, _, _, _, _, _, _, _, _ ->
+                syncPivot(changed)
+            }
+            listeners[view] = listener
+            view.addOnLayoutChangeListener(listener)
+        }
+        syncPivot(view)
+    }
+
+    internal fun syncPivot(view: View) {
+        val origin = origins[view] ?: return
+        val density = view.resources.displayMetrics.density
+        view.pivotX = origin.resolveX(view.width, density)
+        view.pivotY = origin.resolveY(view.height, density)
+        view.invalidate()
+    }
+
+    fun pivot(view: View): Pair<Float, Float> {
+        val origin = origins[view] ?: return (view.width / 2f) to (view.height / 2f)
+        val density = view.resources.displayMetrics.density
+        return origin.resolveX(view.width, density) to origin.resolveY(view.height, density)
+    }
+
+    fun applyPerspective(view: View, style: JSONObject) {
+        var perspective = CraftNativeTransformOrigin.parsePerspective(style.opt("perspective"))
+        val transforms = style.optJSONArray("transform")
+        for (index in 0 until (transforms?.length() ?: 0)) {
+            val entry = transforms?.optJSONObject(index) ?: continue
+            if (entry.has("perspective")) {
+                CraftNativeTransformOrigin.parsePerspective(entry.opt("perspective"))?.let { perspective = it }
+            }
+        }
+        val density = view.resources.displayMetrics.density
+        if (perspective != null) {
+            val scaled = (perspective * density).toFloat()
+            val distance = craftNativeLayoutNumber(scaled).coerceAtLeast(1f)
+            view.cameraDistance = distance
+        } else {
+            val defaultDistance = 1280f * density
+            if (abs(view.cameraDistance - defaultDistance) > 0.5f) {
+                view.cameraDistance = defaultDistance
+            }
         }
     }
 }
@@ -9690,6 +9862,8 @@ class MainActivity : AppCompatActivity() {
                 view.setPadding(0, 0, 0, 0)
             }
         }
+        CraftNativeTransformOrigins.apply(view, CraftNativeTransformOrigin.parse(style.opt("transformOrigin")))
+        CraftNativeTransformOrigins.applyPerspective(view, style)
         applyTransform(view, style.optJSONArray("transform"))
         if (view !is CraftNativeModalView) {
             view.visibility = if (craftNativeOptionalString(style.opt("display")) == "none") View.GONE else View.VISIBLE

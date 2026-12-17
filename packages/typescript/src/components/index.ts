@@ -313,11 +313,48 @@ export interface ShadowStyle {
 }
 
 /**
+ * Keyword presets for `transformOrigin`.
+ */
+export type TransformOriginKeyword =
+  | 'center'
+  | 'top'
+  | 'bottom'
+  | 'left'
+  | 'right'
+  | 'top left'
+  | 'top center'
+  | 'top right'
+  | 'center left'
+  | 'center center'
+  | 'center right'
+  | 'bottom left'
+  | 'bottom center'
+  | 'bottom right'
+  | 'left top'
+  | 'left center'
+  | 'left bottom'
+  | 'right top'
+  | 'right center'
+  | 'right bottom'
+
+/**
+ * Origin point for scale, rotation, skew, and 3D transforms:
+ * CSS keywords (e.g. `'top right'`), percentages (e.g. `'25% 75%'`),
+ * point/px offsets (e.g. `'20px 10px'`), or an `[x, y]` / `[x, y, z]` tuple.
+ */
+export type TransformOriginValue =
+  | TransformOriginKeyword
+  | (string & {})
+  | [number | string, number | string]
+  | [number | string, number | string, number]
+
+/**
  * Transform style properties.
  */
 export interface TransformStyle {
   /** Array of transforms */
   transform?: Array<
+    | { perspective: number }
     | { translateX: number }
     | { translateY: number }
     | { scale: number }
@@ -330,6 +367,10 @@ export interface TransformStyle {
     | { skewX: string }
     | { skewY: string }
   >
+  /** Origin point for scale, rotation, skew, and 3D transforms. */
+  transformOrigin?: TransformOriginValue
+  /** Positive finite viewer distance in points/dp for 3D transforms (`rotateX`/`rotateY`). */
+  perspective?: number
 }
 
 /**

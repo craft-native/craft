@@ -5995,6 +5995,57 @@ class NativePointerEventsTest {
         }
     }
 
+    @Test
+    fun transformOriginUpdatesPivotAcrossLayoutsAndPerspectiveScalesCameraDistance() {
+        instrumentation.runOnMainSync {
+            val view = View(instrumentation.targetContext)
+            val density = view.resources.displayMetrics.density
+            view.layout(0, 0, 200, 80)
+
+            // Keyword swap ("top right" -> X=100%, Y=0%) resolves against laid-out bounds.
+            CraftNativeTransformOrigins.apply(view, CraftNativeTransformOrigin.parse("top right"))
+            assertEquals(200f, view.pivotX, 0.5f)
+            assertEquals(0f, view.pivotY, 0.5f)
+
+            // Layout resize re-syncs pivot automatically via OnLayoutChangeListener.
+            view.layout(0, 0, 300, 120)
+            assertEquals(300f, view.pivotX, 0.5f)
+            assertEquals(0f, view.pivotY, 0.5f)
+
+            // Percentage and dp/px offsets plus tuple syntax resolve accurately.
+            CraftNativeTransformOrigins.apply(view, CraftNativeTransformOrigin.parse("25% 75%"))
+            assertEquals(75f, view.pivotX, 0.5f)
+            assertEquals(90f, view.pivotY, 0.5f)
+
+            CraftNativeTransformOrigins.apply(view, CraftNativeTransformOrigin.parse("20px 10px"))
+            assertEquals(20f * density, view.pivotX, 0.5f)
+            assertEquals(10f * density, view.pivotY, 0.5f)
+
+            CraftNativeTransformOrigins.apply(view, CraftNativeTransformOrigin.parse(org.json.JSONArray().put(16).put("bottom")))
+            assertEquals(16f * density, view.pivotX, 0.5f)
+            assertEquals(120f, view.pivotY, 0.5f)
+
+            // Removing transformOrigin restores center pivot and detaches custom listener.
+            CraftNativeTransformOrigins.apply(view, CraftNativeTransformOrigin.parse(null))
+            assertEquals(150f, view.pivotX, 0.5f)
+            assertEquals(60f, view.pivotY, 0.5f)
+
+            // Perspective maps to density-scaled cameraDistance; inline transform entry overrides top-level.
+            CraftNativeTransformOrigins.applyPerspective(view, org.json.JSONObject().put("perspective", 800))
+            assertEquals(800f * density, view.cameraDistance, 1f)
+
+            val inline = org.json.JSONObject()
+                .put("perspective", 800)
+                .put("transform", org.json.JSONArray().put(org.json.JSONObject().put("perspective", 500)))
+            CraftNativeTransformOrigins.applyPerspective(view, inline)
+            assertEquals(500f * density, view.cameraDistance, 1f)
+
+            // Invalid/non-positive perspective restores Android's default cameraDistance (1280 * density).
+            CraftNativeTransformOrigins.applyPerspective(view, org.json.JSONObject().put("perspective", -100))
+            assertEquals(1280f * density, view.cameraDistance, 1f)
+        }
+    }
+
 }
 
 @RunWith(AndroidJUnit4::class)
