@@ -198,12 +198,12 @@ enum CraftMacGrid {
     struct ContentSize { var width: Float; var height: Float }
 
     typealias Function = @convention(c) (
-        UnsafePointer<Container>,
-        UnsafePointer<Track>?, Int,
-        UnsafePointer<Track>?, Int,
-        UnsafePointer<Cell>?, Int,
-        UnsafeMutablePointer<Frame>?,
-        UnsafeMutablePointer<ContentSize>
+        UnsafeRawPointer,
+        UnsafeRawPointer?, Int,
+        UnsafeRawPointer?, Int,
+        UnsafeRawPointer?, Int,
+        UnsafeMutableRawPointer?,
+        UnsafeMutableRawPointer
     ) -> Int32
 
     static let function: Function? = {

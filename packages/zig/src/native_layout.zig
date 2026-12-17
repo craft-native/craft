@@ -2937,13 +2937,13 @@ fn solveTracks(
     var total_fr: f32 = 0;
 
     for (0..count) |i| {
-        const track = if (i < tracks.len) tracks[i] else GridTrackInput{ .kind = @intFromEnum(GridTrackKind.fr), .value = 1.0 };
+        const track = if (i < tracks.len) tracks[i] else GridTrackInput{ .kind = @backingInt(GridTrackKind.fr), .value = 1.0 };
         switch (track.kind) {
-            @intFromEnum(GridTrackKind.px) => {
+            @backingInt(GridTrackKind.px) => {
                 out_sizes[i] = clampTrackValue(track.value, track);
                 fixed_sum += out_sizes[i];
             },
-            @intFromEnum(GridTrackKind.auto) => {
+            @backingInt(GridTrackKind.auto) => {
                 const need = @max(finiteNonNegative(intrinsic_needs[i]), default_auto_size);
                 out_sizes[i] = clampTrackValue(need, track);
                 fixed_sum += out_sizes[i];
@@ -2967,7 +2967,7 @@ fn solveTracks(
                 var active_fr: f32 = 0;
                 for (0..count) |i| {
                     const track = if (i < tracks.len) tracks[i] else GridTrackInput{ .kind = 0, .value = 1.0 };
-                    if (track.kind == @intFromEnum(GridTrackKind.fr) and !frozen[i]) {
+                    if (track.kind == @backingInt(GridTrackKind.fr) and !frozen[i]) {
                         active_fr += if (std.math.isFinite(track.value) and track.value > 0) track.value else 1.0;
                     }
                 }
@@ -2976,7 +2976,7 @@ fn solveTracks(
                 var newly_frozen = false;
                 for (0..count) |i| {
                     const track = if (i < tracks.len) tracks[i] else GridTrackInput{ .kind = 0, .value = 1.0 };
-                    if (track.kind != @intFromEnum(GridTrackKind.fr) or frozen[i]) continue;
+                    if (track.kind != @backingInt(GridTrackKind.fr) or frozen[i]) continue;
                     const weight = if (std.math.isFinite(track.value) and track.value > 0) track.value else 1.0;
                     const proposed = unit * weight;
                     const clamped = clampTrackValue(proposed, track);
@@ -2992,7 +2992,7 @@ fn solveTracks(
         } else {
             for (0..count) |i| {
                 const track = if (i < tracks.len) tracks[i] else GridTrackInput{ .kind = 0, .value = 1.0 };
-                if (track.kind != @intFromEnum(GridTrackKind.fr)) continue;
+                if (track.kind != @backingInt(GridTrackKind.fr)) continue;
                 const need = @max(finiteNonNegative(intrinsic_needs[i]), default_auto_size);
                 out_sizes[i] = clampTrackValue(need, track);
             }
@@ -3172,11 +3172,11 @@ pub export fn craft_native_grid_v2(
     for (cells, 0..) |cell, idx| {
         const p = placed[idx];
         var box_w: f32 = 0;
-        for (p.col .. p.col + p.col_span) |c| box_w += col_sizes[c];
+        for (p.col..p.col + p.col_span) |c| box_w += col_sizes[c];
         if (p.col_span > 1) box_w += col_gap * @as(f32, @floatFromInt(p.col_span - 1));
 
         var box_h: f32 = 0;
-        for (p.row .. p.row + p.row_span) |r| box_h += row_sizes[r];
+        for (p.row..p.row + p.row_span) |r| box_h += row_sizes[r];
         if (p.row_span > 1) box_h += row_gap * @as(f32, @floatFromInt(p.row_span - 1));
 
         const ml = finiteNonNegative(cell.margin_left);
@@ -3264,13 +3264,13 @@ test "craft_native_grid_v2 solves Spatie 5x4 bento dashboard coordinates with ga
 
 test "craft_native_grid_v2 solves mixed px, fr, and auto tracks with auto-placement around explicit cells" {
     const col_tracks = [_]GridTrackInput{
-        .{ .kind = @intFromEnum(GridTrackKind.px), .value = 200 },
-        .{ .kind = @intFromEnum(GridTrackKind.fr), .value = 2 },
-        .{ .kind = @intFromEnum(GridTrackKind.fr), .value = 1 },
+        .{ .kind = @backingInt(GridTrackKind.px), .value = 200 },
+        .{ .kind = @backingInt(GridTrackKind.fr), .value = 2 },
+        .{ .kind = @backingInt(GridTrackKind.fr), .value = 1 },
     };
     const row_tracks = [_]GridTrackInput{
-        .{ .kind = @intFromEnum(GridTrackKind.auto), .value = 0 },
-        .{ .kind = @intFromEnum(GridTrackKind.fr), .value = 1 },
+        .{ .kind = @backingInt(GridTrackKind.auto), .value = 0 },
+        .{ .kind = @backingInt(GridTrackKind.fr), .value = 1 },
     };
     const container = GridContainerInput{
         .available_width = 820, // 820 - 20 gaps = 800 -> 200px, 400px (2fr), 200px (1fr)
