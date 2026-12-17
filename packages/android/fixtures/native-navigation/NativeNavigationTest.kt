@@ -5930,6 +5930,71 @@ class NativePointerEventsTest {
         } finally { scenario.close() }
     }
 
+    @Test
+    fun animationNextSurfaceTransitionInterpolatesCornerRadiusAlphaAndSolidFill() {
+        instrumentation.runOnMainSync {
+            val container = android.widget.FrameLayout(instrumentation.targetContext)
+            val pill = View(instrumentation.targetContext).apply {
+                alpha = 1f
+                clipToOutline = true
+                background = GradientDrawable().apply {
+                    setColor(Color.rgb(0, 0, 0))
+                    cornerRadius = 12f
+                }
+            }
+            container.addView(pill)
+
+            val transition = CraftNativeSurfaceTransition()
+            fun valuesFor(view: View): android.transition.TransitionValues =
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                    android.transition.TransitionValues(view)
+                } else {
+                    @Suppress("DEPRECATION")
+                    android.transition.TransitionValues().apply { this.view = view }
+                }
+
+            val startValues = valuesFor(pill)
+            transition.captureStartValues(startValues)
+
+            pill.alpha = 0.25f
+            pill.background = GradientDrawable().apply {
+                setColor(Color.rgb(200, 100, 50))
+                cornerRadius = 36f
+            }
+            val endValues = valuesFor(pill)
+            transition.captureEndValues(endValues)
+
+            val animator = transition.createAnimator(container, startValues, endValues)
+            assertTrue("surface transition creates an AnimatorSet for alpha, cornerRadius, and fill", animator is android.animation.AnimatorSet)
+            val children = (animator as android.animation.AnimatorSet).childAnimations.map { it as android.animation.ValueAnimator }
+            assertEquals(3, children.size)
+            // Initial frame starts at old values, not snapped to end values.
+            assertEquals(1f, pill.alpha, 0.001f)
+            assertEquals(12f, CraftNativeSurfaceTransition.extractCornerRadii(pill.background)!![0], 0.1f)
+            assertEquals(Color.rgb(0, 0, 0), CraftNativeSurfaceTransition.solidFillColor(pill.background))
+            // Midpoint interpolates smoothly.
+            children.forEach { it.setCurrentFraction(0.5f) }
+            assertEquals(0.625f, pill.alpha, 0.02f)
+            assertEquals(24f, CraftNativeSurfaceTransition.extractCornerRadii(pill.background)!![0], 0.5f)
+            val midColor = CraftNativeSurfaceTransition.solidFillColor(pill.background)!!
+            assertTrue("midpoint fill color interpolates between start and end", midColor != Color.rgb(0, 0, 0) && midColor != Color.rgb(200, 100, 50))
+            // Completion restores exact final values.
+            children.forEach { it.end() }
+            assertEquals(0.25f, pill.alpha, 0.001f)
+            assertEquals(36f, CraftNativeSurfaceTransition.extractCornerRadii(pill.background)!![0], 0.1f)
+            assertEquals(Color.rgb(200, 100, 50), CraftNativeSurfaceTransition.solidFillColor(pill.background))
+
+            // Visibility transitions stay owned by Fade() rather than double-fading alpha.
+            val hiddenStart = valuesFor(pill)
+            transition.captureStartValues(hiddenStart)
+            pill.visibility = View.GONE
+            pill.alpha = 1f
+            val hiddenEnd = valuesFor(pill)
+            transition.captureEndValues(hiddenEnd)
+            assertNull("visibility change must not spawn a duplicate alpha animator", transition.createAnimator(container, hiddenStart, hiddenEnd))
+        }
+    }
+
 }
 
 @RunWith(AndroidJUnit4::class)

@@ -5994,3 +5994,20 @@ describe('native tab route delivery and sparse Pressable release guards (#657, #
     expect(android).toContain('cancel.action = android.view.MotionEvent.ACTION_CANCEL')
   })
 })
+
+describe('animated transform, cornerRadius, and staying-view opacity in craft.animation.next() (#664)', () => {
+  it('animates staying-view transform, cornerRadius, opacity, and background fill on both iOS and Android (#664)', () => {
+    expect(ios).toContain('let position: CGPoint')
+    expect(ios).toContain('let boundsSize: CGSize')
+    expect(ios).toContain('let transform: CATransform3D')
+    expect(ios).toContain('let cornerRadius: CGFloat')
+    expect(ios).toContain('if !CATransform3DEqualToTransform(record.transform, stays.layer.transform)')
+    expect(ios).toContain('animate(stays.layer, "cornerRadius", from: record.cornerRadius)')
+    expect(ios).toContain('animate(stays.layer, "opacity", from: Float(record.alpha), spring: false)')
+
+    expect(android).toContain('internal class CraftNativeSurfaceTransition : Transition()')
+    expect(android).toContain('listOf(ChangeBounds(), ChangeTransform(), CraftNativeSurfaceTransition(), Fade())')
+    expect(android).toContain('if (bounce > 0.0) OvershootInterpolator((bounce * 3.2).toFloat())')
+    expect(android).toContain('if (view.clipToOutline) view.invalidateOutline()')
+  })
+})

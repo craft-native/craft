@@ -16431,6 +16431,11 @@ final class CraftNativeAnimationRecord {
     /// In its parent's coordinates, and in the screen's.
     let frame: CGRect
     let frameOnScreen: CGRect
+    let position: CGPoint
+    let boundsSize: CGSize
+    let transform: CATransform3D
+    let cornerRadius: CGFloat
+    let shadowPath: CGPath?
     let alpha: CGFloat
     let backgroundColor: UIColor?
     let fontSize: CGFloat?
@@ -16447,6 +16452,11 @@ final class CraftNativeAnimationRecord {
         arrangedIndex = (view.superview as? UIStackView)?.arrangedSubviews.firstIndex(of: view)
         frame = view.frame
         frameOnScreen = view.superview?.convert(view.frame, to: screen) ?? view.frame
+        position = view.layer.position
+        boundsSize = view.bounds.size
+        transform = view.layer.transform
+        cornerRadius = view.layer.cornerRadius
+        shadowPath = view.layer.shadowPath
         alpha = view.alpha
         backgroundColor = view.backgroundColor
         fontSize = (view as? UILabel)?.font.pointSize
@@ -16623,20 +16633,34 @@ extension CraftNativeScreenController {
         }
         let pairedNew = Set(pairs.map { ObjectIdentifier($0.new) })
 
-        let overlay = UIView(frame: view.bounds)
-        overlay.isUserInteractionEnabled = false
-        overlay.backgroundColor = .clear
-        view.addSubview(overlay)
-        running.cleanup.append { overlay.removeFromSuperview() }
+        let fadeOut = UIViewPropertyAnimator(duration: spec.duration * 0.5, curve: .easeOut)
+        let quickFade = UIViewPropertyAnimator(duration: spec.duration * 0.35, curve: .easeOut)
+        let travel = UIViewPropertyAnimator(duration: spec.duration, timingParameters: spec.timing)
+        let hasOverlayWork = !removedRoots.isEmpty || !pairs.isEmpty
+        var overlay: UIView?
+        var overlayCleanup: [() -> Void] = []
+        var overlayCleaned = false
+        let cleanOverlay: () -> Void = {
+            guard !overlayCleaned else { return }
+            overlayCleaned = true
+            overlayCleanup.forEach { $0() }
+            overlayCleanup.removeAll()
+        }
+        if hasOverlayWork {
+            let container = UIView(frame: view.bounds)
+            container.isUserInteractionEnabled = false
+            container.backgroundColor = .clear
+            view.addSubview(container)
+            overlay = container
+            overlayCleanup.append { container.removeFromSuperview() }
+            running.cleanup.append(cleanOverlay)
+        }
 
         // Views that are going are the change's own now: they move into the
         // overlay where they were and fade there. Put back as they were
         // afterwards, in case the screen shows them again.
-        let fadeOut = UIViewPropertyAnimator(duration: spec.duration * 0.5, curve: .easeOut)
-        let quickFade = UIViewPropertyAnimator(duration: spec.duration * 0.35, curve: .easeOut)
-        let travel = UIViewPropertyAnimator(duration: spec.duration, timingParameters: spec.timing)
-        running.animators = [fadeOut, quickFade, travel]
         func adopt(_ record: CraftNativeAnimationRecord, fading fade: UIViewPropertyAnimator) {
+            guard let overlay else { return }
             let going = record.view
             let resizes = going.translatesAutoresizingMaskIntoConstraints
             let base = going.transform
@@ -16646,7 +16670,7 @@ extension CraftNativeScreenController {
             going.alpha = record.alpha
             overlay.addSubview(going)
             fade.addAnimations { going.alpha = 0 }
-            running.cleanup.append {
+            overlayCleanup.append {
                 going.removeFromSuperview()
                 going.transform = base
                 going.alpha = record.alpha
@@ -16669,6 +16693,7 @@ extension CraftNativeScreenController {
         // how the screen draws them now: nothing the screen sets on them
         // meanwhile (the next second on a timer, a style patch) is undone.
         let fades = spec.duration * 0.6
+        var maxLayerDuration: TimeInterval = 0
         func animate(_ layer: CALayer, _ keyPath: String, from: Any, duration: TimeInterval? = nil, spring: Bool = true) {
             let animation: CABasicAnimation
             if spring, duration == nil, spec.curve == "spring" {
@@ -16688,6 +16713,7 @@ extension CraftNativeScreenController {
             animation.atDisplayRate()
             layer.add(animation, forKey: key)
             running.layers.append((layer, key))
+            maxLayerDuration = max(maxLayerDuration, animation.duration)
         }
 
         // The background, the screen's own included, comes from the old colour.
@@ -16725,31 +16751,84 @@ extension CraftNativeScreenController {
             fadeIn(added)
         }
 
-        // Views that stay go to their new places and sizes.
+        // Views that stay go to their new places, sizes, transforms, corners,
+        // opacity, and background colours (#664).
         for record in records.values where present.contains(ObjectIdentifier(record.view)) {
             let stays = record.view
             if let label = stays as? UILabel, let before = record.fontSize, abs(before - label.font.pointSize) > 0.5 {
                 let target = label.superview?.convert(label.frame, to: view) ?? label.frame
                 let move = morph(from: record.frameOnScreen, to: target, uniform: true)
                 animate(label.layer, "transform", from: CATransform3DMakeAffineTransform(label.transform.concatenating(move)))
-            } else if record.superview === stays.superview, record.frame != stays.frame, stays.transform.isIdentity {
-                animate(stays.layer, "position", from: CGPoint(x: record.frame.midX, y: record.frame.midY))
-                if record.frame.size != stays.frame.size {
-                    animate(stays.layer, "bounds.size", from: record.frame.size)
+            } else {
+                // Use untransformed layer position and bounds.size so transform
+                // changes never double-scale layout bounds (#664).
+                if record.superview === stays.superview {
+                    if record.position != stays.layer.position {
+                        animate(stays.layer, "position", from: record.position)
+                    }
+                    if record.boundsSize != stays.bounds.size {
+                        animate(stays.layer, "bounds.size", from: record.boundsSize)
+                    }
                 }
+                if !CATransform3DEqualToTransform(record.transform, stays.layer.transform) {
+                    animate(stays.layer, "transform", from: NSValue(caTransform3D: record.transform))
+                }
+            }
+            let cornerChanged = stays.layer.mask == nil && abs(record.cornerRadius - stays.layer.cornerRadius) > 0.25
+            if cornerChanged {
+                animate(stays.layer, "cornerRadius", from: record.cornerRadius)
+            }
+            if let gradient = stays.layer.sublayers?.first as? CraftNativeGradientLayer {
+                if record.boundsSize != stays.bounds.size {
+                    animate(gradient, "position", from: CGPoint(x: record.boundsSize.width / 2, y: record.boundsSize.height / 2))
+                    animate(gradient, "bounds.size", from: record.boundsSize)
+                }
+                if cornerChanged {
+                    animate(gradient, "cornerRadius", from: record.cornerRadius)
+                }
+            }
+            if let beforeShadow = record.shadowPath, let nowShadow = stays.layer.shadowPath, beforeShadow != nowShadow {
+                animate(stays.layer, "shadowPath", from: beforeShadow)
+            }
+            if abs(record.alpha - stays.alpha) > 0.001 {
+                animate(stays.layer, "opacity", from: Float(record.alpha), spring: false)
             }
             if let before = record.backgroundColor, let now = stays.backgroundColor, !before.isEqual(now) {
                 animate(stays.layer, "backgroundColor", from: before.cgColor, spring: false)
             }
         }
 
-        travel.addCompletion { _ in running.finish() }
-        fadeOut.startAnimation()
-        quickFade.startAnimation()
-        travel.startAnimation()
-        // The springs settle a little after `duration`; the views are already
-        // where the screen draws them, so finishing then changes nothing.
-        DispatchQueue.main.asyncAfter(deadline: .now() + spec.duration * 2) { running.finish() }
+        // Only start UIKit property animators that actually received work: an
+        // empty UIViewPropertyAnimator completes immediately and would strip
+        // staying-view Core Animations before the first frame renders (#664).
+        var activeAnimators: [UIViewPropertyAnimator] = []
+        if !removedRoots.isEmpty { activeAnimators.append(fadeOut) }
+        if !pairs.isEmpty {
+            activeAnimators.append(quickFade)
+            activeAnimators.append(travel)
+        }
+        running.animators = activeAnimators
+        guard !activeAnimators.isEmpty || maxLayerDuration > 0 else {
+            running.finish()
+            return
+        }
+        var remainingOverlay = activeAnimators.count
+        for animator in activeAnimators {
+            animator.addCompletion { _ in
+                remainingOverlay -= 1
+                if remainingOverlay <= 0 {
+                    cleanOverlay()
+                    if maxLayerDuration <= 0 { running.finish() }
+                }
+            }
+            animator.startAnimation()
+        }
+        // Finish after both UIKit animators and the longest settling spring
+        // complete; cancelled immediately if another animated change interrupts.
+        let settleDelay = max(activeAnimators.isEmpty ? 0 : spec.duration, maxLayerDuration) + 0.05
+        let settle = DispatchWorkItem { running.finish() }
+        running.cleanup.append { settle.cancel() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + settleDelay, execute: settle)
     }
 
     /// The transform that puts a view at `final` where `start` was: moved

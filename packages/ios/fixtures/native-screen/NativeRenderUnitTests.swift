@@ -8843,6 +8843,97 @@ final class RowSwipeRevealUnitTests: XCTestCase {
     }
 }
 
+@MainActor
+final class NativeAnimationNextUnitTests: XCTestCase {
+    private func find(_ testID: String, in root: UIView) -> UIView? {
+        if root.accessibilityIdentifier == testID { return root }
+        for child in root.subviews { if let found = find(testID, in: child) { return found } }
+        return nil
+    }
+
+    private func cardDocument(width: CGFloat, height: CGFloat, radius: CGFloat, opacity: CGFloat, scale: CGFloat) -> [String: Any] {
+        ["id": "root", "type": "View", "style": ["width": 320, "height": 240, "backgroundColor": "#ffffff"], "children": [
+            ["id": "pill", "type": "View", "props": ["testID": "anim-pill"],
+             "style": [
+                "width": width,
+                "height": height,
+                "borderRadius": radius,
+                "opacity": opacity,
+                "backgroundColor": "#111827",
+                "transform": [["scale": scale]],
+             ]],
+        ]]
+    }
+
+    func testAnimatedChangeSpringsTransformCornerRadiusAndBoundsAndFadesStayingOpacity() throws {
+        guard !UIAccessibility.isReduceMotionEnabled else { return }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 320, height: 240)
+        let host = CraftNativeScreenController(config: CraftConfig())
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.rootViewController = nil; window.isHidden = true }
+
+        host.render(cardDocument(width: 160, height: 48, radius: 12, opacity: 1.0, scale: 1.0))
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        let pill = try XCTUnwrap(find("anim-pill", in: host.view))
+        XCTAssertEqual(pill.layer.cornerRadius, 12, accuracy: 0.01)
+        XCTAssertEqual(pill.alpha, 1.0, accuracy: 0.001)
+
+        // Button-to-progress morph + scale + staying-view opacity change (#664).
+        host.beginAnimatedChange(["duration": 0.4, "curve": "spring", "bounce": 0.25])
+        host.render(cardDocument(width: 48, height: 48, radius: 24, opacity: 0.35, scale: 1.15))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        let afterPill = try XCTUnwrap(find("anim-pill", in: host.view))
+        XCTAssertTrue(pill === afterPill, "staying view must be reused across render")
+        XCTAssertEqual(pill.bounds.size.width, 48, accuracy: 0.5)
+        XCTAssertEqual(pill.layer.cornerRadius, 24, accuracy: 0.5)
+        XCTAssertEqual(pill.alpha, 0.35, accuracy: 0.001)
+        let keys = pill.layer.animationKeys() ?? []
+        XCTAssertTrue(pill.layer.animation(forKey: "craft.change.bounds.size") is CASpringAnimation, "bounds.size should spring-animate (keys=\(keys))")
+        let cornerAnim = try XCTUnwrap(pill.layer.animation(forKey: "craft.change.cornerRadius") as? CASpringAnimation, "cornerRadius should spring-animate (keys=\(keys))")
+        XCTAssertEqual((cornerAnim.fromValue as? NSNumber)?.doubleValue ?? -1, 12, accuracy: 0.5)
+        XCTAssertTrue(pill.layer.animation(forKey: "craft.change.transform") is CASpringAnimation, "transform should spring-animate (keys=\(keys))")
+        let opacityAnim = try XCTUnwrap(pill.layer.animation(forKey: "craft.change.opacity") as? CABasicAnimation, "staying-view opacity should animate (keys=\(keys))")
+        XCTAssertFalse(opacityAnim is CASpringAnimation, "opacity should not overshoot with spring bounce")
+        XCTAssertEqual((opacityAnim.fromValue as? NSNumber)?.doubleValue ?? -1, 1.0, accuracy: 0.01)
+
+        // A second animated change interrupts and removes prior layer animations cleanly.
+        host.beginAnimatedChange(["duration": 0.2, "curve": "linear"])
+        XCTAssertNil(pill.layer.animation(forKey: "craft.change.cornerRadius"))
+        XCTAssertNil(pill.layer.animation(forKey: "craft.change.transform"))
+        XCTAssertNil(pill.layer.animation(forKey: "craft.change.opacity"))
+    }
+
+    func testTransformOnlyAnimatedChangeDoesNotDoubleAnimateBoundsSize() throws {
+        guard !UIAccessibility.isReduceMotionEnabled else { return }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 320, height: 240)
+        let host = CraftNativeScreenController(config: CraftConfig())
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.rootViewController = nil; window.isHidden = true }
+
+        host.render(cardDocument(width: 80, height: 80, radius: 16, opacity: 1.0, scale: 0.8))
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        let pill = try XCTUnwrap(find("anim-pill", in: host.view))
+
+        host.beginAnimatedChange(["duration": 0.35, "curve": "spring", "bounce": 0.2])
+        host.render(cardDocument(width: 80, height: 80, radius: 16, opacity: 1.0, scale: 1.0))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        XCTAssertTrue(pill.layer.animation(forKey: "craft.change.transform") is CASpringAnimation, "transform-only change must spring-animate")
+        XCTAssertNil(pill.layer.animation(forKey: "craft.change.bounds.size"), "returning from a scaled transform must not double-animate bounds.size")
+        XCTAssertNil(pill.layer.animation(forKey: "craft.change.cornerRadius"), "unchanged cornerRadius must not animate")
+        XCTAssertNil(pill.layer.animation(forKey: "craft.change.opacity"), "unchanged opacity must not animate")
+    }
+}
+
 /// Tells a test when a refresh control is asked to end, before UIKit acts on
 /// it: `endRefreshing` is exchanged for the life of one observer.
 enum RefreshEndProbe {

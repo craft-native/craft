@@ -1,5 +1,9 @@
 package {{PACKAGE_NAME}}
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.AnimatorSet
+import android.animation.ArgbEvaluator
 import android.animation.ValueAnimator
 import android.Manifest
 import android.content.ClipData
@@ -59,6 +63,7 @@ import android.transition.Fade
 import android.transition.Transition
 import android.transition.TransitionManager
 import android.transition.TransitionSet
+import android.transition.TransitionValues
 import android.util.Rational
 import android.util.TypedValue
 import android.view.Gravity
@@ -73,6 +78,7 @@ import android.view.ViewOutlineProvider
 import android.view.ViewParent
 import android.view.ViewTreeObserver
 import android.view.animation.LinearInterpolator
+import android.view.animation.OvershootInterpolator
 import android.view.animation.PathInterpolator
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -6021,15 +6027,25 @@ private fun craftNativeGradientOrientation(direction: String?): GradientDrawable
     else -> GradientDrawable.Orientation.TOP_BOTTOM
 }
 
-private class CraftNativeSideBorderDrawable(
-    private val fillColor: Int,
-    private val radii: FloatArray,
+internal class CraftNativeSideBorderDrawable(
+    private var fillColor: Int,
+    private var radii: FloatArray,
     private val widths: IntArray,
     private val colors: IntArray,
     private val borderStyle: String?,
     private val gradientDirection: String?,
     private val gradientColors: IntArray?,
 ) : Drawable() {
+    internal fun currentCornerRadii(): FloatArray = radii.copyOf()
+    internal fun setAnimatedCornerRadii(next: FloatArray) {
+        radii = next.copyOf()
+        invalidateSelf()
+    }
+    internal fun solidFillColor(): Int? = if (gradientColors == null) fillColor else null
+    internal fun setAnimatedFillColor(color: Int) {
+        fillColor = color
+        invalidateSelf()
+    }
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
     private fun gradient(bounds: RectF): Shader? {
@@ -6101,6 +6117,157 @@ private class CraftNativeSideBorderDrawable(
     override fun setAlpha(alpha: Int) { paint.alpha = alpha; invalidateSelf() }
     override fun setColorFilter(colorFilter: ColorFilter?) { paint.colorFilter = colorFilter; invalidateSelf() }
     override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+}
+
+/**
+ * Animates staying-view surface changes (`alpha`, `GradientDrawable` /
+ * `CraftNativeSideBorderDrawable` corner radii, and solid fill color) inside
+ * `craft.animation.next()` alongside `ChangeBounds`, `ChangeTransform`, and
+ * `Fade` (#664). Appearing/disappearing views remain owned by `Fade`.
+ */
+internal class CraftNativeSurfaceTransition : Transition() {
+    override fun getTransitionProperties(): Array<String> = PROPERTIES
+
+    private fun capture(values: TransitionValues) {
+        val view = values.view
+        values.values[PROP_VISIBLE] = view.visibility == View.VISIBLE
+        values.values[PROP_ALPHA] = view.alpha
+        extractCornerRadii(view.background)?.let { values.values[PROP_CORNER_RADII] = it }
+        solidFillColor(view.background)?.let { values.values[PROP_FILL_COLOR] = it }
+    }
+
+    override fun captureStartValues(transitionValues: TransitionValues) = capture(transitionValues)
+
+    override fun captureEndValues(transitionValues: TransitionValues) = capture(transitionValues)
+
+    override fun createAnimator(
+        sceneRoot: ViewGroup,
+        startValues: TransitionValues?,
+        endValues: TransitionValues?,
+    ): Animator? {
+        if (startValues == null || endValues == null) return null
+        val view = endValues.view
+        val wasVisible = startValues.values[PROP_VISIBLE] as? Boolean == true
+        val isVisible = endValues.values[PROP_VISIBLE] as? Boolean == true
+        if (!wasVisible || !isVisible) return null
+        val animators = mutableListOf<Animator>()
+
+        val startAlpha = startValues.values[PROP_ALPHA] as? Float
+        val endAlpha = endValues.values[PROP_ALPHA] as? Float
+        if (startAlpha != null && endAlpha != null && abs(startAlpha - endAlpha) > 0.001f) {
+            view.alpha = startAlpha
+            animators.add(ValueAnimator.ofFloat(0f, 1f).apply {
+                addUpdateListener { anim ->
+                    val fraction = (anim.animatedValue as Float).coerceIn(0f, 1f)
+                    view.alpha = (startAlpha + (endAlpha - startAlpha) * fraction).coerceIn(0f, 1f)
+                }
+                addListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: Animator) { view.alpha = endAlpha }
+                    override fun onAnimationCancel(animation: Animator) { view.alpha = endAlpha }
+                })
+            })
+        }
+
+        val startRadii = startValues.values[PROP_CORNER_RADII] as? FloatArray
+        val endRadii = endValues.values[PROP_CORNER_RADII] as? FloatArray
+        if (startRadii != null && endRadii != null && startRadii.size == 8 && endRadii.size == 8 &&
+            (0 until 8).any { abs(startRadii[it] - endRadii[it]) > 0.25f }
+        ) {
+            val background = view.background?.mutate()
+            if (background is GradientDrawable || background is CraftNativeSideBorderDrawable) {
+                val uniform = isUniform(startRadii) && isUniform(endRadii)
+                val current = FloatArray(8)
+                applyCornerRadii(view, background, startRadii, uniform)
+                animators.add(ValueAnimator.ofFloat(0f, 1f).apply {
+                    addUpdateListener { anim ->
+                        val fraction = anim.animatedValue as Float
+                        for (index in 0 until 8) {
+                            current[index] = (startRadii[index] + (endRadii[index] - startRadii[index]) * fraction).coerceAtLeast(0f)
+                        }
+                        applyCornerRadii(view, background, current, uniform)
+                    }
+                    addListener(object : AnimatorListenerAdapter() {
+                        override fun onAnimationEnd(animation: Animator) = applyCornerRadii(view, background, endRadii, uniform)
+                        override fun onAnimationCancel(animation: Animator) = applyCornerRadii(view, background, endRadii, uniform)
+                    })
+                })
+            }
+        }
+
+        val startColor = startValues.values[PROP_FILL_COLOR] as? Int
+        val endColor = endValues.values[PROP_FILL_COLOR] as? Int
+        if (startColor != null && endColor != null && startColor != endColor) {
+            val background = view.background?.mutate()
+            if (background is GradientDrawable || background is CraftNativeSideBorderDrawable) {
+                val evaluator = ArgbEvaluator()
+                applyFillColor(background, startColor)
+                animators.add(ValueAnimator.ofFloat(0f, 1f).apply {
+                    addUpdateListener { anim ->
+                        val fraction = (anim.animatedValue as Float).coerceIn(0f, 1f)
+                        applyFillColor(background, evaluator.evaluate(fraction, startColor, endColor) as Int)
+                    }
+                    addListener(object : AnimatorListenerAdapter() {
+                        override fun onAnimationEnd(animation: Animator) = applyFillColor(background, endColor)
+                        override fun onAnimationCancel(animation: Animator) = applyFillColor(background, endColor)
+                    })
+                })
+            }
+        }
+
+        return when (animators.size) {
+            0 -> null
+            1 -> animators[0]
+            else -> AnimatorSet().apply { playTogether(animators) }
+        }
+    }
+
+    companion object {
+        private const val PROP_VISIBLE = "craft:surface:visible"
+        private const val PROP_ALPHA = "craft:surface:alpha"
+        private const val PROP_CORNER_RADII = "craft:surface:cornerRadii"
+        private const val PROP_FILL_COLOR = "craft:surface:fillColor"
+        private val PROPERTIES = arrayOf(PROP_VISIBLE, PROP_ALPHA, PROP_CORNER_RADII, PROP_FILL_COLOR)
+
+        private fun isUniform(radii: FloatArray): Boolean {
+            val first = radii[0]
+            for (index in 1 until radii.size) if (abs(radii[index] - first) > 0.01f) return false
+            return true
+        }
+
+        internal fun extractCornerRadii(drawable: Drawable?): FloatArray? = when (drawable) {
+            is GradientDrawable -> {
+                val perCorner = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) drawable.cornerRadii else null
+                if (perCorner != null && perCorner.size == 8) perCorner.copyOf()
+                else {
+                    val uniform = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) drawable.cornerRadius else 0f
+                    FloatArray(8) { uniform }
+                }
+            }
+            is CraftNativeSideBorderDrawable -> drawable.currentCornerRadii()
+            else -> null
+        }
+
+        internal fun solidFillColor(drawable: Drawable?): Int? = when (drawable) {
+            is GradientDrawable -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && drawable.colors == null) drawable.color?.defaultColor else null
+            is CraftNativeSideBorderDrawable -> drawable.solidFillColor()
+            else -> null
+        }
+
+        private fun applyCornerRadii(view: View, drawable: Drawable, radii: FloatArray, uniform: Boolean) {
+            when (drawable) {
+                is GradientDrawable -> if (uniform) drawable.cornerRadius = radii[0] else drawable.cornerRadii = radii.copyOf()
+                is CraftNativeSideBorderDrawable -> drawable.setAnimatedCornerRadii(radii)
+            }
+            if (view.clipToOutline) view.invalidateOutline()
+        }
+
+        private fun applyFillColor(drawable: Drawable, color: Int) {
+            when (drawable) {
+                is GradientDrawable -> drawable.setColor(color)
+                is CraftNativeSideBorderDrawable -> drawable.setAnimatedFillColor(color)
+            }
+        }
+    }
 }
 
 /** WebView-free host for a route bundle compiled by `stx native compile`. */
@@ -11163,9 +11330,10 @@ class MainActivity : AppCompatActivity() {
     private fun animateNextChange(screen: Screen, payload: JSONObject) {
         val seconds = payload.optDouble("duration", 0.35).takeIf { it.isFinite() } ?: 0.35
         val curve = payload.optString("curve", "spring")
+        val bounce = payload.optDouble("bounce", 0.0).takeIf { it.isFinite() }?.coerceIn(0.0, 0.5) ?: 0.0
         val transition = TransitionSet()
         transition.setOrdering(TransitionSet.ORDERING_TOGETHER)
-        listOf(ChangeBounds(), ChangeTransform(), Fade()).forEach { part ->
+        listOf(ChangeBounds(), ChangeTransform(), CraftNativeSurfaceTransition(), Fade()).forEach { part ->
             part.setMatchOrder(Transition.MATCH_NAME, Transition.MATCH_INSTANCE)
             transition.addTransition(part)
         }
@@ -11174,8 +11342,9 @@ class MainActivity : AppCompatActivity() {
             when (curve) {
                 "linear" -> LinearInterpolator()
                 "easeInOut" -> PathInterpolator(0.42f, 0f, 0.58f, 1f)
-                // A spring with no bounce reads as a decelerating curve.
-                else -> PathInterpolator(0.2f, 0f, 0f, 1f)
+                // Spring with bounce uses overshoot (surface alpha/color stay clamped 0..1);
+                // without bounce it reads as a crisp decelerating curve (#664).
+                else -> if (bounce > 0.0) OvershootInterpolator((bounce * 3.2).toFloat()) else PathInterpolator(0.2f, 0f, 0f, 1f)
             },
         )
         TransitionManager.beginDelayedTransition(screen.view, transition)
