@@ -127,6 +127,7 @@ pub const SW_SHOW: c_int = 5;
 pub const SW_HIDE: c_int = 0;
 pub const SW_MAXIMIZE: c_int = 3;
 pub const SW_MINIMIZE: c_int = 6;
+pub const WM_NULL: UINT = 0x0000;
 pub const WM_DESTROY: UINT = 0x0002;
 pub const WM_MOVE: UINT = 0x0003;
 pub const WM_SIZE: UINT = 0x0005;
@@ -139,6 +140,14 @@ const WM_COMMAND: UINT = 0x0111;
 const SMTO_ABORTIFHUNG: UINT = 0x0002;
 const WM_CRAFT_OPEN_WINDOW: UINT = 0x8001; // WM_APP + 1
 pub const PM_REMOVE: UINT = 0x0001;
+const QS_ALLINPUT: DWORD = 0x04FF;
+const FILE_APPEND_DATA: DWORD = 0x0004;
+const FILE_SHARE_READ: DWORD = 0x00000001;
+const FILE_SHARE_WRITE: DWORD = 0x00000002;
+const FILE_SHARE_DELETE: DWORD = 0x00000004;
+const OPEN_ALWAYS: DWORD = 4;
+const FILE_ATTRIBUTE_NORMAL: DWORD = 0x00000080;
+const INVALID_HANDLE_VALUE: *anyopaque = @ptrFromInt(std.math.maxInt(usize));
 pub const GWLP_USERDATA: c_int = -21;
 const GWL_STYLE: c_int = -16;
 const GWL_EXSTYLE: c_int = -20;
@@ -179,6 +188,7 @@ pub extern "user32" fn DispatchMessageW(lpMsg: *const MSG) callconv(.c) LRESULT;
 pub extern "user32" fn DefWindowProcW(hWnd: HWND, Msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.c) LRESULT;
 pub extern "user32" fn PostQuitMessage(nExitCode: c_int) callconv(.c) void;
 pub extern "user32" fn PostMessageW(hWnd: ?HWND, Msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.c) BOOL;
+pub extern "user32" fn MsgWaitForMultipleObjects(nCount: DWORD, pHandles: ?[*]const *anyopaque, fWaitAll: BOOL, dwMilliseconds: DWORD, dwWakeMask: DWORD) callconv(.c) DWORD;
 pub extern "user32" fn DestroyWindow(hWnd: HWND) callconv(.c) BOOL;
 pub extern "user32" fn SetWindowTextW(hWnd: HWND, lpString: LPCWSTR) callconv(.c) BOOL;
 pub extern "user32" fn GetWindowTextLengthW(hWnd: HWND) callconv(.c) c_int;
@@ -199,6 +209,27 @@ pub extern "user32" fn MonitorFromWindow(hWnd: HWND, dwFlags: DWORD) callconv(.c
 pub extern "user32" fn GetMonitorInfoW(hMonitor: *anyopaque, lpmi: *MONITORINFO) callconv(.c) BOOL;
 pub extern "kernel32" fn GetModuleHandleW(lpModuleName: ?LPCWSTR) callconv(.c) ?HINSTANCE;
 pub extern "kernel32" fn Sleep(dwMilliseconds: DWORD) callconv(.c) void;
+pub extern "kernel32" fn GetCurrentProcessId() callconv(.c) DWORD;
+pub extern "kernel32" fn GetTickCount64() callconv(.c) u64;
+pub extern "kernel32" fn GetEnvironmentVariableW(lpName: LPCWSTR, lpBuffer: ?[*]u16, nSize: DWORD) callconv(.c) DWORD;
+pub extern "kernel32" fn CreateDirectoryW(lpPathName: LPCWSTR, lpSecurityAttributes: ?*anyopaque) callconv(.c) BOOL;
+pub extern "kernel32" fn CreateFileW(
+    lpFileName: LPCWSTR,
+    dwDesiredAccess: DWORD,
+    dwShareMode: DWORD,
+    lpSecurityAttributes: ?*anyopaque,
+    dwCreationDisposition: DWORD,
+    dwFlagsAndAttributes: DWORD,
+    hTemplateFile: ?*anyopaque,
+) callconv(.c) *anyopaque;
+pub extern "kernel32" fn WriteFile(
+    hFile: *anyopaque,
+    lpBuffer: [*]const u8,
+    nNumberOfBytesToWrite: DWORD,
+    lpNumberOfBytesWritten: ?*DWORD,
+    lpOverlapped: ?*anyopaque,
+) callconv(.c) BOOL;
+pub extern "kernel32" fn CloseHandle(hObject: *anyopaque) callconv(.c) BOOL;
 pub extern "ole32" fn CoInitializeEx(pvReserved: ?*anyopaque, dwCoInit: DWORD) callconv(.c) HRESULT;
 pub extern "ole32" fn CoUninitialize() callconv(.c) void;
 pub extern "ole32" fn CoTaskMemFree(pv: ?*anyopaque) callconv(.c) void;
@@ -550,6 +581,141 @@ const ICoreWebView2NavigationStartingEventArgs = extern struct {
     },
 };
 
+const ICoreWebView2NavigationCompletedEventArgs = extern struct {
+    lpVtbl: *const extern struct {
+        QueryInterface: *const fn (*ICoreWebView2NavigationCompletedEventArgs, *const GUID, *?*anyopaque) callconv(.c) HRESULT,
+        AddRef: *const fn (*ICoreWebView2NavigationCompletedEventArgs) callconv(.c) c_ulong,
+        Release: *const fn (*ICoreWebView2NavigationCompletedEventArgs) callconv(.c) c_ulong,
+        get_IsSuccess: *const fn (*ICoreWebView2NavigationCompletedEventArgs, *BOOL) callconv(.c) HRESULT,
+        get_WebErrorStatus: *const fn (*ICoreWebView2NavigationCompletedEventArgs, *c_int) callconv(.c) HRESULT,
+        get_NavigationId: *const fn (*ICoreWebView2NavigationCompletedEventArgs, *u64) callconv(.c) HRESULT,
+    },
+};
+
+const ICoreWebView2ProcessFailedEventArgs = extern struct {
+    lpVtbl: *const extern struct {
+        QueryInterface: *const fn (*ICoreWebView2ProcessFailedEventArgs, *const GUID, *?*anyopaque) callconv(.c) HRESULT,
+        AddRef: *const fn (*ICoreWebView2ProcessFailedEventArgs) callconv(.c) c_ulong,
+        Release: *const fn (*ICoreWebView2ProcessFailedEventArgs) callconv(.c) c_ulong,
+        get_ProcessFailedKind: *const fn (*ICoreWebView2ProcessFailedEventArgs, *c_int) callconv(.c) HRESULT,
+    },
+};
+
+var startup_trace_origin_ms: u64 = 0;
+
+fn startupTraceEnabled() bool {
+    var val_buf: [16]u16 = undefined;
+    const trace_var = [_:0]u16{ 'C', 'R', 'A', 'F', 'T', '_', 'W', 'I', 'N', 'D', 'O', 'W', 'S', '_', 'S', 'T', 'A', 'R', 'T', 'U', 'P', '_', 'T', 'R', 'A', 'C', 'E' };
+    const n = GetEnvironmentVariableW(&trace_var, &val_buf, val_buf.len);
+    if (n == 1 and val_buf[0] == '1') return true;
+    var path_buf: [4]u16 = undefined;
+    const file_var = [_:0]u16{ 'C', 'R', 'A', 'F', 'T', '_', 'W', 'I', 'N', 'D', 'O', 'W', 'S', '_', 'S', 'T', 'A', 'R', 'T', 'U', 'P', '_', 'T', 'R', 'A', 'C', 'E', '_', 'F', 'I', 'L', 'E' };
+    return GetEnvironmentVariableW(&file_var, &path_buf, path_buf.len) > 0;
+}
+
+fn startupTrace(comptime fmt: []const u8, args: anytype) void {
+    if (!startupTraceEnabled()) return;
+    const now = GetTickCount64();
+    if (startup_trace_origin_ms == 0) startup_trace_origin_ms = now;
+    const elapsed = now -| startup_trace_origin_ms;
+    const pid = GetCurrentProcessId();
+    var line_buf: [1024]u8 = undefined;
+    const line = std.fmt.bufPrint(&line_buf, "[craft-win-trace pid={d} +{d}ms] " ++ fmt ++ "\n", .{ pid, elapsed } ++ args) catch return;
+    std.debug.print("{s}", .{line});
+
+    var path_buf: [1024]u16 = undefined;
+    const file_var = [_:0]u16{ 'C', 'R', 'A', 'F', 'T', '_', 'W', 'I', 'N', 'D', 'O', 'W', 'S', '_', 'S', 'T', 'A', 'R', 'T', 'U', 'P', '_', 'T', 'R', 'A', 'C', 'E', '_', 'F', 'I', 'L', 'E' };
+    const path_len = GetEnvironmentVariableW(&file_var, &path_buf, path_buf.len - 1);
+    if (path_len == 0 or path_len >= path_buf.len - 1) return;
+    path_buf[path_len] = 0;
+    const handle = CreateFileW(
+        @ptrCast(&path_buf),
+        FILE_APPEND_DATA,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        null,
+        OPEN_ALWAYS,
+        FILE_ATTRIBUTE_NORMAL,
+        null,
+    );
+    if (handle == INVALID_HANDLE_VALUE) return;
+    defer _ = CloseHandle(handle);
+    var written: DWORD = 0;
+    _ = WriteFile(handle, line.ptr, @intCast(line.len), &written, null);
+}
+
+/// Pump Win32 messages until `done` (or optional `failed`) becomes true.
+/// Uses `PeekMessageW` + `MsgWaitForMultipleObjects(..., QS_ALLINPUT)` instead
+/// of a bare blocking `GetMessageW` so COM callbacks delivered via non-queued
+/// `SendMessage` never deadlock a hidden window before `ShowWindow` (#668).
+fn pumpUntil(done: *const bool, failed: ?*const bool, stage: []const u8, hwnd: HWND) bool {
+    _ = hwnd;
+    var msg: MSG = undefined;
+    var quit_requested = false;
+    const started = GetTickCount64();
+    var next_heartbeat: u64 = 5_000;
+    while (!done.* and !(if (failed) |f| f.* else false)) {
+        while (PeekMessageW(&msg, null, 0, 0, PM_REMOVE) != 0) {
+            if (msg.message == WM_QUIT) {
+                quit_requested = true;
+                startupTrace("pump_quit stage={s}", .{stage});
+                return quit_requested;
+            }
+            _ = TranslateMessage(&msg);
+            _ = DispatchMessageW(&msg);
+            if (done.* or (if (failed) |f| f.* else false)) return quit_requested;
+        }
+        if (done.* or (if (failed) |f| f.* else false)) break;
+        const elapsed = GetTickCount64() -| started;
+        if (elapsed >= next_heartbeat) {
+            startupTrace("startup_wait stage={s} elapsed={d}ms", .{ stage, elapsed });
+            next_heartbeat += 5_000;
+        }
+        _ = MsgWaitForMultipleObjects(0, null, 0, 250, QS_ALLINPUT);
+    }
+    return quit_requested;
+}
+
+/// Resolve a writable per-user WebView2 user data folder outside Program Files
+/// (`CRAFT_WEBVIEW2_USER_DATA_FOLDER` or `%LOCALAPPDATA%\Craft\WebView2\<key>`)
+/// so MSI-installed apps do not contend on `C:\Program Files\craft\craft.exe.WebView2` (#668).
+fn resolveWebView2UserDataFolder(allocator: std.mem.Allocator) ?[:0]u16 {
+    var env_buf: [1024]u16 = undefined;
+    const override_var = [_:0]u16{ 'C', 'R', 'A', 'F', 'T', '_', 'W', 'E', 'B', 'V', 'I', 'E', 'W', '2', '_', 'U', 'S', 'E', 'R', '_', 'D', 'A', 'T', 'A', '_', 'F', 'O', 'L', 'D', 'E', 'R' };
+    const override_len = GetEnvironmentVariableW(&override_var, &env_buf, env_buf.len - 1);
+    if (override_len > 0 and override_len < env_buf.len - 1) {
+        const out = allocator.allocSentinel(u16, override_len, 0) catch return null;
+        @memcpy(out[0..override_len], env_buf[0..override_len]);
+        return out;
+    }
+
+    const local_var = [_:0]u16{ 'L', 'O', 'C', 'A', 'L', 'A', 'P', 'P', 'D', 'A', 'T', 'A' };
+    const local_len = GetEnvironmentVariableW(&local_var, &env_buf, env_buf.len - 64);
+    if (local_len == 0 or local_len >= env_buf.len - 64) return null;
+
+    const local_utf8 = desktop_bridge_text.fromUtf16(allocator, env_buf[0..local_len]) catch return null;
+    defer allocator.free(local_utf8);
+    const key = applicationKey() catch 1;
+
+    const craft_dir = std.fmt.allocPrint(allocator, "{s}\\Craft", .{local_utf8}) catch return null;
+    defer allocator.free(craft_dir);
+    if (utf8ToUtf16Z(1024, craft_dir)) |w| _ = CreateDirectoryW(@ptrCast(&w), null) else |_| {}
+
+    const wv_dir = std.fmt.allocPrint(allocator, "{s}\\Craft\\WebView2", .{local_utf8}) catch return null;
+    defer allocator.free(wv_dir);
+    if (utf8ToUtf16Z(1024, wv_dir)) |w| _ = CreateDirectoryW(@ptrCast(&w), null) else |_| {}
+
+    const full_utf8 = std.fmt.allocPrint(allocator, "{s}\\Craft\\WebView2\\{x}", .{ local_utf8, key }) catch return null;
+    defer allocator.free(full_utf8);
+    const wide_len = std.unicode.calcUtf16LeLen(full_utf8) catch return null;
+    const out = allocator.allocSentinel(u16, wide_len, 0) catch return null;
+    _ = std.unicode.utf8ToUtf16Le(out, full_utf8) catch {
+        allocator.free(out);
+        return null;
+    };
+    _ = CreateDirectoryW(out.ptr, null);
+    return out;
+}
+
 /// Shared mutable state used during async WebView2 initialization.
 const WebView2InitContext = struct {
     hwnd: HWND,
@@ -557,6 +723,8 @@ const WebView2InitContext = struct {
     webview: ?*ICoreWebView2 = null,
     init_done: bool = false,
     init_failed: bool = false,
+    started_ms: u64 = 0,
+    env_done_ms: u64 = 0,
     dev_tools: bool = (builtin.mode == .debug),
     permissions: PermissionPolicy = .{},
 };
@@ -601,19 +769,25 @@ const EnvironmentCompletedHandler = extern struct {
     }
 
     fn envInvoke(self: *EnvironmentCompletedHandler, hr: HRESULT, env: ?*ICoreWebView2Environment) callconv(.c) HRESULT {
+        const now = GetTickCount64();
+        self.ctx.env_done_ms = now;
+        startupTrace("env_create_done hr=0x{x} dt={d}ms", .{ @as(u32, @bitCast(hr)), now -| self.ctx.started_ms });
         if (hr != S_OK) {
             std.debug.print("[WebView2] Environment creation failed: 0x{x}\n", .{@as(u32, @bitCast(hr))});
             self.ctx.init_failed = true;
+            _ = PostMessageW(self.ctx.hwnd, WM_NULL, 0, 0);
             return hr;
         }
         const environment = env orelse {
             std.debug.print("[WebView2] Environment creation returned null\n", .{});
             self.ctx.init_failed = true;
+            _ = PostMessageW(self.ctx.hwnd, WM_NULL, 0, 0);
             return -1; // E_FAIL
         };
 
         const ctrl_handler = std.heap.c_allocator.create(ControllerCompletedHandler) catch {
             self.ctx.init_failed = true;
+            _ = PostMessageW(self.ctx.hwnd, WM_NULL, 0, 0);
             return -1;
         };
         ctrl_handler.* = .{
@@ -622,6 +796,7 @@ const EnvironmentCompletedHandler = extern struct {
             .ctx = self.ctx,
         };
 
+        startupTrace("controller_create_start", .{});
         const result = environment.lpVtbl.CreateCoreWebView2Controller(
             environment,
             self.ctx.hwnd,
@@ -630,7 +805,9 @@ const EnvironmentCompletedHandler = extern struct {
         _ = ControllerCompletedHandler.ctrlRelease(ctrl_handler);
         if (result != S_OK) {
             std.debug.print("[WebView2] CreateCoreWebView2Controller call failed: 0x{x}\n", .{@as(u32, @bitCast(result))});
+            startupTrace("controller_create_call_failed hr=0x{x}", .{@as(u32, @bitCast(result))});
             self.ctx.init_failed = true;
+            _ = PostMessageW(self.ctx.hwnd, WM_NULL, 0, 0);
         }
         return result;
     }
@@ -681,6 +858,9 @@ const ControllerCompletedHandler = extern struct {
     }
 
     fn ctrlInvoke(self: *ControllerCompletedHandler, hr: HRESULT, ctrl: ?*ICoreWebView2Controller) callconv(.c) HRESULT {
+        defer _ = PostMessageW(self.ctx.hwnd, WM_NULL, 0, 0);
+        const now = GetTickCount64();
+        startupTrace("controller_create_done hr=0x{x} dt={d}ms", .{ @as(u32, @bitCast(hr)), now -| self.ctx.env_done_ms });
         if (hr != S_OK) {
             std.debug.print("[WebView2] Controller creation failed: 0x{x}\n", .{@as(u32, @bitCast(hr))});
             self.ctx.init_failed = true;
@@ -743,10 +923,13 @@ const ControllerCompletedHandler = extern struct {
         _ = controller.lpVtbl.AddRef(controller);
 
         // Store results
+        var browser_pid: c_ulong = 0;
+        _ = webview.lpVtbl.get_BrowserProcessId(webview, &browser_pid);
         self.ctx.controller = controller;
         self.ctx.webview = webview;
         self.ctx.init_done = true;
 
+        startupTrace("webview2_ready browser_pid={d} total_dt={d}ms", .{ browser_pid, GetTickCount64() -| self.ctx.started_ms });
         std.debug.print("[WebView2] Initialization complete\n", .{});
         return S_OK;
     }
@@ -1233,6 +1416,7 @@ const NavigationStartingHandler = extern struct {
                 defer CoTaskMemFree(@ptrCast(uw));
                 if (desktop_bridge_text.fromUtf16(std.heap.c_allocator, std.mem.span(uw))) |uri_utf8| {
                     defer std.heap.c_allocator.free(uri_utf8);
+                    startupTrace("navigation_starting window={d} uri={s}", .{ self.window_id, uri_utf8 });
                     const allow = if (bridge_origin.parseURL(uri_utf8)) |candidate|
                         (if (trusted.inline_html)
                             (bridge_origin.sameOrigin(trusted.url, candidate) and std.mem.eql(u8, trusted.url.path, candidate.path)) or
@@ -1257,9 +1441,97 @@ const NavigationStartingHandler = extern struct {
     }
 };
 
+const NavigationCompletedHandler = extern struct {
+    lpVtbl: *const Vtbl,
+    ref_count: c_ulong,
+    window_id: u32,
+
+    const Vtbl = extern struct {
+        QueryInterface: *const fn (*NavigationCompletedHandler, *const GUID, *?*anyopaque) callconv(.c) HRESULT,
+        AddRef: *const fn (*NavigationCompletedHandler) callconv(.c) c_ulong,
+        Release: *const fn (*NavigationCompletedHandler) callconv(.c) c_ulong,
+        Invoke: *const fn (*NavigationCompletedHandler, *ICoreWebView2, *anyopaque) callconv(.c) HRESULT,
+    };
+
+    const vtbl_instance = Vtbl{ .QueryInterface = &queryInterface, .AddRef = &addRef, .Release = &release, .Invoke = &invoke };
+
+    fn queryInterface(self: *NavigationCompletedHandler, _: *const GUID, ppv: *?*anyopaque) callconv(.c) HRESULT {
+        ppv.* = @ptrCast(self);
+        _ = addRef(self);
+        return S_OK;
+    }
+
+    fn addRef(self: *NavigationCompletedHandler) callconv(.c) c_ulong {
+        self.ref_count += 1;
+        return self.ref_count;
+    }
+
+    fn release(self: *NavigationCompletedHandler) callconv(.c) c_ulong {
+        if (self.ref_count > 0) self.ref_count -= 1;
+        const remaining = self.ref_count;
+        if (remaining == 0) std.heap.c_allocator.destroy(self);
+        return remaining;
+    }
+
+    fn invoke(self: *NavigationCompletedHandler, _: *ICoreWebView2, raw_args: *anyopaque) callconv(.c) HRESULT {
+        const nav_args: *ICoreWebView2NavigationCompletedEventArgs = @ptrCast(@alignCast(raw_args));
+        var is_success: BOOL = 0;
+        var error_status: c_int = 0;
+        var nav_id: u64 = 0;
+        _ = nav_args.lpVtbl.get_IsSuccess(nav_args, &is_success);
+        _ = nav_args.lpVtbl.get_WebErrorStatus(nav_args, &error_status);
+        _ = nav_args.lpVtbl.get_NavigationId(nav_args, &nav_id);
+        startupTrace("navigation_completed window={d} success={} web_error={d} nav_id={d}", .{ self.window_id, is_success != 0, error_status, nav_id });
+        return S_OK;
+    }
+};
+
+const ProcessFailedHandler = extern struct {
+    lpVtbl: *const Vtbl,
+    ref_count: c_ulong,
+    window_id: u32,
+
+    const Vtbl = extern struct {
+        QueryInterface: *const fn (*ProcessFailedHandler, *const GUID, *?*anyopaque) callconv(.c) HRESULT,
+        AddRef: *const fn (*ProcessFailedHandler) callconv(.c) c_ulong,
+        Release: *const fn (*ProcessFailedHandler) callconv(.c) c_ulong,
+        Invoke: *const fn (*ProcessFailedHandler, *ICoreWebView2, *anyopaque) callconv(.c) HRESULT,
+    };
+
+    const vtbl_instance = Vtbl{ .QueryInterface = &queryInterface, .AddRef = &addRef, .Release = &release, .Invoke = &invoke };
+
+    fn queryInterface(self: *ProcessFailedHandler, _: *const GUID, ppv: *?*anyopaque) callconv(.c) HRESULT {
+        ppv.* = @ptrCast(self);
+        _ = addRef(self);
+        return S_OK;
+    }
+
+    fn addRef(self: *ProcessFailedHandler) callconv(.c) c_ulong {
+        self.ref_count += 1;
+        return self.ref_count;
+    }
+
+    fn release(self: *ProcessFailedHandler) callconv(.c) c_ulong {
+        if (self.ref_count > 0) self.ref_count -= 1;
+        const remaining = self.ref_count;
+        if (remaining == 0) std.heap.c_allocator.destroy(self);
+        return remaining;
+    }
+
+    fn invoke(self: *ProcessFailedHandler, _: *ICoreWebView2, raw_args: *anyopaque) callconv(.c) HRESULT {
+        const fail_args: *ICoreWebView2ProcessFailedEventArgs = @ptrCast(@alignCast(raw_args));
+        var kind: c_int = -1;
+        _ = fail_args.lpVtbl.get_ProcessFailedKind(fail_args, &kind);
+        std.debug.print("[WebView2] ProcessFailed window={d} kind={d}\n", .{ self.window_id, kind });
+        startupTrace("process_failed window={d} kind={d}", .{ self.window_id, kind });
+        return S_OK;
+    }
+};
+
 // -- Document-start script completed handler ---------------------------------
 
 const ScriptInstallContext = struct {
+    hwnd: HWND,
     done: bool = false,
     result: HRESULT = -1,
 };
@@ -1304,6 +1576,7 @@ const ScriptInstallCompletedHandler = extern struct {
     fn invoke(self: *ScriptInstallCompletedHandler, hr: HRESULT, _: LPCWSTR) callconv(.c) HRESULT {
         self.ctx.result = hr;
         self.ctx.done = true;
+        _ = PostMessageW(self.ctx.hwnd, WM_NULL, 0, 0);
         return S_OK;
     }
 };
@@ -1383,6 +1656,7 @@ pub fn forwardDeepLinkIfRunning(url: []const u8) !bool {
         var packet = COPYDATASTRUCT{ .dwData = DEEP_LINK_COPY_TAG, .cbData = @intCast(url.len), .lpData = @ptrCast(url.ptr) };
         var received: usize = 0;
         const sent = SendMessageTimeoutW(hwnd, WM_COPYDATA, 0, @bitCast(@intFromPtr(&packet)), SMTO_ABORTIFHUNG, 5000, &received);
+        startupTrace("deep_link_forward sent={d} received={d}", .{ sent, received });
         if (sent != 0 and received == 1) return true;
     }
     return false;
@@ -2148,6 +2422,7 @@ pub const Window = struct {
         const y = options.y orelse CW_USEDEFAULT;
 
         // Create window
+        startupTrace("window_create_start title={s} size={d}x{d}", .{ options.title, options.width, options.height });
         const hwnd = CreateWindowExW(
             ex_style,
             CLASS_NAME.ptr,
@@ -2185,6 +2460,7 @@ pub const Window = struct {
 
         var init_ctx = WebView2InitContext{
             .hwnd = hwnd,
+            .started_ms = GetTickCount64(),
             .dev_tools = options.dev_tools,
             .permissions = .{
                 .allow_camera = options.allow_camera,
@@ -2203,34 +2479,45 @@ pub const Window = struct {
         };
 
         const createEnv = loadWebView2() orelse {
+            startupTrace("webview2_loader_missing", .{});
             std.debug.print("[WebView2] WebView2Loader.dll not found — WebView2 runtime not installed\n", .{});
             return error.WebView2InitFailed;
         };
+        startupTrace("webview2_loader_ok", .{});
+
+        const user_data_folder = resolveWebView2UserDataFolder(std.heap.c_allocator);
+        defer if (user_data_folder) |udf| std.heap.c_allocator.free(udf);
+        if (user_data_folder) |udf| {
+            if (desktop_bridge_text.fromUtf16(std.heap.c_allocator, udf)) |udf_utf8| {
+                defer std.heap.c_allocator.free(udf_utf8);
+                startupTrace("env_create_start udf={s}", .{udf_utf8});
+            } else |_| {
+                startupTrace("env_create_start udf=<utf16>", .{});
+            }
+        } else {
+            startupTrace("env_create_start udf=<default>", .{});
+        }
 
         const create_hr = createEnv(
             null, // default browser executable
-            null, // default user data folder
+            if (user_data_folder) |udf| udf.ptr else null,
             null, // no special options
             env_handler,
         );
         _ = EnvironmentCompletedHandler.envRelease(env_handler);
 
         if (!succeeded(create_hr)) {
+            startupTrace("env_create_call_failed hr=0x{x}", .{@as(u32, @bitCast(create_hr))});
             std.debug.print("[WebView2] CreateCoreWebView2EnvironmentWithOptions failed: 0x{x}\n", .{@as(u32, @bitCast(create_hr))});
             return error.WebView2InitFailed;
         }
 
-        // Block on GetMessageW until the async WebView2 init finishes (avoids
-        // ~15.6 ms Sleep(1) timer ticks under Windows' default tick resolution).
-        var msg: MSG = undefined;
-        while (!init_ctx.init_done and !init_ctx.init_failed) {
-            const gm = GetMessageW(&msg, null, 0, 0);
-            if (gm <= 0) break;
-            _ = TranslateMessage(&msg);
-            _ = DispatchMessageW(&msg);
+        if (pumpUntil(&init_ctx.init_done, &init_ctx.init_failed, "webview2_init", hwnd)) {
+            PostQuitMessage(0);
         }
 
         if (init_ctx.init_failed) {
+            startupTrace("webview2_init_failed", .{});
             std.debug.print("[WebView2] Initialization failed\n", .{});
             return error.WebView2InitFailed;
         }
@@ -2276,6 +2563,20 @@ pub const Window = struct {
         if (!desktop_windows.setNavigationToken(@intFromPtr(hwnd), navigation_token.value)) {
             _ = webview.lpVtbl.remove_NavigationStarting(webview, navigation_token);
             return error.WebMessageRegistrationFailed;
+        }
+        if (std.heap.c_allocator.create(ProcessFailedHandler)) |pf_handler| {
+            pf_handler.* = .{ .lpVtbl = &ProcessFailedHandler.vtbl_instance, .ref_count = 1, .window_id = window_id };
+            var pf_token: EventRegistrationToken = .{ .value = 0 };
+            _ = webview.lpVtbl.add_ProcessFailed(webview, @ptrCast(pf_handler), &pf_token);
+            _ = ProcessFailedHandler.release(pf_handler);
+        } else |_| {}
+        if (startupTraceEnabled()) {
+            if (std.heap.c_allocator.create(NavigationCompletedHandler)) |nc_handler| {
+                nc_handler.* = .{ .lpVtbl = &NavigationCompletedHandler.vtbl_instance, .ref_count = 1, .window_id = window_id };
+                var nc_token: EventRegistrationToken = .{ .value = 0 };
+                _ = webview.lpVtbl.add_NavigationCompleted(webview, @ptrCast(nc_handler), &nc_token);
+                _ = NavigationCompletedHandler.release(nc_handler);
+            } else |_| {}
         }
         windows_desktop.lookup = &desktopTarget;
         windows_desktop.toggle_fullscreen = &desktopToggleFullscreen;
@@ -2388,6 +2689,7 @@ pub const Window = struct {
         var url_wide = try utf8ToUtf16Z(4096, url);
         const url_ptr: LPCWSTR = @ptrCast(&url_wide);
         const hr = webview.lpVtbl.Navigate(webview, url_ptr);
+        startupTrace("navigate_start window={d} hr=0x{x} url={s}", .{ self.id, @as(u32, @bitCast(hr)), url });
         if (!succeeded(hr)) {
             std.debug.print("[WebView2] Navigate failed: 0x{x}\n", .{@as(u32, @bitCast(hr))});
             return error.NavigationFailed;
@@ -2456,31 +2758,22 @@ pub const Window = struct {
         var script_wide = try desktop_script_encoding.encode(std.heap.c_allocator, script);
         defer script_wide.deinit(std.heap.c_allocator);
 
-        var install: ScriptInstallContext = .{};
+        const inject_started = GetTickCount64();
+        startupTrace("script_inject_start window={d} bytes={d}", .{ self.id, script.len });
+        var install: ScriptInstallContext = .{ .hwnd = self.hwnd };
         const handler = try std.heap.c_allocator.create(ScriptInstallCompletedHandler);
         handler.* = .{ .lpVtbl = &ScriptInstallCompletedHandler.vtbl_instance, .ref_count = 1, .ctx = &install };
         const hr = webview.lpVtbl.AddScriptToExecuteOnDocumentCreated(webview, script_wide.ptr(), handler);
         _ = ScriptInstallCompletedHandler.release(handler);
         if (!succeeded(hr)) {
+            startupTrace("script_inject_call_failed window={d} hr=0x{x}", .{ self.id, @as(u32, @bitCast(hr)) });
             std.debug.print("[WebView2] AddScriptToExecuteOnDocumentCreated failed: 0x{x}\n", .{@as(u32, @bitCast(hr))});
             return error.ScriptInjectionFailed;
         }
 
-        // WebView2 installs this asynchronously. Block on GetMessageW rather
-        // than busy-waiting on Sleep(1) (~15.6 ms ticks).
-        var msg: MSG = undefined;
-        var quit_requested = false;
-        while (!install.done) {
-            const gm = GetMessageW(&msg, null, 0, 0);
-            if (gm == 0) {
-                quit_requested = true;
-                break;
-            }
-            if (gm < 0) break;
-            _ = TranslateMessage(&msg);
-            _ = DispatchMessageW(&msg);
-        }
+        const quit_requested = pumpUntil(&install.done, null, "script_inject", self.hwnd);
         if (quit_requested) PostQuitMessage(0);
+        startupTrace("script_inject_done window={d} hr=0x{x} dt={d}ms", .{ self.id, @as(u32, @bitCast(install.result)), GetTickCount64() -| inject_started });
         if (!succeeded(install.result)) return error.ScriptInjectionFailed;
     }
 
@@ -2602,6 +2895,7 @@ fn WindowProc(hwnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.c
                 _ = webview.lpVtbl.Release(webview);
                 _ = controller.lpVtbl.Release(controller);
                 // Closing a child window must not end every window's event loop.
+                startupTrace("window_destroy window={d} remaining={d}", .{ entry.id, desktop_windows.count() });
                 if (app_running and desktop_windows.count() == 0) PostQuitMessage(0);
             }
             return 0;
@@ -2615,6 +2909,7 @@ pub const App = struct {
     pub fn run() !void {
         app_running = true;
         defer app_running = false;
+        startupTrace("app_run_start windows={d}", .{desktop_windows.count()});
         var msg: MSG = undefined;
 
         while (GetMessageW(&msg, null, 0, 0) != 0) {
@@ -2622,6 +2917,7 @@ pub const App = struct {
             _ = TranslateMessage(&msg);
             _ = DispatchMessageW(&msg);
         }
+        startupTrace("app_run_exit", .{});
     }
 
     pub fn quit() void {
@@ -2637,6 +2933,7 @@ var com_initialized = false;
 fn initializeCom() !void {
     if (com_initialized) return;
     const hr = CoInitializeEx(null, COINIT_APARTMENTTHREADED);
+    startupTrace("com_init hr=0x{x}", .{@as(u32, @bitCast(hr))});
     if (hr == RPC_E_CHANGED_MODE) {
         std.debug.print("[WebView2] COM is already initialized with a non-STA apartment\n", .{});
         return error.ComInitializationFailed;

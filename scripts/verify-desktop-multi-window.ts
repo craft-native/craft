@@ -630,9 +630,25 @@ const done = new Promise<void>((resolve, reject) => {
   resolveDone = resolve
   rejectDone = reject
 })
+let startedAt = Date.now()
+
+function snapshotWindowsProcesses(): string {
+  if (!isWindows) return ''
+  try {
+    const out = execFileSync('powershell.exe', [
+      '-NoProfile', '-NonInteractive', '-Command',
+      "Get-CimInstance Win32_Process -Filter \"Name='craft.exe' OR Name='msedgewebview2.exe'\" | Select-Object ProcessId,ParentProcessId,Name,CreationDate | ConvertTo-Json -Compress",
+    ], { encoding: 'utf8', timeout: 5_000 }).trim()
+    return out || '[]'
+  }
+  catch (error) {
+    return `unavailable (${String(error)})`
+  }
+}
+
 const server = createServer((request, response) => {
   const url = new URL(request.url ?? '/', 'http://127.0.0.1')
-  requests.push(url.pathname)
+  requests.push(`+${Date.now() - startedAt}ms ${url.pathname}`)
   if (url.pathname === '/main' || url.pathname === '/child') {
     response.setHeader('content-type', 'text/html; charset=utf-8')
     response.end(url.pathname === '/main' ? mainPage : childPage)
@@ -735,12 +751,12 @@ await new Promise<void>((resolve, reject) => {
 })
 const port = (server.address() as AddressInfo).port
 if (isWindows) await startWindowProbe()
-const startedAt = Date.now()
+startedAt = Date.now()
 const child = spawn(isWindows ? binary : 'timeout', isWindows
   ? ['--url', `http://127.0.0.1:${port}/main`]
   : ['110s', 'sh', 'scripts/run-linux-with-wm.sh', binary, '--url', `http://127.0.0.1:${port}/main`], {
   detached: !isWindows,
-  env: isWindows ? process.env : { ...process.env, CRAFT_X11_CONTEXT: '1' },
+  env: isWindows ? { ...process.env, CRAFT_WINDOWS_STARTUP_TRACE: '1' } : { ...process.env, CRAFT_X11_CONTEXT: '1' },
   stdio: ['ignore', 'pipe', 'pipe'],
 })
 let output = ''
@@ -763,7 +779,9 @@ try {
   console.log(`${platformName} multi-window smoke passed: ${[...steps].join(', ')}`)
 }
 catch (error) {
-  throw new Error(`${String(error)}\nElapsed: ${Date.now() - startedAt} ms\nHTTP requests: ${requests.join(', ')}\nCraft output:\n${output}`)
+  const procState = `pid=${child.pid ?? 'none'} exit=${child.exitCode ?? 'running'} signal=${child.signalCode ?? 'none'}`
+  const winProcesses = isWindows ? `\nWindows processes: ${snapshotWindowsProcesses()}` : ''
+  throw new Error(`${String(error)}\nElapsed: ${Date.now() - startedAt} ms\nChild: ${procState}\nHTTP requests: ${requests.join(', ')}${winProcesses}\nCraft output:\n${output}`)
 }
 finally {
   clearTimeout(timer)

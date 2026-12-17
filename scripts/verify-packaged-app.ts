@@ -50,12 +50,39 @@ async function dispatchLinuxUri(label: string, url: string, observed: Promise<vo
   console.log(`${label}: installed page observed ${url}`)
 }
 
-async function startColdDeepLinkObserver(testWarm: boolean): Promise<{
+function snapshotWindowsProcesses(): string {
+  if (platform !== 'windows') return ''
+  try {
+    const result = Bun.spawnSync([
+      'powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
+      "Get-CimInstance Win32_Process -Filter \"Name='craft.exe' OR Name='msedgewebview2.exe'\" | Select-Object ProcessId,ParentProcessId,Name,CreationDate | ConvertTo-Json -Compress",
+    ], { stdout: 'pipe', stderr: 'pipe' })
+    const out = result.stdout.toString().trim()
+    return out || '[]'
+  }
+  catch (error) {
+    return `unavailable (${String(error)})`
+  }
+}
+
+function readStartupTrace(traceFile?: string): string {
+  if (!traceFile || !existsSync(traceFile)) return '(none)'
+  try {
+    return readFileSync(traceFile, 'utf8').trim() || '(empty)'
+  }
+  catch (error) {
+    return `unreadable (${String(error)})`
+  }
+}
+
+async function startColdDeepLinkObserver(testWarm: boolean, traceFile?: string): Promise<{
   launchUrl: string
   waitFor: (expected: string) => Promise<void>
   waitForWarm: (expected: string) => Promise<void>
   close: () => Promise<void>
 }> {
+  const observerStartedAt = Date.now()
+  const requests: string[] = []
   let acceptCold!: (url: string | null) => void
   let acceptWarm!: (url: string | null) => void
   let coldReceived = false
@@ -81,6 +108,8 @@ async function startColdDeepLinkObserver(testWarm: boolean): Promise<{
     })
   </script>`
   const server = createServer((request, response) => {
+    const pathname = (request.url ?? '/').split('?')[0] || '/'
+    if (requests.length < 40) requests.push(`+${Date.now() - observerStartedAt}ms ${request.method ?? 'GET'} ${pathname}`)
     if (request.url?.startsWith('/received?') && request.method === 'POST') {
       const url = new URL(request.url, 'http://127.0.0.1').searchParams.get('url')
       if (coldReceived) acceptWarm(`unexpected second app instance: ${url}`)
@@ -98,6 +127,11 @@ async function startColdDeepLinkObserver(testWarm: boolean): Promise<{
   })
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
   const address = server.address() as AddressInfo
+  const diagnostics = () => {
+    const winProcesses = platform === 'windows' ? `\nWindows processes: ${snapshotWindowsProcesses()}` : ''
+    const trace = traceFile ? `\nStartup trace:\n${readStartupTrace(traceFile)}` : ''
+    return `\nHTTP requests: ${requests.join(', ') || '(none)'}${winProcesses}${trace}`
+  }
   return {
     launchUrl: `http://127.0.0.1:${address.port}/`,
     async waitFor(expected: string) {
@@ -105,9 +139,9 @@ async function startColdDeepLinkObserver(testWarm: boolean): Promise<{
       try {
         const actual = await Promise.race([
           receivedCold,
-          new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Installed app did not report its cold deep link within 20 seconds')), 20_000) }),
+          new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`Installed app did not report its cold deep link within 20 seconds${diagnostics()}`)), 20_000) }),
         ])
-        if (actual !== expected) throw new Error(`Installed app cold deep link differed: ${JSON.stringify(actual)}`)
+        if (actual !== expected) throw new Error(`Installed app cold deep link differed: ${JSON.stringify(actual)}${diagnostics()}`)
       }
       finally { if (timer) clearTimeout(timer) }
     },
@@ -116,9 +150,9 @@ async function startColdDeepLinkObserver(testWarm: boolean): Promise<{
       try {
         const actual = await Promise.race([
           receivedWarm,
-          new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Running app did not report its warm deep link within 20 seconds')), 20_000) }),
+          new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`Running app did not report its warm deep link within 20 seconds${diagnostics()}`)), 20_000) }),
         ])
-        if (actual !== expected) throw new Error(`Running app warm deep link differed: ${JSON.stringify(actual)}`)
+        if (actual !== expected) throw new Error(`Running app warm deep link differed: ${JSON.stringify(actual)}${diagnostics()}`)
       }
       finally { if (timer) clearTimeout(timer) }
     },
@@ -814,12 +848,19 @@ async function main(): Promise<void> {
       throw new Error(`Refusing to reuse existing package receipt: ${receipt}`)
   }
   const work = createTempDir('craft-packaged-smoke-')
+  const windowsStartupTrace = platform === 'windows' ? join(work, 'windows-startup-trace.log') : undefined
+  const previousTraceFlag = process.env.CRAFT_WINDOWS_STARTUP_TRACE
+  const previousTraceFile = process.env.CRAFT_WINDOWS_STARTUP_TRACE_FILE
+  if (windowsStartupTrace) {
+    process.env.CRAFT_WINDOWS_STARTUP_TRACE = '1'
+    process.env.CRAFT_WINDOWS_STARTUP_TRACE_FILE = windowsStartupTrace
+  }
   let installed = false
   let installer = ''
   let coldObserver: Awaited<ReturnType<typeof startColdDeepLinkObserver>> | undefined
   try {
     if (process.env.GITHUB_ACTIONS === 'true' && platform !== 'macos')
-      coldObserver = await startColdDeepLinkObserver(true)
+      coldObserver = await startColdDeepLinkObserver(true, windowsStartupTrace)
     const loader = join(dirname(binary), 'WebView2Loader.dll')
     if (platform === 'windows' && !existsSync(loader))
       throw new Error(`Windows WebView2 loader missing beside binary: ${loader}`)
@@ -907,7 +948,9 @@ async function main(): Promise<void> {
         await dispatchLinuxUri('dispatch cold Linux URI', coldUrl, coldObserver.waitFor(coldUrl))
       }
       else {
+        const dispatchStart = Date.now()
         await command('dispatch cold Windows URI', ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', `Start-Process -FilePath '${coldUrl}'`])
+        console.log(`dispatch cold Windows URI elapsed: ${Date.now() - dispatchStart} ms`)
       }
       if (platform !== 'linux') await coldObserver.waitFor(coldUrl)
       console.log(`Installed ${platform} app received its cold-launch deep link`)
@@ -926,6 +969,10 @@ async function main(): Promise<void> {
   }
   finally {
     if (coldObserver) await coldObserver.close()
+    if (previousTraceFlag === undefined) delete process.env.CRAFT_WINDOWS_STARTUP_TRACE
+    else process.env.CRAFT_WINDOWS_STARTUP_TRACE = previousTraceFlag
+    if (previousTraceFile === undefined) delete process.env.CRAFT_WINDOWS_STARTUP_TRACE_FILE
+    else process.env.CRAFT_WINDOWS_STARTUP_TRACE_FILE = previousTraceFile
     if (installed) {
       if (platform === 'windows') await command('uninstall Windows MSI', ['msiexec.exe', '/x', installer, '/qn', '/norestart'])
       else if (platform === 'macos') {
