@@ -191,15 +191,31 @@ final class DriverTests: XCTestCase {
         [alerts.last, sheets.last].compactMap { $0 } + [app]
     }
 
-    func presentedScopes() -> [XCUIElement] {
-        let alerts = app.alerts.allElementsBoundByIndex.filter { $0.exists }
-        let sheets = app.sheets.allElementsBoundByIndex.filter { $0.exists }
+    func presentedScopes(matching label: String? = nil) -> [XCUIElement] {
+        // Live dialog queries can fail inside XCTest while a remote browser
+        // detaches. Use one snapshot to decide which queries are needed.
+        // A snapshot alone never proves that a control is hittable.
+        var hasAlert = label == nil, hasSheet = label == nil
+        if let label {
+            guard let snapshot = try? app.snapshot() else { return [] }
+            var found = false
+            func collect(_ node: XCUIElementSnapshot) {
+                if node.elementType == .alert { hasAlert = true }
+                if node.elementType == .sheet { hasSheet = true }
+                if node.label == label { found = true }
+                for child in node.children { collect(child) }
+            }
+            collect(snapshot)
+            guard found else { return [] }
+        }
+        let alerts = hasAlert ? app.alerts.allElementsBoundByIndex.filter { $0.exists } : []
+        let sheets = hasSheet ? app.sheets.allElementsBoundByIndex.filter { $0.exists } : []
         return searchScopes(alerts: alerts, sheets: sheets, app: app as XCUIElement)
     }
 
     func exact(_ label: String) -> XCUIElement? {
         let predicate = NSPredicate(format: "label == %@", label)
-        for scope in presentedScopes() {
+        for scope in presentedScopes(matching: label) {
             for query in [scope.buttons, scope.links, scope.staticTexts, scope.textFields, scope.textViews] {
                 let matches = query.matching(predicate)
                 for index in 0..<min(matches.count, 25) {
