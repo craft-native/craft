@@ -3584,13 +3584,21 @@ extension UIView {
         }
         let border = objc_getAssociatedObject(self, &craftNativeBorderLayerKey) as? CAShapeLayer
         let sides = (objc_getAssociatedObject(self, &craftNativeSideBorderLayersKey) as? [CALayer]).flatMap { $0.count == 4 ? $0 : nil }
-        guard border != nil || sides != nil else { return }
+        let shimmerLayer = layer.sublayers?.first(where: { $0 is CraftNativeShimmerLayer }) as? CraftNativeShimmerLayer
+        let holdLayer = layer.sublayers?.first(where: { $0 is CraftNativeHoldProgressLayer }) as? CraftNativeHoldProgressLayer
+        guard border != nil || sides != nil || shimmerLayer != nil || holdLayer != nil else { return }
         // Border layers are the view's own sublayers, so a new frame or path
         // would animate implicitly; and a path set again, even an equal one,
         // draws the shape again. Layout runs for every child on every pass.
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
+        if let shimmerLayer {
+            shimmerLayer.sync(to: self)
+        }
+        if let holdLayer {
+            holdLayer.sync(to: self)
+        }
         if let border {
             if border.frame != bounds { border.frame = bounds }
             let inset = border.lineWidth / 2
@@ -9264,6 +9272,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
     /// Interactive row swipes (`swipeReveal`), by the view that slides.
     private var rowSwipeReveals: [ObjectIdentifier: CraftRowSwipeReveal] = [:]
     private var longPressRecognizers: [ObjectIdentifier: UILongPressGestureRecognizer] = [:]
+    private var holdConfirmControllers: [ObjectIdentifier: CraftNativeHoldConfirmController] = [:]
     private var pressFeedbackRecognizers: [ObjectIdentifier: UILongPressGestureRecognizer] = [:]
     /// Views that show something under the finger: every pressable one that
     /// has not opted out (`pressFeedback={false}`).
@@ -9355,6 +9364,8 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
     private var reportedVisible: Bool?
     // Remember authored pulses without retaining removed or recycled views.
     private let pulsingViews = NSHashTable<UIView>.weakObjects()
+    // Remember authored gradient shimmers without retaining removed or recycled views (#667).
+    private let shimmeringViews = NSHashTable<UIView>.weakObjects()
     // Remember refresh-capable scroll views so off-screen/hidden tabs never spin.
     private let refreshScrollViews = NSHashTable<UIScrollView>.weakObjects()
     private var voiceRecordingOwner: String?
@@ -12950,7 +12961,8 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         guard previous.type == type else { return false }
         if type == "Switch" {
             let props = node["props"] as? [String: Any] ?? [:]
-            return (previous.view is CraftNativeSolidSwitch) == (props["ios_solid"] as? Bool == true)
+            let wantsSolid = (props["ios_solid"] as? Bool == true) || (props["solid"] as? Bool == true)
+            return (previous.view is CraftNativeSolidSwitch) == wantsSolid
         }
         if type == "Text" {
             let props = node["props"] as? [String: Any] ?? [:]
@@ -13649,7 +13661,22 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         let hasMenu = !menuEntries.isEmpty && menuHandler != nil
         // A menu owns the hold when both are authored; never open an action
         // sheet from onLongPress underneath UIKit's menu.
-        updateLongPressHandler(menuDisabled || hasMenu ? nil : events["onLongPress"], for: result)
+        let holdProgressMode = CraftNativeHoldConfirmController.parseMode(props["holdProgress"])
+        let holdDurationMs = CraftNativeHoldConfirmController.parseDurationMs(props["holdDuration"] ?? props["delayLongPress"], defaultMs: holdProgressMode != nil ? 800 : 500)
+        let holdCompleteHandler = nonEmptyHandler(events["onHoldComplete"]) ?? nonEmptyHandler(events["onLongPress"])
+        let holdCancelHandler = nonEmptyHandler(events["onHoldCancel"])
+        let useHoldConfirm = !menuDisabled && !hasMenu && holdProgressMode != nil && holdCompleteHandler != nil
+        updateLongPressHandler(menuDisabled || hasMenu || useHoldConfirm ? nil : events["onLongPress"], durationSeconds: holdDurationMs / 1000.0, for: result)
+        updateHoldConfirm(
+            enabled: useHoldConfirm,
+            mode: holdProgressMode ?? .linear,
+            duration: holdDurationMs / 1000.0,
+            tint: color(props["holdProgressColor"]),
+            haptic: props["holdHaptic"] as? Bool != false,
+            completeHandler: holdCompleteHandler,
+            cancelHandler: holdCancelHandler,
+            for: result
+        )
         let swipeReveal = styleNumber(props["swipeReveal"]).flatMap { $0.isFinite && $0 > 0 ? CGFloat(min($0, 1000)) : nil }
         // An interactive swipe replaces the one-shot one on the same view.
         updateRowSwipeHandler(menuDisabled || swipeReveal != nil || (props["swipeEnabled"] as? Bool) == false ? nil : events["onSwipe"], direction: props["swipeDirection"] as? String, for: result)
@@ -13694,6 +13721,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         }
         (result as? CraftNativeFlowView)?.configureCelebration(props["celebration"])
         applyPulseAnimation(props["pulse"], to: result)
+        applyShimmerAnimation(props["shimmer"], pulseRaw: props["pulse"], to: result)
         return current
     }
 
@@ -13703,11 +13731,48 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         updatePulseAnimation(enabled, on: view, reduceMotion: UIAccessibility.isReduceMotionEnabled)
     }
 
+    private func applyShimmerAnimation(_ raw: Any?, pulseRaw: Any?, to view: UIView) {
+        let enabled = (raw as? Bool) == true
+            || (raw as? String)?.lowercased() == "true"
+            || (pulseRaw as? String)?.lowercased() == "shimmer"
+        if enabled { shimmeringViews.add(view) } else { shimmeringViews.remove(view) }
+        updateShimmerAnimation(enabled, on: view, reduceMotion: UIAccessibility.isReduceMotionEnabled)
+    }
+
     // Focus and accessibility changes do not necessarily reconcile the tree.
     // Apply the current motion policy directly to the mounted skeletons.
     func refreshPulseAnimations(reduceMotion: Bool = UIAccessibility.isReduceMotionEnabled) {
         for view in pulsingViews.allObjects {
             updatePulseAnimation(true, on: view, reduceMotion: reduceMotion)
+        }
+        for view in shimmeringViews.allObjects {
+            updateShimmerAnimation(true, on: view, reduceMotion: reduceMotion)
+        }
+    }
+
+    private func updateShimmerAnimation(_ enabled: Bool, on view: UIView, reduceMotion: Bool) {
+        let key = "craft.shimmer"
+        let active = enabled && reportedVisible != false && !runtimeDisposed && !view.isHidden && !reduceMotion
+        let existing = view.layer.sublayers?.first(where: { $0 is CraftNativeShimmerLayer }) as? CraftNativeShimmerLayer
+        if active {
+            let shimmer = existing ?? CraftNativeShimmerLayer()
+            if existing == nil {
+                view.layer.addSublayer(shimmer)
+            }
+            shimmer.sync(to: view)
+            if shimmer.animation(forKey: key) == nil {
+                let sweep = CABasicAnimation(keyPath: "locations")
+                sweep.fromValue = [-1.0, -0.5, 0.0]
+                sweep.toValue = [1.0, 1.5, 2.0]
+                sweep.duration = 1.25
+                sweep.repeatCount = .infinity
+                sweep.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                sweep.isRemovedOnCompletion = false
+                shimmer.add(sweep, forKey: key)
+            }
+        } else if let existing {
+            existing.removeAnimation(forKey: key)
+            existing.removeFromSuperlayer()
         }
     }
 
@@ -13788,7 +13853,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         case "Modal":
             return CraftNativeModalView()
         case "Switch":
-            if props["ios_solid"] as? Bool == true {
+            if props["ios_solid"] as? Bool == true || props["solid"] as? Bool == true {
                 let toggle = CraftNativeSolidSwitch()
                 toggle.addTarget(self, action: #selector(solidSwitchChanged(_:)), for: .valueChanged)
                 return toggle
@@ -14226,6 +14291,8 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         if !preservingInputDrafts { (node.view as? CraftNativeRenderSurfaceView)?.destroy() }
         let id = ObjectIdentifier(node.view)
         applyPulseAnimation(nil, to: node.view)
+        applyShimmerAnimation(nil, pulseRaw: nil, to: node.view)
+        holdConfirmControllers.removeValue(forKey: id)?.detach()
         if let modal = node.view as? CraftNativeModalView {
             modal.resetForTeardown()
             // It sits on the screen, not in its parent: leaving with the
@@ -14685,16 +14752,20 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         send(type: "EVENT", payload: ["handlerName": handler, "nativeEvent": ["direction": direction == .left ? "left" : "right"]])
     }
 
-    private func updateLongPressHandler(_ handler: String?, for view: UIView) {
+    private func updateLongPressHandler(_ handler: String?, durationSeconds: TimeInterval = 0.5, for view: UIView) {
         let id = ObjectIdentifier(view)
         if let handler, !handler.isEmpty {
             longPressHandlers[id] = handler
             if !ownsTouches(view) { view.isUserInteractionEnabled = true }
-            if longPressRecognizers[id] == nil {
-                let recognizer = UILongPressGestureRecognizer(target: self, action: #selector(viewLongPressed(_:)))
+            let recognizer: UILongPressGestureRecognizer
+            if let existing = longPressRecognizers[id] {
+                recognizer = existing
+            } else {
+                recognizer = UILongPressGestureRecognizer(target: self, action: #selector(viewLongPressed(_:)))
                 longPressRecognizers[id] = recognizer
                 view.addGestureRecognizer(recognizer)
             }
+            recognizer.minimumPressDuration = durationSeconds
         } else {
             longPressHandlers.removeValue(forKey: id)
             if let recognizer = longPressRecognizers.removeValue(forKey: id) {
@@ -14702,6 +14773,45 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
             }
             if !ownsTouches(view) { view.isUserInteractionEnabled = handlers[id] != nil || linkTargets[id] != nil || view is CraftNativeFlowView }
         }
+    }
+
+    private func updateHoldConfirm(
+        enabled: Bool,
+        mode: CraftNativeHoldConfirmController.Mode,
+        duration: TimeInterval,
+        tint: UIColor?,
+        haptic: Bool,
+        completeHandler: String?,
+        cancelHandler: String?,
+        for view: UIView
+    ) {
+        let id = ObjectIdentifier(view)
+        guard enabled, let completeHandler else {
+            holdConfirmControllers.removeValue(forKey: id)?.detach()
+            return
+        }
+        let controller = holdConfirmControllers[id] ?? CraftNativeHoldConfirmController(view: view)
+        holdConfirmControllers[id] = controller
+        if !ownsTouches(view) { view.isUserInteractionEnabled = true }
+        controller.configure(
+            mode: mode,
+            duration: duration,
+            tint: tint,
+            haptic: haptic,
+            onComplete: { [weak self] in
+                self?.send(type: "EVENT", payload: ["handlerName": completeHandler, "nativeEvent": [:]])
+            },
+            onCancel: cancelHandler.map { handler in
+                { [weak self] in
+                    self?.send(type: "EVENT", payload: ["handlerName": handler, "nativeEvent": [:]])
+                }
+            }
+        )
+    }
+
+    /// Internal lookup for XCTest verification of hold-to-confirm controllers (#667).
+    func holdConfirmController(for view: UIView) -> CraftNativeHoldConfirmController? {
+        holdConfirmControllers[ObjectIdentifier(view)]
     }
 
     /// What a hold offers, published where the rotor can reach it.
@@ -17180,6 +17290,335 @@ final class CraftTopEdgeFadeView: UIView {
 /// - Reduce Motion swaps the spring for a short ease.
 /// - The actions stay reachable: a flow view hit-tests children drawn past its
 ///   bounds, and VoiceOver reaches them through the page's own controls.
+/// Directional gradient sweep layer for `pulse="shimmer"` / `shimmer={true}` (#667).
+final class CraftNativeShimmerLayer: CAGradientLayer {
+    override init() {
+        super.init()
+        setup()
+    }
+
+    override init(layer: Any) {
+        super.init(layer: layer)
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        setup()
+    }
+
+    private func setup() {
+        isOpaque = false
+        masksToBounds = true
+        zPosition = 50
+        startPoint = CGPoint(x: 0, y: 0.35)
+        endPoint = CGPoint(x: 1, y: 0.65)
+        colors = [
+            UIColor.white.withAlphaComponent(0).cgColor,
+            UIColor.white.withAlphaComponent(0.36).cgColor,
+            UIColor.white.withAlphaComponent(0).cgColor,
+        ]
+        locations = [0, 0.5, 1]
+    }
+
+    func sync(to view: UIView) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        if frame != view.bounds { frame = view.bounds }
+        if cornerRadius != view.layer.cornerRadius { cornerRadius = view.layer.cornerRadius }
+        if maskedCorners != view.layer.maskedCorners { maskedCorners = view.layer.maskedCorners }
+        if cornerCurve != view.layer.cornerCurve { cornerCurve = view.layer.cornerCurve }
+    }
+}
+
+/// UI-thread overlay layer rendering linear or radial hold-to-confirm progress (#667).
+final class CraftNativeHoldProgressLayer: CALayer {
+    private let fillLayer = CAShapeLayer()
+    var mode: CraftNativeHoldConfirmController.Mode = .linear
+    var progress: CGFloat = 0 { didSet { updatePath() } }
+    var origin: CGPoint = .zero { didSet { updatePath() } }
+    var fillTint: UIColor = UIColor.white.withAlphaComponent(0.28) {
+        didSet { fillLayer.fillColor = fillTint.cgColor }
+    }
+
+    override init() {
+        super.init()
+        setup()
+    }
+
+    override init(layer: Any) {
+        super.init(layer: layer)
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        setup()
+    }
+
+    private func setup() {
+        isOpaque = false
+        masksToBounds = true
+        zPosition = 40
+        fillLayer.fillColor = fillTint.cgColor
+        addSublayer(fillLayer)
+    }
+
+    func sync(to view: UIView) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        if frame != view.bounds { frame = view.bounds }
+        if cornerRadius != view.layer.cornerRadius { cornerRadius = view.layer.cornerRadius }
+        if maskedCorners != view.layer.maskedCorners { maskedCorners = view.layer.maskedCorners }
+        if cornerCurve != view.layer.cornerCurve { cornerCurve = view.layer.cornerCurve }
+        updatePath()
+    }
+
+    private func updatePath() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        let clamped = min(1, max(0, progress))
+        guard clamped > 0.001, bounds.width > 0, bounds.height > 0 else {
+            fillLayer.path = nil
+            return
+        }
+        switch mode {
+        case .linear:
+            fillLayer.path = CGPath(rect: CGRect(x: 0, y: 0, width: bounds.width * clamped, height: bounds.height), transform: nil)
+        case .radial:
+            let center = (origin.x > 0 || origin.y > 0) ? origin : CGPoint(x: bounds.midX, y: bounds.midY)
+            let dx = max(center.x, bounds.width - center.x)
+            let dy = max(center.y, bounds.height - center.y)
+            let maxRadius = hypot(dx, dy)
+            let r = maxRadius * clamped
+            fillLayer.path = CGPath(ellipseIn: CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2), transform: nil)
+        }
+    }
+}
+
+/// Native UI-thread hold-to-confirm gesture controller: advances a smooth
+/// linear or radial progress fill while held, rolls back smoothly on early
+/// release or out-of-bounds drag (16pt touch slop), and confirms with a
+/// threshold haptic at 100% (#667).
+final class CraftNativeHoldConfirmController: NSObject, UIGestureRecognizerDelegate {
+    enum Mode { case linear, radial }
+
+    static func parseMode(_ raw: Any?) -> Mode? {
+        if let enabled = raw as? Bool { return enabled ? .linear : nil }
+        guard let text = (raw as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else { return nil }
+        switch text {
+        case "true", "linear", "bar": return .linear
+        case "radial", "circle": return .radial
+        default: return nil
+        }
+    }
+
+    static func parseDurationMs(_ raw: Any?, defaultMs: Double) -> Double {
+        guard let value = number(raw), value.isFinite, value > 0 else { return defaultMs }
+        return min(max(Double(value), 100), 10_000)
+    }
+
+    private weak var view: UIView?
+    private let recognizer = UILongPressGestureRecognizer()
+    private let overlay = CraftNativeHoldProgressLayer()
+    private let confirmHaptic = UINotificationFeedbackGenerator()
+    private var displayLink: CADisplayLink?
+
+    private(set) var mode: Mode = .linear
+    private(set) var duration: TimeInterval = 0.8
+    private var hapticEnabled = true
+    private var onComplete: (() -> Void)?
+    private var onCancel: (() -> Void)?
+
+    private var holding = false
+    private var rollingBack = false
+    private var confirmed = false
+    private(set) var progress: CGFloat = 0
+    private var phaseStart: CFTimeInterval = 0
+    private var phaseFrom: CGFloat = 0
+    private static let rollbackDuration: TimeInterval = 0.18
+    private static let touchSlop: CGFloat = 16
+
+    init(view: UIView) {
+        self.view = view
+        super.init()
+        recognizer.minimumPressDuration = 0
+        recognizer.allowableMovement = .greatestFiniteMagnitude
+        recognizer.cancelsTouchesInView = false
+        recognizer.delegate = self
+        recognizer.addTarget(self, action: #selector(handleGesture(_:)))
+        view.addGestureRecognizer(recognizer)
+    }
+
+    deinit {
+        displayLink?.invalidate()
+    }
+
+    func configure(
+        mode: Mode,
+        duration: TimeInterval,
+        tint: UIColor?,
+        haptic: Bool,
+        onComplete: @escaping () -> Void,
+        onCancel: (() -> Void)?
+    ) {
+        self.mode = mode
+        self.duration = duration
+        self.hapticEnabled = haptic
+        self.onComplete = onComplete
+        self.onCancel = onCancel
+        overlay.mode = mode
+        overlay.fillTint = tint ?? UIColor.white.withAlphaComponent(0.28)
+    }
+
+    func detach() {
+        stopLink()
+        holding = false
+        rollingBack = false
+        confirmed = false
+        progress = 0
+        overlay.progress = 0
+        overlay.removeFromSuperlayer()
+        if let view { view.removeGestureRecognizer(recognizer) }
+        onComplete = nil
+        onCancel = nil
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        if other.view is UIScrollView { return false }
+        return true
+    }
+
+    @objc private func handleGesture(_ sender: UILongPressGestureRecognizer) {
+        guard let view else { return }
+        let point = sender.location(in: view)
+        switch sender.state {
+        case .began:
+            beginHold(at: point)
+        case .changed:
+            moveHold(to: point)
+        case .ended:
+            endHold()
+        case .cancelled, .failed:
+            cancelHold()
+        default:
+            break
+        }
+    }
+
+    /// Internal entry points for deterministic XCTest verification (#667).
+    func beginHold(at point: CGPoint, now: CFTimeInterval = CACurrentMediaTime()) {
+        guard let view else { return }
+        if overlay.superlayer !== view.layer { view.layer.addSublayer(overlay) }
+        overlay.origin = point
+        overlay.sync(to: view)
+        holding = true
+        rollingBack = false
+        confirmed = false
+        phaseFrom = progress
+        phaseStart = now
+        if hapticEnabled { confirmHaptic.prepare() }
+        startLink()
+    }
+
+    func moveHold(to point: CGPoint, now: CFTimeInterval = CACurrentMediaTime()) {
+        guard holding, !confirmed, let view else { return }
+        let slopRect = view.bounds.insetBy(dx: -Self.touchSlop, dy: -Self.touchSlop)
+        if !slopRect.contains(point) {
+            cancelHold(now: now)
+        }
+    }
+
+    func endHold(now: CFTimeInterval = CACurrentMediaTime()) {
+        guard holding else { return }
+        holding = false
+        if confirmed {
+            beginRollback(notifyCancel: false, now: now)
+        } else {
+            beginRollback(notifyCancel: true, now: now)
+        }
+    }
+
+    func cancelHold(now: CFTimeInterval = CACurrentMediaTime()) {
+        guard holding else { return }
+        holding = false
+        beginRollback(notifyCancel: !confirmed, now: now)
+    }
+
+    private func beginRollback(notifyCancel: Bool, now: CFTimeInterval) {
+        if notifyCancel { onCancel?() }
+        guard progress > 0 else {
+            finishRollback()
+            return
+        }
+        if UIAccessibility.isReduceMotionEnabled {
+            finishRollback()
+            return
+        }
+        rollingBack = true
+        phaseFrom = progress
+        phaseStart = now
+        startLink()
+    }
+
+    private func finishRollback() {
+        rollingBack = false
+        confirmed = false
+        progress = 0
+        overlay.progress = 0
+        overlay.removeFromSuperlayer()
+        stopLink()
+    }
+
+    private func startLink() {
+        guard displayLink == nil else { return }
+        let link = CADisplayLink(target: self, selector: #selector(tick))
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+    }
+
+    private func stopLink() {
+        displayLink?.invalidate()
+        displayLink = nil
+    }
+
+    @objc private func tick() {
+        step(now: CACurrentMediaTime())
+    }
+
+    func step(now: CFTimeInterval) {
+        guard let view, view.window != nil else {
+            finishRollback()
+            return
+        }
+        if holding && !confirmed {
+            let elapsed = max(0, now - phaseStart)
+            let remainingSpan = max(0.01, duration * Double(1 - phaseFrom))
+            let next = min(1, phaseFrom + CGFloat(elapsed / remainingSpan) * (1 - phaseFrom))
+            progress = next
+            overlay.progress = UIAccessibility.isReduceMotionEnabled ? (next >= 1 ? 1 : 0.35) : next
+            if next >= 1 {
+                confirmed = true
+                stopLink()
+                if hapticEnabled { confirmHaptic.notificationOccurred(.success) }
+                onComplete?()
+            }
+        } else if rollingBack {
+            let elapsed = max(0, now - phaseStart)
+            let fraction = min(1, CGFloat(elapsed / Self.rollbackDuration))
+            let next = max(0, phaseFrom * (1 - fraction))
+            progress = next
+            overlay.progress = next
+            if fraction >= 1 {
+                finishRollback()
+            }
+        } else {
+            stopLink()
+        }
+    }
+}
+
 final class CraftRowSwipeReveal: NSObject, UIGestureRecognizerDelegate {
     private weak var view: UIView?
     var reveal: CGFloat = 0 {

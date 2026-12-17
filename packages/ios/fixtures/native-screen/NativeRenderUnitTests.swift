@@ -9081,6 +9081,131 @@ final class NativeTransformOriginAndPerspectiveUnitTests: XCTestCase {
     }
 }
 
+/// Real UIKit verification of directional gradient skeleton shimmer
+/// (`pulse="shimmer"` / `shimmer: true`, Reduce Motion & visibility gating)
+/// and UI-thread hold-to-confirm press progress (`holdProgress`) (#667).
+final class NativePolishControlsUnitTests: XCTestCase {
+    private func find(_ testID: String, in root: UIView) -> UIView? {
+        if root.accessibilityIdentifier == testID { return root }
+        for child in root.subviews { if let found = find(testID, in: child) { return found } }
+        return nil
+    }
+
+    func testGradientShimmerSweepsClipsToRadiusAndHonorsReduceMotionAndVisibility() throws {
+        guard !UIAccessibility.isReduceMotionEnabled else { return }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 320, height: 240)
+        let host = CraftNativeScreenController(config: CraftConfig())
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.rootViewController = nil; window.isHidden = true }
+
+        func skeletonDoc(props: [String: Any]) -> [String: Any] {
+            var p = props
+            p["testID"] = "skeleton-bar"
+            return [
+                "id": "root",
+                "type": "View",
+                "style": ["width": 320, "height": 240, "backgroundColor": "#ffffff"],
+                "children": [
+                    ["id": "bar", "type": "View", "props": p, "style": ["width": 200, "height": 24, "borderRadius": 12, "backgroundColor": "#e5e7eb"]],
+                ],
+            ]
+        }
+
+        host.render(skeletonDoc(props: ["pulse": "shimmer"]))
+        host.view.layoutIfNeeded()
+        let bar = try XCTUnwrap(find("skeleton-bar", in: host.view))
+        let shimmer = try XCTUnwrap(bar.layer.sublayers?.first(where: { $0 is CraftNativeShimmerLayer }) as? CraftNativeShimmerLayer)
+        XCTAssertEqual(shimmer.cornerRadius, 12, accuracy: 0.5)
+        XCTAssertEqual(shimmer.frame.width, 200, accuracy: 0.5)
+        XCTAssertNotNil(shimmer.animation(forKey: "craft.shimmer"), "shimmer gradient should run a locations sweep animation")
+        XCTAssertNil(bar.layer.animation(forKey: "craft.pulse"), "shimmer mode must not stack flat opacity pulse")
+
+        // Reduce Motion tears down the shimmer layer cleanly (#632 / #667).
+        host.refreshPulseAnimations(reduceMotion: true)
+        XCTAssertNil(bar.layer.sublayers?.first(where: { $0 is CraftNativeShimmerLayer }), "Reduce Motion must remove the shimmer overlay")
+
+        // Restoring motion via `shimmer: true` mounts the sweep layer again.
+        host.render(skeletonDoc(props: ["shimmer": true]))
+        host.view.layoutIfNeeded()
+        XCTAssertNotNil(bar.layer.sublayers?.first(where: { $0 is CraftNativeShimmerLayer }))
+
+        // Removing shimmer removes the overlay cleanly.
+        host.render(skeletonDoc(props: [:]))
+        host.view.layoutIfNeeded()
+        XCTAssertNil(bar.layer.sublayers?.first(where: { $0 is CraftNativeShimmerLayer }))
+    }
+
+    func testHoldToConfirmDrivesProgressRollsBackOnCancelOrOutOfBoundsAndConfirmsAtThreshold() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 320, height: 240)
+        let host = CraftNativeScreenController(config: CraftConfig())
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.rootViewController = nil; window.isHidden = true }
+
+        host.render([
+            "id": "root",
+            "type": "View",
+            "style": ["width": 320, "height": 240, "backgroundColor": "#ffffff"],
+            "children": [
+                [
+                    "id": "hold-btn",
+                    "type": "Pressable",
+                    "props": [
+                        "testID": "hold-btn",
+                        "holdProgress": "linear",
+                        "holdDuration": 400,
+                        "holdProgressColor": "#22c55e",
+                        "holdHaptic": false,
+                    ],
+                    "events": [
+                        "onHoldComplete": "confirmed",
+                        "onHoldCancel": "cancelled",
+                    ],
+                    "style": ["width": 160, "height": 48, "borderRadius": 12, "backgroundColor": "#111827"],
+                ],
+                [
+                    "id": "solid-toggle",
+                    "type": "Switch",
+                    "props": ["testID": "solid-toggle", "solid": true, "value": true],
+                ],
+            ],
+        ])
+        host.view.layoutIfNeeded()
+
+        // Cross-platform `solid: true` selects CraftNativeSolidSwitch on iOS too.
+        let toggle = try XCTUnwrap(find("solid-toggle", in: host.view))
+        XCTAssertTrue(toggle is CraftNativeSolidSwitch, "solid: true must opt into CraftNativeSolidSwitch")
+
+        let button = try XCTUnwrap(find("hold-btn", in: host.view))
+        let controller = try XCTUnwrap(host.holdConfirmController(for: button))
+        XCTAssertEqual(controller.duration, 0.4, accuracy: 0.001)
+
+        // Advancing halfway updates progress smoothly; dragging outside touch slop rolls back.
+        controller.beginHold(at: CGPoint(x: 80, y: 24), now: 10.0)
+        controller.step(now: 10.2)
+        XCTAssertEqual(controller.progress, 0.5, accuracy: 0.05)
+        XCTAssertNotNil(button.layer.sublayers?.first(where: { $0 is CraftNativeHoldProgressLayer }))
+
+        controller.moveHold(to: CGPoint(x: 80, y: 80), now: 10.25)
+        controller.step(now: 10.50)
+        XCTAssertEqual(controller.progress, 0.0, accuracy: 0.001, "dragging outside 16pt touch slop must roll back progress to 0")
+        XCTAssertNil(button.layer.sublayers?.first(where: { $0 is CraftNativeHoldProgressLayer }))
+
+        // Holding to full threshold completes cleanly and releases back to 0.
+        controller.beginHold(at: CGPoint(x: 80, y: 24), now: 20.0)
+        controller.step(now: 20.42)
+        XCTAssertEqual(controller.progress, 1.0, accuracy: 0.001)
+        controller.endHold(now: 20.45)
+        controller.step(now: 20.70)
+        XCTAssertEqual(controller.progress, 0.0, accuracy: 0.001)
+    }
+}
+
 /// Tells a test when a refresh control is asked to end, before UIKit acts on
 /// it: `endRefreshing` is exchanged for the life of one observer.
 enum RefreshEndProbe {

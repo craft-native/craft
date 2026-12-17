@@ -517,6 +517,14 @@ export interface BaseProps {
   listRole?: 'header' | 'item' | 'separator' | 'empty' | 'footer'
   /** Matches a view across an animated state change. */
   transitionID?: string
+  /**
+   * Native skeleton loading animation (`true` for opacity pulse, `'shimmer'`
+   * for a directional gradient sweep). Respects Reduce Motion and pauses
+   * off-screen (#632, #667).
+   */
+  pulse?: boolean | 'shimmer'
+  /** Shorthand for directional gradient skeleton shimmer (`pulse="shimmer"`) (#667). */
+  shimmer?: boolean
   /** Children elements */
   children?: any
 }
@@ -558,6 +566,24 @@ export interface ViewProps extends BaseProps {
   onClick?: () => void
   /** Long press handler */
   onLongPress?: () => void
+  /** Hold duration in milliseconds before `onLongPress` / `onHoldComplete` fires (#667). */
+  delayLongPress?: number
+  /** Alias for `delayLongPress` in milliseconds (#667). */
+  holdDuration?: number
+  /**
+   * Enables a native UI-thread hold-to-confirm fill (`true` / `'linear'` for a
+   * horizontal sweep, `'radial'` for an expanding circle), with automatic
+   * touch-slop cancellation and smooth rollback (#667).
+   */
+  holdProgress?: boolean | 'linear' | 'radial'
+  /** Optional tint color for the native hold-to-confirm progress fill (#667). */
+  holdProgressColor?: string
+  /** Trigger native confirmation haptic when a hold reaches completion (defaults to `true` when `holdProgress` is enabled) (#667). */
+  holdHaptic?: boolean
+  /** Fired once when a hold-to-confirm gesture reaches completion (#667). */
+  onHoldComplete?: () => void
+  /** Fired when a hold-to-confirm gesture is released early or dragged outside touch slop (#667). */
+  onHoldCancel?: () => void
   /**
    * What the view shows under the finger when it can be pressed. A view with
    * `onPress` is covered with the platform's row highlight while it is
@@ -613,6 +639,24 @@ export interface TextProps extends BaseProps {
   onClick?: () => void
   /** Long press handler */
   onLongPress?: () => void
+  /** Hold duration in milliseconds before `onLongPress` / `onHoldComplete` fires (#667). */
+  delayLongPress?: number
+  /** Alias for `delayLongPress` in milliseconds (#667). */
+  holdDuration?: number
+  /**
+   * Enables a native UI-thread hold-to-confirm fill (`true` / `'linear'` for a
+   * horizontal sweep, `'radial'` for an expanding circle), with automatic
+   * touch-slop cancellation and smooth rollback (#667).
+   */
+  holdProgress?: boolean | 'linear' | 'radial'
+  /** Optional tint color for the native hold-to-confirm progress fill (#667). */
+  holdProgressColor?: string
+  /** Trigger native confirmation haptic when a hold reaches completion (defaults to `true` when `holdProgress` is enabled) (#667). */
+  holdHaptic?: boolean
+  /** Fired once when a hold-to-confirm gesture reaches completion (#667). */
+  onHoldComplete?: () => void
+  /** Fired when a hold-to-confirm gesture is released early or dragged outside touch slop (#667). */
+  onHoldCancel?: () => void
 }
 
 /** Native button/link action props. */
@@ -1046,6 +1090,8 @@ export interface SwitchProps extends BaseProps {
   trackColor?: { false?: string; true?: string }
   thumbColor?: string
   ios_backgroundColor?: string
+  /** Cross-platform opt-in solid switch with press thumb squash and spring settle on both iOS and Android (#667). */
+  solid?: boolean
   /** iOS-only solid UIControl switch: opaque thumb and immediate transitions. Defaults to native UISwitch. */
   ios_solid?: boolean
 }

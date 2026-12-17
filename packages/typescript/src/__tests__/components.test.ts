@@ -158,13 +158,24 @@ describe('Component System', () => {
     const text: TextProps = { numberOfLines: 2, ellipsizeMode: 'tail', selectable: true, onClick: () => {} }
     expect(text.ellipsizeMode).toBe('tail')
     expect(text.onClick).toBeDefined()
-    const pressable: PressableProps = { disabled: false, onPressIn: () => {}, onPressOut: () => {} }
-    // These platform-specific press options are not implemented by either native host.
+    const pressable: PressableProps = {
+      disabled: false,
+      delayLongPress: 400,
+      holdDuration: 800,
+      holdProgress: 'linear',
+      holdProgressColor: '#22c55e',
+      holdHaptic: true,
+      onPressIn: () => {},
+      onPressOut: () => {},
+      onHoldComplete: () => {},
+      onHoldCancel: () => {},
+    }
+    // This platform-specific press option is not implemented by either native host.
     // @ts-expect-error hitSlop is intentionally outside the native Pressable contract.
     pressable.hitSlop = 8
-    // @ts-expect-error delayLongPress is intentionally outside the native Pressable contract.
-    pressable.delayLongPress = 400
     expect(pressable.disabled).toBe(false)
+    expect(pressable.delayLongPress).toBe(400)
+    expect(pressable.holdProgress).toBe('linear')
     const map: MapProps = {
       initialRegion: {
         center: { latitude: 47, longitude: 11 },
