@@ -162,14 +162,17 @@ export interface WindowCreateOptions {
    */
   persistentStorage?: boolean
   /**
-   * A persistent store of this window's own, under this name (macOS 14+).
+   * A persistent store of this window's own, under this name (macOS 14+, Linux,
+   * and Windows).
    *
    * Like `persistentStorage` it survives a quit, but it is shared with nothing:
-   * not the app's default store, not any other name. For an automation
-   * window that keeps its own signed-in session apart from the app's main
-   * window. The same name opens the same store on every launch. 1 to 64
-   * letters, digits, `.`, `_` or `-`. Rejects with PLATFORM_NOT_SUPPORTED
-   * before macOS 14 rather than falling back to a shared store.
+   * not the app's default store, not any other name. Uses
+   * `WKWebsiteDataStore dataStoreForIdentifier:` on macOS 14+, an isolated
+   * `WebKitWebsiteDataManager` + SQLite cookie store on Linux, and a dedicated
+   * WebView2 `userDataFolder` on Windows. The same name opens the same store on
+   * every launch. 1 to 64 letters, digits, `.`, `_` or `-`. Rejects with
+   * PLATFORM_NOT_SUPPORTED before macOS 14 rather than falling back to a shared
+   * store.
    */
   dataStore?: string
   /**
@@ -179,10 +182,12 @@ export interface WindowCreateOptions {
    */
   untrustedContent?: boolean
   /**
-   * Create the window and load its page without showing it (macOS).
+   * Create the window and load its page without showing it (macOS, Linux, and
+   * Windows).
    *
-   * The page runs; `show()` reveals the window later. Hidden pages are
-   * throttled and, after a few minutes, suspended: wait with
+   * The page runs; `show()` reveals the window later. Reopening an existing
+   * named window with `headless: true` leaves its visibility unchanged. Hidden
+   * pages are throttled and, after a few minutes, suspended: wait with
    * `craft.timers.sleep`, not `setTimeout`, for anything due later.
    */
   headless?: boolean
@@ -634,11 +639,11 @@ export class Window {
   /**
    * Start moving the native window from the current pointer event.
    *
-   * Prefer marking the element `data-craft-drag` (macOS): native then starts
-   * the drag from the real mouse-down, double-click zooms as a titlebar does,
-   * and buttons, links, inputs and `data-craft-no-drag` elements inside it
-   * stay clickable. A call from a mousedown handler reaches native after that
-   * event, so it can miss it.
+   * Prefer marking the element `data-craft-drag` (macOS, Linux, and Windows):
+   * native starts the drag cleanly, double-click zooms/maximizes as a titlebar
+   * does, and buttons, links, inputs and `data-craft-no-drag` elements inside
+   * it stay clickable. On macOS, a call from a mousedown handler reaches native
+   * after that event, so it can miss it.
    */
   async startDrag(): Promise<void> {
     await this._call('startDrag')
@@ -876,9 +881,10 @@ class WindowManager {
   }
 
   /**
-   * Permanently remove a named WebKit profile on macOS 14 or later.
-   * Destroy every window using it before calling, including closed windows
-   * retained for reopening. The default app store is outside this API.
+   * Permanently remove a named persistent webview profile (macOS 14+, Linux,
+   * and Windows). Destroy every window using it before calling, including
+   * closed windows retained for reopening. The default app store is outside
+   * this API.
    */
   async removeDataStore(name: string): Promise<void> {
     const injected = isDesktopWebViewHost() ? getInjectedWindowBridge() : undefined

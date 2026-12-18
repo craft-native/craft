@@ -54,6 +54,37 @@ pub const DataStore = struct {
     untrusted: bool,
 };
 
+/// Validate a named persistent webview data-store identifier (#589):
+/// 1 to 64 ASCII letters, digits, `.`, `_` or `-`.
+pub fn validDataStoreName(name: []const u8) bool {
+    if (name.len == 0 or name.len > max_name) return false;
+    for (name) |c| {
+        if (!(std.ascii.isAlphanumeric(c) or c == '.' or c == '_' or c == '-')) return false;
+    }
+    return true;
+}
+
+/// Deterministic version-8 UUID derived from a named store so every desktop
+/// host maps the same name to the same isolated profile across launches and
+/// never embeds raw user input into filesystem paths (#589).
+pub fn dataStoreIdentifier(name: []const u8) [16]u8 {
+    var hash = std.crypto.hash.sha2.Sha256.init(.{});
+    hash.update("dev.craft.webview-data-store\x00");
+    hash.update(name);
+    var digest: [32]u8 = undefined;
+    hash.final(&digest);
+    var bytes: [16]u8 = digest[0..16].*;
+    bytes[6] = (bytes[6] & 0x0f) | 0x80;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    return bytes;
+}
+
+/// Lowercase 32-char hex representation of a `dataStoreIdentifier`, safe as a
+/// single directory component on both case-sensitive and case-insensitive hosts.
+pub fn formatDataStoreHex(identifier: [16]u8) [32]u8 {
+    return std.fmt.bytesToHex(identifier, .lower);
+}
+
 /// One row: the window, and what the app that opened it calls it.
 ///
 /// The name is what makes "open the settings window" idempotent. Without it
@@ -604,4 +635,27 @@ test "a freed slot ahead of a live one does not duplicate it" {
     try testing.expectEqual(@as(usize, 1), count());
     forget(0x2000);
     try testing.expect(!isKnown(0x2000));
+}
+
+test "named data store validation and identifier derivation match #589 rules" {
+    try testing.expect(validDataStoreName("x-session"));
+    try testing.expect(validDataStoreName("profile_2.main"));
+    try testing.expect(!validDataStoreName(""));
+    try testing.expect(!validDataStoreName("../escape"));
+    try testing.expect(!validDataStoreName("has space"));
+    var long: [max_name + 1]u8 = undefined;
+    @memset(&long, 'a');
+    try testing.expect(!validDataStoreName(&long));
+    try testing.expect(validDataStoreName(long[0..max_name]));
+
+    const a = dataStoreIdentifier("x-session");
+    const b = dataStoreIdentifier("x-session");
+    const c = dataStoreIdentifier("X-Session");
+    try testing.expectEqualSlices(u8, &a, &b);
+    try testing.expect(!std.mem.eql(u8, &a, &c));
+    try testing.expectEqual(@as(u8, 0x80), a[6] & 0xf0);
+    try testing.expectEqual(@as(u8, 0x80), a[8] & 0xc0);
+    const hex_a = formatDataStoreHex(a);
+    const hex_c = formatDataStoreHex(c);
+    try testing.expect(!std.mem.eql(u8, &hex_a, &hex_c));
 }

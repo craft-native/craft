@@ -161,6 +161,10 @@ pub const WindowOptions = struct {
     dev_tools: bool = (@import("builtin").mode == .debug),
     /// Internal Win32 owner handle for a runtime-created top-level window.
     native_owner: ?*anyopaque = null,
+    /// Named persistent webview profile isolated from the default store (#589).
+    data_store: ?[]const u8 = null,
+    /// Create and load the window without showing it on screen (#589).
+    headless: bool = false,
     titlebar_hidden: bool = false,
     // Permission policy (secure by default - sensitive permissions denied)
     allow_camera: bool = false,

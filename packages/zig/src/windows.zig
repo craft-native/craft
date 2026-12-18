@@ -689,34 +689,54 @@ fn pumpUntil(done: *const bool, failed: ?*const bool, stage: []const u8, hwnd: H
 /// Resolve a writable per-user WebView2 user data folder outside Program Files
 /// (`CRAFT_WEBVIEW2_USER_DATA_FOLDER` or `%LOCALAPPDATA%\Craft\WebView2\<key>`)
 /// so MSI-installed apps do not contend on `C:\Program Files\craft\craft.exe.WebView2` (#668).
-fn resolveWebView2UserDataFolder(allocator: std.mem.Allocator) ?[:0]u16 {
+fn formatUserDataFolderUtf8(
+    allocator: std.mem.Allocator,
+    override_dir: ?[]const u8,
+    local_appdata: ?[]const u8,
+    app_key: usize,
+    data_store: ?[]const u8,
+) ?[]u8 {
+    if (data_store) |store_name| {
+        const hex = window_registry.formatDataStoreHex(window_registry.dataStoreIdentifier(store_name));
+        if (override_dir) |override| {
+            return std.fmt.allocPrint(allocator, "{s}-stores\\{s}", .{ override, hex }) catch null;
+        }
+        const local = local_appdata orelse return null;
+        return std.fmt.allocPrint(allocator, "{s}\\Craft\\WebView2\\{x}-stores\\{s}", .{ local, app_key, hex }) catch null;
+    }
+    if (override_dir) |override| {
+        return allocator.dupe(u8, override) catch null;
+    }
+    const local = local_appdata orelse return null;
+    return std.fmt.allocPrint(allocator, "{s}\\Craft\\WebView2\\{x}", .{ local, app_key }) catch null;
+}
+
+fn resolveWebView2UserDataFolderUtf8(allocator: std.mem.Allocator, data_store: ?[]const u8) ?[]u8 {
     var env_buf: [1024]u16 = undefined;
     const override_var = [_:0]u16{ 'C', 'R', 'A', 'F', 'T', '_', 'W', 'E', 'B', 'V', 'I', 'E', 'W', '2', '_', 'U', 'S', 'E', 'R', '_', 'D', 'A', 'T', 'A', '_', 'F', 'O', 'L', 'D', 'E', 'R' };
     const override_len = GetEnvironmentVariableW(&override_var, &env_buf, env_buf.len - 1);
-    if (override_len > 0 and override_len < env_buf.len - 1) {
-        const out = allocator.allocSentinel(u16, override_len, 0) catch return null;
-        @memcpy(out[0..override_len], env_buf[0..override_len]);
-        return out;
-    }
+    const override_utf8: ?[]u8 = if (override_len > 0 and override_len < env_buf.len - 1)
+        desktop_bridge_text.fromUtf16(allocator, env_buf[0..override_len]) catch null
+    else
+        null;
+    defer if (override_utf8) |s| allocator.free(s);
 
     const local_var = [_:0]u16{ 'L', 'O', 'C', 'A', 'L', 'A', 'P', 'P', 'D', 'A', 'T', 'A' };
-    const local_len = GetEnvironmentVariableW(&local_var, &env_buf, env_buf.len - 64);
-    if (local_len == 0 or local_len >= env_buf.len - 64) return null;
+    const local_len = if (override_utf8 == null) GetEnvironmentVariableW(&local_var, &env_buf, env_buf.len - 64) else 0;
+    const local_utf8: ?[]u8 = if (local_len > 0 and local_len < env_buf.len - 64)
+        desktop_bridge_text.fromUtf16(allocator, env_buf[0..local_len]) catch null
+    else
+        null;
+    defer if (local_utf8) |s| allocator.free(s);
 
-    const local_utf8 = desktop_bridge_text.fromUtf16(allocator, env_buf[0..local_len]) catch return null;
-    defer allocator.free(local_utf8);
     const key = applicationKey() catch 1;
+    return formatUserDataFolderUtf8(allocator, override_utf8, local_utf8, key, data_store);
+}
 
-    const craft_dir = std.fmt.allocPrint(allocator, "{s}\\Craft", .{local_utf8}) catch return null;
-    defer allocator.free(craft_dir);
-    if (utf8ToUtf16Z(1024, craft_dir)) |w| _ = CreateDirectoryW(@ptrCast(&w), null) else |_| {}
-
-    const wv_dir = std.fmt.allocPrint(allocator, "{s}\\Craft\\WebView2", .{local_utf8}) catch return null;
-    defer allocator.free(wv_dir);
-    if (utf8ToUtf16Z(1024, wv_dir)) |w| _ = CreateDirectoryW(@ptrCast(&w), null) else |_| {}
-
-    const full_utf8 = std.fmt.allocPrint(allocator, "{s}\\Craft\\WebView2\\{x}", .{ local_utf8, key }) catch return null;
+fn resolveWebView2UserDataFolder(allocator: std.mem.Allocator, data_store: ?[]const u8) ?[:0]u16 {
+    const full_utf8 = resolveWebView2UserDataFolderUtf8(allocator, data_store) orelse return null;
     defer allocator.free(full_utf8);
+    io_context.cwd().createDirPath(io_context.get(), full_utf8) catch {};
     const wide_len = std.unicode.calcUtf16LeLen(full_utf8) catch return null;
     const out = allocator.allocSentinel(u16, wide_len, 0) catch return null;
     _ = std.unicode.utf8ToUtf16Le(out, full_utf8) catch {
@@ -1889,6 +1909,26 @@ fn namedWindowResult(allocator: std.mem.Allocator, name: []const u8) ![]u8 {
     return json.toOwnedSlice(allocator);
 }
 
+fn removeNamedDataStore(data: ?[]const u8) !void {
+    const allocator = std.heap.c_allocator;
+    const json = data orelse return error.MissingData;
+    if (window_context.currentWebView() == null) return error.WebViewHandleNotSet;
+    const name = (try json_utils.getStringDecoded(allocator, json, "dataStore")) orelse return error.InvalidParameter;
+    defer allocator.free(name);
+    if (!window_registry.validDataStoreName(name)) return error.InvalidParameter;
+
+    const identifier = window_registry.dataStoreIdentifier(name);
+    if (window_registry.usesDataStore(identifier)) return error.Busy;
+
+    const store_path = resolveWebView2UserDataFolderUtf8(allocator, name) orelse return error.NativeCallFailed;
+    defer allocator.free(store_path);
+    io_context.cwd().deleteTree(io_context.get(), store_path) catch |err| return switch (err) {
+        error.AccessDenied => error.Busy,
+        else => error.NativeCallFailed,
+    };
+    bridge_error.sendResultToJS(allocator, "removeDataStore", "null");
+}
+
 fn openNamedWindow(action: []const u8, data: ?[]const u8) !void {
     const allocator = std.heap.c_allocator;
     const json = data orelse return error.MissingData;
@@ -1918,6 +1958,16 @@ fn openNamedWindow(action: []const u8, data: ?[]const u8) !void {
     if (url == null and html == null) return error.InvalidParameter;
     const title = try json_utils.getStringDecoded(allocator, json, "title");
     defer if (title) |text| allocator.free(text);
+    const data_store = try json_utils.getStringDecoded(allocator, json, "dataStore");
+    defer if (data_store) |text| allocator.free(text);
+    if (data_store) |store_name| {
+        if (!window_registry.validDataStoreName(store_name)) return error.InvalidParameter;
+    }
+    const requested_store: ?window_registry.DataStore = if (data_store) |store_name| .{
+        .identifier = window_registry.dataStoreIdentifier(store_name),
+        .untrusted = false,
+    } else null;
+    const headless = json_utils.getBool(json, "headless") orelse false;
     for ([_]?[]const u8{ url, html, title }) |value| {
         if (value) |text| if (std.mem.indexOfScalar(u8, text, 0) != null)
             return error.InvalidParameter;
@@ -1932,10 +1982,14 @@ fn openNamedWindow(action: []const u8, data: ?[]const u8) !void {
     }
     if (window_registry.byName(name)) |existing| {
         if (desktop_windows.byWindow(existing) == null) return error.WindowHandleNotSet;
+        if (!std.meta.eql(window_registry.dataStore(existing), requested_store))
+            return error.InvalidParameter;
         if (!window_registry.bindRelationship(existing, relationship)) return error.InvalidParameter;
         if (!window_registry.rememberNamedOwned(existing, name, owner)) return error.InvalidParameter;
-        _ = ShowWindow(@ptrFromInt(existing), SW_SHOW);
-        _ = UpdateWindow(@ptrFromInt(existing));
+        if (!headless) {
+            _ = ShowWindow(@ptrFromInt(existing), SW_SHOW);
+            _ = UpdateWindow(@ptrFromInt(existing));
+        }
         if (relationship.parent) |parent| updateModalParent(parent);
         bridge_error.sendResultToJS(allocator, action, result);
         return;
@@ -1946,7 +2000,7 @@ fn openNamedWindow(action: []const u8, data: ?[]const u8) !void {
     const limits = try desktop_window_controls.parseCreateLimits(json);
     if (width == 0 or height == 0 or width > @as(u32, std.math.maxInt(c_int)) or height > @as(u32, std.math.maxInt(c_int)))
         return error.InvalidParameter;
-    if (relationship.modal) blockModalParent(relationship.parent.?);
+    if (relationship.modal and !headless) blockModalParent(relationship.parent.?);
     errdefer if (relationship.parent) |parent| updateModalParent(parent);
     var created = try Window.create(.{
         .title = title orelse name,
@@ -1960,6 +2014,8 @@ fn openNamedWindow(action: []const u8, data: ?[]const u8) !void {
         .fullscreen = json_utils.getBool(json, "fullscreen") orelse false,
         .dev_tools = json_utils.getBool(json, "devTools") orelse false,
         .native_owner = if (relationship.parent) |parent| @ptrFromInt(parent) else null,
+        .data_store = data_store,
+        .headless = headless,
     });
     errdefer created.close();
     if (limits.minimum != null or limits.maximum != null)
@@ -1968,9 +2024,13 @@ fn openNamedWindow(action: []const u8, data: ?[]const u8) !void {
     if (desktop_windows.byWebview(owner) == null) return error.WindowHandleNotSet;
     if (!window_registry.rememberNamedOwned(@intFromPtr(created.hwnd), name, owner))
         return error.TooManyWindows;
+    if (requested_store) |store| {
+        if (!window_registry.recordDataStore(@intFromPtr(created.hwnd), store))
+            return error.WindowHandleNotSet;
+    }
     if (!window_registry.bindRelationship(@intFromPtr(created.hwnd), relationship))
         return error.InvalidParameter;
-    created.show();
+    if (!headless) created.show();
     if (relationship.parent) |parent| updateModalParent(parent);
     bridge_error.sendResultToJS(allocator, action, result);
 }
@@ -2232,6 +2292,8 @@ fn evaluateWindowScript(entry: desktop_window_registry.Entry, data: ?[]const u8)
 fn handleWindowAction(action: []const u8, data: ?[]const u8) !void {
     if (std.mem.eql(u8, action, "open") or std.mem.eql(u8, action, "create"))
         return openNamedWindow(action, data);
+    if (std.mem.eql(u8, action, "removeDataStore"))
+        return removeNamedDataStore(data);
     if (std.mem.eql(u8, action, "setDragRegions")) {
         const json = data orelse return error.MissingData;
         const webview = window_context.currentWebView() orelse return error.WindowHandleNotSet;
@@ -2399,6 +2461,44 @@ test "Windows drag-region actions require a live sender and reserve distinct WM_
     try std.testing.expectError(error.InvalidJSON, handleWindowAction("setDragRegions", "{"));
 }
 
+test "Windows named data stores isolate userDataFolder paths and enforce live-window busy checks" {
+    const alloc = std.testing.allocator;
+    const default_dir = formatUserDataFolderUtf8(alloc, null, "C:\\Users\\dev\\AppData\\Local", 0xabc, null).?;
+    defer alloc.free(default_dir);
+    try std.testing.expectEqualStrings("C:\\Users\\dev\\AppData\\Local\\Craft\\WebView2\\abc", default_dir);
+
+    const store_a = formatUserDataFolderUtf8(alloc, null, "C:\\Users\\dev\\AppData\\Local", 0xabc, "x-session").?;
+    defer alloc.free(store_a);
+    const store_b = formatUserDataFolderUtf8(alloc, null, "C:\\Users\\dev\\AppData\\Local", 0xabc, "X-Session").?;
+    defer alloc.free(store_b);
+    try std.testing.expect(!std.mem.eql(u8, default_dir, store_a));
+    try std.testing.expect(!std.mem.eql(u8, store_a, store_b));
+    try std.testing.expect(std.mem.startsWith(u8, store_a, "C:\\Users\\dev\\AppData\\Local\\Craft\\WebView2\\abc-stores\\"));
+
+    const override_store = formatUserDataFolderUtf8(alloc, "D:\\udf", null, 0xabc, "x-session").?;
+    defer alloc.free(override_store);
+    try std.testing.expect(std.mem.startsWith(u8, override_store, "D:\\udf-stores\\"));
+    try std.testing.expect(formatUserDataFolderUtf8(alloc, null, null, 0xabc, "x-session") == null);
+
+    try std.testing.expectError(error.WebViewHandleNotSet, handleWindowAction("removeDataStore", "{\"dataStore\":\"x-session\"}"));
+
+    const fake_window: usize = 0x6161;
+    const fake_webview: usize = 0x6262;
+    window_context.push(fake_window, fake_webview);
+    defer window_context.pop();
+    try std.testing.expectError(error.InvalidParameter, handleWindowAction("removeDataStore", "{\"dataStore\":\"../escape\"}"));
+    try std.testing.expectError(error.InvalidParameter, openNamedWindow("open", "{\"name\":\"x\",\"html\":\"<p>hi</p>\",\"dataStore\":\"../escape\"}"));
+
+    window_registry.resetForTesting();
+    defer window_registry.resetForTesting();
+    try std.testing.expect(window_registry.rememberNamed(fake_window, "x"));
+    try std.testing.expect(window_registry.recordDataStore(fake_window, .{
+        .identifier = window_registry.dataStoreIdentifier("x-session"),
+        .untrusted = false,
+    }));
+    try std.testing.expectError(error.Busy, handleWindowAction("removeDataStore", "{\"dataStore\":\"x-session\"}"));
+}
+
 pub const WindowStyle = struct {
     frameless: bool = false,
     transparent: bool = false,
@@ -2533,8 +2633,15 @@ pub const Window = struct {
         };
         startupTrace("webview2_loader_ok", .{});
 
-        const user_data_folder = resolveWebView2UserDataFolder(std.heap.c_allocator);
+        if (options.data_store) |store_name| {
+            if (!window_registry.validDataStoreName(store_name)) return error.InvalidParameter;
+        }
+        const user_data_folder = resolveWebView2UserDataFolder(std.heap.c_allocator, options.data_store);
         defer if (user_data_folder) |udf| std.heap.c_allocator.free(udf);
+        if (options.data_store != null and user_data_folder == null) {
+            startupTrace("env_create_store_path_unavailable", .{});
+            return error.WebView2InitFailed;
+        }
         if (user_data_folder) |udf| {
             if (desktop_bridge_text.fromUtf16(std.heap.c_allocator, udf)) |udf_utf8| {
                 defer std.heap.c_allocator.free(udf_utf8);

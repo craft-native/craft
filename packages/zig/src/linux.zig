@@ -108,6 +108,12 @@ const GdkGeometry = extern struct {
 };
 
 pub extern "c" fn webkit_web_view_new() *anyopaque;
+pub extern "c" fn webkit_web_view_new_with_context(context: *anyopaque) *anyopaque;
+pub extern "c" fn webkit_website_data_manager_new(first_property_name: [*:0]const u8, ...) ?*anyopaque;
+pub extern "c" fn webkit_web_context_new_with_website_data_manager(manager: *anyopaque) ?*anyopaque;
+pub extern "c" fn webkit_web_context_get_cookie_manager(context: *anyopaque) ?*anyopaque;
+pub extern "c" fn webkit_cookie_manager_set_persistent_storage(cookie_manager: *anyopaque, filename: [*:0]const u8, storage: c_int) void;
+pub extern "c" fn g_getenv(variable: [*:0]const u8) ?[*:0]const u8;
 pub extern "c" fn webkit_web_view_load_uri(webview: *anyopaque, uri: [*:0]const u8) void;
 pub extern "c" fn webkit_web_view_load_html(webview: *anyopaque, html: [*:0]const u8, base_uri: [*:0]const u8) void;
 pub extern "c" fn webkit_web_view_reload(webview: *anyopaque) void;
@@ -735,6 +741,139 @@ fn handleDesktopAction(entry: desktop_window_registry.Entry, kind: []const u8, a
     return error.PlatformNotSupported;
 }
 
+const DataStorePaths = struct {
+    data_dir: []u8,
+    cache_dir: []u8,
+    cookies_file: []u8,
+
+    fn deinit(self: *DataStorePaths, allocator: std.mem.Allocator) void {
+        allocator.free(self.data_dir);
+        allocator.free(self.cache_dir);
+        allocator.free(self.cookies_file);
+    }
+};
+
+fn formatLinuxDataStorePaths(
+    allocator: std.mem.Allocator,
+    override_dir: ?[]const u8,
+    xdg_data_home: ?[]const u8,
+    xdg_cache_home: ?[]const u8,
+    home_dir: ?[]const u8,
+    app_id: []const u8,
+    name: []const u8,
+) !DataStorePaths {
+    const hex = window_registry.formatDataStoreHex(window_registry.dataStoreIdentifier(name));
+    const data_dir = if (override_dir) |root|
+        try std.fmt.allocPrint(allocator, "{s}/data/{s}/{s}", .{ root, app_id, hex })
+    else if (xdg_data_home) |xdg|
+        try std.fmt.allocPrint(allocator, "{s}/craft/data-stores/{s}/{s}", .{ xdg, app_id, hex })
+    else if (home_dir) |home|
+        try std.fmt.allocPrint(allocator, "{s}/.local/share/craft/data-stores/{s}/{s}", .{ home, app_id, hex })
+    else
+        try std.fmt.allocPrint(allocator, "/tmp/craft/data-stores/{s}/{s}", .{ app_id, hex });
+    errdefer allocator.free(data_dir);
+
+    const cache_dir = if (override_dir) |root|
+        try std.fmt.allocPrint(allocator, "{s}/cache/{s}/{s}", .{ root, app_id, hex })
+    else if (xdg_cache_home) |xdg|
+        try std.fmt.allocPrint(allocator, "{s}/craft/data-stores/{s}/{s}", .{ xdg, app_id, hex })
+    else if (home_dir) |home|
+        try std.fmt.allocPrint(allocator, "{s}/.cache/craft/data-stores/{s}/{s}", .{ home, app_id, hex })
+    else
+        try std.fmt.allocPrint(allocator, "/tmp/craft/cache/data-stores/{s}/{s}", .{ app_id, hex });
+    errdefer allocator.free(cache_dir);
+
+    const cookies_file = try std.fmt.allocPrint(allocator, "{s}/cookies.sqlite", .{data_dir});
+    return .{ .data_dir = data_dir, .cache_dir = cache_dir, .cookies_file = cookies_file };
+}
+
+fn envSlice(name: [*:0]const u8) ?[]const u8 {
+    const raw = g_getenv(name) orelse return null;
+    const slice = std.mem.span(raw);
+    return if (slice.len == 0) null else slice;
+}
+
+fn resolveLinuxDataStorePaths(allocator: std.mem.Allocator, name: []const u8) !DataStorePaths {
+    const exe = std.process.executablePathAlloc(io_context.get(), allocator) catch null;
+    defer if (exe) |path| allocator.free(path);
+    const app_id_z = if (exe) |path| desktop_deep_link.applicationId(allocator, path) catch null else null;
+    defer if (app_id_z) |id| allocator.free(id);
+    const app_id: []const u8 = if (app_id_z) |id| id else "craft";
+    return formatLinuxDataStorePaths(
+        allocator,
+        envSlice("CRAFT_DATA_STORE_DIR"),
+        envSlice("XDG_DATA_HOME"),
+        envSlice("XDG_CACHE_HOME"),
+        envSlice("HOME"),
+        app_id,
+        name,
+    );
+}
+
+fn createWebViewForStore(data_store: ?[]const u8) !*anyopaque {
+    const store_name = data_store orelse return webkit_web_view_new();
+    if (!window_registry.validDataStoreName(store_name)) return error.InvalidParameter;
+    const allocator = std.heap.c_allocator;
+    var paths = try resolveLinuxDataStorePaths(allocator, store_name);
+    defer paths.deinit(allocator);
+
+    const io = io_context.get();
+    const cwd = io_context.cwd();
+    cwd.createDirPath(io, paths.data_dir) catch return error.NativeCallFailed;
+    cwd.createDirPath(io, paths.cache_dir) catch return error.NativeCallFailed;
+
+    const data_dir_z = try @import("memory.zig").dupeZ(allocator, u8, paths.data_dir);
+    defer allocator.free(data_dir_z);
+    const cache_dir_z = try @import("memory.zig").dupeZ(allocator, u8, paths.cache_dir);
+    defer allocator.free(cache_dir_z);
+    const cookies_z = try @import("memory.zig").dupeZ(allocator, u8, paths.cookies_file);
+    defer allocator.free(cookies_z);
+
+    const data_manager = webkit_website_data_manager_new(
+        "base-data-directory",
+        data_dir_z.ptr,
+        "base-cache-directory",
+        cache_dir_z.ptr,
+        @as(?[*:0]const u8, null),
+    ) orelse return error.NativeCallFailed;
+    defer g_object_unref(data_manager);
+
+    const web_context = webkit_web_context_new_with_website_data_manager(data_manager) orelse return error.NativeCallFailed;
+    defer g_object_unref(web_context);
+
+    if (webkit_web_context_get_cookie_manager(web_context)) |cookie_manager| {
+        // WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE = 1
+        webkit_cookie_manager_set_persistent_storage(cookie_manager, cookies_z, 1);
+    }
+    return webkit_web_view_new_with_context(web_context);
+}
+
+fn removeNamedDataStore(data: ?[]const u8) !void {
+    const allocator = std.heap.c_allocator;
+    const json = data orelse return error.MissingData;
+    if (window_context.currentWebView() == null) return error.WebViewHandleNotSet;
+    const name = (try json_utils.getStringDecoded(allocator, json, "dataStore")) orelse return error.InvalidParameter;
+    defer allocator.free(name);
+    if (!window_registry.validDataStoreName(name)) return error.InvalidParameter;
+
+    const identifier = window_registry.dataStoreIdentifier(name);
+    if (window_registry.usesDataStore(identifier)) return error.Busy;
+
+    var paths = try resolveLinuxDataStorePaths(allocator, name);
+    defer paths.deinit(allocator);
+    const io = io_context.get();
+    const cwd = io_context.cwd();
+    cwd.deleteTree(io, paths.data_dir) catch |err| return switch (err) {
+        error.AccessDenied => error.Busy,
+        else => error.NativeCallFailed,
+    };
+    cwd.deleteTree(io, paths.cache_dir) catch |err| return switch (err) {
+        error.AccessDenied => error.Busy,
+        else => error.NativeCallFailed,
+    };
+    bridge_error.sendResultToJS(allocator, "removeDataStore", "null");
+}
+
 fn namedWindowResult(allocator: std.mem.Allocator, name: []const u8) ![]u8 {
     var json: std.ArrayListUnmanaged(u8) = .empty;
     errdefer json.deinit(allocator);
@@ -773,6 +912,16 @@ fn openNamedWindow(action: []const u8, data: ?[]const u8) !void {
     if (url == null and html == null) return error.InvalidParameter;
     const title = try json_utils.getStringDecoded(allocator, json, "title");
     defer if (title) |text| allocator.free(text);
+    const data_store = try json_utils.getStringDecoded(allocator, json, "dataStore");
+    defer if (data_store) |text| allocator.free(text);
+    if (data_store) |store_name| {
+        if (!window_registry.validDataStoreName(store_name)) return error.InvalidParameter;
+    }
+    const requested_store: ?window_registry.DataStore = if (data_store) |store_name| .{
+        .identifier = window_registry.dataStoreIdentifier(store_name),
+        .untrusted = false,
+    } else null;
+    const headless = json_utils.getBool(json, "headless") orelse false;
     for ([_]?[]const u8{ url, html, title }) |value| {
         if (value) |text| if (std.mem.indexOfScalar(u8, text, 0) != null)
             return error.InvalidParameter;
@@ -786,9 +935,11 @@ fn openNamedWindow(action: []const u8, data: ?[]const u8) !void {
     if (url) |text| try validateJsNavigationUrl(@ptrFromInt(owner), text);
     if (window_registry.byName(name)) |existing| {
         if (desktop_windows.byWindow(existing) == null) return error.WindowHandleNotSet;
+        if (!std.meta.eql(window_registry.dataStore(existing), requested_store))
+            return error.InvalidParameter;
         if (!window_registry.bindRelationship(existing, relationship)) return error.InvalidParameter;
         if (!window_registry.rememberNamedOwned(existing, name, owner)) return error.InvalidParameter;
-        gtk_window_present(@ptrFromInt(existing));
+        if (!headless) gtk_window_present(@ptrFromInt(existing));
         if (relationship.parent) |parent| updateModalParent(parent);
         bridge_error.sendResultToJS(allocator, action, result);
         return;
@@ -810,6 +961,8 @@ fn openNamedWindow(action: []const u8, data: ?[]const u8) !void {
         .frameless = json_utils.getBool(json, "frameless") orelse false,
         .fullscreen = json_utils.getBool(json, "fullscreen") orelse false,
         .dev_tools = json_utils.getBool(json, "devTools") orelse false,
+        .data_store = data_store,
+        .headless = headless,
     });
     errdefer created.close();
     if (limits.minimum != null or limits.maximum != null)
@@ -817,13 +970,17 @@ fn openNamedWindow(action: []const u8, data: ?[]const u8) !void {
     if (url) |text| try created.loadURL(text) else if (html) |text| try created.loadHTML(text);
     if (!window_registry.rememberNamedOwned(@intFromPtr(created.gtk_window), name, owner))
         return error.TooManyWindows;
+    if (requested_store) |store| {
+        if (!window_registry.recordDataStore(@intFromPtr(created.gtk_window), store))
+            return error.WindowHandleNotSet;
+    }
     if (!window_registry.bindRelationship(@intFromPtr(created.gtk_window), relationship))
         return error.InvalidParameter;
     if (relationship.parent) |parent| {
         gtk_window_set_transient_for(created.gtk_window, @ptrFromInt(parent));
         gtk_window_set_destroy_with_parent(created.gtk_window, 1);
     }
-    created.show();
+    if (!headless) created.show();
     if (relationship.parent) |parent| updateModalParent(parent);
     bridge_error.sendResultToJS(allocator, action, result);
 }
@@ -932,6 +1089,8 @@ fn sendWindowRead(action: []const u8, data: ?[]const u8) !void {
 fn handleWindowAction(action: []const u8, data: ?[]const u8) !void {
     if (std.mem.eql(u8, action, "open") or std.mem.eql(u8, action, "create"))
         return openNamedWindow(action, data);
+    if (std.mem.eql(u8, action, "removeDataStore"))
+        return removeNamedDataStore(data);
     if (std.mem.eql(u8, action, "setDragRegions")) {
         const json = data orelse return error.MissingData;
         const webview = window_context.currentWebView() orelse return error.WindowHandleNotSet;
@@ -1100,6 +1259,36 @@ test "Linux drag-region actions require a live sender and match GTK3 GdkEventBut
     try std.testing.expectEqual(@as(?c_int, null), toCIntCoord(std.math.nan(f64)));
 }
 
+test "Linux named data stores resolve isolated per-name paths and enforce live-window busy checks" {
+    const alloc = std.testing.allocator;
+    var a = try formatLinuxDataStorePaths(alloc, null, "/xdg/data", "/xdg/cache", "/home/u", "dev.craft.app", "x-session");
+    defer a.deinit(alloc);
+    var b = try formatLinuxDataStorePaths(alloc, null, "/xdg/data", "/xdg/cache", "/home/u", "dev.craft.app", "other");
+    defer b.deinit(alloc);
+    try std.testing.expect(!std.mem.eql(u8, a.data_dir, b.data_dir));
+    try std.testing.expect(!std.mem.eql(u8, a.cache_dir, b.cache_dir));
+    try std.testing.expect(std.mem.startsWith(u8, a.data_dir, "/xdg/data/craft/data-stores/dev.craft.app/"));
+    try std.testing.expect(std.mem.endsWith(u8, a.cookies_file, "/cookies.sqlite"));
+
+    try std.testing.expectError(error.WebViewHandleNotSet, handleWindowAction("removeDataStore", "{\"dataStore\":\"x-session\"}"));
+
+    const fake_window: usize = 0x5151;
+    const fake_webview: usize = 0x5252;
+    window_context.push(fake_window, fake_webview);
+    defer window_context.pop();
+    try std.testing.expectError(error.InvalidParameter, handleWindowAction("removeDataStore", "{\"dataStore\":\"../escape\"}"));
+    try std.testing.expectError(error.InvalidParameter, openNamedWindow("open", "{\"name\":\"x\",\"html\":\"<p>hi</p>\",\"dataStore\":\"../escape\"}"));
+
+    window_registry.resetForTesting();
+    defer window_registry.resetForTesting();
+    try std.testing.expect(window_registry.rememberNamed(fake_window, "x"));
+    try std.testing.expect(window_registry.recordDataStore(fake_window, .{
+        .identifier = window_registry.dataStoreIdentifier("x-session"),
+        .untrusted = false,
+    }));
+    try std.testing.expectError(error.Busy, handleWindowAction("removeDataStore", "{\"dataStore\":\"x-session\"}"));
+}
+
 // Application state
 var app_instance: ?*anyopaque = null;
 
@@ -1213,10 +1402,21 @@ pub fn forwardLaunchIfRunning(args: []const []const u8, url: ?[]const u8) !bool 
 }
 
 fn onApplicationActivated(_: *anyopaque, _: ?*anyopaque) callconv(.c) void {
-    // The CLI creates and shows its first window before g_application_run().
-    // Activation presents that already-owned window instead of constructing
-    // another one.
-    if (desktop_windows.latest()) |entry| gtk_window_present(@ptrFromInt(entry.window));
+    // Prefer an already-visible window so activating the app never reveals a
+    // headless automation window (#589) unexpectedly.
+    var i = desktop_windows.entries.len;
+    while (i > 0) {
+        i -= 1;
+        const entry = desktop_windows.entries[i] orelse continue;
+        if (gtk_widget_get_visible(@ptrFromInt(entry.window)) != 0) {
+            gtk_window_present(@ptrFromInt(entry.window));
+            return;
+        }
+    }
+    if (desktop_windows.latest()) |entry| {
+        if (window_registry.nameOf(entry.window) == null)
+            gtk_window_present(@ptrFromInt(entry.window));
+    }
 }
 
 pub const WindowStyle = struct {
@@ -1264,8 +1464,9 @@ pub const Window = struct {
         const window = gtk_application_window_new(app_instance.?);
         errdefer gtk_window_close(window);
 
-        // Create WebView
-        const webview = webkit_web_view_new();
+        // Create WebView (with an isolated persistent WebKitWebsiteDataManager
+        // when `options.data_store` is requested, #589).
+        const webview = try createWebViewForStore(options.data_store);
         const manager = webkit_web_view_get_user_content_manager(webview);
         // Connect before registration: WebKit can emit a page message as soon
         // as the injected document-start API becomes available.
@@ -1355,7 +1556,7 @@ pub const Window = struct {
         gtk_container_add(window, box);
         gtk_widget_show(box);
         gtk_widget_show(webview);
-        gtk_widget_grab_focus(webview);
+        if (!options.headless) gtk_widget_grab_focus(webview);
         linux_desktop.lookup = &desktopTarget;
         linux_desktop.attachFileDrop(webview);
 
