@@ -1210,3 +1210,35 @@ Patterns match the complete value; use syntax shared by JavaScript, Foundation
 and Kotlin. Invalid configuration is rejected by the builder, invalid runtime
 rules fail closed, and query parameters cannot replace path parameters. Static
 routes retain priority.
+
+### High-craft transitions, transforms, gestures, and hold-to-confirm
+
+The WebView-free Android renderer (`MainActivityNative.kt.template`) matches
+the shared `#664`–`#667` native interaction primitives without per-frame JS
+timers:
+
+- **`craft.animation.next()` transitions and keyframes:** combines framework
+  transitions (`ChangeBounds`, `ChangeTransform`, `Fade`) with
+  `CraftNativeSurfaceTransition` to interpolate `cornerRadius`, solid fills,
+  staying-view alpha, and `<Svg>` `strokeDashoffset`, plus targeted or
+  transition-driven multi-stage `keyframes` (2–32 stages) and scalar SMIL
+  `<Animate>` attributes (`strokeDashoffset`, `strokeWidth`, `opacity`,
+  `strokeOpacity`, `fillOpacity`). All animators cancel on `closeScreen` and
+  honor `ValueAnimator.areAnimatorsEnabled()`.
+- **Origin-aware 3D transforms:** `style.transformOrigin` maps to `pivotX` /
+  `pivotY` without disturbing laid-out bounds, and positive finite `perspective`
+  scales `view.cameraDistance` by display density for `rotateX`/`rotateY`.
+- **Continuous pan and pointer gestures:** `onPan` (`panAxis`, `panEnabled`)
+  reports logical dp translation, dp/s velocity, and `[0, 1]` normalized
+  coordinates while yielding to orthogonal scrolling, row swipe reveal, and tab
+  swiping. `onHoverMove`/`onPointerMove` and `onHoverChange` stream coordinates
+  from `MotionEvent.ACTION_HOVER_MOVE` and active touch tracking.
+- **Shimmer skeletons, hold-to-confirm, and solid switch parity:**
+  `pulse="shimmer"` (`shimmer={true}`) renders a rounded `LinearGradient` shader
+  sweep that pauses when detached, hidden, or when animators are disabled (pair
+  with `transitionID` and `craft.animation.next()` for skeleton-to-content
+  handoff). `holdProgress` (`true` / `'linear'` / `'radial'`), `holdDuration`
+  (`delayLongPress`), `holdProgressColor`, `holdHaptic`, `onHoldComplete`, and
+  `onHoldCancel` draw UI-thread hold progress with `scaledTouchSlop`
+  cancellation and 180 ms rollback. `<Switch :solid="true" />` renders
+  `CraftNativeSolidSwitch` with thumb press squash and spring overshoot settle.

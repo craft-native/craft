@@ -608,3 +608,34 @@ CRAFT_JS_PROFILE=/tmp/main.cpuprofile CRAFT_JS_PROFILE_MS=8000 ./MyApp.app/Conte
 - Samples are taken at statement boundaries, so time spent inside one native
   call (rendering, JSON, the network), and idle time before an event, is counted
   at the statement that runs next.
+
+## High-craft transitions, transforms, gestures, and hold-to-confirm
+
+The AppKit native renderer (`CraftMacRenderer.swift` and `CraftMacRuntime.swift`)
+advertises `"animation"` in `craft.capabilities` and implements the `#664`–`#667`
+native primitives on Core Animation:
+
+- **`craft.animation.next()` transitions and keyframes:** staying views animate
+  `position`, `bounds.size`, `transform`, `cornerRadius`, `shadowPath`,
+  `opacity`, `backgroundColor`, `borderColor`, and `<Svg>` `strokeDashoffset`
+  via `CraftMacSvgLayer` (`@NSManaged craftStrokeProgress`), alongside
+  anchor-aware `transitionID` handoff, scalar SMIL `<Animate>` attributes, and
+  multi-stage `CAKeyframeAnimation` `keyframes` (2–32 stages). Reduce Motion
+  (`NSWorkspace.shared.accessibilityDisplayShouldReduceMotion`) suppresses
+  spring and keyframe motion cleanly.
+- **Origin-aware 3D transforms:** `style.transformOrigin` adjusts
+  `layer.anchorPoint` with frame/position compensation, and positive finite
+  `perspective` sets `CATransform3D.m34 = -1 / perspective` for
+  `rotateX`/`rotateY`.
+- **Continuous pan and pointer gestures:** `onPan` (`panAxis`, `panEnabled`)
+  streams translation, velocity, and normalized coordinates; `onHoverMove`,
+  `onPointerMove`, and `onHoverChange` stream local and `[0, 1]` normalized
+  coordinates from `NSTrackingArea` (`.mouseMoved`) and active drag events.
+- **Shimmer skeletons and hold-to-confirm:** `pulse="shimmer"` (`shimmer={true}`)
+  and flat `pulse={true}` run on Core Animation (`CraftMacShimmerLayer`) and
+  pause on detach, hidden state, and Reduce Motion (pair with `transitionID`
+  and `craft.animation.next()` for skeleton-to-content handoff). `holdProgress`
+  (`true` / `'linear'` / `'radial'`), `holdDuration` (`delayLongPress`),
+  `holdProgressColor`, `holdHaptic` (`NSHapticFeedbackManager`),
+  `onHoldComplete`, and `onHoldCancel` run UI-thread hold progress with 16 pt
+  slop cancellation, 180 ms rollback, and static `0.35` Reduce Motion fill.

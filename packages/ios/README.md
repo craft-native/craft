@@ -1525,3 +1525,34 @@ while policy loading is pending, while the journey checks presence/scrolling.
 That is a hypothesis to verify against pre-tap state, not an established cause of
 the original dropped tap. The record distinguishes a disabled target from an
 enabled control whose value failed to change without altering either scenario.
+
+### High-craft transitions, transforms, gestures, and hold-to-confirm
+
+The WebView-free UIKit renderer (`CraftNativeScreen.swift`) implements the
+shared `#664`–`#667` native interaction primitives on the UI thread:
+
+- **`craft.animation.next()` transitions and keyframes:** staying views animate
+  `position`, `bounds.size`, `transform`, `cornerRadius` (including shadow paths
+  and gradient masks), `opacity`, `backgroundColor`, and `<Svg>`
+  `strokeDashoffset` via `CraftNativeSvgLayer` (`@NSManaged craftStrokeProgress`).
+  Pass `target` (or `testID`/`transitionID`) with `keyframes` (2–32 stages) for
+  `CAKeyframeAnimation` multi-stage motion; `<Svg>` children also animate scalar
+  SMIL `<Animate>` attributes (`strokeDashoffset`, `strokeWidth`, `opacity`,
+  `strokeOpacity`, `fillOpacity`). Reduce Motion collapses spring motion cleanly.
+- **Origin-aware 3D transforms:** `style.transformOrigin` maps to frame- and
+  position-compensated `layer.anchorPoint`, and positive finite `perspective`
+  sets `CATransform3D.m34 = -1 / perspective` for `rotateX`/`rotateY`.
+- **Continuous pan and pointer gestures:** `onPan` (`panAxis`, `panEnabled`)
+  reports translation, velocity, and normalized coordinates while coexisting
+  with `ScrollView`/`FlatList`, row swipe reveal, and horizontal tab swiping.
+  `onHoverMove`/`onPointerMove` and `onHoverChange` deliver local and `[0, 1]`
+  normalized coordinates via `UIHoverGestureRecognizer` and touch tracking.
+- **Shimmer skeletons, hold-to-confirm, and solid switches:** `pulse="shimmer"`
+  (`shimmer={true}`) runs a rounded `CAGradientLayer` sweep that pauses off-screen
+  and under Reduce Motion (pair with `transitionID` and `craft.animation.next()`
+  for skeleton-to-content handoff). `holdProgress` (`true` / `'linear'` / `'radial'`),
+  `holdDuration` (`delayLongPress`), `holdProgressColor`, `holdHaptic`,
+  `onHoldComplete`, and `onHoldCancel` draw UI-thread hold progress with 16 pt
+  slop cancellation and 180 ms rollback. `<Switch :solid="true" />` (in addition
+  to `ios_solid`) selects `CraftNativeSolidSwitch` with press thumb squash and
+  spring settle.

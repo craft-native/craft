@@ -262,8 +262,12 @@ disabled, hidden, detached and offscreen controls settle without animation.
 Colors, disabled state, accessibility activation, keyboard activation,
 RTL layout, and controlled/uncontrolled values remain supported. `thumbColor`
 keeps its RGB color but its alpha is forced to 1. The default is still `UISwitch`;
-Android ignores this iOS-only option. Choose the style when mounting: changing
-`ios_solid` replaces the native control, so supply `value` when changing styles
+Android ignores this iOS-only option. To opt in to the solid switch across both
+iOS and Android, pass `<Switch :solid="true" :value="enabled" @value-change="changed($event)" />`:
+both hosts render their `CraftNativeSolidSwitch` control with opaque thumb press
+squash and spring overshoot settle while respecting Reduce Motion (including
+Android's `ValueAnimator.areAnimatorsEnabled()`). Choose the style when mounting: changing
+`ios_solid` or `solid` replaces the native control, so supply `value` when changing styles
 to retain state. Ordinary value/color mutations retain the same control.
 For main-thread scripts, switch value-change callbacks are queued after the
 control action returns. Each event retains the value captured by that action,
@@ -476,9 +480,13 @@ false; shared `display: 'none'` still takes precedence on both hosts.
 On iOS, `display: 'none'` also stops the indicator's animation. Revealing it
 resumes animation unless `animating` is false.
 
-On iOS, `pulse={true}` fades a skeleton view while its screen is visible.
-Prepared and off-screen tabs pause the pulse and resume it on focus. Reduce
-Motion and `display: 'none'` suppress it; removing the view releases its animation.
+Across iOS, Android, and macOS, `pulse={true}` fades a skeleton view while its
+screen is visible, and `pulse="shimmer"` (or shorthand `shimmer={true}`) sweeps
+a directional native gradient highlight across the view's rounded bounds
+(`CAGradientLayer` on iOS and macOS, `LinearGradient` shader on Android).
+Prepared, detached, and off-screen tabs pause the pulse/shimmer and resume it on
+focus. Reduce Motion (or disabled Android animators) and `display: 'none'`
+suppress it; removing the view releases its animation.
 
 `Image.alt` supplies the native accessibility label when an explicit
 `accessibilityLabel` is not provided.
@@ -509,13 +517,24 @@ comes back into its place with the app; `onPictureInPictureStart` and
 
 A screen's next change can animate instead of cutting:
 `craft.animation.next({ duration: 0.35, curve: 'spring' })`, then change the
-state. Views that stay move and resize to their new places, new views fade in,
-removed ones fade out where they were, and a label whose font size changed
-scales into it. Two views with the same `transitionID` prop, one leaving and
-one arriving, are one element that moves and scales between the two places.
-The screen's `backgroundColor` and the bar's hiding animate with it, and the
-status bar's style changes in step. With Reduce Motion the screen crossfades.
-Android uses its framework transitions, matched by `transitionID`.
+state. Across iOS, Android, and macOS (which advertises `"animation"` in
+`craft.capabilities`), views that stay animate `position`, `bounds.size`,
+`transform`, `cornerRadius` (with shadow paths and gradient masks), `opacity`,
+`backgroundColor`, and SVG `strokeDashoffset`; new views fade in, removed ones
+fade out where they were, and a label whose font size changed scales into it.
+Two views with the same `transitionID` prop, one leaving and one arriving, are
+one element that moves and scales between the two places. `craft.animation.next`
+also accepts `target` (or `testID` / `transitionID`) plus multi-stage UI-thread
+`keyframes` (2–32 stages covering `scale`, `scaleX`/`scaleY`, `translateX`/`translateY`,
+`rotate`/`rotateZ`/`rotateX`/`rotateY`, `opacity`, `cornerRadius`/`borderRadius`,
+and `strokeDashoffset`), either in-place or paired with a state update. The
+screen's `backgroundColor` and the bar's hiding animate with it, and the status
+bar's style changes in step. With Reduce Motion (or Android animators disabled)
+the screen crossfades or settles directly without spring overshoot. Android uses
+its framework transitions plus `CraftNativeSurfaceTransition`, matched by
+`transitionID`. SVG children also support numeric SMIL `<Animate>` attributes
+(`strokeDashoffset`, `strokeWidth`, `opacity`, `strokeOpacity`, `fillOpacity`)
+on the UI thread.
 
 Native screens have Web Audio: the standard `AudioContext` API, so code
 written for a page (synthesised music, breath tones, filtered noise) runs
@@ -733,7 +752,10 @@ sizes are measured by the host-native control, and `Button`/`Link` text uses the
 same font, color, alignment, and decoration styles as `Text`. Generated hosts
 pin the native screen root to the platform safe-area insets. View transforms
 (`translateX/Y`, `scale`, `rotate`, and `skew`) and z-order (`zIndex`) are
-applied by both hosts. View shadows use `shadowColor`, `shadowOpacity`,
+applied by both hosts, along with `transformOrigin` (keywords such as
+`'top right'`, percentages, point/dp offsets, or `[x, y]` tuples with layout
+frame/position compensation) and positive finite 3D `perspective` for
+`rotateX`/`rotateY` depth foreshortening across iOS, Android, and macOS. View shadows use `shadowColor`, `shadowOpacity`,
 `shadowRadius`, and `shadowOffset`; Android also maps `elevation` to its native
 outline/elevation model. Every native component's `style` accepts a nested
 `StyleValue` array, so conditional entries can be composed and flattened before
@@ -2892,3 +2914,112 @@ closes the readout. Values are available as accessible text even when a long
 visual label is truncated. A changed dataset clears selection, and detaching
 a chart cancels its pending gesture work. No WebView or per-move JS callback
 is involved. Give the chart enough height for its number of readout rows.
+
+### High-craft transitions, gestures, and hold-to-confirm
+
+Craft exposes the UI-thread animation, transform, gesture, and press-progress
+primitives across iOS, Android, and macOS without per-frame JavaScript timers:
+
+#### Skeleton-to-content handoff with `craft.animation.next()`
+
+Pair directional gradient shimmer (`pulse="shimmer"` or `shimmer={true}`) with
+`craft.animation.next()` and shared `transitionID` values so loading
+placeholders morph smoothly into loaded cards instead of snapping:
+
+```stx
+<View :if="loading" style="gap: 12">
+  <View transitionID="hero-card" pulse="shimmer" style="height: 160; borderRadius: 16; backgroundColor: '#e5e7eb'" />
+  <View transitionID="hero-title" :shimmer="true" style="height: 22; width: 180; borderRadius: 8; backgroundColor: '#e5e7eb'" />
+</View>
+<View :else style="gap: 12">
+  <View transitionID="hero-card" style="height: 200; borderRadius: 20; backgroundColor: '#111827'; padding: 16">
+    <Text transitionID="hero-title" style="fontSize: 20; color: '#ffffff'">Ready</Text>
+  </View>
+</View>
+```
+
+Call `craft.animation.next({ duration: 0.35, curve: 'spring', bounce: 0.15 })`
+immediately before flipping `loading = false`. Outgoing shimmer layers stop
+automatically on detach, shared `transitionID` views interpolate bounds and
+`cornerRadius` together, and Reduce Motion collapses the transition cleanly.
+
+#### Multi-stage UI-thread keyframes and SVG stroke transitions
+
+`craft.animation.next()` clamps `duration` to `0.1..1` seconds (default `0.35`),
+`bounce` to `0..0.5` (default `0`), and `keyframes` to `2..32` finite stages
+(with monotonic normalized `offset` in `0..1`, or evenly distributed when
+omitted):
+
+```ts
+// Elastic pop on a staying view without round-tripping per-frame JS timers
+craft.animation.next({
+  target: 'like-heart',
+  duration: 0.42,
+  curve: 'spring',
+  keyframes: [
+    { offset: 0, scale: 1 },
+    { offset: 0.35, scaleX: 1.24, scaleY: 0.84 },
+    { offset: 0.7, scale: 1.12 },
+    { offset: 1, scale: 1 },
+  ],
+})
+```
+
+Changing an `<Svg>` shape's `strokeDashoffset` inside a `craft.animation.next()`
+state update interpolates the stroke smoothly on the UI thread across iOS,
+Android, and macOS (string and array `strokeDasharray` forms are both accepted).
+Standalone repeating or frozen SVG attribute animations can also use numeric
+SMIL `<Animate>` children targeting `strokeDashoffset`, `strokeWidth`,
+`opacity`, `strokeOpacity`, or `fillOpacity` with `from`/`to`, `values`,
+`easing`, `repeatCount`, and `fill="freeze"`.
+
+#### Origin-aware transforms and 3D perspective
+
+Set `transformOrigin` alongside `style.transform` to anchor menus, popovers, or
+hinged cards to a corner or edge (`'top right'`, `'0% 100%'`, `'20px 10px'`, or
+`[0.5, 0]`). iOS and macOS compensate `layer.anchorPoint` with frame/position
+adjustments and Android updates `pivotX`/`pivotY` without shifting laid-out
+geometry. Add a positive finite `perspective` (in points/dp, either on `style`
+or inside the `transform` array) so `rotateX` and `rotateY` render with depth
+foreshortening (`CATransform3D.m34 = -1 / perspective` on Apple hosts,
+density-scaled `cameraDistance` on Android).
+
+#### Continuous pan and pointer-move gestures
+
+Interactive views (`View`, `Pressable`, `TouchableOpacity`, `TouchableHighlight`)
+accept continuous gesture callbacks across iOS, Android, and macOS:
+
+- `onPan` reports `{ state, translationX, translationY, velocityX, velocityY, x, y, normalizedX, normalizedY, width, height }`
+  in logical points/dp and points/dp per second with `state` in
+  `'began' | 'changed' | 'ended' | 'cancelled'`.
+- `panAxis` (`'both' | 'horizontal' | 'vertical'`) locks recognition to one axis
+  so orthogonal `ScrollView` / `FlatList` scrolling, row swipe reveal, and tab
+  swiping keep working without fighting the pan gesture; `panEnabled={false}`
+  temporarily disables recognition without detaching the handler.
+- `onHoverMove` and `onPointerMove` report `{ state, x, y, normalizedX, normalizedY, width, height, pointerType }`
+  where `normalizedX`/`normalizedY` are clamped to `[0, 1]` and `pointerType` is
+  `'mouse' | 'touch' | 'pen' | 'unknown'`. `onHoverChange` also includes pointer
+  coordinates when available (macOS `NSTrackingArea` `.mouseMoved`, iPadOS
+  `UIHoverGestureRecognizer`, Android `ACTION_HOVER_MOVE`, plus active touch
+  tracking for `onPointerMove`).
+
+#### Native hold-to-confirm progress
+
+Add `holdProgress` (`true` / `'linear'` for a horizontal fill sweep, or
+`'radial'` for an expanding circular fill) to `View`, `Pressable`,
+`TouchableOpacity`, or `TouchableHighlight` to render press-and-hold progress on
+the UI thread:
+
+- `holdDuration` (alias `delayLongPress`) sets the hold time in milliseconds,
+  clamped to `100..10000` ms (defaults to `800` ms when `holdProgress` is set,
+  or `500` ms for a plain long-press).
+- `holdProgressColor` tints the native overlay clipped to the view's rounded
+  bounds; `holdHaptic` triggers platform confirmation feedback on completion
+  (defaults to `true` when `holdProgress` is active).
+- `onHoldComplete` (falling back to `onLongPress`) fires once when the hold
+  reaches 100%; `onHoldCancel` fires if released early or dragged outside touch
+  slop (`16` pt on Apple hosts, `scaledTouchSlop` on Android), smoothly rolling
+  the fill back over `180` ms.
+- With Reduce Motion enabled (or Android animators disabled), the fill displays
+  a static `0.35` hold indicator while held instead of animating continuously,
+  and cancels cleanly on detach or screen transition.
