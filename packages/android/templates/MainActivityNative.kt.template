@@ -8,6 +8,7 @@ import android.animation.ValueAnimator
 import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentCallbacks
 import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
@@ -7993,11 +7994,20 @@ class MainActivity : AppCompatActivity() {
     private val inputPaddingDefaults = mutableMapOf<EditText, IntArray>()
     private val defaultBackgrounds = mutableMapOf<View, Drawable?>()
     private var keyboardInset = 0
+    private var configChangeDepth = 0
     private var animationScaleObserverRegistered = false
     private val animationScaleObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
         override fun onChange(selfChange: Boolean, uri: Uri?) {
             publishAppearance()
         }
+    }
+    private var systemAppearanceCallbackRegistered = false
+    private val systemAppearanceCallback = object : ComponentCallbacks {
+        override fun onConfigurationChanged(newConfig: Configuration) {
+            syncFollowingSystemAppearance(newConfig)
+        }
+
+        override fun onLowMemory() {}
     }
 
     @Volatile
@@ -9138,9 +9148,47 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
-        super.onConfigurationChanged(newConfig)
-        publishAppearance()
-        publishViewport(newConfig)
+        configChangeDepth++
+        try {
+            super.onConfigurationChanged(newConfig)
+            if (configChangeDepth == 1) syncFollowingSystemAppearance()
+        } finally {
+            configChangeDepth--
+        }
+        if (configChangeDepth == 0) {
+            publishAppearance()
+            publishViewport(newConfig)
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && ::root.isInitialized) {
+            syncFollowingSystemAppearance()
+            visibleScreen?.let(::applyStatusBar) ?: applyDefaultStatusBar()
+        }
+    }
+
+    /**
+     * Keeps an activity that switched to `MODE_NIGHT_FOLLOW_SYSTEM` synchronized
+     * with live device appearance even when AppCompat's immutable launch-time
+     * `ContextThemeWrapper` override pins `uiMode` across coalesced Android 14
+     * configuration changes (#670).
+     */
+    private fun syncFollowingSystemAppearance(systemConfig: Configuration = applicationContext.resources.configuration) {
+        if (isDestroyed || isFinishing) return
+        if (!craftIsFollowingSystemNightMode(delegate.localNightMode, AppCompatDelegate.getDefaultNightMode())) return
+        val targetNight = systemConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        if (targetNight == Configuration.UI_MODE_NIGHT_UNDEFINED) return
+        if ((resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == targetNight) return
+        delegate.applyDayNight()
+        if ((resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) != targetNight) {
+            val updated = Configuration(resources.configuration)
+            updated.uiMode = targetNight or (updated.uiMode and Configuration.UI_MODE_NIGHT_MASK.inv())
+            @Suppress("DEPRECATION")
+            resources.updateConfiguration(updated, resources.displayMetrics)
+            if (configChangeDepth == 0) onConfigurationChanged(updated)
+        }
     }
 
     /// The width the screens last heard, in dp (a web page's CSS pixels).
@@ -9171,6 +9219,7 @@ class MainActivity : AppCompatActivity() {
             if (!screen.headless) refreshScreenTheme(screen)
             if (screen.active) send(screen, "APPEARANCE", appearance)
         }
+        visibleScreen?.let(::applyStatusBar) ?: applyDefaultStatusBar()
     }
 
     private fun refreshScreenTheme(screen: Screen) {
@@ -9616,6 +9665,12 @@ class MainActivity : AppCompatActivity() {
         // MUTATE can reconcile this node without committing the whole screen.
         // Retained screens keep their props until their next visible commit.
         if (changed && visibleScreen === screen) applyStatusBar(screen)
+    }
+
+    private fun applyDefaultStatusBar() {
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        val night = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        controller.isAppearanceLightStatusBars = !night
     }
 
     private fun applyStatusBar(screen: Screen) {
@@ -12538,6 +12593,11 @@ class MainActivity : AppCompatActivity() {
             contentResolver.registerContentObserver(Settings.Global.getUriFor(Settings.Global.TRANSITION_ANIMATION_SCALE), false, animationScaleObserver)
             animationScaleObserverRegistered = true
         }
+        if (!systemAppearanceCallbackRegistered) {
+            applicationContext.registerComponentCallbacks(systemAppearanceCallback)
+            systemAppearanceCallbackRegistered = true
+        }
+        syncFollowingSystemAppearance()
         nativeAppState = "active"
         publish("APP_STATE", JSONObject().put("state", nativeAppState))
     }
@@ -12594,6 +12654,10 @@ class MainActivity : AppCompatActivity() {
         if (animationScaleObserverRegistered) {
             contentResolver.unregisterContentObserver(animationScaleObserver)
             animationScaleObserverRegistered = false
+        }
+        if (systemAppearanceCallbackRegistered) {
+            applicationContext.unregisterComponentCallbacks(systemAppearanceCallback)
+            systemAppearanceCallbackRegistered = false
         }
         nativeAppState = "background"
         publish("APP_STATE", JSONObject().put("state", nativeAppState))
@@ -12652,6 +12716,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        syncFollowingSystemAppearance()
+        if (::root.isInitialized) visibleScreen?.let(::applyStatusBar) ?: applyDefaultStatusBar()
         motionForeground = true
         armShakeGesture()
         if (::services.isInitialized) services.resumed()
@@ -13251,6 +13317,10 @@ class MainActivity : AppCompatActivity() {
         markFirstFrameRendered()
         interruptTabSwipe()
         if (animationScaleObserverRegistered) contentResolver.unregisterContentObserver(animationScaleObserver)
+        if (systemAppearanceCallbackRegistered) {
+            applicationContext.unregisterComponentCallbacks(systemAppearanceCallback)
+            systemAppearanceCallbackRegistered = false
+        }
         CraftNativeBackground.foreground = null
         backgroundWaiters.values.forEach { it(false) }
         backgroundWaiters.clear()
@@ -13274,6 +13344,11 @@ class MainActivity : AppCompatActivity() {
         private const val SPLASH_FAILSAFE_TIMEOUT_MS = 2_000L
     }
 }
+
+internal fun craftIsFollowingSystemNightMode(localNightMode: Int, defaultNightMode: Int): Boolean =
+    localNightMode == AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM ||
+        (localNightMode == AppCompatDelegate.MODE_NIGHT_UNSPECIFIED &&
+            defaultNightMode == AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM)
 
 /**
  * Bounded, redirect-safe HTTP image fetcher for native `<Image>` views.

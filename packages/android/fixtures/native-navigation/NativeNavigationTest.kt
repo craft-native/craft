@@ -5512,20 +5512,26 @@ class NativeNavigationTest {
             instrumentation.runOnMainSync {
                 activity.delegate.localNightMode = androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM
             }
-            for (dark in listOf(false, true, false)) {
+            for ((iteration, dark) in listOf(false, true, false).withIndex()) {
                 systemCommand("cmd uimode night ${if (dark) "yes" else "no"}")
                 var matching = false
+                var lastSnapshot = ""
                 val deadline = SystemClock.uptimeMillis() + 5000
                 while (SystemClock.uptimeMillis() < deadline) {
                     instrumentation.runOnMainSync {
-                        val appDark = activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
-                        val lightIcons = !WindowCompat.getInsetsController(activity.window, activity.window.decorView).isAppearanceLightStatusBars
+                        val uiMode = activity.resources.configuration.uiMode
+                        val appDark = uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+                        val appContextDark = activity.applicationContext.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+                        val isAppearanceLightStatusBars = WindowCompat.getInsetsController(activity.window, activity.window.decorView).isAppearanceLightStatusBars
+                        val lightIcons = !isAppearanceLightStatusBars
                         matching = appDark == dark && lightIcons == dark
+                        lastSnapshot = "iteration=$iteration, appDark=$appDark, uiMode=0x${uiMode.toString(16)}, appContextDark=$appContextDark, lightIcons=$lightIcons, isAppearanceLightStatusBars=$isAppearanceLightStatusBars, hasWindowFocus=${activity.hasWindowFocus()}, localNightMode=${activity.delegate.localNightMode}, defaultNightMode=${androidx.appcompat.app.AppCompatDelegate.getDefaultNightMode()}, finishing=${activity.isFinishing}, destroyed=${activity.isDestroyed}"
                     }
                     if (matching) break
                     SystemClock.sleep(50)
                 }
-                assertTrue("Live device appearance must preserve readable status icons (dark=$dark)", matching)
+                val systemNight = if (matching) "" else ", systemNight=${systemCommand("cmd uimode night").replace("\n", " ")}"
+                assertTrue("Live device appearance must preserve readable status icons (dark=$dark; $lastSnapshot$systemNight)", matching)
             }
         } finally {
             instrumentation.runOnMainSync { activity.finish() }

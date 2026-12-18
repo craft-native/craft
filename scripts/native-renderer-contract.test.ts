@@ -6128,3 +6128,21 @@ describe('continuous pan and pointer-move gestures with velocity across TypeScri
     expect(androidNavigationTest).toContain('fun panAndPointerMoveTrackTranslationVelocityCoordinatesAndAxisCoexistence()')
   })
 })
+
+describe('Android 14 live device appearance status bar contrast sync (#670)', () => {
+  it('observes application-level system uiMode changes, re-applies status bar contrast on focus, and reports diagnostic snapshots (#670)', () => {
+    expect(android).toContain('private val systemAppearanceCallback = object : ComponentCallbacks')
+    expect(android).toContain('applicationContext.registerComponentCallbacks(systemAppearanceCallback)')
+    expect(android).toContain('applicationContext.unregisterComponentCallbacks(systemAppearanceCallback)')
+    expect(android).toContain('private fun syncFollowingSystemAppearance(systemConfig: Configuration = applicationContext.resources.configuration)')
+    expect(android).toContain('internal fun craftIsFollowingSystemNightMode(localNightMode: Int, defaultNightMode: Int): Boolean')
+    expect(android).toContain('override fun onWindowFocusChanged(hasFocus: Boolean)')
+    expect(android).toContain('visibleScreen?.let(::applyStatusBar) ?: applyDefaultStatusBar()')
+
+    // Preserves all three transitions and the five-second deadline while capturing full failure diagnostics.
+    expect(androidNavigationTest).toContain('for ((iteration, dark) in listOf(false, true, false).withIndex())')
+    expect(androidNavigationTest).toContain('val deadline = SystemClock.uptimeMillis() + 5000')
+    expect(androidNavigationTest).toContain('hasWindowFocus=${activity.hasWindowFocus()}')
+    expect(androidNavigationTest).toContain('appContextDark=$appContextDark')
+  })
+})
