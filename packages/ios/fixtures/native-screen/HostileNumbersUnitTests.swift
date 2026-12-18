@@ -16,7 +16,7 @@ import XCTest
 final class HostileNumbersUnitTests: XCTestCase {
     static let props: [String] = [
         "accessibilityActions", "accessibilityHidden", "accessibilityHint", "accessibilityLabel", "accessibilityLanguage",
-        "accessibilityRole", "accessibilityState", "accessibilityValue", "activeOpacity", "alt",
+        "accessibilityLiveRegion", "accessibilityRole", "accessibilityState", "accessibilityValue", "activeOpacity", "alt",
         "alwaysBounceHorizontal", "alwaysBounceVertical", "animated", "animating", "animationType", "attributeName",
         "autoCapitalize", "autoComplete", "autoCorrect", "autoFocus", "autoPlay", "autocomplete", "autoplay",
         "barStyle", "basemap", "behavior", "bounces", "cameraHeading", "cameraPitch", "celebration", "checked",

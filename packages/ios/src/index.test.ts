@@ -2376,6 +2376,80 @@ writeFileSync(join(dir, 'ios-permissions.json'), JSON.stringify({ version: 1, ma
     expect(swift).toContain('accessibilityActionHandlers.removeValue(forKey: id)')
   })
 
+  it('announces visible live region changes after full and targeted updates', () => {
+    const swift = readFileSync(join(import.meta.dir, '..', 'templates', 'CraftNativeScreen.swift'), 'utf8')
+    expect(swift).toContain('current.liveRegion = props["accessibilityLiveRegion"] as? String')
+    expect(swift.match(/defer \{ announceLiveChanges\(since: before\) \}/g)).toHaveLength(2)
+    expect(swift).toContain('UIAccessibility.isVoiceOverRunning, isShownOnScreen')
+    expect(swift).toContain('node.type != "TextInput"')
+    expect(swift).toContain('before[id] != message')
+    expect(swift).toContain('.accessibilitySpeechQueueAnnouncement: polite')
+  })
+
+  it.skipIf(process.platform !== 'darwin')('speaks changed live content once without reading hidden or editable values', () => {
+    const swift = readFileSync(join(import.meta.dir, '..', 'templates', 'CraftNativeScreen.swift'), 'utf8')
+    const methods = swift.slice(swift.indexOf('    private func liveMessages()'), swift.indexOf('    func render(_ document:'))
+    const dir = mkdtempSync(join(tmpdir(), 'craft-live-region-'))
+    try {
+      const source = join(dir, 'main.swift')
+      writeFileSync(source, `
+import Foundation
+extension NSAttributedString.Key { static let accessibilitySpeechQueueAnnouncement = Self("queue") }
+enum UIAccessibility {
+    static var isVoiceOverRunning = true
+    static var spoken: [String] = []
+    enum Notification { case announcement }
+    static func post(notification: Notification, argument: NSAttributedString) {
+        let queued = argument.attribute(.accessibilitySpeechQueueAnnouncement, at: 0, effectiveRange: nil) as! Bool
+        spoken.append((queued ? "queued:" : "urgent:") + argument.string)
+    }
+}
+struct UIApplication {
+    enum State { case active, background }
+    static var shared = UIApplication()
+    var applicationState = State.active
+}
+class View {
+    var isHidden = false, craftAccessibilityHidden = false, accessibilityElementsHidden = false
+    var accessibilityLabel: String?
+}
+class UILabel: View { var text: String? }
+class RenderedNode {
+    var identity = "region", type = "View"
+    var liveRegion: String?, protocolId: String?
+    var view: View = UILabel()
+    var children: [RenderedNode] = []
+}
+var renderedRoot: RenderedNode?
+var isShownOnScreen = true
+${methods}
+func update(_ change: () -> Void) {
+    let before = liveSnapshot()
+    change()
+    announceLiveChanges(since: before)
+}
+let root = RenderedNode(), text = RenderedNode(), input = RenderedNode()
+root.liveRegion = "polite"
+input.type = "TextInput"
+input.view.accessibilityLabel = "private"
+root.children = [text, input]
+let label = text.view as! UILabel
+label.text = "Ready"
+update { renderedRoot = root }
+update { label.text = "Checking" }
+update { label.text = "Checking" }
+update { root.view.isHidden = true; label.text = "Hidden" }
+update { root.view.isHidden = false; root.liveRegion = "assertive"; label.text = "Failed" }
+isShownOnScreen = false
+update { label.text = "Another tab" }
+assert(UIAccessibility.spoken == ["queued:Checking", "urgent:Failed"])
+`)
+      const result = Bun.spawnSync(['swift', source], { stdout: 'pipe', stderr: 'pipe', timeout: 20_000 })
+      expect(result.exitCode, result.stderr.toString()).toBe(0)
+    }
+    finally { rmSync(dir, { recursive: true, force: true }) }
+  }, 30_000)
+
   it('keeps labelled groups as containers and compact pickers as accessible buttons', () => {
     // A tour pager labelled for VoiceOver became one element and hid its pages.
     const swift = readFileSync(join(import.meta.dir, '..', 'templates', 'CraftNativeScreen.swift'), 'utf8')

@@ -8602,6 +8602,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         let type: String
         let view: UIView
         var protocolId: String?
+        var liveRegion: String?
         /// The node's effective style: its own, plus the `fontFamily` it
         /// inherited when it sets none (see `reconcile`).
         var style: [String: Any] = [:]
@@ -12103,12 +12104,60 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
     }
 
     // Internal so simulator-hosted XCTest can assert actual UIView identity.
+    // Compare the committed views on either side of one render. A targeted
+    // child patch can change the spoken content of an unchanged parent.
+    private func liveMessages() -> [(id: String, message: String, polite: Bool)]? {
+        guard UIAccessibility.isVoiceOverRunning, isShownOnScreen,
+              UIApplication.shared.applicationState == .active, let root = renderedRoot else { return nil }
+        var messages: [(String, String, Bool)] = []
+        func visit(_ node: RenderedNode, collecting: Bool) -> String {
+            let view = node.view
+            guard !view.isHidden, !view.craftAccessibilityHidden, !view.accessibilityElementsHidden,
+                  node.type != "TextInput" else { return "" }
+            let live = node.liveRegion == "polite" || node.liveRegion == "assertive"
+            let read = collecting || live
+            var parts: [String] = []
+            for child in node.children {
+                let text = visit(child, collecting: read)
+                if !text.isEmpty { parts.append(text) }
+            }
+            guard read else { return "" }
+            let label = view.accessibilityLabel ?? (view as? UILabel)?.text ?? ""
+            let text = (label.isEmpty ? parts.joined(separator: " ") : label)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if live {
+                if !text.isEmpty { messages.append((node.protocolId ?? node.identity, text, node.liveRegion == "polite")) }
+                return ""
+            }
+            return text
+        }
+        _ = visit(root, collecting: false)
+        return messages
+    }
+
+    private func liveSnapshot() -> [String: String]? {
+        guard let messages = liveMessages() else { return nil }
+        var snapshot: [String: String] = [:]
+        for item in messages { snapshot[item.id] = item.message }
+        return snapshot
+    }
+
+    private func announceLiveChanges(since before: [String: String]?) {
+        guard let before, let messages = liveMessages() else { return }
+        for (id, message, polite) in messages where before[id] != message {
+            let speech = NSAttributedString(string: message, attributes: [.accessibilitySpeechQueueAnnouncement: polite])
+            UIAccessibility.post(notification: .announcement, argument: speech)
+        }
+    }
+
     func render(_ document: [String: Any]) {
         mutationDocument.replace(with: document)
         // Import assigns protocol IDs to legacy descendants. Draw that same
         // committed tree from the first frame, so later patches cannot turn
         // selector/positional identities into different native controls.
         guard let committed = mutationDocument.document else { return }
+        let before = liveSnapshot()
+        defer { announceLiveChanges(since: before) }
         renderCommitted(committed)
         if !hybridRendered {
             hybridRendered = true
@@ -12145,6 +12194,8 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
 
     @discardableResult
     func applyMutation(_ payload: [String: Any]) throws -> CraftNativeMutationResult {
+        let before = liveSnapshot()
+        defer { announceLiveChanges(since: before) }
         let result = try mutationDocument.apply(payload)
         let outermost = CraftRefreshLifecycle.beginRender()
         defer { CraftRefreshLifecycle.endRender(outermost, below: view) }
@@ -12356,6 +12407,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
 
         let result = current.view
         current.protocolId = protocolId
+        current.liveRegion = props["accessibilityLiveRegion"] as? String
         current.style = style
         current.inheritedFontFamily = inheritedFontFamily
         let linkTarget = ["href", "to"].lazy.compactMap { props[$0] as? String }
