@@ -70,6 +70,11 @@ pub fn forget(webview: usize) void {
     if (find(webview)) |entry| entry.* = .{};
 }
 
+pub const Point = struct {
+    x: f64,
+    y: f64,
+};
+
 /// Whether a mouse-down at (`x`, `y`) in `webview` should drag the window: inside
 /// a drag region and outside every no-drag one.
 pub fn hits(webview: usize, x: f64, y: f64) bool {
@@ -77,6 +82,30 @@ pub fn hits(webview: usize, x: f64, y: f64) bool {
     for (entry.no_drag[0..entry.no_drag_len]) |rect| if (rect.contains(x, y)) return false;
     for (entry.drag[0..entry.drag_len]) |rect| if (rect.contains(x, y)) return true;
     return false;
+}
+
+/// Optional viewport coordinates sent with `startDrag` for declarative regions
+/// on hosts whose webview owns raw mouse-down events (Windows WebView2).
+/// An empty payload or object without `x`/`y` requests an imperative drag (`null`).
+pub fn parseStartDragPoint(allocator: std.mem.Allocator, data: ?[]const u8) error{ InvalidJSON, InvalidParameter }!?Point {
+    const raw = std.mem.trim(u8, data orelse return null, " \t\r\n");
+    if (raw.len == 0) return null;
+    const Payload = struct { x: ?f64 = null, y: ?f64 = null };
+    const parsed = std.json.parseFromSlice(Payload, allocator, raw, .{ .ignore_unknown_fields = true }) catch return error.InvalidJSON;
+    defer parsed.deinit();
+    if (parsed.value.x == null and parsed.value.y == null) return null;
+    const x = parsed.value.x orelse return error.InvalidParameter;
+    const y = parsed.value.y orelse return error.InvalidParameter;
+    if (!std.math.isFinite(x) or !std.math.isFinite(y)) return error.InvalidParameter;
+    return .{ .x = x, .y = y };
+}
+
+/// Imperative `startDrag()` (`point == null`) drags the target window directly.
+/// Coordinate-scoped drags must still land inside a live drag region and
+/// outside every no-drag hole registered for `webview`.
+pub fn allowsStartDrag(webview: usize, point: ?Point) bool {
+    const p = point orelse return true;
+    return hits(webview, p.x, p.y);
 }
 
 /// The page's message: `{"drag":[[x,y,w,h],…],"noDrag":[[x,y,w,h],…]}`.
@@ -151,4 +180,26 @@ test "a double-click follows the titlebar setting, zooming by default" {
     try testing.expectEqual(DoubleClick.zoom, doubleClickAction("Maximize"));
     try testing.expectEqual(DoubleClick.minimize, doubleClickAction("Minimize"));
     try testing.expectEqual(DoubleClick.none, doubleClickAction("None"));
+}
+
+test "startDrag coordinates parse cleanly, reject half-specified payloads, and enforce registered holes" {
+    defer forget(0x50);
+    try set(0x50, &.{.{ .x = 0, .y = 0, .w = 600, .h = 44 }}, &.{.{ .x = 520, .y = 6, .w = 64, .h = 32 }});
+
+    try testing.expectEqual(@as(?Point, null), try parseStartDragPoint(testing.allocator, null));
+    try testing.expectEqual(@as(?Point, null), try parseStartDragPoint(testing.allocator, ""));
+    try testing.expectEqual(@as(?Point, null), try parseStartDragPoint(testing.allocator, "{\"windowId\":\"main\"}"));
+    try testing.expect(allowsStartDrag(0x50, null));
+
+    const hit_point = (try parseStartDragPoint(testing.allocator, "{\"x\":120.5,\"y\":20}")).?;
+    try testing.expectEqual(@as(f64, 120.5), hit_point.x);
+    try testing.expectEqual(@as(f64, 20), hit_point.y);
+    try testing.expect(allowsStartDrag(0x50, hit_point));
+
+    const hole_point = (try parseStartDragPoint(testing.allocator, "{\"x\":540,\"y\":18}")).?;
+    try testing.expect(!allowsStartDrag(0x50, hole_point));
+
+    try testing.expectError(error.InvalidParameter, parseStartDragPoint(testing.allocator, "{\"x\":10}"));
+    try testing.expectError(error.InvalidParameter, parseStartDragPoint(testing.allocator, "{\"y\":10}"));
+    try testing.expectError(error.InvalidJSON, parseStartDragPoint(testing.allocator, "{\"x\":"));
 }

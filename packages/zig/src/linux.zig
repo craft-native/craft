@@ -9,6 +9,7 @@ const desktop_window_evaluations = @import("desktop_window_evaluations.zig");
 const desktop_window_registry = @import("desktop_window_registry.zig");
 const desktop_window_events = @import("desktop_window_events.zig");
 const desktop_window_reads = @import("desktop_window_reads.zig");
+const drag_regions = @import("drag_regions.zig");
 const json_utils = @import("json_utils.zig");
 const io_context = @import("io_context.zig");
 const desktop_deep_link = @import("desktop_deep_link.zig");
@@ -59,14 +60,37 @@ pub extern "c" fn gtk_widget_hide(widget: *anyopaque) void;
 pub extern "c" fn gtk_widget_show(widget: *anyopaque) void;
 pub extern "c" fn gtk_widget_get_visible(widget: *anyopaque) c_int;
 pub extern "c" fn gtk_window_move(window: *anyopaque, x: c_int, y: c_int) void;
+pub extern "c" fn gtk_window_begin_move_drag(window: *anyopaque, button: c_int, root_x: c_int, root_y: c_int, timestamp: u32) void;
 pub extern "c" fn gtk_window_get_position(window: *anyopaque, x: *c_int, y: *c_int) void;
 pub extern "c" fn gtk_window_get_size(window: *anyopaque, width: *c_int, height: *c_int) void;
 pub extern "c" fn gtk_window_get_title(window: *anyopaque) ?[*:0]const u8;
 pub extern "c" fn gtk_window_is_active(window: *anyopaque) c_int;
 pub extern "c" fn gtk_widget_get_window(widget: *anyopaque) ?*anyopaque;
 pub extern "c" fn gdk_window_get_state(window: *anyopaque) c_uint;
+pub extern "c" fn gdk_display_get_default_seat(display: *anyopaque) ?*anyopaque;
+pub extern "c" fn gdk_seat_get_pointer(seat: *anyopaque) ?*anyopaque;
+pub extern "c" fn gdk_device_get_position(device: *anyopaque, screen: ?*?*anyopaque, x: *c_int, y: *c_int) void;
 pub extern "c" fn gdk_display_get_monitor_at_window(display: *anyopaque, window: *anyopaque) ?*anyopaque;
 pub extern "c" fn gdk_monitor_get_workarea(monitor: *anyopaque, dest: *GdkRectangle) void;
+
+const GDK_BUTTON_PRESS: c_int = 4;
+const GDK_2BUTTON_PRESS: c_int = 5;
+const GDK_WINDOW_STATE_MAXIMIZED: c_uint = 4;
+
+const GdkEventButton = extern struct {
+    type: c_int,
+    window: ?*anyopaque,
+    send_event: i8,
+    time: u32,
+    x: f64,
+    y: f64,
+    axes: ?*f64,
+    state: c_uint,
+    button: c_uint,
+    device: ?*anyopaque,
+    x_root: f64,
+    y_root: f64,
+};
 
 const GdkRectangle = extern struct { x: c_int, y: c_int, width: c_int, height: c_int };
 const GdkGeometry = extern struct {
@@ -339,6 +363,7 @@ fn onEvaluationFinished(webview: *anyopaque, async_result: *anyopaque, user_data
 fn onWindowNavigation(webview: *anyopaque, load_event: c_int, _: ?*anyopaque) callconv(.c) void {
     if (load_event != 0) return; // WEBKIT_LOAD_STARTED
     const entry = desktop_windows.byWebview(@intFromPtr(webview)) orelse return;
+    drag_regions.forget(entry.webview);
     invalidateEvaluations(entry.id);
 }
 
@@ -369,6 +394,7 @@ fn onWindowDestroyed(widget: *anyopaque, _: ?*anyopaque) callconv(.c) void {
         deliverWindowEvent(entry, "close", "");
     }
     const entry = desktop_windows.forgetWindow(@intFromPtr(widget)) orelse return;
+    drag_regions.forget(entry.webview);
     forgetTrustedOrigin(entry.webview);
     linux_desktop.windowDestroyed(entry.id);
     const relationship: window_registry.Relationship = window_registry.relationshipOf(entry.window) orelse .{};
@@ -421,6 +447,54 @@ fn onWindowFocusIn(widget: *anyopaque, _: *anyopaque, _: ?*anyopaque) callconv(.
 fn onWindowFocusOut(widget: *anyopaque, _: *anyopaque, _: ?*anyopaque) callconv(.c) c_int {
     if (desktop_windows.byWindow(@intFromPtr(widget))) |entry| deliverWindowEvent(entry, "blur", "");
     return 0;
+}
+
+fn toCIntCoord(value: f64) ?c_int {
+    if (!std.math.isFinite(value)) return null;
+    const rounded = @round(value);
+    if (rounded < @as(f64, @floatFromInt(std.math.minInt(c_int))) or
+        rounded > @as(f64, @floatFromInt(std.math.maxInt(c_int))))
+        return null;
+    return @intFromFloat(rounded);
+}
+
+/// Intercepts left mouse-down inside registered `data-craft-drag` regions
+/// before WebKit dispatches it to the DOM (#587), starting a native window
+/// move drag or toggling maximize on double-click.
+fn onWebViewButtonPress(widget: *anyopaque, event: *const GdkEventButton, _: ?*anyopaque) callconv(.c) c_int {
+    if (event.button != 1) return 0;
+    if (!std.math.isFinite(event.x) or !std.math.isFinite(event.y)) return 0;
+    const entry = desktop_windows.byWebview(@intFromPtr(widget)) orelse return 0;
+    if (!drag_regions.hits(entry.webview, event.x, event.y)) return 0;
+    const window: *anyopaque = @ptrFromInt(entry.window);
+    if (event.type == GDK_2BUTTON_PRESS) {
+        if (gtk_window_get_resizable(window) != 0) {
+            const state = if (gtk_widget_get_window(window)) |gdk_window| gdk_window_get_state(gdk_window) else 0;
+            if ((state & GDK_WINDOW_STATE_MAXIMIZED) != 0) {
+                gtk_window_unmaximize(window);
+            } else {
+                gtk_window_maximize(window);
+            }
+        }
+        return 1;
+    }
+    if (event.type == GDK_BUTTON_PRESS) {
+        const root_x = toCIntCoord(event.x_root) orelse return 0;
+        const root_y = toCIntCoord(event.y_root) orelse return 0;
+        gtk_window_begin_move_drag(window, 1, root_x, root_y, event.time);
+        return 1;
+    }
+    return 0;
+}
+
+fn startWindowMoveDrag(window: *anyopaque) !void {
+    const display = gdk_display_get_default() orelse return error.NativeCallFailed;
+    const seat = gdk_display_get_default_seat(display) orelse return error.NativeCallFailed;
+    const pointer = gdk_seat_get_pointer(seat) orelse return error.NativeCallFailed;
+    var root_x: c_int = 0;
+    var root_y: c_int = 0;
+    gdk_device_get_position(pointer, null, &root_x, &root_y);
+    gtk_window_begin_move_drag(window, 1, root_x, root_y, 0);
 }
 
 fn onWindowConfigure(widget: *anyopaque, _: *anyopaque, _: ?*anyopaque) callconv(.c) c_int {
@@ -858,6 +932,16 @@ fn sendWindowRead(action: []const u8, data: ?[]const u8) !void {
 fn handleWindowAction(action: []const u8, data: ?[]const u8) !void {
     if (std.mem.eql(u8, action, "open") or std.mem.eql(u8, action, "create"))
         return openNamedWindow(action, data);
+    if (std.mem.eql(u8, action, "setDragRegions")) {
+        const json = data orelse return error.MissingData;
+        const webview = window_context.currentWebView() orelse return error.WindowHandleNotSet;
+        drag_regions.setFromJson(std.heap.c_allocator, webview, json) catch |err| return switch (err) {
+            error.InvalidJSON => error.InvalidJSON,
+            error.InvalidParameter => error.InvalidParameter,
+            else => error.NativeCallFailed,
+        };
+        return;
+    }
     if (std.mem.eql(u8, action, "getTitle") or std.mem.eql(u8, action, "getSize") or
         std.mem.eql(u8, action, "getPosition") or std.mem.eql(u8, action, "getBounds") or
         std.mem.eql(u8, action, "getFocused") or std.mem.eql(u8, action, "getState"))
@@ -919,6 +1003,10 @@ fn handleWindowAction(action: []const u8, data: ?[]const u8) !void {
             gtk_window_move(window, update.x orelse current.x, update.y orelse current.y);
     } else if (std.mem.eql(u8, action, "center")) {
         try centerWindow(window);
+    } else if (std.mem.eql(u8, action, "startDrag")) {
+        const point = try drag_regions.parseStartDragPoint(std.heap.c_allocator, data);
+        if (!drag_regions.allowsStartDrag(entry.webview, point)) return;
+        try startWindowMoveDrag(window);
     } else if (std.mem.eql(u8, action, "setResizable")) {
         gtk_window_set_resizable(window, if (try desktop_window_controls.parseBool(data, "resizable")) 1 else 0);
     } else if (std.mem.eql(u8, action, "isResizable")) {
@@ -983,6 +1071,33 @@ test "Linux portable controls require an authenticated live sender" {
 test "Linux installed-app deep-link forwarding is in the build" {
     const forward = &forwardDeepLinkIfRunning;
     try std.testing.expect(@intFromPtr(forward) != 0);
+}
+
+test "Linux drag-region actions require a live sender and match GTK3 GdkEventButton ABI" {
+    try std.testing.expectError(error.WindowHandleNotSet, handleWindowAction("setDragRegions", "{\"drag\":[[0,0,400,40]],\"noDrag\":[]}"));
+    try std.testing.expectError(error.WindowHandleNotSet, handleWindowAction("startDrag", null));
+
+    const fake_window: usize = 0x1010;
+    const fake_webview: usize = 0x2020;
+    defer drag_regions.forget(fake_webview);
+    window_context.push(fake_window, fake_webview);
+    defer window_context.pop();
+
+    try handleWindowAction("setDragRegions", "{\"drag\":[[0,0,640,48]],\"noDrag\":[[560,8,64,32]]}");
+    try std.testing.expect(drag_regions.hits(fake_webview, 40, 20));
+    try std.testing.expect(!drag_regions.hits(fake_webview, 580, 20));
+    try std.testing.expectError(error.InvalidParameter, handleWindowAction("setDragRegions", "{\"drag\":[[0,0,-4,48]]}"));
+    try std.testing.expectError(error.InvalidJSON, handleWindowAction("setDragRegions", "{bad"));
+
+    if (@sizeOf(usize) == 8) {
+        try std.testing.expectEqual(@as(usize, 80), @sizeOf(GdkEventButton));
+        try std.testing.expectEqual(@as(usize, 20), @offsetOf(GdkEventButton, "time"));
+        try std.testing.expectEqual(@as(usize, 24), @offsetOf(GdkEventButton, "x"));
+        try std.testing.expectEqual(@as(usize, 52), @offsetOf(GdkEventButton, "button"));
+        try std.testing.expectEqual(@as(usize, 64), @offsetOf(GdkEventButton, "x_root"));
+    }
+    try std.testing.expectEqual(@as(?c_int, 42), toCIntCoord(41.6));
+    try std.testing.expectEqual(@as(?c_int, null), toCIntCoord(std.math.nan(f64)));
 }
 
 // Application state
@@ -1267,7 +1382,8 @@ pub const Window = struct {
             .height = options.height,
         });
         if (g_signal_connect_data(window, "destroy", @ptrCast(&onWindowDestroyed), null, null, 0) == 0 or
-            g_signal_connect_data(webview, "load-changed", @ptrCast(&onWindowNavigation), null, null, 0) == 0)
+            g_signal_connect_data(webview, "load-changed", @ptrCast(&onWindowNavigation), null, null, 0) == 0 or
+            g_signal_connect_data(webview, "button-press-event", @ptrCast(&onWebViewButtonPress), null, null, 0) == 0)
         {
             _ = desktop_windows.forgetWindow(@intFromPtr(window));
             return error.SignalConnectionFailed;

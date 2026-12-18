@@ -206,4 +206,76 @@ describe('craft-bridge.js', () => {
     dbl({ defaultPrevented: false, target: btn })
     expect(posted.filter(m => m.t === 'window' && m.a === 'maximize')).toHaveLength(1)
   })
+
+  it('starts declarative data-craft-drag moves on WebView2 primary mousedown while keeping interactive holes clickable and leaving WebKit native monitors untouched (#587)', () => {
+    const setup = (host: 'webview2' | 'webkit') => {
+      const docListeners = new Map<string, Set<(...args: any[]) => void>>()
+      const posted: any[] = []
+      const header: Record<string, any> = {
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 48 }),
+        querySelectorAll: () => [],
+        closest: (sel: string) => (sel.includes('data-craft-drag') ? header : null),
+      }
+      const btn: Record<string, any> = {
+        getBoundingClientRect: () => ({ left: 720, top: 8, width: 64, height: 32 }),
+        closest: (sel: string) => (sel.includes('button') ? btn : sel.includes('data-craft-drag') ? header : null),
+      }
+      const noDrag: Record<string, any> = {
+        closest: (sel: string) => (sel.includes('data-craft-no-drag') ? noDrag : sel.includes('data-craft-drag') ? header : null),
+      }
+      header.querySelectorAll = () => [btn]
+
+      const win: Record<string, any> = {
+        ...(host === 'webview2'
+          ? { chrome: { webview: { postMessage: (m: any) => posted.push(m) } } }
+          : { webkit: { messageHandlers: { craft: { postMessage: (m: any) => posted.push(m) } } } }),
+        addEventListener() {},
+        removeEventListener() {},
+        dispatchEvent: () => true,
+        CustomEvent: class { constructor(public type: string, public init?: any) {} },
+      }
+      const doc = {
+        readyState: 'complete',
+        documentElement: {},
+        querySelectorAll: (sel: string) => (sel.includes('data-craft-drag') ? [header] : []),
+        addEventListener(type: string, fn: (...args: any[]) => void) {
+          if (!docListeners.has(type)) docListeners.set(type, new Set())
+          docListeners.get(type)!.add(fn)
+        },
+      }
+      // eslint-disable-next-line no-new-func
+      new Function('window', 'document', 'CustomEvent', bridgeSource)(win, doc, win.CustomEvent)
+      const onMouseDown = [...(docListeners.get('mousedown') || [])][0]!
+      return { posted, onMouseDown, header, btn, noDrag }
+    }
+
+    // WebView2 (Windows): flushes setDragRegions before posting startDrag with viewport coords
+    const winHost = setup('webview2')
+    let prevented = false
+    winHost.onMouseDown({
+      defaultPrevented: false,
+      button: 0,
+      detail: 1,
+      clientX: 120,
+      clientY: 20,
+      target: winHost.header,
+      preventDefault() { prevented = true },
+    })
+    expect(prevented).toBe(true)
+    expect(winHost.posted.map(m => m.a)).toEqual(['setDragRegions', 'startDrag'])
+    expect(winHost.posted[1]).toMatchObject({ t: 'window', a: 'startDrag', d: '{"x":120,"y":20}' })
+
+    // Interactive holes, data-craft-no-drag, non-primary buttons, double-click, and defaultPrevented do not drag
+    winHost.onMouseDown({ defaultPrevented: false, button: 0, detail: 1, clientX: 740, clientY: 20, target: winHost.btn })
+    winHost.onMouseDown({ defaultPrevented: false, button: 0, detail: 1, clientX: 200, clientY: 20, target: winHost.noDrag })
+    winHost.onMouseDown({ defaultPrevented: false, button: 2, detail: 1, clientX: 120, clientY: 20, target: winHost.header })
+    winHost.onMouseDown({ defaultPrevented: false, button: 0, detail: 2, clientX: 120, clientY: 20, target: winHost.header })
+    winHost.onMouseDown({ defaultPrevented: true, button: 0, detail: 1, clientX: 120, clientY: 20, target: winHost.header })
+    expect(winHost.posted.filter(m => m.a === 'startDrag')).toHaveLength(1)
+
+    // WebKit (macOS & Linux): native mouse-down hooks own the drag, so DOM mousedown posts nothing
+    const wkHost = setup('webkit')
+    wkHost.onMouseDown({ defaultPrevented: false, button: 0, detail: 1, clientX: 120, clientY: 20, target: wkHost.header })
+    expect(wkHost.posted.filter(m => m.a === 'startDrag')).toHaveLength(0)
+  })
 })

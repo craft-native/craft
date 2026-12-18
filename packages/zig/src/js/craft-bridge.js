@@ -1557,6 +1557,26 @@
       if (typeof requestAnimationFrame === 'function') requestAnimationFrame(measure)
       setTimeout(function () { if (queued) measure() }, 100)
     }
+    function onMouseDown(e) {
+      if (!e || e.defaultPrevented || e.button !== 0 || (typeof e.detail === 'number' && e.detail > 1)) return
+      // WebKit hosts (macOS AppKit monitor, Linux GTK button-press-event) start
+      // the drag natively before DOM dispatch. WebView2 (Windows) owns the child
+      // HWND mouse-down, so start the native move drag from the page's primary
+      // mouse-down after ensuring native has the latest drag-region geometry.
+      const hasWebKit = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.craft && typeof window.webkit.messageHandlers.craft.postMessage === 'function')
+      const hasWebView2 = !!(window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function')
+      if (hasWebKit || !hasWebView2) return
+      const target = e.target
+      if (!target || typeof target.closest !== 'function') return
+      const region = target.closest(regionSelector)
+      if (!region || target.closest(holes)) return
+      if (queued || last === none) measure()
+      if (typeof e.preventDefault === 'function') e.preventDefault()
+      const payload = typeof e.clientX === 'number' && typeof e.clientY === 'number' && isFinite(e.clientX) && isFinite(e.clientY)
+        ? _stringify({ x: e.clientX, y: e.clientY })
+        : ''
+      _post('window', 'startDrag', payload)
+    }
     function onDoubleClick(e) {
       if (!e || e.defaultPrevented) return
       const target = e.target
@@ -1578,6 +1598,7 @@
         layout = new MutationObserver(schedule)
       }
       if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+        document.addEventListener('mousedown', onMouseDown)
         document.addEventListener('dblclick', onDoubleClick)
       }
       window.addEventListener('resize', schedule)

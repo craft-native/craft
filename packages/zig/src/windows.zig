@@ -11,6 +11,7 @@ const desktop_script_encoding = @import("desktop_script_encoding.zig");
 const desktop_window_events = @import("desktop_window_events.zig");
 const desktop_window_reads = @import("desktop_window_reads.zig");
 const desktop_window_registry = @import("desktop_window_registry.zig");
+const drag_regions = @import("drag_regions.zig");
 const json_utils = @import("json_utils.zig");
 const io_context = @import("io_context.zig");
 const desktop_deep_link = @import("desktop_deep_link.zig");
@@ -136,9 +137,15 @@ pub const WM_CLOSE: UINT = 0x0010;
 pub const WM_GETMINMAXINFO: UINT = 0x0024;
 pub const WM_QUIT: UINT = 0x0012;
 const WM_COPYDATA: UINT = 0x004A;
+const WM_NCLBUTTONDOWN: UINT = 0x00A1;
 const WM_COMMAND: UINT = 0x0111;
+const HTCAPTION: WPARAM = 2;
+const VK_LBUTTON: c_int = 0x01;
+const VK_RBUTTON: c_int = 0x02;
+const SM_SWAPBUTTON: c_int = 23;
 const SMTO_ABORTIFHUNG: UINT = 0x0002;
 const WM_CRAFT_OPEN_WINDOW: UINT = 0x8001; // WM_APP + 1
+const WM_CRAFT_START_DRAG: UINT = 0x8003; // WM_APP + 3 (WM_APP + 2 is windows_desktop.WM_CRAFT_DESKTOP)
 pub const PM_REMOVE: UINT = 0x0001;
 const QS_ALLINPUT: DWORD = 0x04FF;
 const FILE_APPEND_DATA: DWORD = 0x0004;
@@ -186,8 +193,12 @@ pub extern "user32" fn PeekMessageW(lpMsg: *MSG, hWnd: ?HWND, wMsgFilterMin: UIN
 pub extern "user32" fn TranslateMessage(lpMsg: *const MSG) callconv(.c) BOOL;
 pub extern "user32" fn DispatchMessageW(lpMsg: *const MSG) callconv(.c) LRESULT;
 pub extern "user32" fn DefWindowProcW(hWnd: HWND, Msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.c) LRESULT;
+pub extern "user32" fn SendMessageW(hWnd: HWND, Msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.c) LRESULT;
 pub extern "user32" fn PostQuitMessage(nExitCode: c_int) callconv(.c) void;
 pub extern "user32" fn PostMessageW(hWnd: ?HWND, Msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.c) BOOL;
+pub extern "user32" fn ReleaseCapture() callconv(.c) BOOL;
+pub extern "user32" fn GetAsyncKeyState(vKey: c_int) callconv(.c) i16;
+pub extern "user32" fn GetSystemMetrics(nIndex: c_int) callconv(.c) c_int;
 pub extern "user32" fn MsgWaitForMultipleObjects(nCount: DWORD, pHandles: ?[*]const *anyopaque, fWaitAll: BOOL, dwMilliseconds: DWORD, dwWakeMask: DWORD) callconv(.c) DWORD;
 pub extern "user32" fn DestroyWindow(hWnd: HWND) callconv(.c) BOOL;
 pub extern "user32" fn SetWindowTextW(hWnd: HWND, lpString: LPCWSTR) callconv(.c) BOOL;
@@ -1427,6 +1438,8 @@ const NavigationStartingHandler = extern struct {
                         false;
                     if (!allow) {
                         _ = nav_args.lpVtbl.put_Cancel(nav_args, 1);
+                    } else if (desktop_windows.byId(self.window_id)) |entry| {
+                        drag_regions.forget(entry.webview);
                     }
                 } else |_| {
                     _ = nav_args.lpVtbl.put_Cancel(nav_args, 1);
@@ -2219,6 +2232,16 @@ fn evaluateWindowScript(entry: desktop_window_registry.Entry, data: ?[]const u8)
 fn handleWindowAction(action: []const u8, data: ?[]const u8) !void {
     if (std.mem.eql(u8, action, "open") or std.mem.eql(u8, action, "create"))
         return openNamedWindow(action, data);
+    if (std.mem.eql(u8, action, "setDragRegions")) {
+        const json = data orelse return error.MissingData;
+        const webview = window_context.currentWebView() orelse return error.WindowHandleNotSet;
+        drag_regions.setFromJson(std.heap.c_allocator, webview, json) catch |err| return switch (err) {
+            error.InvalidJSON => error.InvalidJSON,
+            error.InvalidParameter => error.InvalidParameter,
+            else => error.NativeCallFailed,
+        };
+        return;
+    }
     if (std.mem.eql(u8, action, "getTitle") or std.mem.eql(u8, action, "getSize") or
         std.mem.eql(u8, action, "getPosition") or std.mem.eql(u8, action, "getBounds") or
         std.mem.eql(u8, action, "getFocused") or std.mem.eql(u8, action, "getState"))
@@ -2286,6 +2309,12 @@ fn handleWindowAction(action: []const u8, data: ?[]const u8) !void {
             return error.NativeCallFailed;
     } else if (std.mem.eql(u8, action, "center")) {
         try centerWindow(hwnd);
+    } else if (std.mem.eql(u8, action, "startDrag")) {
+        const point = try drag_regions.parseStartDragPoint(std.heap.c_allocator, data);
+        if (!drag_regions.allowsStartDrag(entry.webview, point)) return;
+        // Post outside WebView2's COM message callback so Win32's modal move
+        // loop never runs re-entrantly inside WebMessageReceived (#587).
+        if (PostMessageW(hwnd, WM_CRAFT_START_DRAG, 0, 0) == 0) return error.NativeCallFailed;
     } else if (std.mem.eql(u8, action, "setResizable")) {
         try setWindowResizable(entry, try desktop_window_controls.parseBool(data, "resizable"));
     } else if (std.mem.eql(u8, action, "isResizable")) {
@@ -2349,6 +2378,25 @@ test "Windows installed-app deep-link forwarding is in the build" {
 test "WebView2 resultful evaluation uses the pinned interface slot" {
     try std.testing.expectEqual(@as(usize, 122 * @sizeOf(usize)), @offsetOf(ICoreWebView2_21Vtbl, "ExecuteScriptWithResult"));
     try std.testing.expectError(error.WindowHandleNotSet, handleWindowAction("executeJavaScript", "{\"code\":\"42\"}"));
+}
+
+test "Windows drag-region actions require a live sender and reserve distinct WM_APP messages" {
+    try std.testing.expect(WM_CRAFT_START_DRAG != WM_CRAFT_OPEN_WINDOW);
+    try std.testing.expect(WM_CRAFT_START_DRAG != windows_desktop.WM_CRAFT_DESKTOP);
+    try std.testing.expectError(error.WindowHandleNotSet, handleWindowAction("setDragRegions", "{\"drag\":[[0,0,400,40]],\"noDrag\":[]}"));
+    try std.testing.expectError(error.WindowHandleNotSet, handleWindowAction("startDrag", null));
+
+    const fake_window: usize = 0x3030;
+    const fake_webview: usize = 0x4040;
+    defer drag_regions.forget(fake_webview);
+    window_context.push(fake_window, fake_webview);
+    defer window_context.pop();
+
+    try handleWindowAction("setDragRegions", "{\"drag\":[[0,0,720,44]],\"noDrag\":[[640,6,60,32]]}");
+    try std.testing.expect(drag_regions.hits(fake_webview, 100, 20));
+    try std.testing.expect(!drag_regions.hits(fake_webview, 660, 20));
+    try std.testing.expectError(error.InvalidParameter, handleWindowAction("setDragRegions", "{\"drag\":[[0,0,10,-2]]}"));
+    try std.testing.expectError(error.InvalidJSON, handleWindowAction("setDragRegions", "{"));
 }
 
 pub const WindowStyle = struct {
@@ -2800,6 +2848,11 @@ pub const Window = struct {
     }
 };
 
+fn primaryMouseButtonDown() bool {
+    const primary_vk: c_int = if (GetSystemMetrics(SM_SWAPBUTTON) != 0) VK_RBUTTON else VK_LBUTTON;
+    return (@as(u16, @bitCast(GetAsyncKeyState(primary_vk))) & 0x8000) != 0;
+}
+
 fn WindowProc(hwnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.c) LRESULT {
     switch (msg) {
         WM_COPYDATA => {
@@ -2825,6 +2878,13 @@ fn WindowProc(hwnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.c
         },
         WM_CRAFT_OPEN_WINDOW => {
             processPendingOpens();
+            return 0;
+        },
+        WM_CRAFT_START_DRAG => {
+            if (desktop_windows.byWindow(@intFromPtr(hwnd)) != null and primaryMouseButtonDown()) {
+                _ = ReleaseCapture();
+                _ = SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+            }
             return 0;
         },
         windows_desktop.WM_CRAFT_DESKTOP => {
@@ -2876,6 +2936,7 @@ fn WindowProc(hwnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.c
                 deliverWindowEvent(entry, "close", "");
             }
             if (desktop_windows.forgetWindow(@intFromPtr(hwnd))) |entry| {
+                drag_regions.forget(entry.webview);
                 forgetTrustedOrigin(entry.id);
                 const relationship: window_registry.Relationship = window_registry.relationshipOf(entry.window) orelse .{};
                 discardPendingOpens(entry.id);
