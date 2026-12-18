@@ -6268,4 +6268,107 @@ class NativeImageGeometryTest {
             }
         } finally { scenario.close() }
     }
+
+    @Test
+    fun panAndPointerMoveTrackTranslationVelocityCoordinatesAndAxisCoexistence() {
+        instrumentation.runOnMainSync {
+            val ctx = instrumentation.targetContext
+            val density = ctx.resources.displayMetrics.density
+            val card = CraftNativeFlexLayout(ctx)
+            val widthPx = (200 * density).roundToInt()
+            val heightPx = (100 * density).roundToInt()
+            card.measure(
+                View.MeasureSpec.makeMeasureSpec(widthPx, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(heightPx, View.MeasureSpec.EXACTLY),
+            )
+            card.layout(0, 0, widthPx, heightPx)
+
+            // 1. Horizontal pan axis rejects vertical drags and emits began/changed/ended with velocity on horizontal drags (#666).
+            val panEvents = mutableListOf<JSONObject>()
+            val pan = CraftNativePans.getOrCreate(card)
+            pan.configure("horizontal") { panEvents.add(it) }
+            assertTrue(CraftNativePans.acceptsHorizontal(card))
+
+            val t0 = SystemClock.uptimeMillis()
+            fun touch(downTime: Long, eventTime: Long, action: Int, xDp: Float, yDp: Float): MotionEvent =
+                MotionEvent.obtain(downTime, eventTime, action, xDp * density, yDp * density, 0)
+
+            // Vertical drag is ignored when panAxis == "horizontal".
+            listOf(
+                touch(t0, t0, MotionEvent.ACTION_DOWN, 50f, 20f),
+                touch(t0, t0 + 20, MotionEvent.ACTION_MOVE, 52f, 80f),
+                touch(t0, t0 + 40, MotionEvent.ACTION_UP, 52f, 80f),
+            ).forEach { ev ->
+                try { pan.onTouch(ev) } finally { ev.recycle() }
+            }
+            assertTrue("horizontal panAxis must ignore vertical drags", panEvents.isEmpty())
+
+            // Horizontal drag emits began -> changed -> ended with positive dp translation and velocity.
+            val t1 = t0 + 200
+            listOf(
+                touch(t1, t1, MotionEvent.ACTION_DOWN, 40f, 50f),
+                touch(t1, t1 + 20, MotionEvent.ACTION_MOVE, 80f, 52f),
+                touch(t1, t1 + 40, MotionEvent.ACTION_MOVE, 130f, 54f),
+                touch(t1, t1 + 60, MotionEvent.ACTION_UP, 150f, 54f),
+            ).forEach { ev ->
+                try { pan.onTouch(ev) } finally { ev.recycle() }
+            }
+            assertEquals(3, panEvents.size)
+            assertEquals("began", panEvents[0].getString("state"))
+            assertEquals("changed", panEvents[1].getString("state"))
+            assertEquals("ended", panEvents[2].getString("state"))
+            assertEquals(90.0, panEvents[1].getDouble("translationX"), 2.0)
+            assertTrue("expected positive horizontal velocity", panEvents[1].getDouble("velocityX") > 100.0)
+            assertEquals(0.65, panEvents[1].getDouble("normalizedX"), 0.05)
+
+            // 2. Hover enter/move/exit and continuous touch pointer-move report local + normalized coordinates (#666).
+            val hoverChanges = mutableListOf<JSONObject>()
+            val hoverMoves = mutableListOf<JSONObject>()
+            val pointerMoves = mutableListOf<JSONObject>()
+            val tracker = CraftNativePointerTrackers.getOrCreate(card)
+            tracker.onHoverChange = { hoverChanges.add(it) }
+            tracker.onHoverMove = { hoverMoves.add(it) }
+            tracker.onPointerMove = { pointerMoves.add(it) }
+            tracker.attach()
+
+            val t2 = t1 + 200
+            listOf(
+                touch(t2, t2, MotionEvent.ACTION_HOVER_ENTER, 50f, 25f),
+                touch(t2, t2 + 16, MotionEvent.ACTION_HOVER_MOVE, 150f, 75f),
+                touch(t2, t2 + 32, MotionEvent.ACTION_HOVER_EXIT, 200f, 100f),
+            ).forEach { ev ->
+                try { tracker.handleHover(ev) } finally { ev.recycle() }
+            }
+            assertEquals(2, hoverChanges.size)
+            assertTrue(hoverChanges[0].getBoolean("hovered"))
+            assertFalse(hoverChanges[1].getBoolean("hovered"))
+            assertEquals(0.25, hoverChanges[0].getDouble("normalizedX"), 0.02)
+            assertEquals(3, hoverMoves.size)
+            assertEquals("changed", hoverMoves[1].getString("state"))
+            assertEquals(150.0, hoverMoves[1].getDouble("x"), 1.0)
+            assertEquals(75.0, hoverMoves[1].getDouble("y"), 1.0)
+            assertEquals(0.75, hoverMoves[1].getDouble("normalizedX"), 0.02)
+            assertEquals(0.75, hoverMoves[1].getDouble("normalizedY"), 0.02)
+
+            pointerMoves.clear()
+            val t3 = t2 + 100
+            listOf(
+                touch(t3, t3, MotionEvent.ACTION_DOWN, 100f, 50f),
+                touch(t3, t3 + 16, MotionEvent.ACTION_MOVE, 140f, 25f),
+                touch(t3, t3 + 32, MotionEvent.ACTION_UP, 140f, 25f),
+            ).forEach { ev ->
+                try { tracker.observeTouch(ev) } finally { ev.recycle() }
+            }
+            assertEquals(3, pointerMoves.size)
+            assertEquals("began", pointerMoves[0].getString("state"))
+            assertEquals(0.5, pointerMoves[0].getDouble("normalizedX"), 0.02)
+            assertEquals("changed", pointerMoves[1].getString("state"))
+            assertEquals("ended", pointerMoves[2].getString("state"))
+
+            CraftNativePans.remove(card)
+            CraftNativePointerTrackers.remove(card)
+            assertNull(CraftNativePans.get(card))
+            assertNull(CraftNativePointerTrackers.get(card))
+        }
+    }
 }

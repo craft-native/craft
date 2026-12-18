@@ -1750,6 +1750,7 @@ internal object CraftNativePointers {
         val route = route(view)
         if (event.actionMasked == MotionEvent.ACTION_CANCEL) {
             state.active = false
+            CraftNativePointerTrackers.observeTouch(view, event)
             return native(event)
         }
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
@@ -1769,9 +1770,12 @@ internal object CraftNativePointers {
         val ancestors = route.drop(1)
         if ("none" in route || "box-only" in ancestors || (state.mode == "box-none" && !state.container)) return false
         val handled = native(event) || (state.mode == "box-only" && state.container && view.isEnabled)
-        if (event.actionMasked == MotionEvent.ACTION_DOWN) state.active = handled
+        val observesPointer = CraftNativePointerTrackers.hasPointerMove(view) && ownsTouch(view)
+        if (observesPointer) CraftNativePointerTrackers.observeTouch(view, event)
+        val result = handled || (observesPointer && event.actionMasked == MotionEvent.ACTION_DOWN)
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) state.active = result
         if (event.actionMasked == MotionEvent.ACTION_UP) state.active = false
-        return handled
+        return result
     }
 }
 
@@ -2012,6 +2016,16 @@ internal class CraftNativeSolidSwitch(context: Context) : View(context) {
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean =
         CraftNativePointers.dispatch(this, event) { super.dispatchTouchEvent(it) }
+
+    internal fun cancelSuperTouch(event: MotionEvent) {
+        val cancel = MotionEvent.obtain(event)
+        try {
+            cancel.action = MotionEvent.ACTION_CANCEL
+            super.onTouchEvent(cancel)
+        } finally {
+            cancel.recycle()
+        }
+    }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (!isEnabled) return false
@@ -2468,6 +2482,505 @@ internal object CraftNativeHoldConfirms {
         controllers[view]?.onTouch(event) == true
 }
 
+private fun craftSanitizedGestureDouble(value: Float): Double =
+    if (value.isFinite()) value.toDouble() else 0.0
+
+private fun craftNativePointerType(event: MotionEvent): String {
+    if (event.pointerCount <= 0) return "unknown"
+    return when (event.getToolType(0)) {
+        MotionEvent.TOOL_TYPE_MOUSE -> "mouse"
+        MotionEvent.TOOL_TYPE_STYLUS, MotionEvent.TOOL_TYPE_ERASER -> "pen"
+        MotionEvent.TOOL_TYPE_FINGER -> "touch"
+        else -> "unknown"
+    }
+}
+
+internal fun craftNativePointerPayload(
+    view: View,
+    xPx: Float,
+    yPx: Float,
+    state: String,
+    pointerType: String,
+): JSONObject {
+    val density = view.resources.displayMetrics.density.takeIf { it.isFinite() && it > 0f } ?: 1f
+    val width = craftSanitizedGestureDouble(view.width.toFloat() / density).coerceAtLeast(0.0)
+    val height = craftSanitizedGestureDouble(view.height.toFloat() / density).coerceAtLeast(0.0)
+    val x = craftSanitizedGestureDouble(xPx / density)
+    val y = craftSanitizedGestureDouble(yPx / density)
+    val normalizedX = if (width > 0.0) (x / width).coerceIn(0.0, 1.0) else 0.0
+    val normalizedY = if (height > 0.0) (y / height).coerceIn(0.0, 1.0) else 0.0
+    return JSONObject()
+        .put("state", state)
+        .put("x", x)
+        .put("y", y)
+        .put("normalizedX", normalizedX)
+        .put("normalizedY", normalizedY)
+        .put("width", width)
+        .put("height", height)
+        .put("pointerType", pointerType)
+}
+
+internal fun craftNativeHoverPayload(
+    view: View,
+    hovered: Boolean,
+    xPx: Float,
+    yPx: Float,
+): JSONObject {
+    val density = view.resources.displayMetrics.density.takeIf { it.isFinite() && it > 0f } ?: 1f
+    val width = craftSanitizedGestureDouble(view.width.toFloat() / density).coerceAtLeast(0.0)
+    val height = craftSanitizedGestureDouble(view.height.toFloat() / density).coerceAtLeast(0.0)
+    val x = craftSanitizedGestureDouble(xPx / density)
+    val y = craftSanitizedGestureDouble(yPx / density)
+    val normalizedX = if (width > 0.0) (x / width).coerceIn(0.0, 1.0) else 0.0
+    val normalizedY = if (height > 0.0) (y / height).coerceIn(0.0, 1.0) else 0.0
+    return JSONObject()
+        .put("hovered", hovered)
+        .put("x", x)
+        .put("y", y)
+        .put("normalizedX", normalizedX)
+        .put("normalizedY", normalizedY)
+        .put("width", width)
+        .put("height", height)
+}
+
+internal fun craftNativePanPayload(
+    view: View,
+    state: String,
+    translationXPx: Float,
+    translationYPx: Float,
+    velocityXPx: Float,
+    velocityYPx: Float,
+    xPx: Float,
+    yPx: Float,
+): JSONObject {
+    val density = view.resources.displayMetrics.density.takeIf { it.isFinite() && it > 0f } ?: 1f
+    val width = craftSanitizedGestureDouble(view.width.toFloat() / density).coerceAtLeast(0.0)
+    val height = craftSanitizedGestureDouble(view.height.toFloat() / density).coerceAtLeast(0.0)
+    val x = craftSanitizedGestureDouble(xPx / density)
+    val y = craftSanitizedGestureDouble(yPx / density)
+    val normalizedX = if (width > 0.0) (x / width).coerceIn(0.0, 1.0) else 0.0
+    val normalizedY = if (height > 0.0) (y / height).coerceIn(0.0, 1.0) else 0.0
+    return JSONObject()
+        .put("state", state)
+        .put("translationX", craftSanitizedGestureDouble(translationXPx / density))
+        .put("translationY", craftSanitizedGestureDouble(translationYPx / density))
+        .put("velocityX", craftSanitizedGestureDouble(velocityXPx / density))
+        .put("velocityY", craftSanitizedGestureDouble(velocityYPx / density))
+        .put("x", x)
+        .put("y", y)
+        .put("normalizedX", normalizedX)
+        .put("normalizedY", normalizedY)
+        .put("width", width)
+        .put("height", height)
+}
+
+/**
+ * Generic continuous pan recognizer (`onPan`) reporting dp translation, dp/s
+ * velocity, and local/normalized pointer coordinates while coexisting cleanly
+ * with `ScrollView` / `FlatList` and row swipe recognizers (#666).
+ */
+internal class CraftNativePanController(private val view: View) {
+    internal var axis: String = "both"
+        private set
+    private var onEvent: ((JSONObject) -> Unit)? = null
+    internal var active: Boolean = false
+        private set
+    internal var lastPayload: JSONObject? = null
+        private set
+    private var candidate = false
+    private var startRawX = 0f
+    private var startRawY = 0f
+    private var lastRawX = 0f
+    private var lastRawY = 0f
+    private var lastLocalX = 0f
+    private var lastLocalY = 0f
+    private var velocityTracker: android.view.VelocityTracker? = null
+    private var lastHandledDownTime = Long.MIN_VALUE
+    private var lastHandledEventTime = Long.MIN_VALUE
+    private var lastHandledAction = -1
+    private var lastHandledResult = false
+
+    private val attachListener = object : View.OnAttachStateChangeListener {
+        override fun onViewAttachedToWindow(v: View) {}
+        override fun onViewDetachedFromWindow(v: View) { cancelIfActive() }
+    }
+
+    init {
+        view.addOnAttachStateChangeListener(attachListener)
+    }
+
+    fun acceptsHorizontal(): Boolean = axis == "both" || axis == "horizontal"
+
+    fun configure(axis: String, onEvent: (JSONObject) -> Unit) {
+        this.axis = parseAxis(axis)
+        this.onEvent = onEvent
+    }
+
+    fun detach() {
+        cancelIfActive()
+        view.removeOnAttachStateChangeListener(attachListener)
+        onEvent = null
+    }
+
+    fun cancelIfActive() {
+        if (active) {
+            val payload = craftNativePanPayload(
+                view,
+                "cancelled",
+                lastRawX - startRawX,
+                lastRawY - startRawY,
+                0f,
+                0f,
+                lastLocalX,
+                lastLocalY,
+            )
+            reset()
+            lastPayload = payload
+            onEvent?.invoke(payload)
+        } else {
+            reset()
+        }
+    }
+
+    private fun reset() {
+        active = false
+        candidate = false
+        velocityTracker?.recycle()
+        velocityTracker = null
+        lastHandledDownTime = Long.MIN_VALUE
+        lastHandledEventTime = Long.MIN_VALUE
+        lastHandledAction = -1
+        lastHandledResult = false
+    }
+
+    private fun addRawMovement(tracker: android.view.VelocityTracker, event: MotionEvent) {
+        val copy = MotionEvent.obtain(event)
+        try {
+            copy.setLocation(event.rawX, event.rawY)
+            tracker.addMovement(copy)
+        } finally {
+            copy.recycle()
+        }
+    }
+
+    private fun checkSlop(dx: Float, dy: Float): Int {
+        val slop = android.view.ViewConfiguration.get(view.context).scaledTouchSlop.toFloat()
+        val absX = kotlin.math.abs(dx)
+        val absY = kotlin.math.abs(dy)
+        return when (axis) {
+            "horizontal" -> when {
+                absY > slop && absY >= absX -> -1
+                absX > slop && absX > absY * 1.2f -> 1
+                else -> 0
+            }
+            "vertical" -> when {
+                absX > slop && absX >= absY -> -1
+                absY > slop && absY > absX * 1.2f -> 1
+                else -> 0
+            }
+            else -> if (kotlin.math.hypot(dx.toDouble(), dy.toDouble()) > slop) 1 else 0
+        }
+    }
+
+    private fun emit(state: String, event: MotionEvent) {
+        val tracker = velocityTracker
+        var vx = 0f
+        var vy = 0f
+        if (tracker != null) {
+            tracker.computeCurrentVelocity(1000)
+            vx = tracker.xVelocity
+            vy = tracker.yVelocity
+        }
+        val payload = craftNativePanPayload(
+            view,
+            state,
+            event.rawX - startRawX,
+            event.rawY - startRawY,
+            vx,
+            vy,
+            event.x,
+            event.y,
+        )
+        lastPayload = payload
+        onEvent?.invoke(payload)
+    }
+
+    fun onInterceptTouch(event: MotionEvent): Boolean {
+        if (!CraftNativePointers.ownsTouch(view)) return false
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                reset()
+                startRawX = event.rawX
+                startRawY = event.rawY
+                lastRawX = event.rawX
+                lastRawY = event.rawY
+                lastLocalX = event.x
+                lastLocalY = event.y
+                candidate = true
+                velocityTracker = android.view.VelocityTracker.obtain().also { addRawMovement(it, event) }
+                return false
+            }
+            MotionEvent.ACTION_MOVE -> {
+                velocityTracker?.let { addRawMovement(it, event) }
+                lastRawX = event.rawX
+                lastRawY = event.rawY
+                lastLocalX = event.x
+                lastLocalY = event.y
+                if (!active && candidate) {
+                    val decision = checkSlop(event.rawX - startRawX, event.rawY - startRawY)
+                    if (decision < 0) {
+                        candidate = false
+                        return false
+                    }
+                    if (decision > 0) {
+                        active = true
+                        view.parent?.requestDisallowInterceptTouchEvent(true)
+                        emit("began", event)
+                        lastHandledDownTime = event.downTime
+                        lastHandledEventTime = event.eventTime
+                        lastHandledAction = event.actionMasked
+                        lastHandledResult = true
+                        return true
+                    }
+                }
+                return active
+            }
+            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (active) {
+                    velocityTracker?.let { addRawMovement(it, event) }
+                    emit(if (event.actionMasked == MotionEvent.ACTION_UP) "ended" else "cancelled", event)
+                }
+                reset()
+                return false
+            }
+        }
+        return false
+    }
+
+    fun onTouch(event: MotionEvent): Boolean {
+        if (!CraftNativePointers.ownsTouch(view) && event.actionMasked != MotionEvent.ACTION_CANCEL) return false
+        if (event.downTime == lastHandledDownTime &&
+            event.eventTime == lastHandledEventTime &&
+            event.actionMasked == lastHandledAction
+        ) {
+            return lastHandledResult
+        }
+        val result = when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                if (!candidate && !active) {
+                    reset()
+                    startRawX = event.rawX
+                    startRawY = event.rawY
+                    lastRawX = event.rawX
+                    lastRawY = event.rawY
+                    lastLocalX = event.x
+                    lastLocalY = event.y
+                    candidate = true
+                    velocityTracker = android.view.VelocityTracker.obtain().also { addRawMovement(it, event) }
+                }
+                false
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val tracker = velocityTracker ?: android.view.VelocityTracker.obtain().also { velocityTracker = it }
+                addRawMovement(tracker, event)
+                lastRawX = event.rawX
+                lastRawY = event.rawY
+                lastLocalX = event.x
+                lastLocalY = event.y
+                if (!active && candidate) {
+                    val decision = checkSlop(event.rawX - startRawX, event.rawY - startRawY)
+                    if (decision < 0) {
+                        candidate = false
+                        false
+                    } else if (decision > 0) {
+                        active = true
+                        view.parent?.requestDisallowInterceptTouchEvent(true)
+                        emit("began", event)
+                        true
+                    } else {
+                        false
+                    }
+                } else if (active) {
+                    emit("changed", event)
+                    true
+                } else {
+                    false
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (active) {
+                    velocityTracker?.let { addRawMovement(it, event) }
+                    emit(if (event.actionMasked == MotionEvent.ACTION_UP) "ended" else "cancelled", event)
+                    reset()
+                    true
+                } else {
+                    reset()
+                    false
+                }
+            }
+            else -> active
+        }
+        if (event.actionMasked != MotionEvent.ACTION_UP && event.actionMasked != MotionEvent.ACTION_CANCEL) {
+            lastHandledDownTime = event.downTime
+            lastHandledEventTime = event.eventTime
+            lastHandledAction = event.actionMasked
+            lastHandledResult = result
+        }
+        return result
+    }
+
+    companion object {
+        internal fun parseAxis(raw: Any?): String = when ((raw as? String)?.trim()?.lowercase()) {
+            "horizontal" -> "horizontal"
+            "vertical" -> "vertical"
+            else -> "both"
+        }
+    }
+}
+
+internal object CraftNativePans {
+    private val controllers = WeakHashMap<View, CraftNativePanController>()
+
+    fun get(view: View): CraftNativePanController? = controllers[view]
+
+    fun getOrCreate(view: View): CraftNativePanController =
+        controllers.getOrPut(view) { CraftNativePanController(view) }
+
+    fun remove(view: View) {
+        controllers.remove(view)?.detach()
+    }
+
+    fun acceptsHorizontal(view: View): Boolean =
+        controllers[view]?.acceptsHorizontal() == true && CraftNativePointers.ownsTouch(view)
+
+    fun onTouch(view: View, event: MotionEvent): Boolean =
+        controllers[view]?.onTouch(event) == true
+}
+
+/**
+ * Continuous hover (`View.OnHoverListener`) and passive touch pointer-move
+ * tracker (`onHoverChange`, `onHoverMove`, `onPointerMove`) on Android (#666).
+ */
+internal class CraftNativePointerTracker(private val view: View) {
+    var onHoverChange: ((JSONObject) -> Unit)? = null
+    var onHoverMove: ((JSONObject) -> Unit)? = null
+    var onPointerMove: ((JSONObject) -> Unit)? = null
+    internal var hovering: Boolean = false
+        private set
+    internal var lastPayload: JSONObject? = null
+        private set
+    private var touchActive = false
+    private var attached = false
+
+    val hasPointerMove: Boolean get() = onPointerMove != null
+
+    fun attach() {
+        if (attached) return
+        attached = true
+        view.setOnHoverListener { _, event -> handleHover(event) }
+    }
+
+    fun detach() {
+        if (attached) {
+            view.setOnHoverListener(null)
+            attached = false
+        }
+        hovering = false
+        touchActive = false
+        onHoverChange = null
+        onHoverMove = null
+        onPointerMove = null
+    }
+
+    internal fun handleHover(event: MotionEvent): Boolean {
+        if (!CraftNativePointers.ownsTouch(view)) return false
+        val pointerType = craftNativePointerType(event)
+        return when (event.actionMasked) {
+            MotionEvent.ACTION_HOVER_ENTER -> {
+                hovering = true
+                val hover = craftNativeHoverPayload(view, true, event.x, event.y)
+                val move = craftNativePointerPayload(view, event.x, event.y, "began", pointerType)
+                lastPayload = move
+                onHoverChange?.invoke(hover)
+                onHoverMove?.invoke(move)
+                onPointerMove?.invoke(move)
+                true
+            }
+            MotionEvent.ACTION_HOVER_MOVE -> {
+                val move = craftNativePointerPayload(view, event.x, event.y, "changed", pointerType)
+                lastPayload = move
+                onHoverMove?.invoke(move)
+                onPointerMove?.invoke(move)
+                true
+            }
+            MotionEvent.ACTION_HOVER_EXIT -> {
+                val was = hovering
+                hovering = false
+                val hover = craftNativeHoverPayload(view, false, event.x, event.y)
+                val move = craftNativePointerPayload(view, event.x, event.y, "ended", pointerType)
+                lastPayload = move
+                if (was) onHoverChange?.invoke(hover)
+                onHoverMove?.invoke(move)
+                onPointerMove?.invoke(move)
+                true
+            }
+            else -> false
+        }
+    }
+
+    internal fun observeTouch(event: MotionEvent) {
+        val callback = onPointerMove ?: return
+        val pointerType = craftNativePointerType(event)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                touchActive = true
+                val payload = craftNativePointerPayload(view, event.x, event.y, "began", pointerType)
+                lastPayload = payload
+                callback(payload)
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (!touchActive) return
+                val payload = craftNativePointerPayload(view, event.x, event.y, "changed", pointerType)
+                lastPayload = payload
+                callback(payload)
+            }
+            MotionEvent.ACTION_UP -> {
+                if (!touchActive) return
+                touchActive = false
+                val payload = craftNativePointerPayload(view, event.x, event.y, "ended", pointerType)
+                lastPayload = payload
+                callback(payload)
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                if (!touchActive) return
+                touchActive = false
+                val payload = craftNativePointerPayload(view, event.x, event.y, "cancelled", pointerType)
+                lastPayload = payload
+                callback(payload)
+            }
+        }
+    }
+}
+
+internal object CraftNativePointerTrackers {
+    private val trackers = WeakHashMap<View, CraftNativePointerTracker>()
+
+    fun get(view: View): CraftNativePointerTracker? = trackers[view]
+
+    fun getOrCreate(view: View): CraftNativePointerTracker =
+        trackers.getOrPut(view) { CraftNativePointerTracker(view) }
+
+    fun remove(view: View) {
+        trackers.remove(view)?.detach()
+    }
+
+    fun hasPointerMove(view: View): Boolean = trackers[view]?.hasPointerMove == true
+
+    fun observeTouch(view: View, event: MotionEvent) {
+        trackers[view]?.observeTouch(event)
+    }
+}
+
 internal class CraftNativePointerSeekBar(context: Context) : SeekBar(context) {
     override fun dispatchTouchEvent(event: MotionEvent): Boolean =
         CraftNativePointers.dispatch(this, event) { super.dispatchTouchEvent(it) }
@@ -2845,7 +3358,18 @@ internal class CraftNativeFlexLayout(context: Context) : LinearLayout(context) {
                 MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_UP -> swipeCandidate = false
             }
         }
+        CraftNativePans.get(this)?.let { if (it.onInterceptTouch(event)) return true }
         return super.onInterceptTouchEvent(event)
+    }
+
+    internal fun cancelSuperTouch(event: MotionEvent) {
+        val cancel = MotionEvent.obtain(event)
+        try {
+            cancel.action = MotionEvent.ACTION_CANCEL
+            super.onTouchEvent(cancel)
+        } finally {
+            cancel.recycle()
+        }
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -2884,7 +3408,25 @@ internal class CraftNativeFlexLayout(context: Context) : LinearLayout(context) {
             }
             return true
         }
-        val tracking = rowSwipe != null && swipeCandidate
+        val pan = CraftNativePans.get(this)
+        if (pan != null && CraftNativePointers.ownsTouch(this)) {
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                pan.onTouch(event)
+                super.onTouchEvent(event)
+                return true
+            }
+            val wasActive = pan.active
+            if (pan.onTouch(event)) {
+                if (!wasActive && event.actionMasked == MotionEvent.ACTION_MOVE) {
+                    val cancel = MotionEvent.obtain(event)
+                    cancel.action = MotionEvent.ACTION_CANCEL
+                    super.onTouchEvent(cancel)
+                    cancel.recycle()
+                }
+                return true
+            }
+        }
+        val tracking = (rowSwipe != null && swipeCandidate) || pan != null
         if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN)
             swipeCandidate = false
         val handled = (event.actionMasked == MotionEvent.ACTION_CANCEL || CraftNativePointers.ownsTouch(this)) && super.onTouchEvent(event)
@@ -2898,6 +3440,7 @@ internal class CraftNativeFlexLayout(context: Context) : LinearLayout(context) {
     }
     override fun onDetachedFromWindow() {
         resetRowSwipe()
+        CraftNativePans.get(this)?.cancelIfActive()
         watchRevealScroll(false)
         animate().setUpdateListener(null).cancel()
         revealVelocity?.recycle()
@@ -5416,6 +5959,16 @@ private class CraftNativeTextField(context: Context) : EditText(context) {
         super.onFocusChanged(focused, direction, previouslyFocusedRect)
         refreshClearButton()
     }
+    internal fun cancelSuperTouch(event: MotionEvent) {
+        val cancel = MotionEvent.obtain(event)
+        try {
+            cancel.action = MotionEvent.ACTION_CANCEL
+            super.onTouchEvent(cancel)
+        } finally {
+            cancel.recycle()
+        }
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         val inClear = showsClear() && if (layoutDirection == View.LAYOUT_DIRECTION_RTL) event.x <= compoundPaddingLeft else event.x >= width - compoundPaddingRight
         if (event.actionMasked == MotionEvent.ACTION_DOWN && inClear) { clearPressed = true; return true }
@@ -5908,6 +6461,16 @@ internal class CraftNativeModalView(context: Context) : FrameLayout(context) {
         onRequestClose = null
         onDismissComplete = null
         focusToRestore = null
+    }
+
+    internal fun cancelSuperTouch(event: MotionEvent) {
+        val cancel = MotionEvent.obtain(event)
+        try {
+            cancel.action = MotionEvent.ACTION_CANCEL
+            super.onTouchEvent(cancel)
+        } finally {
+            cancel.recycle()
+        }
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -7862,6 +8425,7 @@ class MainActivity : AppCompatActivity() {
             || screenX > location[0] + view.width || screenY > location[1] + view.height) return false
         if (view is android.widget.HorizontalScrollView && view.canScrollHorizontally(if (dx < 0) 1 else -1)) return true
         if (view is CraftNativeFlexLayout && view.acceptsRowSwipe(if (dx < 0) "left" else "right")) return true
+        if (CraftNativePans.acceptsHorizontal(view)) return true
         if (view !is ViewGroup) return false
         for (index in view.childCount - 1 downTo 0) {
             if (horizontalScrollCanConsume(view.getChildAt(index), screenX, screenY, dx)) return true
@@ -7878,6 +8442,7 @@ class MainActivity : AppCompatActivity() {
             || screenX > location[0] + view.width || screenY > location[1] + view.height) return false
         if (view is android.widget.HorizontalScrollView) return true
         if (direction != null && view is CraftNativeFlexLayout && view.acceptsRowSwipe(direction)) return true
+        if (CraftNativePans.acceptsHorizontal(view)) return true
         if (view !is ViewGroup) return false
         for (index in view.childCount - 1 downTo 0) {
             if (horizontalScrollAtPoint(view.getChildAt(index), screenX, screenY, direction)) return true
@@ -10044,6 +10609,13 @@ class MainActivity : AppCompatActivity() {
                     control.setOnTouchListener { view, event ->
                         if (!CraftNativePointers.ownsTouch(view) && event.actionMasked != MotionEvent.ACTION_CANCEL) return@setOnTouchListener false
                         val holdSuppressed = CraftNativeHoldConfirms.onTouch(view, event)
+                        val panConsumed = CraftNativePans.onTouch(view, event)
+                        if (panConsumed && event.actionMasked == android.view.MotionEvent.ACTION_MOVE) {
+                            CraftNativePressHolds.ended(view)
+                            view.alpha = screen.pressBaseOpacities[view] ?: 1f
+                            if (screen.pressBaseBackgrounds.containsKey(view)) view.background = screen.pressBaseBackgrounds[view]
+                            return@setOnTouchListener true
+                        }
                         when (event.actionMasked) {
                             android.view.MotionEvent.ACTION_DOWN -> {
                                 val active = screen.pressActiveOpacities[view] ?: 1f
@@ -10089,7 +10661,7 @@ class MainActivity : AppCompatActivity() {
                                 // outside the control before lifting, is not a press.
                                 val inside = event.x in 0f..view.width.toFloat() && event.y in 0f..view.height.toFloat()
                                 if (event.actionMasked == android.view.MotionEvent.ACTION_UP && !held && inside) {
-                                    if (!holdSuppressed) dispatchNativePress(screen, view)
+                                    if (!holdSuppressed && !panConsumed) dispatchNativePress(screen, view)
                                 }
                                 true
                             }
@@ -10101,6 +10673,11 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     control.setOnTouchListener { view, event ->
                         val holdSuppressed = CraftNativeHoldConfirms.onTouch(view, event)
+                        val panConsumed = CraftNativePans.onTouch(view, event)
+                        if (panConsumed && event.actionMasked == android.view.MotionEvent.ACTION_MOVE) {
+                            if (view is CraftNativeFlexLayout) view.cancelSuperTouch(event) else view.isPressed = false
+                            return@setOnTouchListener true
+                        }
                         when (event.actionMasked) {
                             android.view.MotionEvent.ACTION_DOWN -> screen.pressInHandlers[view]?.let { current ->
                                 send(screen, "EVENT", JSONObject().put("handlerName", current).put("nativeEvent", JSONObject()))
@@ -10109,7 +10686,7 @@ class MainActivity : AppCompatActivity() {
                                 screen.pressOutHandlers[view]?.let { current ->
                                     send(screen, "EVENT", JSONObject().put("handlerName", current).put("nativeEvent", JSONObject()))
                                 }
-                                if (holdSuppressed) {
+                                if (holdSuppressed || panConsumed) {
                                     val cancel = android.view.MotionEvent.obtain(event)
                                     try {
                                         cancel.action = android.view.MotionEvent.ACTION_CANCEL
@@ -10226,11 +10803,56 @@ class MainActivity : AppCompatActivity() {
                 control.isClickable = true
                 control.setOnTouchListener { view, event ->
                     CraftNativeHoldConfirms.onTouch(view, event)
+                    CraftNativePans.onTouch(view, event)
                     true
                 }
             }
         } else {
             CraftNativeHoldConfirms.remove(control)
+        }
+        val panHandler = craftNativeEventName(events, "onPan")
+            .takeUnless { longPressDisabled || !craftNativeBoolean(props.opt("panEnabled"), true) }
+            .orEmpty()
+        if (panHandler.isNotBlank()) {
+            val panAxis = CraftNativePanController.parseAxis(props.opt("panAxis"))
+            CraftNativePans.getOrCreate(control).configure(panAxis) { payload ->
+                send(screen, "EVENT", JSONObject().put("handlerName", panHandler).put("nativeEvent", payload))
+            }
+            if (control !is CraftNativeFlexLayout && (!control.isClickable || type == "Button" || type == "Link")) {
+                control.setOnTouchListener { view, event ->
+                    val handled = CraftNativePans.onTouch(view, event)
+                    if (handled && event.actionMasked == android.view.MotionEvent.ACTION_MOVE) {
+                        view.isPressed = false
+                        return@setOnTouchListener true
+                    }
+                    if (handled && event.actionMasked == android.view.MotionEvent.ACTION_UP) {
+                        view.isPressed = false
+                        return@setOnTouchListener true
+                    }
+                    handled || (!view.isClickable && event.actionMasked == android.view.MotionEvent.ACTION_DOWN)
+                }
+            }
+        } else {
+            CraftNativePans.remove(control)
+            if (type == "Button" || type == "Link") control.setOnTouchListener(null)
+        }
+        val hoverChangeHandler = craftNativeEventName(events, "onHoverChange").takeUnless { longPressDisabled }.orEmpty()
+        val hoverMoveHandler = craftNativeEventName(events, "onHoverMove").takeUnless { longPressDisabled }.orEmpty()
+        val pointerMoveHandler = craftNativeEventName(events, "onPointerMove").takeUnless { longPressDisabled }.orEmpty()
+        if (hoverChangeHandler.isNotBlank() || hoverMoveHandler.isNotBlank() || pointerMoveHandler.isNotBlank()) {
+            val tracker = CraftNativePointerTrackers.getOrCreate(control)
+            tracker.onHoverChange = if (hoverChangeHandler.isNotBlank()) {
+                { payload -> send(screen, "EVENT", JSONObject().put("handlerName", hoverChangeHandler).put("nativeEvent", payload)) }
+            } else null
+            tracker.onHoverMove = if (hoverMoveHandler.isNotBlank()) {
+                { payload -> send(screen, "EVENT", JSONObject().put("handlerName", hoverMoveHandler).put("nativeEvent", payload)) }
+            } else null
+            tracker.onPointerMove = if (pointerMoveHandler.isNotBlank()) {
+                { payload -> send(screen, "EVENT", JSONObject().put("handlerName", pointerMoveHandler).put("nativeEvent", payload)) }
+            } else null
+            tracker.attach()
+        } else {
+            CraftNativePointerTrackers.remove(control)
         }
         if (hasConfiguredMenu) {
             val menu = screen.contextMenus.getOrPut(control) { CraftNativeContextMenu(control) }
@@ -12469,7 +13091,12 @@ class MainActivity : AppCompatActivity() {
         screen.pressUnderlayHideHandlers.keys.removeAll(released)
         screen.pressUnderlayColors.keys.removeAll(released)
         screen.pressBaseBackgrounds.keys.removeAll(released)
-        released.forEach { screen.contextMenus.remove(it)?.clear() }
+        released.forEach {
+            screen.contextMenus.remove(it)?.clear()
+            CraftNativeHoldConfirms.remove(it)
+            CraftNativePans.remove(it)
+            CraftNativePointerTrackers.remove(it)
+        }
         screen.longPressHandlers.keys.removeAll(released)
         screen.layoutHandlers.keys.removeAll(released)
         screen.layoutListeners.forEach { (view, listener) ->

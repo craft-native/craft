@@ -53,7 +53,7 @@ class NativeHostileNumbersTest {
             "listRole", "locale", "loop", "mapType", "markers", "maxLength", "maximumDate", "maximumTrackTintColor",
             "maximumValue", "minimumDate", "minimumTrackTintColor", "minimumValue", "minuteInterval", "mode",
             "mostRecentEventCount", "multiline", "muted", "name", "nonModal", "numColumns", "numberOfLines",
-            "objectFit", "objectPosition", "onEndReachedThreshold", "opacity", "pageIndex", "pagingEnabled", "passwordRules", "paused",
+            "objectFit", "objectPosition", "onEndReachedThreshold", "opacity", "pageIndex", "pagingEnabled", "panAxis", "panEnabled", "passwordRules", "paused",
             "pictureInPicture", "pitchEnabled", "placeholder", "placeholderTextColor", "pointerEvents", "polylines",
             "presentationStyle", "preserveAspectRatio", "pressFeedback", "pressfeedback", "progressBackgroundColor", "progressViewOffset", "pulse",
             "refreshControl", "refreshIndicator", "refreshindicator", "refreshing", "region", "repeatCount",

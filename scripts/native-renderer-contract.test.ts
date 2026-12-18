@@ -6081,3 +6081,50 @@ describe('hold-to-confirm press progress, gradient skeleton shimmer, and Android
     expect(androidNavigationTest).toContain('fun polishControlsSupportSolidSwitchSquashGradientShimmerAndHoldToConfirm()')
   })
 })
+
+describe('continuous pan and pointer-move gestures with velocity across TypeScript, iOS, Android, and macOS (#666)', () => {
+  it('exposes onPan, panAxis/panEnabled, onHoverMove, and onPointerMove contracts across all maintained hosts (#666)', () => {
+    const macos = readFileSync(join(root, 'packages/macos/templates/CraftMacRenderer.swift'), 'utf8')
+    const iosHybrid = readFileSync(join(root, 'packages/ios/templates/CraftHybrid.swift'), 'utf8')
+
+    // TypeScript public types & props
+    expect(componentTypes).toContain("export type GesturePhase = 'began' | 'changed' | 'ended' | 'cancelled'")
+    expect(componentTypes).toContain("export type PanAxis = 'both' | 'horizontal' | 'vertical'")
+    expect(componentTypes).toContain('export interface PanEvent {')
+    expect(componentTypes).toContain('export interface PointerMoveEvent {')
+    expect(componentTypes).toContain('export interface HoverEvent {')
+    expect(componentTypes).toContain('onPan?: (event: PanEvent) => void')
+    expect(componentTypes).toContain('panEnabled?: boolean')
+    expect(componentTypes).toContain('panAxis?: PanAxis')
+    expect(componentTypes).toContain('onHoverChange?: (event: HoverEvent) => void')
+    expect(componentTypes).toContain('onHoverMove?: (event: PointerMoveEvent) => void')
+    expect(componentTypes).toContain('onPointerMove?: (event: PointerMoveEvent) => void')
+
+    // macOS AppKit host
+    expect(macos).toContain('if wantsMove { options.insert(.mouseMoved) }')
+    expect(macos).toContain('override func mouseMoved(with event: NSEvent)')
+    expect(macos).toContain('func panPayload(state: String, translation: CGPoint, velocity: CGPoint, at local: NSPoint)')
+    expect(macos).toContain('fire("onPan", panPayload(')
+    expect(macos).toContain('fire("onHoverMove", pointerPayload(')
+    expect(macos).toContain('fire("onPointerMove", pointerPayload(')
+
+    // iOS UIKit host + tab-swipe coexistence
+    expect(ios).toContain('final class CraftNativePanGesture: UIPanGestureRecognizer, UIGestureRecognizerDelegate')
+    expect(ios).toContain('if other is CraftNativePanGesture { return false }')
+    expect(ios).toContain('other is CraftNativeRowSwipe || other.delegate is CraftRowSwipeReveal')
+    expect(ios).toContain('final class CraftNativeHoverController: NSObject')
+    expect(ios).toContain('UIHoverGestureRecognizer()')
+    expect(ios).toContain('final class CraftNativePointerMoveGesture: UIGestureRecognizer, UIGestureRecognizerDelegate')
+    expect(iosHybrid).toContain('if let pan = recognizer as? CraftNativePanGesture, pan.acceptsHorizontal')
+    expect(iosNativeUnitTests).toContain('final class NativePanAndPointerUnitTests: XCTestCase')
+
+    // Android View host + scroll/row-swipe/tab-swipe coexistence
+    expect(android).toContain('internal class CraftNativePanController(private val view: View)')
+    expect(android).toContain('internal object CraftNativePans')
+    expect(android).toContain('internal class CraftNativePointerTracker(private val view: View)')
+    expect(android).toContain('internal object CraftNativePointerTrackers')
+    expect(android).toContain('MotionEvent.ACTION_HOVER_MOVE')
+    expect(android).toContain('if (CraftNativePans.acceptsHorizontal(view)) return true')
+    expect(androidNavigationTest).toContain('fun panAndPointerMoveTrackTranslationVelocityCoordinatesAndAxisCoexistence()')
+  })
+})
