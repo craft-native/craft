@@ -8932,6 +8932,212 @@ final class NativeAnimationNextUnitTests: XCTestCase {
         XCTAssertNil(pill.layer.animation(forKey: "craft.change.cornerRadius"), "unchanged cornerRadius must not animate")
         XCTAssertNil(pill.layer.animation(forKey: "craft.change.opacity"), "unchanged opacity must not animate")
     }
+
+    private func svgRingDocument(dashArray: Any = "120 120", dashOffset: CGFloat = 120) -> [String: Any] {
+        [
+            "id": "root",
+            "type": "View",
+            "style": ["width": 200, "height": 200, "backgroundColor": "#ffffff"],
+            "children": [
+                [
+                    "id": "svg-root",
+                    "type": "Svg",
+                    "props": ["testID": "progress-ring", "viewBox": [0, 0, 48, 48]],
+                    "style": ["position": "absolute", "left": 20, "top": 20, "width": 48, "height": 48],
+                    "children": [
+                        [
+                            "id": "ring",
+                            "type": "Path",
+                            "props": [
+                                "geometry": [0, 4, 24, 1, 44, 24],
+                                "fill": "none",
+                                "stroke": "#2563eb",
+                                "strokeWidth": 4,
+                                "strokeDasharray": dashArray,
+                                "strokeDashoffset": dashOffset,
+                                "strokeLinecap": "round",
+                            ],
+                        ],
+                    ],
+                ],
+            ],
+        ]
+    }
+
+    func testSvgDashArrayStringParsingAndScalarAnimateKeyframes() throws {
+        XCTAssertEqual(CraftNativeSvgView.parseDashArray("24 12"), [24, 12])
+        XCTAssertEqual(CraftNativeSvgView.parseDashArray("10, 5.5"), [10, 5.5])
+        XCTAssertEqual(CraftNativeSvgView.parseDashArray("none"), [])
+        XCTAssertEqual(CraftNativeSvgView.parseDashArray([12, -4, true, Double.nan, 6] as [Any]), [12, 6])
+
+        let dashAnimate: [String: Any] = [
+            "attributeName": "stroke-dashoffset",
+            "duration": 2.0,
+            "from": 100,
+            "to": 0,
+            "repeatCount": 1,
+            "fill": "freeze",
+            "easing": "easeInOut",
+        ]
+        XCTAssertEqual(try XCTUnwrap(CraftNativeSvgView.scalarKeyframe(dashAnimate, attribute: "strokeDashoffset", at: 0)), 100, accuracy: 0.01)
+        XCTAssertEqual(try XCTUnwrap(CraftNativeSvgView.scalarKeyframe(dashAnimate, attribute: "strokeDashoffset", at: 1.0)), 50, accuracy: 0.01)
+        // easeInOut at t=0.25 -> 2 * 0.25^2 = 0.125 -> 100 - 12.5 = 87.5
+        XCTAssertEqual(try XCTUnwrap(CraftNativeSvgView.scalarKeyframe(dashAnimate, attribute: "strokeDashoffset", at: 0.5)), 87.5, accuracy: 0.01)
+        // Frozen at final frame once repeatCount elapses.
+        XCTAssertEqual(try XCTUnwrap(CraftNativeSvgView.scalarKeyframe(dashAnimate, attribute: "strokeDashoffset", at: 2.5)), 0, accuracy: 0.01)
+        var nonFrozen = dashAnimate
+        nonFrozen.removeValue(forKey: "fill")
+        XCTAssertNil(CraftNativeSvgView.scalarKeyframe(nonFrozen, attribute: "strokeDashoffset", at: 2.5))
+
+        let children: [Any] = [[
+            "type": "Path",
+            "children": [["type": "Animate", "props": dashAnimate]],
+        ]]
+        XCTAssertEqual(CraftNativeSvgView.cycleDuration(children), 2.0, accuracy: 0.001)
+    }
+
+    func testSvgStrokeDashoffsetAnimatesAcrossCraftAnimationNextAndRespectsReduceMotion() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 200, height: 200)
+        let host = CraftNativeScreenController(config: CraftConfig())
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.rootViewController = nil; window.isHidden = true }
+
+        host.render(svgRingDocument(dashArray: "120 120", dashOffset: 120))
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        let svg = try XCTUnwrap(find("progress-ring", in: host.view) as? CraftNativeSvgView)
+        XCTAssertTrue(svg.layer is CraftNativeSvgLayer, "CraftNativeSvgView must be backed by CraftNativeSvgLayer")
+        XCTAssertEqual(svg.currentStrokeDashoffsets()["ring"] ?? -1, 120, accuracy: 0.01)
+
+        host.beginAnimatedChange(["duration": 0.4, "curve": "spring", "bounce": 0.15], reduceMotion: false)
+        host.render(svgRingDocument(dashArray: "120 120", dashOffset: 0))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        XCTAssertTrue(svg.layer.animation(forKey: "craft.change.craftStrokeProgress") is CASpringAnimation,
+                      "strokeDashoffset change must spring-animate craftStrokeProgress on CraftNativeSvgLayer")
+        XCTAssertEqual(svg.transitionFromDashoffsets?["ring"] ?? -1, 120, accuracy: 0.01)
+        svg.transitionProgressOverride = 0.5
+        XCTAssertEqual(svg.effectiveStrokeDashoffset(for: "ring", target: 0), 60, accuracy: 0.01)
+        let rendered = UIGraphicsImageRenderer(size: svg.bounds.size).image { _ in svg.draw(svg.bounds) }
+        XCTAssertGreaterThan(rendered.size.width, 0)
+        svg.transitionProgressOverride = nil
+
+        // Reduce Motion suppresses strokeDashoffset Core Animation and cleans prior state.
+        host.beginAnimatedChange(["duration": 0.3, "curve": "spring"], reduceMotion: true)
+        XCTAssertNil(svg.transitionFromDashoffsets)
+        XCTAssertNil(svg.layer.animation(forKey: "craft.change.craftStrokeProgress"))
+        host.render(svgRingDocument(dashArray: "120 120", dashOffset: 90))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertNil(svg.layer.animation(forKey: "craft.change.craftStrokeProgress"))
+        XCTAssertNil(svg.transitionFromDashoffsets)
+    }
+
+    func testMultiStageKeyframesAnimateTargetedViewInPlaceAndSanitizeHostileValues() throws {
+        // Hostile spec options and oversized/non-monotonic keyframes sanitize safely.
+        let hostileFrames = (0..<40).map { i -> [String: Any] in
+            ["offset": i == 5 ? Double.nan : Double(i) / 40.0, "scale": i == 0 ? true : 1.0]
+        }
+        let hostileSpec = CraftNativeAnimationSpec([
+            "duration": Double.nan,
+            "bounce": true,
+            "curve": "invalid",
+            "keyframes": hostileFrames,
+        ])
+        XCTAssertEqual(hostileSpec.duration, 0.35, accuracy: 0.001)
+        XCTAssertEqual(hostileSpec.bounce, 0, accuracy: 0.001)
+        XCTAssertEqual(hostileSpec.curve, "spring")
+        XCTAssertEqual(hostileSpec.keyframes.count, 32, "keyframes must be capped at 32 stages")
+        XCTAssertNil(hostileSpec.keyframes.first?.scale, "Bool scale must be rejected")
+
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 320, height: 240)
+        let host = CraftNativeScreenController(config: CraftConfig())
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.rootViewController = nil; window.isHidden = true }
+
+        host.render(cardDocument(width: 80, height: 80, radius: 16, opacity: 1.0, scale: 1.0))
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        let pill = try XCTUnwrap(find("anim-pill", in: host.view))
+
+        // In-place elastic multi-stage keyframes without mutating VDOM props (#664).
+        host.beginAnimatedChange([
+            "duration": 0.45,
+            "curve": "easeInOut",
+            "target": "anim-pill",
+            "keyframes": [
+                ["offset": 0.0, "scale": 0.72, "opacity": 0.6, "cornerRadius": 8],
+                ["offset": 0.45, "scale": 1.24, "opacity": 1.0, "cornerRadius": 22],
+                ["offset": 0.78, "scale": 0.94, "cornerRadius": 14],
+                ["offset": 1.0, "scale": 1.0, "opacity": 1.0, "cornerRadius": 16],
+            ],
+        ], reduceMotion: false)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        let transformAnim = try XCTUnwrap(pill.layer.animation(forKey: "craft.change.transform") as? CAKeyframeAnimation)
+        XCTAssertEqual(transformAnim.values?.count, 4)
+        XCTAssertEqual(transformAnim.keyTimes?.map(\.doubleValue) ?? [], [0.0, 0.45, 0.78, 1.0])
+        let opacityAnim = try XCTUnwrap(pill.layer.animation(forKey: "craft.change.opacity") as? CAKeyframeAnimation)
+        XCTAssertEqual(opacityAnim.values?.count, 3)
+        XCTAssertEqual(opacityAnim.keyTimes?.map(\.doubleValue) ?? [], [0.0, 0.45, 1.0])
+        let cornerAnim = try XCTUnwrap(pill.layer.animation(forKey: "craft.change.cornerRadius") as? CAKeyframeAnimation)
+        XCTAssertEqual((cornerAnim.values as? [NSNumber])?.map(\.doubleValue) ?? [], [8, 22, 14, 16])
+
+        // Reduce Motion suppresses keyframe bounce animations.
+        host.beginAnimatedChange([
+            "duration": 0.45,
+            "target": "anim-pill",
+            "keyframes": [
+                ["offset": 0.0, "scale": 0.7],
+                ["offset": 0.5, "scale": 1.25],
+                ["offset": 1.0, "scale": 1.0],
+            ],
+        ], reduceMotion: true)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertNil(pill.layer.animation(forKey: "craft.change.transform"))
+        XCTAssertNil(pill.layer.animation(forKey: "craft.change.cornerRadius"))
+        XCTAssertNil(pill.layer.animation(forKey: "craft.change.opacity"))
+    }
+
+    func testMultiStageKeyframesAnimateSvgStrokeDashoffset() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 200, height: 200)
+        let host = CraftNativeScreenController(config: CraftConfig())
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.rootViewController = nil; window.isHidden = true }
+
+        host.render(svgRingDocument(dashArray: [100], dashOffset: 100))
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        let svg = try XCTUnwrap(find("progress-ring", in: host.view) as? CraftNativeSvgView)
+
+        host.beginAnimatedChange([
+            "duration": 0.4,
+            "curve": "linear",
+            "target": "progress-ring",
+            "keyframes": [
+                ["offset": 0.0, "strokeDashoffset": 100],
+                ["offset": 0.5, "strokeDashoffset": 20],
+                ["offset": 1.0, "strokeDashoffset": 0],
+            ],
+        ], reduceMotion: false)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        XCTAssertTrue(svg.layer.animation(forKey: "craft.change.craftStrokeProgress") is CABasicAnimation)
+        XCTAssertEqual(svg.transitionKeyframeDashoffsets ?? [], [100, 20, 0])
+        svg.transitionProgressOverride = 0.5
+        XCTAssertEqual(svg.effectiveStrokeDashoffset(for: "ring", target: 0), 20, accuracy: 0.01)
+        svg.transitionProgressOverride = 0.75
+        XCTAssertEqual(svg.effectiveStrokeDashoffset(for: "ring", target: 0), 10, accuracy: 0.01)
+        svg.transitionProgressOverride = nil
+    }
 }
 
 /// Real UIKit verification of `transformOrigin` (`CALayer.anchorPoint` with

@@ -7149,13 +7149,62 @@ final class CraftRefreshIndicator {
     }
 }
 
+/// Custom `CALayer` backing `CraftNativeSvgView` so `craft.animation.next()`
+/// can drive 120 Hz Core Animation transitions of SVG `strokeDashoffset` (#664).
+final class CraftNativeSvgLayer: CALayer {
+    @NSManaged var craftStrokeProgress: CGFloat
+
+    override init() {
+        super.init()
+        craftStrokeProgress = 1
+    }
+
+    override init(layer: Any) {
+        super.init(layer: layer)
+        if let other = layer as? CraftNativeSvgLayer {
+            craftStrokeProgress = other.craftStrokeProgress
+        } else {
+            craftStrokeProgress = 1
+        }
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        craftStrokeProgress = 1
+    }
+
+    override class func needsDisplay(forKey key: String) -> Bool {
+        if key == "craftStrokeProgress" { return true }
+        return super.needsDisplay(forKey: key)
+    }
+}
+
 final class CraftNativeSvgView: UIView {
+    override class var layerClass: AnyClass { CraftNativeSvgLayer.self }
+
     lazy var inspection = CraftChartInspection(view: self)
     override func accessibilityIncrement() { inspection.adjust(1) }
     override func accessibilityDecrement() { inspection.adjust(-1) }
     override func accessibilityPerformEscape() -> Bool { inspection.dismiss() }
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         craftPointerHitTest(point, with: event) { super.hitTest(point, with: event) }
+    }
+
+    /// Active `craft.animation.next()` starting `strokeDashoffset` per shape key (#664).
+    var transitionFromDashoffsets: [String: CGFloat]?
+    /// Active multi-stage keyframe `strokeDashoffset` sequence and normalized times (#664).
+    var transitionKeyframeDashoffsets: [CGFloat]?
+    var transitionKeyframeTimes: [CGFloat]?
+    /// Deterministic progress hook for unit-testing mid-flight `draw(_:)` output.
+    var transitionProgressOverride: CGFloat?
+
+    func clearStrokeTransition() {
+        guard transitionFromDashoffsets != nil || transitionKeyframeDashoffsets != nil else { return }
+        transitionFromDashoffsets = nil
+        transitionKeyframeDashoffsets = nil
+        transitionKeyframeTimes = nil
+        (layer as? CraftNativeSvgLayer)?.craftStrokeProgress = 1
+        setNeedsDisplay()
     }
 
     var drawing: [String: Any] = [:] {
@@ -7224,13 +7273,35 @@ final class CraftNativeSvgView: UIView {
         setNeedsDisplay()
     }
 
+    static func normalizeAnimateAttribute(_ raw: String?) -> String? {
+        switch raw {
+        case "d": return "d"
+        case "strokeDashoffset", "stroke-dashoffset": return "strokeDashoffset"
+        case "strokeWidth", "stroke-width": return "strokeWidth"
+        case "opacity": return "opacity"
+        case "strokeOpacity", "stroke-opacity": return "strokeOpacity"
+        case "fillOpacity", "fill-opacity": return "fillOpacity"
+        default: return nil
+        }
+    }
+
+    private static func hasScalarRange(_ props: [String: Any]) -> Bool {
+        if let frames = props["frames"] as? [Any], frames.compactMap(number).count >= 2 { return true }
+        return number(props["from"]) != nil && number(props["to"]) != nil
+    }
+
     static func cycleDuration(_ children: [Any]) -> TimeInterval {
         children.compactMap { child -> TimeInterval? in
             guard let node = child as? [String: Any] else { return nil }
             if node["type"] as? String == "Animate" {
                 let props = node["props"] as? [String: Any] ?? [:]
-                guard props["attributeName"] as? String == "d", props["frames"] != nil,
+                guard let attr = normalizeAnimateAttribute(props["attributeName"] as? String),
                       let duration = number(props["duration"]), duration.isFinite, duration > 0 else { return nil }
+                if attr == "d" {
+                    guard props["frames"] != nil else { return nil }
+                } else {
+                    guard hasScalarRange(props) else { return nil }
+                }
                 return TimeInterval(duration)
             }
             return cycleDuration(node["children"] as? [Any] ?? [])
@@ -7260,7 +7331,11 @@ final class CraftNativeSvgView: UIView {
     private static func hasAnimation(_ children: [Any]) -> Bool {
         children.contains { child in
             guard let node = child as? [String: Any] else { return false }
-            if node["type"] as? String == "Animate" { return (node["props"] as? [String: Any])?["frames"] != nil }
+            if node["type"] as? String == "Animate" {
+                let props = node["props"] as? [String: Any] ?? [:]
+                guard let attr = normalizeAnimateAttribute(props["attributeName"] as? String) else { return false }
+                return attr == "d" ? props["frames"] != nil : hasScalarRange(props)
+            }
             return hasAnimation(node["children"] as? [Any] ?? [])
         }
     }
@@ -7271,9 +7346,159 @@ final class CraftNativeSvgView: UIView {
     private func outline(of shape: [String: Any]) -> Any? {
         let geometry = (shape["props"] as? [String: Any])?["geometry"]
         guard isAnimating, let start = animationStart,
-              let animate = (shape["children"] as? [Any])?.lazy.compactMap({ $0 as? [String: Any] }).first(where: { $0["type"] as? String == "Animate" }),
+              let animate = (shape["children"] as? [Any])?.lazy.compactMap({ $0 as? [String: Any] }).first(where: {
+                  $0["type"] as? String == "Animate" && (($0["props"] as? [String: Any])?["attributeName"] as? String == "d")
+              }),
               let current = Self.keyframe(animate["props"] as? [String: Any] ?? [:], at: (CACurrentMediaTime() - start) * animationRate) else { return geometry }
         return current
+    }
+
+    /// Scalar SMIL `<Animate>` interpolation for numeric SVG stroke/paint
+    /// attributes (`strokeDashoffset`, `strokeWidth`, `opacity`, `strokeOpacity`,
+    /// `fillOpacity`) via `frames` or `from`/`to` (#664).
+    static func scalarKeyframe(_ props: [String: Any], attribute: String, at elapsed: CFTimeInterval) -> CGFloat? {
+        guard let normalized = normalizeAnimateAttribute(props["attributeName"] as? String),
+              normalized == normalizeAnimateAttribute(attribute),
+              normalized != "d",
+              let duration = number(props["duration"]), duration > 0, duration.isFinite,
+              elapsed >= 0 else { return nil }
+        let frames: [CGFloat]
+        if let rawFrames = props["frames"] as? [Any] {
+            let parsed = rawFrames.compactMap(number)
+            guard parsed.count >= 2 else { return nil }
+            frames = parsed
+        } else if let from = number(props["from"]), let to = number(props["to"]) {
+            frames = [from, to]
+        } else {
+            return nil
+        }
+        if let count = number(props["repeatCount"]) {
+            guard count > 0 else { return nil }
+            if elapsed >= Double(count * duration) {
+                return (props["fill"] as? String)?.lowercased() == "freeze" ? frames.last : nil
+            }
+        }
+        let given = (props["frameTimes"] as? [Any])?.compactMap(number) ?? []
+        let times: [CGFloat]
+        if given.count == frames.count {
+            var monotonic: [CGFloat] = []
+            var floor: CGFloat = 0
+            for raw in given {
+                let clamped = min(1, max(floor, raw))
+                monotonic.append(clamped)
+                floor = clamped
+            }
+            times = monotonic
+        } else {
+            times = frames.indices.map { CGFloat($0) / CGFloat(frames.count - 1) }
+        }
+        let phase = min(1, max(0, CGFloat(elapsed.truncatingRemainder(dividingBy: Double(duration))) / duration))
+        var index = 0
+        while index < frames.count - 2, times[index + 1] <= phase { index += 1 }
+        let from = frames[index]
+        let to = frames[index + 1]
+        let span = times[index + 1] - times[index]
+        let rawShare = span > 0 ? min(1, max(0, (phase - times[index]) / span)) : 0
+        let share: CGFloat
+        switch (props["easing"] as? String)?.lowercased() {
+        case "easein":
+            share = rawShare * rawShare
+        case "easeout":
+            share = 1 - (1 - rawShare) * (1 - rawShare)
+        case "easeinout":
+            share = rawShare < 0.5 ? 2 * rawShare * rawShare : 1 - pow(-2 * rawShare + 2, 2) / 2
+        default:
+            share = rawShare
+        }
+        return from + (to - from) * share
+    }
+
+    static func parseDashArray(_ raw: Any?) -> [CGFloat]? {
+        if let dashes = raw as? [Any] {
+            return dashes.compactMap(number).filter { $0 >= 0 }
+        }
+        guard let text = raw as? String else { return nil }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed.lowercased() == "none" { return [] }
+        let parsed = trimmed
+            .split(whereSeparator: { $0 == " " || $0 == "," || $0 == "\t" || $0 == "\n" })
+            .compactMap { part -> CGFloat? in
+                guard let value = Double(part), value.isFinite, value >= 0 else { return nil }
+                return CGFloat(value)
+            }
+        return parsed.isEmpty ? nil : parsed
+    }
+
+    private func animatedPaint(for shape: [String: Any], base: Paint) -> Paint {
+        guard isAnimating, let start = animationStart,
+              let children = shape["children"] as? [Any], !children.isEmpty else { return base }
+        let elapsed = (CACurrentMediaTime() - start) * animationRate
+        var paint = base
+        for case let child as [String: Any] in children where child["type"] as? String == "Animate" {
+            let props = child["props"] as? [String: Any] ?? [:]
+            guard let attr = Self.normalizeAnimateAttribute(props["attributeName"] as? String), attr != "d",
+                  let value = Self.scalarKeyframe(props, attribute: attr, at: elapsed) else { continue }
+            switch attr {
+            case "strokeDashoffset": paint.strokeDashoffset = value
+            case "strokeWidth": paint.strokeWidth = max(0, value)
+            case "opacity": paint.opacity = min(1, max(0, value))
+            case "strokeOpacity": paint.strokeOpacity = min(1, max(0, value))
+            case "fillOpacity": paint.fillOpacity = min(1, max(0, value))
+            default: break
+            }
+        }
+        return paint
+    }
+
+    /// Returns the currently displayed `strokeDashoffset` for every stroked
+    /// dashed shape in the drawing, keyed by shape `id` or structural path (#664).
+    func currentStrokeDashoffsets() -> [String: CGFloat] {
+        var result: [String: CGFloat] = [:]
+        collectStrokeDashoffsets(
+            children: drawing["children"] as? [Any] ?? [],
+            paint: Paint().merged(drawing),
+            pathPrefix: "",
+            into: &result
+        )
+        return result
+    }
+
+    private func collectStrokeDashoffsets(children: [Any], paint: Paint, pathPrefix: String, into result: inout [String: CGFloat]) {
+        for (index, raw) in children.enumerated() {
+            guard let shape = raw as? [String: Any] else { continue }
+            let style = shape["style"] as? [String: Any] ?? [:]
+            if style["display"] as? String == "none" { continue }
+            let own = animatedPaint(for: shape, base: paint.merged(shape))
+            let nodeId = (shape["id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            let key = nodeId ?? "\(pathPrefix)/\(index)"
+            switch shape["type"] as? String {
+            case "G":
+                collectStrokeDashoffsets(children: shape["children"] as? [Any] ?? [], paint: own, pathPrefix: key, into: &result)
+            case "SvgText", "Animate":
+                continue
+            default:
+                if own.resolve(own.stroke) != nil, own.strokeWidth > 0, let dashes = own.dashes, !dashes.isEmpty {
+                    result[key] = effectiveStrokeDashoffset(for: key, target: own.strokeDashoffset)
+                }
+            }
+        }
+    }
+
+    func effectiveStrokeDashoffset(for key: String, target: CGFloat) -> CGFloat {
+        let progress = transitionProgressOverride ?? (layer.presentation() as? CraftNativeSvgLayer)?.craftStrokeProgress ?? 1
+        if let frames = transitionKeyframeDashoffsets, frames.count >= 2 {
+            let clamped = min(1, max(0, progress))
+            let times = transitionKeyframeTimes ?? frames.indices.map { CGFloat($0) / CGFloat(frames.count - 1) }
+            var index = 0
+            while index < frames.count - 2, times[index + 1] <= clamped { index += 1 }
+            let span = times[index + 1] - times[index]
+            let share = span > 0 ? min(1, max(0, (clamped - times[index]) / span)) : 0
+            return frames[index] + (frames[index + 1] - frames[index]) * share
+        }
+        if let from = transitionFromDashoffsets?[key] {
+            return from + (target - from) * progress
+        }
+        return target
     }
 
     /// The outline `elapsed` seconds into an `Animate`'s repetitions; nil
@@ -7382,6 +7607,7 @@ final class CraftNativeSvgView: UIView {
             if let cap = value("strokeLinecap") as? String { next.linecap = cap }
             if let join = value("strokeLinejoin") as? String { next.linejoin = join }
             if let dashes = value("strokeDasharray") as? [Any] { next.dashes = dashes.compactMap(finite).filter { $0 >= 0 } }
+            else if let dashes = CraftNativeSvgView.parseDashArray(value("strokeDasharray")) { next.dashes = dashes }
             if let vectorEffect = value("vectorEffect") as? String { next.vectorEffect = vectorEffect }
             if let fontWeight = string(value("fontWeight")) { next.fontWeight = fontWeight }
             if let baseline = value("dominantBaseline") as? String { next.dominantBaseline = baseline }
@@ -7427,25 +7653,29 @@ final class CraftNativeSvgView: UIView {
             viewTransform = transform
             context.concatenate(transform)
         }
-        draw(children: drawing["children"] as? [Any] ?? [], paint: Paint().merged(drawing), in: context)
+        draw(children: drawing["children"] as? [Any] ?? [], paint: Paint().merged(drawing), pathPrefix: "", in: context)
         context.restoreGState()
         inspection.draw(in: context, bounds: bounds)
     }
 
-    private func draw(children: [Any], paint: Paint, in context: CGContext) {
-        for case let shape as [String: Any] in children {
+    private func draw(children: [Any], paint: Paint, pathPrefix: String, in context: CGContext) {
+        for (index, raw) in children.enumerated() {
+            guard let shape = raw as? [String: Any] else { continue }
             let style = shape["style"] as? [String: Any] ?? [:]
             if style["display"] as? String == "none" { continue }
-            let own = paint.merged(shape)
+            var own = animatedPaint(for: shape, base: paint.merged(shape))
+            let nodeId = (shape["id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            let key = nodeId ?? "\(pathPrefix)/\(index)"
             switch shape["type"] as? String {
             case "G":
-                draw(children: shape["children"] as? [Any] ?? [], paint: own, in: context)
+                draw(children: shape["children"] as? [Any] ?? [], paint: own, pathPrefix: key, in: context)
             case "SvgText":
                 drawText(shape, paint: own)
             case "Animate":
                 continue
             default:
                 guard let path = CraftNativeSvgView.path(outline(of: shape)) else { continue }
+                own.strokeDashoffset = effectiveStrokeDashoffset(for: key, target: own.strokeDashoffset)
                 context.saveGState()
                 path.usesEvenOddFillRule = own.fillRule == "evenodd"
                 if let fill = own.resolve(own.fill) {
@@ -16778,22 +17008,141 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
 
 // MARK: - Animated changes
 
+/// One stage in a multi-stage `craft.animation.next({ keyframes })` sequence (#664).
+struct CraftNativeAnimationKeyframe {
+    let offset: CGFloat
+    let scale: CGFloat?
+    let scaleX: CGFloat?
+    let scaleY: CGFloat?
+    let translateX: CGFloat?
+    let translateY: CGFloat?
+    let rotate: CGFloat?
+    let rotateX: CGFloat?
+    let rotateY: CGFloat?
+    let opacity: CGFloat?
+    let cornerRadius: CGFloat?
+    let strokeDashoffset: CGFloat?
+
+    var hasTransform: Bool {
+        scale != nil || scaleX != nil || scaleY != nil
+            || translateX != nil || translateY != nil
+            || rotate != nil || rotateX != nil || rotateY != nil
+    }
+
+    func buildTransform(perspective: CGFloat?) -> CATransform3D {
+        var affine = CGAffineTransform.identity
+        if let tx = translateX { affine = affine.translatedBy(x: tx, y: 0) }
+        if let ty = translateY { affine = affine.translatedBy(x: 0, y: ty) }
+        if let s = scale { affine = affine.scaledBy(x: s, y: s) }
+        if let sx = scaleX { affine = affine.scaledBy(x: sx, y: 1) }
+        if let sy = scaleY { affine = affine.scaledBy(x: 1, y: sy) }
+        if let r = rotate { affine = affine.rotated(by: r) }
+        var threeDimensional = CATransform3DIdentity
+        if let perspective, perspective > 0 {
+            let m34 = -1.0 / perspective
+            if m34.isFinite { threeDimensional.m34 = m34 }
+        }
+        var has3D = threeDimensional.m34 != 0
+        if let rx = rotateX {
+            threeDimensional = CATransform3DRotate(threeDimensional, rx, 1, 0, 0)
+            has3D = true
+        }
+        if let ry = rotateY {
+            threeDimensional = CATransform3DRotate(threeDimensional, ry, 0, 1, 0)
+            has3D = true
+        }
+        if has3D {
+            return CATransform3DConcat(threeDimensional, CATransform3DMakeAffineTransform(affine))
+        }
+        return CATransform3DMakeAffineTransform(affine)
+    }
+
+    private static func finite(_ raw: Any?, min minValue: CGFloat, max maxValue: CGFloat) -> CGFloat? {
+        guard let n = raw as? NSNumber, !(raw is Bool) else { return nil }
+        let value = CGFloat(truncating: n)
+        guard value.isFinite else { return nil }
+        return Swift.min(Swift.max(value, minValue), maxValue)
+    }
+
+    private static func parseAngle(_ raw: Any?) -> CGFloat? {
+        if let value = finite(raw, min: -1_000, max: 1_000) { return value }
+        guard let text = (raw as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+        if text.hasSuffix("deg"), let value = Double(text.dropLast(3)), value.isFinite {
+            return CGFloat(value * .pi / 180)
+        }
+        if text.hasSuffix("rad"), let value = Double(text.dropLast(3)), value.isFinite {
+            return CGFloat(value)
+        }
+        if text.hasSuffix("turn"), let value = Double(text.dropLast(4)), value.isFinite {
+            return CGFloat(value * 2 * .pi)
+        }
+        if let value = Double(text), value.isFinite { return CGFloat(value) }
+        return nil
+    }
+
+    static func parseList(_ raw: Any?) -> [CraftNativeAnimationKeyframe] {
+        guard let items = raw as? [[String: Any]], items.count >= 2 else { return [] }
+        let capped = Array(items.prefix(32))
+        let count = capped.count
+        var result: [CraftNativeAnimationKeyframe] = []
+        var floor: CGFloat = 0
+        for (index, item) in capped.enumerated() {
+            let defaultOffset = CGFloat(index) / CGFloat(count - 1)
+            let rawOffset = finite(item["offset"], min: 0, max: 1) ?? defaultOffset
+            let offset = max(floor, rawOffset)
+            floor = offset
+            result.append(CraftNativeAnimationKeyframe(
+                offset: offset,
+                scale: finite(item["scale"], min: -100, max: 100),
+                scaleX: finite(item["scaleX"], min: -100, max: 100),
+                scaleY: finite(item["scaleY"], min: -100, max: 100),
+                translateX: finite(item["translateX"], min: -33_554_432, max: 33_554_432),
+                translateY: finite(item["translateY"], min: -33_554_432, max: 33_554_432),
+                rotate: parseAngle(item["rotate"] ?? item["rotateZ"]),
+                rotateX: parseAngle(item["rotateX"]),
+                rotateY: parseAngle(item["rotateY"]),
+                opacity: finite(item["opacity"], min: 0, max: 1),
+                cornerRadius: finite(item["cornerRadius"] ?? item["borderRadius"], min: 0, max: 100_000),
+                strokeDashoffset: finite(item["strokeDashoffset"], min: -33_554_432, max: 33_554_432)
+            ))
+        }
+        return result
+    }
+}
+
 /// What `craft.animation.next(options)` asked for. `duration` in seconds
 /// (0.1 to 1, 0.35 when left out); `curve` "spring" (the default, iOS's own
 /// smooth spring with no bounce unless `bounce` says), "easeInOut" or
-/// "linear".
+/// "linear"; optional `keyframes` (and optional `target`/`testID`/`transitionID`)
+/// for multi-stage UI-thread Core Animation keyframe sequences (#664).
 struct CraftNativeAnimationSpec {
     let duration: TimeInterval
     let curve: String
     let bounce: CGFloat
+    let target: String?
+    let keyframes: [CraftNativeAnimationKeyframe]
 
     init(_ payload: [String: Any]) {
-        let asked = (payload["duration"] as? NSNumber)?.doubleValue ?? 0.35
+        let asked: Double
+        if let raw = payload["duration"] as? NSNumber, !(payload["duration"] is Bool) {
+            asked = raw.doubleValue
+        } else {
+            asked = 0.35
+        }
         duration = min(max(asked.isFinite ? asked : 0.35, 0.1), 1)
         let name = payload["curve"] as? String ?? "spring"
         curve = ["spring", "easeInOut", "linear"].contains(name) ? name : "spring"
-        let springiness = (payload["bounce"] as? NSNumber)?.doubleValue ?? 0
+        let springiness: Double
+        if let raw = payload["bounce"] as? NSNumber, !(payload["bounce"] is Bool) {
+            springiness = raw.doubleValue
+        } else {
+            springiness = 0
+        }
         bounce = CGFloat(min(max(springiness.isFinite ? springiness : 0, 0), 0.5))
+        let rawTarget = (payload["target"] as? String ?? payload["testID"] as? String ?? payload["transitionID"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        target = (rawTarget?.isEmpty == false) ? rawTarget : nil
+        keyframes = CraftNativeAnimationKeyframe.parseList(payload["keyframes"])
     }
 
     var timing: UITimingCurveProvider {
@@ -16823,6 +17172,7 @@ final class CraftNativeAnimationRecord {
     let fontSize: CGFloat?
     let textColor: UIColor?
     let transitionID: String?
+    let svgStrokeDashoffsets: [String: CGFloat]
     /// Where it sat in its parent, to be put back after it faded elsewhere.
     let index: Int?
     let arrangedIndex: Int?
@@ -16845,6 +17195,7 @@ final class CraftNativeAnimationRecord {
         fontSize = (view as? UILabel)?.font.pointSize
         textColor = (view as? UILabel)?.textColor
         self.transitionID = transitionID
+        svgStrokeDashoffsets = (view as? CraftNativeSvgView)?.currentStrokeDashoffsets() ?? [:]
     }
 }
 
@@ -16903,13 +17254,16 @@ extension CraftNativeScreenController {
     /// `transitionID`, one going and one coming, are one element: it moves and
     /// scales from the old one's place to the new one's, crossfading the two.
     /// With Reduce Motion on, the whole screen crossfades instead.
-    func beginAnimatedChange(_ payload: [String: Any]) {
+    func beginAnimatedChange(_ payload: [String: Any], reduceMotion: Bool? = nil) {
         guard !isAppScript, isViewLoaded else { return }
         // The last change's animation lands where it was going first.
         runningAnimation?.finish()
         runningAnimation = nil
         if animationTransaction != nil { return }
-        let transaction = CraftNativeAnimationTransaction(spec: CraftNativeAnimationSpec(payload), reduceMotion: UIAccessibility.isReduceMotionEnabled)
+        let transaction = CraftNativeAnimationTransaction(
+            spec: CraftNativeAnimationSpec(payload),
+            reduceMotion: reduceMotion ?? UIAccessibility.isReduceMotionEnabled
+        )
         transaction.screenBackground = view.backgroundColor
         if transaction.reduceMotion {
             // Held over the screen until the change is in, then faded away.
@@ -17099,6 +17453,108 @@ extension CraftNativeScreenController {
             maxLayerDuration = max(maxLayerDuration, animation.duration)
         }
 
+        func animateKeyframes(_ layer: CALayer, _ keyPath: String, values: [Any], keyTimes: [NSNumber]) {
+            guard values.count >= 2, values.count == keyTimes.count else { return }
+            let animation = CAKeyframeAnimation(keyPath: keyPath)
+            animation.values = values
+            animation.keyTimes = keyTimes
+            animation.duration = spec.duration
+            let segmentTiming = CAMediaTimingFunction(name: spec.curve == "linear" ? .linear : .easeInEaseOut)
+            animation.timingFunctions = Array(repeating: segmentTiming, count: values.count - 1)
+            let key = "\(CraftNativeRunningAnimation.key).\(keyPath)"
+            animation.atDisplayRate()
+            layer.add(animation, forKey: key)
+            running.layers.append((layer, key))
+            maxLayerDuration = max(maxLayerDuration, animation.duration)
+        }
+
+        func normalizedKeyTimes(_ raw: [CGFloat]) -> [NSNumber] {
+            guard raw.count >= 2 else { return [] }
+            var times = raw.map { min(1, max(0, $0)) }
+            times[0] = 0
+            times[times.count - 1] = 1
+            for i in 1..<times.count where times[i] < times[i - 1] {
+                times[i] = times[i - 1]
+            }
+            return times.map { NSNumber(value: Double($0)) }
+        }
+
+        func matchesKeyframeTarget(_ view: UIView, record: CraftNativeAnimationRecord?) -> Bool {
+            guard let target = spec.target else { return false }
+            if view.accessibilityIdentifier == target { return true }
+            if let tid = transitionIDs[ObjectIdentifier(view)], tid == target { return true }
+            if let tid = record?.transitionID, tid == target { return true }
+            return false
+        }
+
+        func applyKeyframes(
+            to view: UIView,
+            transformChanged: Bool,
+            cornerChanged: Bool,
+            opacityChanged: Bool,
+            strokeChanged: Bool,
+            explicitTarget: Bool
+        ) -> (transform: Bool, corner: Bool, opacity: Bool, stroke: Bool) {
+            guard spec.keyframes.count >= 2 else { return (false, false, false, false) }
+            var handledTransform = false
+            var handledCorner = false
+            var handledOpacity = false
+            var handledStroke = false
+
+            if explicitTarget || transformChanged {
+                let stages = spec.keyframes.filter { $0.hasTransform }
+                if stages.count >= 2 {
+                    let perspective = view.craftPerspective
+                    let values = stages.map { NSValue(caTransform3D: $0.buildTransform(perspective: perspective)) }
+                    animateKeyframes(view.layer, "transform", values: values, keyTimes: normalizedKeyTimes(stages.map(\.offset)))
+                    handledTransform = true
+                }
+            }
+            if (explicitTarget || cornerChanged), view.layer.mask == nil {
+                let stages = spec.keyframes.compactMap { frame -> (CGFloat, CGFloat)? in
+                    guard let radius = frame.cornerRadius else { return nil }
+                    return (frame.offset, radius)
+                }
+                if stages.count >= 2 {
+                    let values = stages.map { NSNumber(value: Double($0.1)) }
+                    let times = normalizedKeyTimes(stages.map(\.0))
+                    animateKeyframes(view.layer, "cornerRadius", values: values, keyTimes: times)
+                    if let gradient = view.layer.sublayers?.first as? CraftNativeGradientLayer {
+                        animateKeyframes(gradient, "cornerRadius", values: values, keyTimes: times)
+                    }
+                    handledCorner = true
+                }
+            }
+            if explicitTarget || opacityChanged {
+                let stages = spec.keyframes.compactMap { frame -> (CGFloat, CGFloat)? in
+                    guard let alpha = frame.opacity else { return nil }
+                    return (frame.offset, alpha)
+                }
+                if stages.count >= 2 {
+                    let values = stages.map { NSNumber(value: Float($0.1)) }
+                    animateKeyframes(view.layer, "opacity", values: values, keyTimes: normalizedKeyTimes(stages.map(\.0)))
+                    handledOpacity = true
+                }
+            }
+            if (explicitTarget || strokeChanged), let svg = view as? CraftNativeSvgView, let svgLayer = svg.layer as? CraftNativeSvgLayer {
+                let stages = spec.keyframes.compactMap { frame -> (CGFloat, CGFloat)? in
+                    guard let dash = frame.strokeDashoffset else { return nil }
+                    return (frame.offset, dash)
+                }
+                if stages.count >= 2 {
+                    svg.transitionFromDashoffsets = nil
+                    svg.transitionKeyframeDashoffsets = stages.map(\.1)
+                    svg.transitionKeyframeTimes = normalizedKeyTimes(stages.map(\.0)).map { CGFloat($0.doubleValue) }
+                    svgLayer.craftStrokeProgress = 1
+                    animate(svgLayer, "craftStrokeProgress", from: CGFloat(0), spring: false)
+                    svg.setNeedsDisplay()
+                    running.cleanup.append { [weak svg] in svg?.clearStrokeTransition() }
+                    handledStroke = true
+                }
+            }
+            return (handledTransform, handledCorner, handledOpacity, handledStroke)
+        }
+
         // The background, the screen's own included, comes from the old colour.
         if let before = transaction.screenBackground, let now = view.backgroundColor, !before.isEqual(now) {
             animate(view.layer, "backgroundColor", from: before.cgColor, spring: false)
@@ -17135,13 +17591,34 @@ extension CraftNativeScreenController {
         }
 
         // Views that stay go to their new places, sizes, transforms, corners,
-        // opacity, and background colours (#664).
+        // opacity, SVG strokeDashoffset, and background colours (#664).
+        var keyframedTargets = Set<ObjectIdentifier>()
         for record in records.values where present.contains(ObjectIdentifier(record.view)) {
             let stays = record.view
+            let explicitTarget = matchesKeyframeTarget(stays, record: record)
+            if explicitTarget { keyframedTargets.insert(ObjectIdentifier(stays)) }
+            let transformChanged = !CATransform3DEqualToTransform(record.transform, stays.layer.transform)
+            let cornerChanged = stays.layer.mask == nil && abs(record.cornerRadius - stays.layer.cornerRadius) > 0.25
+            let opacityChanged = abs(record.alpha - stays.alpha) > 0.001
+            let afterDashoffsets = (stays as? CraftNativeSvgView)?.currentStrokeDashoffsets() ?? [:]
+            let strokeChanged = !record.svgStrokeDashoffsets.isEmpty && afterDashoffsets.contains { key, afterValue in
+                guard let beforeValue = record.svgStrokeDashoffsets[key] else { return false }
+                return abs(beforeValue - afterValue) > 0.001
+            }
+            let keyframed = applyKeyframes(
+                to: stays,
+                transformChanged: transformChanged,
+                cornerChanged: cornerChanged,
+                opacityChanged: opacityChanged,
+                strokeChanged: strokeChanged,
+                explicitTarget: explicitTarget
+            )
             if let label = stays as? UILabel, let before = record.fontSize, abs(before - label.font.pointSize) > 0.5 {
                 let target = label.superview?.convert(label.frame, to: view) ?? label.frame
                 let move = morph(from: record.frameOnScreen, to: target, uniform: true)
-                animate(label.layer, "transform", from: CATransform3DMakeAffineTransform(label.transform.concatenating(move)))
+                if !keyframed.transform {
+                    animate(label.layer, "transform", from: CATransform3DMakeAffineTransform(label.transform.concatenating(move)))
+                }
             } else {
                 // Use untransformed layer position and bounds.size so transform
                 // changes never double-scale layout bounds (#664).
@@ -17164,12 +17641,11 @@ extension CraftNativeScreenController {
                         animate(stays.layer, "bounds.size", from: record.boundsSize)
                     }
                 }
-                if !CATransform3DEqualToTransform(record.transform, stays.layer.transform) {
+                if transformChanged, !keyframed.transform {
                     animate(stays.layer, "transform", from: NSValue(caTransform3D: record.transform))
                 }
             }
-            let cornerChanged = stays.layer.mask == nil && abs(record.cornerRadius - stays.layer.cornerRadius) > 0.25
-            if cornerChanged {
+            if cornerChanged, !keyframed.corner {
                 animate(stays.layer, "cornerRadius", from: record.cornerRadius)
             }
             if let gradient = stays.layer.sublayers?.first as? CraftNativeGradientLayer {
@@ -17177,18 +17653,40 @@ extension CraftNativeScreenController {
                     animate(gradient, "position", from: CGPoint(x: record.boundsSize.width / 2, y: record.boundsSize.height / 2))
                     animate(gradient, "bounds.size", from: record.boundsSize)
                 }
-                if cornerChanged {
+                if cornerChanged, !keyframed.corner {
                     animate(gradient, "cornerRadius", from: record.cornerRadius)
                 }
             }
             if let beforeShadow = record.shadowPath, let nowShadow = stays.layer.shadowPath, beforeShadow != nowShadow {
                 animate(stays.layer, "shadowPath", from: beforeShadow)
             }
-            if abs(record.alpha - stays.alpha) > 0.001 {
+            if opacityChanged, !keyframed.opacity {
                 animate(stays.layer, "opacity", from: Float(record.alpha), spring: false)
             }
             if let before = record.backgroundColor, let now = stays.backgroundColor, !before.isEqual(now) {
                 animate(stays.layer, "backgroundColor", from: before.cgColor, spring: false)
+            }
+            if strokeChanged, !keyframed.stroke, let svg = stays as? CraftNativeSvgView, let svgLayer = svg.layer as? CraftNativeSvgLayer {
+                svg.transitionKeyframeDashoffsets = nil
+                svg.transitionKeyframeTimes = nil
+                svg.transitionFromDashoffsets = record.svgStrokeDashoffsets
+                svgLayer.craftStrokeProgress = 1
+                animate(svgLayer, "craftStrokeProgress", from: CGFloat(0))
+                svg.setNeedsDisplay()
+                running.cleanup.append { [weak svg] in svg?.clearStrokeTransition() }
+            }
+        }
+        // Targeted keyframes can also animate a newly inserted view directly.
+        if spec.target != nil, spec.keyframes.count >= 2 {
+            for added in inserted where !keyframedTargets.contains(ObjectIdentifier(added)) && matchesKeyframeTarget(added, record: nil) {
+                _ = applyKeyframes(
+                    to: added,
+                    transformChanged: false,
+                    cornerChanged: false,
+                    opacityChanged: false,
+                    strokeChanged: false,
+                    explicitTarget: true
+                )
             }
         }
 

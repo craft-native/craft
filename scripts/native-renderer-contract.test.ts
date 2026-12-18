@@ -6004,7 +6004,7 @@ describe('animated transform, cornerRadius, and staying-view opacity in craft.an
     expect(ios).toContain('let boundsSize: CGSize')
     expect(ios).toContain('let transform: CATransform3D')
     expect(ios).toContain('let cornerRadius: CGFloat')
-    expect(ios).toContain('if !CATransform3DEqualToTransform(record.transform, stays.layer.transform)')
+    expect(ios).toContain('let transformChanged = !CATransform3DEqualToTransform(record.transform, stays.layer.transform)')
     expect(ios).toContain('animate(stays.layer, "cornerRadius", from: record.cornerRadius)')
     expect(ios).toContain('animate(stays.layer, "opacity", from: Float(record.alpha), spring: false)')
 
@@ -6024,6 +6024,18 @@ describe('animated transform, cornerRadius, and staying-view opacity in craft.an
     expect(macRenderer).toContain('animate(layer, "cornerRadius", from: record.cornerRadius, to: layer.cornerRadius)')
     expect(macRenderer).toContain('animate(layer, "opacity", from: Float(record.opacity), to: Float(stays.alphaValue), spring: false)')
     expect(macRenderer).toContain('private func applyCornerRadius(_ look: [String: Any], _ duration: CFTimeInterval)')
+
+    // iOS stretch goals (#664): SVG strokeDashoffset animation (CraftNativeSvgLayer + scalar <Animate> + string strokeDasharray) and multi-stage keyframes.
+    const craftDts = readFileSync(join(root, 'packages/typescript/types/craft.d.ts'), 'utf8')
+    expect(craftDts).toContain('export interface CraftAnimationKeyframe')
+    expect(craftDts).toContain('export interface CraftAnimationNextOptions')
+    expect(craftDts).toContain('next(options?: CraftAnimationNextOptions): void;')
+    expect(ios).toContain('final class CraftNativeSvgLayer: CALayer')
+    expect(ios).toContain('@NSManaged var craftStrokeProgress: CGFloat')
+    expect(ios).toContain('static func scalarKeyframe(_ props: [String: Any], attribute: String, at elapsed: CFTimeInterval) -> CGFloat?')
+    expect(ios).toContain('static func parseDashArray(_ raw: Any?) -> [CGFloat]?')
+    expect(ios).toContain('struct CraftNativeAnimationKeyframe')
+    expect(ios).toContain('func animateKeyframes(_ layer: CALayer, _ keyPath: String, values: [Any], keyTimes: [NSNumber])')
   })
 })
 

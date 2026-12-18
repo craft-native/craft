@@ -560,6 +560,16 @@ export interface CraftBridge {
   };
 
   /**
+   * Native screens (iOS, Android, macOS): animate the next tree/style change
+   * (`transform`, `cornerRadius`, `opacity`, `bounds`, `position`,
+   * `backgroundColor`, SVG `strokeDashoffset`, shared `transitionID`, and
+   * optional multi-stage `keyframes`) on the UI thread (#664).
+   */
+  animation?: {
+    next(options?: CraftAnimationNextOptions): void;
+  };
+
+  /**
    * iOS native screens: draw frames into a `<RenderSurface surface="...">`
    * (#578). Present only on a host that offers the `renderSurface`
    * capability; see docs/guides/native-stx.md, "iOS render surfaces".
@@ -2883,6 +2893,48 @@ export interface CraftNavigationOptions {
    * `craft.navigation.proceed(id)`. iOS and Android.
    */
   preventRemove?: boolean;
+}
+
+/**
+ * One stage in a multi-stage `craft.animation.next({ keyframes })` sequence (#664).
+ */
+export interface CraftAnimationKeyframe {
+  /** Normalized progress in `0..1`. Omitted offsets distribute evenly. */
+  offset?: number;
+  scale?: number;
+  scaleX?: number;
+  scaleY?: number;
+  translateX?: number;
+  translateY?: number;
+  rotate?: number | string;
+  rotateZ?: number | string;
+  rotateX?: number | string;
+  rotateY?: number | string;
+  opacity?: number;
+  cornerRadius?: number;
+  borderRadius?: number;
+  /** Target SVG `strokeDashoffset` at this keyframe stage. */
+  strokeDashoffset?: number;
+}
+
+/**
+ * Options for `craft.animation.next(options)` (#664).
+ */
+export interface CraftAnimationNextOptions {
+  /** Duration in seconds (clamped to `0.1..1`, default `0.35`). */
+  duration?: number;
+  /** Timing curve (`'spring'` default, `'easeInOut'`, or `'linear'`). */
+  curve?: 'spring' | 'easeInOut' | 'linear';
+  /** Spring overshoot factor in `0..0.5` (default `0`). */
+  bounce?: number;
+  /** Optional target view (`testID` / `accessibilityIdentifier` / `transitionID`) for in-place keyframes. */
+  target?: string;
+  /** Alias for `target`. */
+  testID?: string;
+  /** Alias for `target`. */
+  transitionID?: string;
+  /** Multi-stage UI-thread keyframes (`>= 2`, up to 32 stages). */
+  keyframes?: readonly CraftAnimationKeyframe[];
 }
 
 export {};

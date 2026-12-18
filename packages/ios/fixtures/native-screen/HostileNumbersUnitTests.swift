@@ -22,8 +22,8 @@ final class HostileNumbersUnitTests: XCTestCase {
         "barStyle", "basemap", "behavior", "bounces", "cameraHeading", "cameraPitch", "celebration", "checked",
         "clearButtonMode", "color", "contentContainerStyle", "contextMenu", "contextmenu", "controls",
         "currentTime", "defaultSource", "defaultValue", "delayLongPress", "disabled", "dismissOnOutsideTap", "display", "duration",
-        "edgePadding", "edges", "editable", "ellipsizeMode", "fill", "filter", "fitToBounds", "fontSize",
-        "frameTimes", "frames", "grabberVisible", "hidden", "hidesWhenStopped", "holdDuration", "holdHaptic", "holdProgress", "holdProgressColor", "horizontal", "id", "image",
+        "easing", "edgePadding", "edges", "editable", "ellipsizeMode", "fill", "filter", "fitToBounds", "fontSize",
+        "frameTimes", "frames", "from", "grabberVisible", "hidden", "hidesWhenStopped", "holdDuration", "holdHaptic", "holdProgress", "holdProgressColor", "horizontal", "id", "image",
         "imageShape", "imageSize", "imageshape", "imagesize", "indeterminate", "initialRegion", "inverted", "items",
         "key", "keyboardDismissMode", "keyboardShouldPersistTaps", "keyboardType", "keyboardVerticalOffset",
         "label", "listRole", "locale", "loop", "mapType", "markers", "maxLength", "maximumDate",
@@ -39,7 +39,7 @@ final class HostileNumbersUnitTests: XCTestCase {
         "stickyHeaderIndices", "stroke", "strokeWidth", "styleUrl", "suggestions", "suggestionsEmptyText", "suggestionsLoading", "suggestionsMaxHeight", "surface", "swipeDirection", "swipeEnabled", "swipeOpen", "swipeReveal",
         "symbol", "testID", "textAnchor",
         "textContentType", "threshold", "thumbColor", "thumbTintColor", "tileOverlay", "tintColor", "title",
-        "titleColor", "trackColor", "transitionID", "transparent", "underlayColor", "value", "vectorTiles", "viewBox", "visible",
+        "titleColor", "to", "trackColor", "transitionID", "transparent", "underlayColor", "value", "vectorTiles", "viewBox", "visible",
         "x", "y", "zoomEnabled",
     ]
 
