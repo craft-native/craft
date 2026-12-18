@@ -554,6 +554,11 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
     var hoverArea: NSTrackingArea?
     var hoverAreaTracksMove = false
     var gradient: CAGradientLayer?
+    var shimmerLayer: CraftMacShimmerLayer?
+    var holdConfirm: CraftMacHoldConfirmController?
+    /// Optional override for deterministic Reduce Motion verification in tests.
+    var reduceMotionOverride: Bool?
+    var isReduceMotionEnabled: Bool { reduceMotionOverride ?? NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     var configuredOnce = false
     /// Drag and drop: where a press started (a drag begins 3pt away), and the last position reported to a drop target.
     static let dragType = NSPasteboard.PasteboardType("org.craft-native.drag")
@@ -581,6 +586,12 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
 
     func teardown() {
         cancelImageTask()
+        layer?.removeAnimation(forKey: "craft.pulse")
+        shimmerLayer?.removeAnimation(forKey: "craft.shimmer")
+        shimmerLayer?.removeFromSuperlayer()
+        shimmerLayer = nil
+        holdConfirm?.detach()
+        holdConfirm = nil
         panStartWindow = nil
         panLastWindow = nil
         panVelocity = .zero
@@ -963,6 +974,8 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         }
         updateTrackingAreas()
         applyAppearance(animated: configuredOnce)
+        updateSkeletonAnimations()
+        updateHoldConfirm()
         configuredOnce = true
         #if CRAFT_WEBKIT
         if let web = control as? CraftMacWebHost { web.show(props["tab"] as? String) }
@@ -1330,6 +1343,94 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         layer.startPoint = points.0; layer.endPoint = points.1
     }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        updateSkeletonAnimations()
+        if window == nil {
+            holdConfirm?.cancelHold()
+        }
+    }
+
+    func updateSkeletonAnimations() {
+        guard let layer else { return }
+        let pulseRaw = props["pulse"]
+        let shimmerRaw = props["shimmer"]
+        let pulseStr = (pulseRaw as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let shimmerStr = (shimmerRaw as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let wantsShimmer = (shimmerRaw as? Bool == true) || shimmerStr == "true" || pulseStr == "shimmer"
+        let wantsPulse = !wantsShimmer && ((pulseRaw as? Bool == true) || pulseStr == "true")
+        let canAnimate = window != nil && !isHidden && !isHiddenOrHasHiddenAncestor && !isReduceMotionEnabled
+
+        if wantsShimmer && canAnimate {
+            let shimmer = shimmerLayer ?? CraftMacShimmerLayer()
+            if shimmerLayer == nil {
+                layer.addSublayer(shimmer)
+                shimmerLayer = shimmer
+            }
+            shimmer.sync(to: self)
+            if shimmer.animation(forKey: "craft.shimmer") == nil {
+                let sweep = CABasicAnimation(keyPath: "locations")
+                sweep.fromValue = [-1.0, -0.5, 0.0]
+                sweep.toValue = [1.0, 1.5, 2.0]
+                sweep.duration = 1.25
+                sweep.repeatCount = .infinity
+                sweep.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                sweep.isRemovedOnCompletion = false
+                shimmer.add(sweep, forKey: "craft.shimmer")
+            }
+        } else if let shimmer = shimmerLayer {
+            shimmer.removeAnimation(forKey: "craft.shimmer")
+            shimmer.removeFromSuperlayer()
+            shimmerLayer = nil
+        }
+
+        if wantsPulse && canAnimate {
+            if layer.animation(forKey: "craft.pulse") == nil {
+                let pulse = CABasicAnimation(keyPath: "opacity")
+                pulse.fromValue = Float(1.0)
+                pulse.toValue = Float(0.42)
+                pulse.duration = 0.9
+                pulse.autoreverses = true
+                pulse.repeatCount = .infinity
+                pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                pulse.isRemovedOnCompletion = false
+                layer.add(pulse, forKey: "craft.pulse")
+            }
+        } else if layer.animation(forKey: "craft.pulse") != nil {
+            layer.removeAnimation(forKey: "craft.pulse")
+        }
+    }
+
+    private func nonEmptyHandler(_ key: String) -> String? {
+        guard let handler = events[key]?.trimmingCharacters(in: .whitespacesAndNewlines), !handler.isEmpty else { return nil }
+        return handler
+    }
+
+    private func updateHoldConfirm() {
+        let mode = CraftMacHoldConfirmController.parseMode(props["holdProgress"])
+        let completeHandler = nonEmptyHandler("onHoldComplete") ?? nonEmptyHandler("onLongPress")
+        let cancelHandler = nonEmptyHandler("onHoldCancel")
+        let useHoldConfirm = !isPressDisabled && !isHidden && !isHiddenOrHasHiddenAncestor && mode != nil && completeHandler != nil
+        guard useHoldConfirm, let mode, let completeHandler else {
+            holdConfirm?.detach()
+            holdConfirm = nil
+            return
+        }
+        let durationMs = CraftMacHoldConfirmController.parseDurationMs(props["holdDuration"] ?? props["delayLongPress"], defaultMs: 800)
+        let tint = props["holdProgressColor"].map { CraftMacColor.parse($0, fallback: NSColor.white.withAlphaComponent(0.28)) }
+        let haptic = props["holdHaptic"] as? Bool != false
+        let controller = holdConfirm ?? CraftMacHoldConfirmController(box: self)
+        holdConfirm = controller
+        controller.configure(
+            mode: mode,
+            duration: durationMs / 1000.0,
+            tint: tint,
+            haptic: haptic,
+            onComplete: { [weak self] in self?.renderer?.runtime.event(completeHandler, payload: [:]) },
+            onCancel: cancelHandler.map { handler in { [weak self] in self?.renderer?.runtime.event(handler, payload: [:]) } }
+        )
+    }
+
     /// Continuous pan eligibility: disabled when `panEnabled: false`, `disabled: true`, or AppKit drag-and-drop owns the box (#666).
     var isPanEnabled: Bool {
         events["onPan"] != nil && props["panEnabled"] as? Bool != false && props["disabled"] as? Bool != true && props["draggable"] as? Bool != true
@@ -1469,6 +1570,10 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
     // (or `inside`, with `dropInside`), with the data, links or files they carry.
 
     override func mouseDragged(with event: NSEvent) {
+        if let hold = holdConfirm, hold.isHolding {
+            hold.moveHold(to: convert(event.locationInWindow, from: nil))
+            return
+        }
         if pointerDragging, events["onPointerMove"] != nil {
             let local = convert(event.locationInWindow, from: nil)
             fire("onPointerMove", pointerPayload(at: local, state: "changed"))
@@ -1588,6 +1693,9 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
     }
     override func mouseUp(with event: NSEvent) {
         if pressing { pressing = false; applyAppearance(animated: true) }
+        if let hold = holdConfirm, hold.isHolding {
+            hold.endHold()
+        }
         let local = convert(event.locationInWindow, from: nil)
         if panActive, let start = panStartWindow {
             let loc = event.locationInWindow
@@ -1709,6 +1817,8 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         }
         gradient?.frame = bounds
         gradient?.cornerRadius = layer?.cornerRadius ?? 0
+        shimmerLayer?.sync(to: self)
+        holdConfirm?.syncLayout()
         suggestions?.followField()
         // An explicit path spares Core Animation an offscreen pass to find the shadow's shape, every frame.
         if let layer, layer.shadowOpacity > 0 {
@@ -1936,7 +2046,10 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         downPoint = event.locationInWindow
         if style["pressStyle"] is [String: Any] { pressing = true; applyAppearance(animated: false) }
         let trackingPan = isPanEnabled
-        if trackingPan {
+        if let hold = holdConfirm {
+            let local = convert(event.locationInWindow, from: nil)
+            hold.beginHold(at: local)
+        } else if trackingPan {
             panStartWindow = event.locationInWindow
             panLastWindow = event.locationInWindow
             panLastTimestamp = event.timestamp
@@ -1951,13 +2064,14 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             let local = convert(event.locationInWindow, from: nil)
             fire("onPointerMove", pointerPayload(at: local, state: "began"))
         }
-        if !trackingPan && events["onPress"] == nil && events["onPointerMove"] == nil {
+        if holdConfirm == nil && !trackingPan && events["onPress"] == nil && events["onPointerMove"] == nil {
             super.mouseDown(with: event)
         }
     }
     override func rightMouseDown(with event: NSEvent) { fire("onLongPress", ["x": event.locationInWindow.x, "y": event.locationInWindow.y]) }
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard !isHidden, bounds.contains(convert(point, from: superview)) else { return nil }
+        if holdConfirm != nil, NSApp.currentEvent?.type == .leftMouseDown { return self }
         // Rows handle the whole click. Transcript text keeps AppKit selection,
         // while a right click is routed to the STX conversation/message menu.
         if kind == "Pressable", events["onPress"] != nil || (events["onLongPress"] != nil && NSApp.currentEvent?.type == .rightMouseDown) { return self }
@@ -1969,6 +2083,304 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             return self
         }
         return super.hitTest(point)
+    }
+}
+
+/// Directional gradient sweep layer for `pulse="shimmer"` / `shimmer={true}` on macOS (#667).
+final class CraftMacShimmerLayer: CAGradientLayer {
+    override init() {
+        super.init()
+        setup()
+    }
+
+    override init(layer: Any) {
+        super.init(layer: layer)
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        setup()
+    }
+
+    private func setup() {
+        isOpaque = false
+        masksToBounds = true
+        zPosition = 50
+        startPoint = CGPoint(x: 0, y: 0.35)
+        endPoint = CGPoint(x: 1, y: 0.65)
+        colors = [
+            NSColor.white.withAlphaComponent(0).cgColor,
+            NSColor.white.withAlphaComponent(0.36).cgColor,
+            NSColor.white.withAlphaComponent(0).cgColor,
+        ]
+        locations = [0, 0.5, 1]
+    }
+
+    func sync(to box: CraftMacBox) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        if frame != box.bounds { frame = box.bounds }
+        let radius = box.layer?.cornerRadius ?? 0
+        if cornerRadius != radius { cornerRadius = radius }
+        if let curve = box.layer?.cornerCurve, cornerCurve != curve { cornerCurve = curve }
+    }
+}
+
+/// UI-thread overlay layer rendering linear or radial hold-to-confirm progress on macOS (#667).
+final class CraftMacHoldProgressLayer: CALayer {
+    let fillLayer = CAShapeLayer()
+    var mode: CraftMacHoldConfirmController.Mode = .linear
+    var progress: CGFloat = 0 { didSet { updatePath() } }
+    var origin: CGPoint = .zero { didSet { updatePath() } }
+    var fillTint: NSColor = NSColor.white.withAlphaComponent(0.28) {
+        didSet { fillLayer.fillColor = fillTint.cgColor }
+    }
+
+    override init() {
+        super.init()
+        setup()
+    }
+
+    override init(layer: Any) {
+        super.init(layer: layer)
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        setup()
+    }
+
+    private func setup() {
+        isOpaque = false
+        masksToBounds = true
+        zPosition = 40
+        fillLayer.fillColor = fillTint.cgColor
+        addSublayer(fillLayer)
+    }
+
+    func sync(to box: CraftMacBox) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        if frame != box.bounds { frame = box.bounds }
+        let radius = box.layer?.cornerRadius ?? 0
+        if cornerRadius != radius { cornerRadius = radius }
+        if let curve = box.layer?.cornerCurve, cornerCurve != curve { cornerCurve = curve }
+        updatePath()
+    }
+
+    private func updatePath() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        let clamped = min(1, max(0, progress))
+        guard clamped > 0.001, bounds.width > 0, bounds.height > 0 else {
+            fillLayer.path = nil
+            return
+        }
+        switch mode {
+        case .linear:
+            fillLayer.path = CGPath(rect: CGRect(x: 0, y: 0, width: bounds.width * clamped, height: bounds.height), transform: nil)
+        case .radial:
+            let center = (origin.x > 0 || origin.y > 0) ? origin : CGPoint(x: bounds.midX, y: bounds.midY)
+            let dx = max(center.x, bounds.width - center.x)
+            let dy = max(center.y, bounds.height - center.y)
+            let maxRadius = hypot(dx, dy)
+            let r = maxRadius * clamped
+            fillLayer.path = CGPath(ellipseIn: CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2), transform: nil)
+        }
+    }
+}
+
+/// Native UI-thread hold-to-confirm controller on macOS AppKit: advances a
+/// smooth linear or radial fill while pressed, cancels and rolls back on early
+/// release or out-of-bounds drag (16pt slop), and triggers threshold feedback
+/// at 100% (#667).
+final class CraftMacHoldConfirmController {
+    enum Mode { case linear, radial }
+
+    static func parseMode(_ raw: Any?) -> Mode? {
+        if let enabled = raw as? Bool { return enabled ? .linear : nil }
+        guard let text = (raw as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else { return nil }
+        switch text {
+        case "true", "linear", "bar": return .linear
+        case "radial", "circle": return .radial
+        default: return nil
+        }
+    }
+
+    static func parseDurationMs(_ raw: Any?, defaultMs: Double) -> Double {
+        guard let n = raw as? NSNumber, !(raw is Bool) else { return defaultMs }
+        let value = n.doubleValue
+        guard value.isFinite, value > 0 else { return defaultMs }
+        return min(max(value, 100), 10_000)
+    }
+
+    private weak var box: CraftMacBox?
+    let overlay = CraftMacHoldProgressLayer()
+    private var timer: Timer?
+
+    private(set) var mode: Mode = .linear
+    private(set) var duration: TimeInterval = 0.8
+    private var hapticEnabled = true
+    private var onComplete: (() -> Void)?
+    private var onCancel: (() -> Void)?
+
+    private(set) var isHolding = false
+    private var rollingBack = false
+    private(set) var confirmed = false
+    private(set) var progress: CGFloat = 0
+    private var phaseStart: CFTimeInterval = 0
+    private var phaseFrom: CGFloat = 0
+    private static let rollbackDuration: TimeInterval = 0.18
+    private static let touchSlop: CGFloat = 16
+
+    init(box: CraftMacBox) {
+        self.box = box
+    }
+
+    deinit {
+        timer?.invalidate()
+    }
+
+    func configure(
+        mode: Mode,
+        duration: TimeInterval,
+        tint: NSColor?,
+        haptic: Bool,
+        onComplete: @escaping () -> Void,
+        onCancel: (() -> Void)?
+    ) {
+        self.mode = mode
+        self.duration = duration
+        self.hapticEnabled = haptic
+        self.onComplete = onComplete
+        self.onCancel = onCancel
+        overlay.mode = mode
+        overlay.fillTint = tint ?? NSColor.white.withAlphaComponent(0.28)
+    }
+
+    func syncLayout() {
+        guard let box else { return }
+        overlay.sync(to: box)
+    }
+
+    func detach() {
+        stopTimer()
+        isHolding = false
+        rollingBack = false
+        confirmed = false
+        progress = 0
+        overlay.progress = 0
+        overlay.removeFromSuperlayer()
+        onComplete = nil
+        onCancel = nil
+    }
+
+    func beginHold(at point: CGPoint, now: CFTimeInterval = CACurrentMediaTime()) {
+        guard let box, let layer = box.layer else { return }
+        if overlay.superlayer !== layer { layer.addSublayer(overlay) }
+        overlay.origin = point
+        overlay.sync(to: box)
+        isHolding = true
+        rollingBack = false
+        confirmed = false
+        phaseFrom = progress
+        phaseStart = now
+        startTimer()
+    }
+
+    func moveHold(to point: CGPoint, now: CFTimeInterval = CACurrentMediaTime()) {
+        guard isHolding, !confirmed, let box else { return }
+        let slopRect = box.bounds.insetBy(dx: -Self.touchSlop, dy: -Self.touchSlop)
+        if !slopRect.contains(point) {
+            cancelHold(now: now)
+        }
+    }
+
+    func endHold(now: CFTimeInterval = CACurrentMediaTime()) {
+        guard isHolding else { return }
+        isHolding = false
+        beginRollback(notifyCancel: !confirmed, now: now)
+    }
+
+    func cancelHold(now: CFTimeInterval = CACurrentMediaTime()) {
+        guard isHolding else { return }
+        isHolding = false
+        beginRollback(notifyCancel: !confirmed, now: now)
+    }
+
+    private func beginRollback(notifyCancel: Bool, now: CFTimeInterval) {
+        if notifyCancel { onCancel?() }
+        guard progress > 0 else {
+            finishRollback()
+            return
+        }
+        if box?.isReduceMotionEnabled == true {
+            finishRollback()
+            return
+        }
+        rollingBack = true
+        phaseFrom = progress
+        phaseStart = now
+        startTimer()
+    }
+
+    private func finishRollback() {
+        rollingBack = false
+        confirmed = false
+        progress = 0
+        overlay.progress = 0
+        overlay.removeFromSuperlayer()
+        stopTimer()
+    }
+
+    private func startTimer() {
+        guard timer == nil else { return }
+        let next = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+            self?.step(now: CACurrentMediaTime())
+        }
+        RunLoop.main.add(next, forMode: .common)
+        timer = next
+    }
+
+    private func stopTimer() {
+        timer?.invalidate()
+        timer = nil
+    }
+
+    func step(now: CFTimeInterval) {
+        guard let box, box.window != nil else {
+            finishRollback()
+            return
+        }
+        if isHolding && !confirmed {
+            let elapsed = max(0, now - phaseStart)
+            let remainingSpan = max(0.01, duration * Double(1 - phaseFrom))
+            let next = min(1, phaseFrom + CGFloat(elapsed / remainingSpan) * (1 - phaseFrom))
+            progress = next
+            overlay.progress = box.isReduceMotionEnabled ? (next >= 1 ? 1 : 0.35) : next
+            if next >= 1 {
+                confirmed = true
+                stopTimer()
+                if hapticEnabled {
+                    NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .default)
+                }
+                onComplete?()
+            }
+        } else if rollingBack {
+            let elapsed = max(0, now - phaseStart)
+            let fraction = min(1, CGFloat(elapsed / Self.rollbackDuration))
+            let next = max(0, phaseFrom * (1 - fraction))
+            progress = next
+            overlay.progress = next
+            if fraction >= 1 {
+                finishRollback()
+            }
+        } else {
+            stopTimer()
+        }
     }
 }
 

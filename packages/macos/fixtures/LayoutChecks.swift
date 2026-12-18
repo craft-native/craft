@@ -759,6 +759,100 @@ final class CraftMacRuntime {
         macSvg2.transitionProgressOverride = nil
         animRenderer.finishActiveAnimation()
 
+        // macOS #667: gradient skeleton shimmer, pulse, Reduce Motion/window pause,
+        // and native UI-thread hold-to-confirm progress with rollback & 16pt slop cancel.
+        require(CraftMacHoldConfirmController.parseMode(true) == .linear
+                && CraftMacHoldConfirmController.parseMode("radial") == .radial
+                && CraftMacHoldConfirmController.parseMode(false) == nil
+                && close(CGFloat(CraftMacHoldConfirmController.parseDurationMs(Double.nan, defaultMs: 800)), 800)
+                && close(CGFloat(CraftMacHoldConfirmController.parseDurationMs(true, defaultMs: 800)), 800)
+                && close(CGFloat(CraftMacHoldConfirmController.parseDurationMs(50, defaultMs: 800)), 100)
+                && close(CGFloat(CraftMacHoldConfirmController.parseDurationMs(50_000, defaultMs: 800)), 10_000),
+                "macOS CraftMacHoldConfirmController option parsing/clamping failed")
+
+        let shimmerNode = node("skelShimmer", "View", ["position": "absolute", "left": 10, "top": 10, "width": 160, "height": 24, "borderRadius": 8, "backgroundColor": "#334155"], props: ["pulse": "shimmer"])
+        let pulseNode = node("skelPulse", "View", ["position": "absolute", "left": 10, "top": 44, "width": 160, "height": 24, "borderRadius": 8, "backgroundColor": "#334155"], props: ["pulse": true])
+        var holdBtnNode = node("holdBtn", "Pressable", ["position": "absolute", "left": 10, "top": 80, "width": 180, "height": 44, "borderRadius": 12, "backgroundColor": "#111827"], props: ["holdProgress": "radial", "holdDuration": 400, "holdProgressColor": "#22c55e", "holdHaptic": false])
+        holdBtnNode["events"] = ["onHoldComplete": "hold-done", "onHoldCancel": "hold-cancelled"]
+        animRenderer.render(node("root", "View", ["flexGrow": 1], [shimmerNode, pulseNode, holdBtnNode]))
+        animRenderer.root.layoutSubtreeIfNeeded()
+
+        let shimmerBox = animRenderer.boxes["skelShimmer"]!
+        let pulseBox = animRenderer.boxes["skelPulse"]!
+        shimmerBox.reduceMotionOverride = false
+        pulseBox.reduceMotionOverride = false
+        shimmerBox.updateSkeletonAnimations()
+        pulseBox.updateSkeletonAnimations()
+        require(shimmerBox.shimmerLayer != nil && shimmerBox.shimmerLayer?.animation(forKey: "craft.shimmer") != nil
+                && shimmerBox.layer?.animation(forKey: "craft.pulse") == nil,
+                "macOS shimmer did not attach CraftMacShimmerLayer sweep animation")
+        require(close(shimmerBox.shimmerLayer?.cornerRadius ?? -1, 8),
+                "macOS CraftMacShimmerLayer did not sync cornerRadius")
+        require(pulseBox.layer?.animation(forKey: "craft.pulse") != nil && pulseBox.shimmerLayer == nil,
+                "macOS pulse did not attach opacity pulse animation")
+
+        // Reduce Motion pauses shimmer and pulse cleanly.
+        shimmerBox.reduceMotionOverride = true
+        pulseBox.reduceMotionOverride = true
+        shimmerBox.updateSkeletonAnimations()
+        pulseBox.updateSkeletonAnimations()
+        require(shimmerBox.shimmerLayer == nil && pulseBox.layer?.animation(forKey: "craft.pulse") == nil,
+                "macOS Reduce Motion did not pause shimmer and pulse")
+
+        // Hold-to-confirm: smooth progress, early release cancel + rollback, out-of-slop cancel,
+        // full confirmation without spurious cancel, and Reduce Motion static 0.35 indicator.
+        let holdBox = animRenderer.boxes["holdBtn"]!
+        holdBox.reduceMotionOverride = false
+        let hold = holdBox.holdConfirm!
+        require(hold.mode == .radial && close(CGFloat(hold.duration), 0.4), "macOS holdConfirm mode/duration mismatch")
+
+        // 1. Early release fires onHoldCancel and rolls back to 0.
+        animRuntime.events.removeAll()
+        hold.beginHold(at: CGPoint(x: 40, y: 22), now: 10.0)
+        hold.step(now: 10.2)
+        require(close(hold.progress, 0.5) && hold.overlay.fillLayer.path != nil, "macOS hold progress midpoint mismatch")
+        hold.endHold(now: 10.2)
+        require(animRuntime.events.map(\.0) == ["hold-cancelled"], "macOS early hold release did not fire onHoldCancel: \(animRuntime.events)")
+        hold.step(now: 10.45)
+        require(close(hold.progress, 0) && hold.overlay.superlayer == nil, "macOS hold rollback did not return to 0")
+
+        // 2. Dragging beyond 16pt slop cancels hold cleanly.
+        animRuntime.events.removeAll()
+        hold.beginHold(at: CGPoint(x: 40, y: 22), now: 20.0)
+        hold.step(now: 20.1)
+        hold.moveHold(to: CGPoint(x: 240, y: 22), now: 20.15)
+        require(!hold.isHolding && animRuntime.events.map(\.0) == ["hold-cancelled"],
+                "macOS out-of-slop drag did not cancel hold: \(animRuntime.events)")
+        hold.step(now: 20.4)
+
+        // 3. Holding to 100% confirms once; subsequent release does NOT fire onHoldCancel.
+        animRuntime.events.removeAll()
+        hold.beginHold(at: CGPoint(x: 90, y: 22), now: 30.0)
+        hold.step(now: 30.42)
+        require(hold.confirmed && close(hold.progress, 1.0) && animRuntime.events.map(\.0) == ["hold-done"],
+                "macOS hold completion did not confirm at 100%: \(animRuntime.events)")
+        hold.endHold(now: 30.45)
+        require(animRuntime.events.map(\.0) == ["hold-done"],
+                "macOS release after confirmation spuriously fired onHoldCancel: \(animRuntime.events)")
+        hold.step(now: 30.7)
+        require(close(hold.progress, 0), "macOS post-confirm rollback did not clear progress")
+
+        // 4. Reduce Motion holds static 0.35 progress until confirm and snaps back immediately on cancel.
+        holdBox.reduceMotionOverride = true
+        animRuntime.events.removeAll()
+        hold.beginHold(at: CGPoint(x: 90, y: 22), now: 40.0)
+        hold.step(now: 40.2)
+        require(close(hold.overlay.progress, 0.35), "macOS Reduce Motion hold overlay did not hold static 0.35 indicator")
+        hold.endHold(now: 40.2)
+        require(close(hold.progress, 0) && hold.overlay.superlayer == nil && animRuntime.events.map(\.0) == ["hold-cancelled"],
+                "macOS Reduce Motion early hold release did not immediately clear overlay")
+
+        // 5. Disabling the Pressable detaches holdConfirm cleanly.
+        var disabledHold = node("holdBtn", "Pressable", ["position": "absolute", "left": 10, "top": 80, "width": 180, "height": 44], props: ["disabled": true, "holdProgress": "linear", "holdDuration": 400])
+        disabledHold["events"] = ["onHoldComplete": "hold-done"]
+        animRenderer.render(node("root", "View", ["flexGrow": 1], [disabledHold]))
+        require(holdBox.holdConfirm == nil, "macOS disabling hold-to-confirm Pressable did not detach holdConfirm")
+
         require(runtime.errors.isEmpty && gestureRuntime.errors.isEmpty && animRuntime.errors.isEmpty, "The renderer reported an unsupported control")
         print("PASS native component sizing, text limits, overlays, borders, toolbar actions, filtered scrolling, gradients, pointer styles, remembered measurements, in-place updates, one-pass nested layout, buttons, shared symbols, control sizes, top-down attachment and edge borders")
     }

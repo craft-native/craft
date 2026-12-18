@@ -6121,6 +6121,14 @@ describe('hold-to-confirm press progress, gradient skeleton shimmer, and Android
     expect(android).toContain('val damping = 0.68')
     expect(android).toContain('val stretch = baseWidth * 0.18f * squash.coerceIn(0f, 1f)')
     expect(androidNavigationTest).toContain('fun polishControlsSupportSolidSwitchSquashGradientShimmerAndHoldToConfirm()')
+
+    // macOS: gradient shimmer, pulse, and native UI-thread hold-to-confirm parity
+    const macRenderer = readFileSync(join(root, 'packages/macos/templates/CraftMacRenderer.swift'), 'utf8')
+    expect(macRenderer).toContain('final class CraftMacShimmerLayer: CAGradientLayer')
+    expect(macRenderer).toContain('func updateSkeletonAnimations()')
+    expect(macRenderer).toContain('final class CraftMacHoldProgressLayer: CALayer')
+    expect(macRenderer).toContain('final class CraftMacHoldConfirmController')
+    expect(macRenderer).toContain('private func updateHoldConfirm()')
   })
 })
 
