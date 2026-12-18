@@ -9206,6 +9206,180 @@ final class NativePolishControlsUnitTests: XCTestCase {
     }
 }
 
+/// Real UIKit simulator verification for continuous `onPan` and hover/pointer move tracking (#666).
+@MainActor
+final class NativePanAndPointerUnitTests: XCTestCase {
+    private func find(_ testID: String, in view: UIView) -> UIView? {
+        if view.accessibilityIdentifier == testID { return view }
+        for child in view.subviews {
+            if let hit = find(testID, in: child) { return hit }
+        }
+        return nil
+    }
+
+    func testPanGestureEmitsTranslationVelocityCoordinatesAndCoexistsWithScrollAndRowSwipe() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 320, height: 480)
+        let host = CraftNativeScreenController(config: CraftConfig())
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.rootViewController = nil; window.isHidden = true }
+
+        func doc(panEnabled: Bool = true, panAxis: String = "horizontal", withSwipe: Bool = true) -> [String: Any] {
+            var cardEvents: [String: String] = ["onPan": "pan-card"]
+            if withSwipe { cardEvents["onSwipe"] = "swipe-card" }
+            return [
+                "id": "root",
+                "type": "ScrollView",
+                "props": ["testID": "scroller"],
+                "style": ["width": 320, "height": 480, "backgroundColor": "#ffffff"],
+                "children": [
+                    [
+                        "id": "pan-card",
+                        "type": "Pressable",
+                        "props": [
+                            "testID": "pan-card",
+                            "panEnabled": panEnabled,
+                            "panAxis": panAxis,
+                        ],
+                        "events": cardEvents,
+                        "style": ["width": 200, "height": 100, "backgroundColor": "#111827"],
+                    ],
+                    [
+                        "id": "spacer",
+                        "type": "View",
+                        "style": ["width": 200, "height": 800],
+                    ],
+                ],
+            ]
+        }
+
+        host.render(doc())
+        host.view.layoutIfNeeded()
+
+        let scroller = try XCTUnwrap(find("scroller", in: host.view) as? UIScrollView)
+        let card = try XCTUnwrap(find("pan-card", in: host.view))
+        let pan = try XCTUnwrap(host.panGesture(for: card))
+        XCTAssertEqual(pan.axis, .horizontal)
+        XCTAssertTrue(pan.acceptsHorizontal)
+        XCTAssertTrue(pan.acceptsMotion(CGPoint(x: 40, y: 5)))
+        XCTAssertFalse(pan.acceptsMotion(CGPoint(x: 5, y: 40)))
+
+        // ScrollView and row-swipe coexistence (#666).
+        XCTAssertFalse(craftScrollGesture(scroller.panGestureRecognizer, runsWith: pan),
+                       "ScrollView pan must not run simultaneously with CraftNativePanGesture")
+        XCTAssertTrue(pan.gestureRecognizer(pan, shouldBeRequiredToFailBy: scroller.panGestureRecognizer),
+                      "Horizontal pan inside vertical ScrollView must take priority on horizontal drags")
+        let rowSwipe = try XCTUnwrap(card.gestureRecognizers?.first(where: { $0 is CraftNativeRowSwipe }))
+        XCTAssertTrue(pan.gestureRecognizer(pan, shouldRequireFailureOf: rowSwipe),
+                      "Row swipe must retain precedence when authored alongside onPan")
+
+        // Emit continuous phases and verify translation, velocity, local + normalized coordinates.
+        var captured: [[String: Any]] = []
+        pan.onEvent = { captured.append($0) }
+        pan.emit(state: .began, translation: CGPoint(x: 10, y: 2), velocity: CGPoint(x: 120, y: 10), location: CGPoint(x: 50, y: 25))
+        pan.emit(state: .changed, translation: CGPoint(x: 60, y: -4), velocity: CGPoint(x: 480, y: -20), location: CGPoint(x: 150, y: 75))
+        pan.emit(state: .ended, translation: CGPoint(x: 80, y: -6), velocity: CGPoint(x: 320, y: 0), location: CGPoint(x: 240, y: -10))
+
+        XCTAssertEqual(captured.count, 3)
+        XCTAssertEqual(captured[0]["state"] as? String, "began")
+        XCTAssertEqual(captured[1]["state"] as? String, "changed")
+        XCTAssertEqual(captured[2]["state"] as? String, "ended")
+        XCTAssertEqual(captured[1]["translationX"] as? Double ?? 0, 60, accuracy: 0.01)
+        XCTAssertEqual(captured[1]["velocityX"] as? Double ?? 0, 480, accuracy: 0.01)
+        XCTAssertEqual(captured[1]["normalizedX"] as? Double ?? -1, 0.75, accuracy: 0.01)
+        XCTAssertEqual(captured[1]["normalizedY"] as? Double ?? -1, 0.75, accuracy: 0.01)
+        // Out-of-bounds locations clamp normalized coordinates safely to [0, 1].
+        XCTAssertEqual(captured[2]["normalizedX"] as? Double ?? -1, 1.0, accuracy: 0.001)
+        XCTAssertEqual(captured[2]["normalizedY"] as? Double ?? -1, 0.0, accuracy: 0.001)
+
+        // Disabling `panEnabled` detaches the recognizer cleanly.
+        host.render(doc(panEnabled: false))
+        host.view.layoutIfNeeded()
+        XCTAssertNil(host.panGesture(for: card))
+    }
+
+    func testHoverAndPointerMoveEmitLocalAndNormalizedCoordinates() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 320, height: 240)
+        let host = CraftNativeScreenController(config: CraftConfig())
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.rootViewController = nil; window.isHidden = true }
+
+        func doc(withEvents: Bool) -> [String: Any] {
+            [
+                "id": "root",
+                "type": "View",
+                "style": ["width": 320, "height": 240, "backgroundColor": "#ffffff"],
+                "children": [[
+                    "id": "magnetic-btn",
+                    "type": "Pressable",
+                    "props": ["testID": "magnetic-btn"],
+                    "events": withEvents ? [
+                        "onHoverChange": "hover-change",
+                        "onHoverMove": "hover-move",
+                        "onPointerMove": "pointer-move",
+                        "onPress": "pressed",
+                    ] : [:],
+                    "style": ["width": 200, "height": 80, "backgroundColor": "#1d4ed8"],
+                ]],
+            ]
+        }
+
+        host.render(doc(withEvents: true))
+        host.view.layoutIfNeeded()
+
+        let button = try XCTUnwrap(find("magnetic-btn", in: host.view))
+        let hover = try XCTUnwrap(host.hoverController(for: button))
+        let pointer = try XCTUnwrap(host.pointerMoveGesture(for: button))
+        XCTAssertTrue(button.gestureRecognizers?.contains(hover.recognizer) == true)
+        XCTAssertTrue(button.gestureRecognizers?.contains(pointer) == true)
+
+        // Hover controller emits entered/changed/ended with local & normalized coordinates.
+        var hoverChanges: [[String: Any]] = []
+        var hoverMoves: [[String: Any]] = []
+        hover.onHoverChange = { hoverChanges.append($0) }
+        hover.onHoverMove = { hoverMoves.append($0) }
+        hover.handle(state: .began, location: CGPoint(x: 50, y: 20))
+        hover.handle(state: .changed, location: CGPoint(x: 150, y: 60))
+        hover.handle(state: .ended, location: CGPoint(x: 200, y: 80))
+
+        XCTAssertEqual(hoverChanges.count, 2)
+        XCTAssertEqual(hoverChanges[0]["hovered"] as? Bool, true)
+        XCTAssertEqual(hoverChanges[0]["normalizedX"] as? Double ?? -1, 0.25, accuracy: 0.01)
+        XCTAssertEqual(hoverChanges[1]["hovered"] as? Bool, false)
+        XCTAssertEqual(hoverMoves.count, 3)
+        XCTAssertEqual(hoverMoves[1]["state"] as? String, "changed")
+        XCTAssertEqual(hoverMoves[1]["x"] as? Double ?? -1, 150, accuracy: 0.01)
+        XCTAssertEqual(hoverMoves[1]["y"] as? Double ?? -1, 60, accuracy: 0.01)
+        XCTAssertEqual(hoverMoves[1]["normalizedX"] as? Double ?? -1, 0.75, accuracy: 0.01)
+        XCTAssertEqual(hoverMoves[1]["normalizedY"] as? Double ?? -1, 0.75, accuracy: 0.01)
+        XCTAssertEqual(hoverMoves[1]["pointerType"] as? String, "mouse")
+
+        // Pointer move gesture coexists simultaneously with tap and reports touch coordinates.
+        let tap = try XCTUnwrap(button.gestureRecognizers?.first(where: { $0 is UITapGestureRecognizer }))
+        XCTAssertTrue(pointer.gestureRecognizer(pointer, shouldRecognizeSimultaneouslyWith: tap))
+        var pointerEvents: [[String: Any]] = []
+        pointer.onPointerMove = { pointerEvents.append($0) }
+        pointer.track(state: .began, location: CGPoint(x: 100, y: 40), pointerType: "touch")
+        pointer.track(state: .changed, location: CGPoint(x: 140, y: 20), pointerType: "touch")
+        pointer.track(state: .ended, location: CGPoint(x: 140, y: 20), pointerType: "touch")
+        XCTAssertEqual(pointerEvents.count, 3)
+        XCTAssertEqual(pointerEvents[0]["normalizedX"] as? Double ?? -1, 0.5, accuracy: 0.01)
+        XCTAssertEqual(pointerEvents[0]["normalizedY"] as? Double ?? -1, 0.5, accuracy: 0.01)
+        XCTAssertEqual(pointerEvents[1]["pointerType"] as? String, "touch")
+
+        // Removing handlers detaches hover and pointer-move recognizers cleanly.
+        host.render(doc(withEvents: false))
+        host.view.layoutIfNeeded()
+        XCTAssertNil(host.hoverController(for: button))
+        XCTAssertNil(host.pointerMoveGesture(for: button))
+    }
+}
+
 /// Tells a test when a refresh control is asked to end, before UIKit acts on
 /// it: `endRefreshing` is exchanged for the life of one observer.
 enum RefreshEndProbe {

@@ -2916,8 +2916,13 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
         var candidate = root.hitTest(local, with: nil)
         while let current = candidate {
             if current.gestureRecognizers?.contains(where: { recognizer in
-                guard let swipe = recognizer as? CraftNativeRowSwipe, swipe.isEnabled else { return false }
-                return swipe.directions.contains(direction)
+                if let swipe = recognizer as? CraftNativeRowSwipe, swipe.isEnabled {
+                    return swipe.directions.contains(direction)
+                }
+                if let pan = recognizer as? CraftNativePanGesture, pan.acceptsHorizontal {
+                    return true
+                }
+                return false
             }) == true { return true }
             candidate = current.superview
         }

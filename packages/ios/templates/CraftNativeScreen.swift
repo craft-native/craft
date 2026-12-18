@@ -6196,6 +6196,7 @@ final class CraftPressFeedbackDelegate: NSObject, UIGestureRecognizerDelegate {
 func craftScrollGesture(_ gesture: UIGestureRecognizer, runsWith other: UIGestureRecognizer) -> Bool {
     guard let scroll = gesture.view as? UIScrollView, gesture === scroll.panGestureRecognizer else { return true }
     if let otherScroll = other.view as? UIScrollView, other === otherScroll.panGestureRecognizer { return false }
+    if other is CraftNativePanGesture { return false }
     if other is UITapGestureRecognizer, other.delegate is CraftPressGestureDelegate { return false }
     return true
 }
@@ -9271,6 +9272,12 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
     private var rowSwipeRecognizers: [ObjectIdentifier: CraftNativeRowSwipe] = [:]
     /// Interactive row swipes (`swipeReveal`), by the view that slides.
     private var rowSwipeReveals: [ObjectIdentifier: CraftRowSwipeReveal] = [:]
+    /// Generic continuous pan recognizers (`onPan`) (#666).
+    private var panRecognizers: [ObjectIdentifier: CraftNativePanGesture] = [:]
+    /// Hover controllers (`UIHoverGestureRecognizer` for `onHoverChange`/`onHoverMove`/`onPointerMove`) (#666).
+    private var hoverControllers: [ObjectIdentifier: CraftNativeHoverController] = [:]
+    /// Passive continuous touch pointer-move recognizers (`onPointerMove`) (#666).
+    private var pointerMoveRecognizers: [ObjectIdentifier: CraftNativePointerMoveGesture] = [:]
     private var longPressRecognizers: [ObjectIdentifier: UILongPressGestureRecognizer] = [:]
     private var holdConfirmControllers: [ObjectIdentifier: CraftNativeHoldConfirmController] = [:]
     private var pressFeedbackRecognizers: [ObjectIdentifier: UILongPressGestureRecognizer] = [:]
@@ -13699,6 +13706,15 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
             )
             if disabled { result.isUserInteractionEnabled = false }
         }
+        let panEnabled = !menuDisabled && (props["panEnabled"] as? Bool) != false
+        let panAxis = CraftNativePanAxis.parse(props["panAxis"])
+        updatePanHandler(panEnabled ? nonEmptyHandler(events["onPan"]) : nil, axis: panAxis, for: result)
+        updateHoverAndPointerHandlers(
+            hoverChange: menuDisabled ? nil : nonEmptyHandler(events["onHoverChange"]),
+            hoverMove: menuDisabled ? nil : nonEmptyHandler(events["onHoverMove"]),
+            pointerMove: menuDisabled ? nil : nonEmptyHandler(events["onPointerMove"]),
+            for: result
+        )
         result.craftPointerEvents = CraftNativePointerEvents.resolve(props: props, style: style)
         applyAccessibility(props, type: type, to: result)
         (result as? CraftNativeSvgView)?.inspection.configureAccessibility()
@@ -14320,6 +14336,9 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         rowSwipeHandlers.removeValue(forKey: id)
         if let recognizer = rowSwipeRecognizers.removeValue(forKey: id) { node.view.removeGestureRecognizer(recognizer) }
         rowSwipeReveals.removeValue(forKey: id)?.detach()
+        if let recognizer = panRecognizers.removeValue(forKey: id) { node.view.removeGestureRecognizer(recognizer) }
+        hoverControllers.removeValue(forKey: id)?.detach()
+        if let recognizer = pointerMoveRecognizers.removeValue(forKey: id) { node.view.removeGestureRecognizer(recognizer) }
         longPressHandlers.removeValue(forKey: id)
         contextMenus.removeValue(forKey: id)?.detach()
         accessibilityActionHandlers.removeValue(forKey: id)
@@ -14813,6 +14832,93 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
     func holdConfirmController(for view: UIView) -> CraftNativeHoldConfirmController? {
         holdConfirmControllers[ObjectIdentifier(view)]
     }
+
+    /// Attaches or removes a generic continuous pan recognizer (`onPan`) (#666).
+    private func updatePanHandler(_ handler: String?, axis: CraftNativePanAxis, for view: UIView) {
+        let id = ObjectIdentifier(view)
+        guard let handler, !handler.isEmpty else {
+            if let existing = panRecognizers.removeValue(forKey: id) {
+                if existing.state == .began || existing.state == .changed {
+                    let host = view.superview ?? view
+                    existing.emit(
+                        state: .cancelled,
+                        translation: existing.translation(in: host),
+                        velocity: .zero,
+                        location: existing.location(in: view)
+                    )
+                }
+                view.removeGestureRecognizer(existing)
+            }
+            return
+        }
+        let recognizer = panRecognizers[id] ?? {
+            let made = CraftNativePanGesture(axis: axis)
+            view.addGestureRecognizer(made)
+            panRecognizers[id] = made
+            return made
+        }()
+        recognizer.axis = axis
+        recognizer.isEnabled = true
+        recognizer.onEvent = { [weak self] payload in
+            self?.send(type: "EVENT", payload: ["handlerName": handler, "nativeEvent": payload])
+        }
+        if !ownsTouches(view) { view.isUserInteractionEnabled = true }
+    }
+
+    /// Attaches or removes iPadOS hover (`UIHoverGestureRecognizer`) and continuous touch pointer-move tracking (#666).
+    private func updateHoverAndPointerHandlers(
+        hoverChange: String?,
+        hoverMove: String?,
+        pointerMove: String?,
+        for view: UIView
+    ) {
+        let id = ObjectIdentifier(view)
+        if hoverChange != nil || hoverMove != nil || pointerMove != nil {
+            let controller = hoverControllers[id] ?? {
+                let made = CraftNativeHoverController(view: view)
+                hoverControllers[id] = made
+                return made
+            }()
+            controller.onHoverChange = hoverChange.map { handler in
+                { [weak self] payload in
+                    self?.send(type: "EVENT", payload: ["handlerName": handler, "nativeEvent": payload])
+                }
+            }
+            controller.onHoverMove = hoverMove.map { handler in
+                { [weak self] payload in
+                    self?.send(type: "EVENT", payload: ["handlerName": handler, "nativeEvent": payload])
+                }
+            }
+            controller.onPointerMove = pointerMove.map { handler in
+                { [weak self] payload in
+                    self?.send(type: "EVENT", payload: ["handlerName": handler, "nativeEvent": payload])
+                }
+            }
+            if !ownsTouches(view) { view.isUserInteractionEnabled = true }
+        } else {
+            hoverControllers.removeValue(forKey: id)?.detach()
+        }
+
+        if let pointerMove {
+            let recognizer = pointerMoveRecognizers[id] ?? {
+                let made = CraftNativePointerMoveGesture()
+                view.addGestureRecognizer(made)
+                pointerMoveRecognizers[id] = made
+                return made
+            }()
+            recognizer.onPointerMove = { [weak self] payload in
+                self?.send(type: "EVENT", payload: ["handlerName": pointerMove, "nativeEvent": payload])
+            }
+            if !ownsTouches(view) { view.isUserInteractionEnabled = true }
+        } else if let existing = pointerMoveRecognizers.removeValue(forKey: id) {
+            view.removeGestureRecognizer(existing)
+        }
+    }
+
+    /// Internal lookups for XCTest verification of continuous pan and pointer/hover controllers (#666).
+    func panGesture(for view: UIView) -> CraftNativePanGesture? { panRecognizers[ObjectIdentifier(view)] }
+    func hoverController(for view: UIView) -> CraftNativeHoverController? { hoverControllers[ObjectIdentifier(view)] }
+    func pointerMoveGesture(for view: UIView) -> CraftNativePointerMoveGesture? { pointerMoveRecognizers[ObjectIdentifier(view)] }
 
     /// What a hold offers, published where the rotor can reach it.
     ///
@@ -17189,6 +17295,319 @@ final class CraftNativeRowSwipe: UIPanGestureRecognizer, UIGestureRecognizerDele
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
         guard let scroll = other.view as? UIScrollView, other === scroll.panGestureRecognizer else { return false }
         return !scroll.alwaysBounceHorizontal && scroll.contentSize.width <= scroll.bounds.width + 1
+    }
+}
+
+/// Axis constraint for generic continuous `onPan` gestures (#666).
+enum CraftNativePanAxis: String {
+    case both
+    case horizontal
+    case vertical
+
+    static func parse(_ raw: Any?) -> CraftNativePanAxis {
+        switch (raw as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "horizontal": return .horizontal
+        case "vertical": return .vertical
+        default: return .both
+        }
+    }
+}
+
+private func craftSanitizedGestureNumber(_ value: CGFloat) -> Double {
+    value.isFinite ? Double(value) : 0
+}
+
+func craftNativePointerPayload(point: CGPoint, bounds: CGRect, state: String, pointerType: String) -> [String: Any] {
+    let w = bounds.width.isFinite ? max(0, Double(bounds.width)) : 0
+    let h = bounds.height.isFinite ? max(0, Double(bounds.height)) : 0
+    let x = craftSanitizedGestureNumber(point.x)
+    let y = craftSanitizedGestureNumber(point.y)
+    let nx = w > 0 ? min(1, max(0, x / w)) : 0
+    let ny = h > 0 ? min(1, max(0, y / h)) : 0
+    return [
+        "state": state,
+        "x": x,
+        "y": y,
+        "normalizedX": nx,
+        "normalizedY": ny,
+        "width": w,
+        "height": h,
+        "pointerType": pointerType,
+    ]
+}
+
+func craftNativeHoverPayload(hovered: Bool, point: CGPoint, bounds: CGRect) -> [String: Any] {
+    let w = bounds.width.isFinite ? max(0, Double(bounds.width)) : 0
+    let h = bounds.height.isFinite ? max(0, Double(bounds.height)) : 0
+    let x = craftSanitizedGestureNumber(point.x)
+    let y = craftSanitizedGestureNumber(point.y)
+    let nx = w > 0 ? min(1, max(0, x / w)) : 0
+    let ny = h > 0 ? min(1, max(0, y / h)) : 0
+    return [
+        "hovered": hovered,
+        "x": x,
+        "y": y,
+        "normalizedX": nx,
+        "normalizedY": ny,
+        "width": w,
+        "height": h,
+    ]
+}
+
+func craftNativePanPayload(
+    state: String,
+    translation: CGPoint,
+    velocity: CGPoint,
+    location: CGPoint,
+    bounds: CGRect
+) -> [String: Any] {
+    let w = bounds.width.isFinite ? max(0, Double(bounds.width)) : 0
+    let h = bounds.height.isFinite ? max(0, Double(bounds.height)) : 0
+    let x = craftSanitizedGestureNumber(location.x)
+    let y = craftSanitizedGestureNumber(location.y)
+    let nx = w > 0 ? min(1, max(0, x / w)) : 0
+    let ny = h > 0 ? min(1, max(0, y / h)) : 0
+    return [
+        "state": state,
+        "translationX": craftSanitizedGestureNumber(translation.x),
+        "translationY": craftSanitizedGestureNumber(translation.y),
+        "velocityX": craftSanitizedGestureNumber(velocity.x),
+        "velocityY": craftSanitizedGestureNumber(velocity.y),
+        "x": x,
+        "y": y,
+        "normalizedX": nx,
+        "normalizedY": ny,
+        "width": w,
+        "height": h,
+    ]
+}
+
+/// Generic continuous pan gesture recognizer (`onPan`) reporting translation,
+/// velocity, and local/normalized pointer coordinates while coexisting cleanly
+/// with `UIScrollView` / `FlatList` and row swipe recognizers (#666).
+final class CraftNativePanGesture: UIPanGestureRecognizer, UIGestureRecognizerDelegate {
+    var axis: CraftNativePanAxis
+    var onEvent: (([String: Any]) -> Void)?
+    private(set) var lastPayload: [String: Any]?
+
+    var acceptsHorizontal: Bool { isEnabled && (axis == .both || axis == .horizontal) }
+
+    init(axis: CraftNativePanAxis) {
+        self.axis = axis
+        super.init(target: nil, action: nil)
+        maximumNumberOfTouches = 1
+        delegate = self
+        addTarget(self, action: #selector(handlePan(_:)))
+    }
+
+    func acceptsMotion(_ motion: CGPoint) -> Bool {
+        switch axis {
+        case .both: return true
+        case .horizontal: return abs(motion.x) > abs(motion.y) * 1.2
+        case .vertical: return abs(motion.y) > abs(motion.x) * 1.2
+        }
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard isEnabled, let view else { return false }
+        let host = view.superview ?? view
+        let vel = velocity(in: host)
+        let trans = translation(in: host)
+        let motion = (abs(vel.x) > 0.001 || abs(vel.y) > 0.001) ? vel : trans
+        return acceptsMotion(motion)
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRequireFailureOf other: UIGestureRecognizer) -> Bool {
+        other is CraftNativeRowSwipe || other.delegate is CraftRowSwipeReveal
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+        guard let scroll = other.view as? UIScrollView, other === scroll.panGestureRecognizer else { return false }
+        switch axis {
+        case .horizontal:
+            return !scroll.alwaysBounceHorizontal && scroll.contentSize.width <= scroll.bounds.width + 1
+        case .vertical:
+            return !scroll.alwaysBounceVertical && scroll.contentSize.height <= scroll.bounds.height + 1
+        case .both:
+            return true
+        }
+    }
+
+    @objc private func handlePan(_ sender: UIPanGestureRecognizer) {
+        guard let view else { return }
+        let host = view.superview ?? view
+        emit(
+            state: sender.state,
+            translation: sender.translation(in: host),
+            velocity: sender.velocity(in: host),
+            location: sender.location(in: view)
+        )
+    }
+
+    func emit(state: UIGestureRecognizer.State, translation: CGPoint, velocity: CGPoint, location: CGPoint) {
+        guard let view else { return }
+        let phase: String
+        switch state {
+        case .began: phase = "began"
+        case .changed: phase = "changed"
+        case .ended: phase = "ended"
+        case .cancelled, .failed: phase = "cancelled"
+        default: return
+        }
+        let payload = craftNativePanPayload(
+            state: phase,
+            translation: translation,
+            velocity: velocity,
+            location: location,
+            bounds: view.bounds
+        )
+        lastPayload = payload
+        onEvent?(payload)
+    }
+}
+
+/// iPadOS/iOS hover tracker backed by `UIHoverGestureRecognizer` for
+/// `onHoverChange`, `onHoverMove`, and `onPointerMove` (#666).
+final class CraftNativeHoverController: NSObject {
+    private weak var view: UIView?
+    let recognizer: UIHoverGestureRecognizer
+    var onHoverChange: (([String: Any]) -> Void)?
+    var onHoverMove: (([String: Any]) -> Void)?
+    var onPointerMove: (([String: Any]) -> Void)?
+    private(set) var hovering = false
+    private(set) var lastPayload: [String: Any]?
+
+    init(view: UIView) {
+        self.view = view
+        self.recognizer = UIHoverGestureRecognizer()
+        super.init()
+        recognizer.addTarget(self, action: #selector(handleHover(_:)))
+        view.addGestureRecognizer(recognizer)
+    }
+
+    func detach() {
+        view?.removeGestureRecognizer(recognizer)
+        hovering = false
+        onHoverChange = nil
+        onHoverMove = nil
+        onPointerMove = nil
+    }
+
+    @objc private func handleHover(_ sender: UIHoverGestureRecognizer) {
+        guard let view else { return }
+        handle(state: sender.state, location: sender.location(in: view))
+    }
+
+    func handle(state: UIGestureRecognizer.State, location: CGPoint) {
+        guard let view else { return }
+        switch state {
+        case .began:
+            hovering = true
+            let hover = craftNativeHoverPayload(hovered: true, point: location, bounds: view.bounds)
+            let move = craftNativePointerPayload(point: location, bounds: view.bounds, state: "began", pointerType: "mouse")
+            lastPayload = move
+            onHoverChange?(hover)
+            onHoverMove?(move)
+            onPointerMove?(move)
+        case .changed:
+            let move = craftNativePointerPayload(point: location, bounds: view.bounds, state: "changed", pointerType: "mouse")
+            lastPayload = move
+            onHoverMove?(move)
+            onPointerMove?(move)
+        case .ended, .cancelled:
+            let phase = state == .cancelled ? "cancelled" : "ended"
+            let wasHovering = hovering
+            hovering = false
+            let hover = craftNativeHoverPayload(hovered: false, point: location, bounds: view.bounds)
+            let move = craftNativePointerPayload(point: location, bounds: view.bounds, state: phase, pointerType: "mouse")
+            lastPayload = move
+            if wasHovering { onHoverChange?(hover) }
+            onHoverMove?(move)
+            onPointerMove?(move)
+        default:
+            break
+        }
+    }
+}
+
+/// Passive simultaneous touch-move observer (`onPointerMove`) that reports
+/// continuous local and normalized coordinates without interfering with press,
+/// long-press, pan, or scroll recognizers (#666).
+final class CraftNativePointerMoveGesture: UIGestureRecognizer, UIGestureRecognizerDelegate {
+    var onPointerMove: (([String: Any]) -> Void)?
+    private(set) var lastPayload: [String: Any]?
+    private weak var trackedTouch: UITouch?
+
+    override init(target: Any?, action: Selector?) {
+        super.init(target: target, action: action)
+        cancelsTouchesInView = false
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+        delegate = self
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        true
+    }
+
+    private func pointerType(for touch: UITouch) -> String {
+        switch touch.type {
+        case .direct: return "touch"
+        case .pencil: return "pen"
+        case .indirectPointer: return "mouse"
+        default: return "unknown"
+        }
+    }
+
+    func track(state: UIGestureRecognizer.State, location: CGPoint, pointerType: String = "touch") {
+        guard let view else { return }
+        let phase: String
+        switch state {
+        case .began: phase = "began"
+        case .changed: phase = "changed"
+        case .ended: phase = "ended"
+        case .cancelled, .failed: phase = "cancelled"
+        default: return
+        }
+        let payload = craftNativePointerPayload(point: location, bounds: view.bounds, state: phase, pointerType: pointerType)
+        lastPayload = payload
+        onPointerMove?(payload)
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesBegan(touches, with: event)
+        guard trackedTouch == nil, let touch = touches.first, let view else { return }
+        trackedTouch = touch
+        state = .began
+        track(state: .began, location: touch.location(in: view), pointerType: pointerType(for: touch))
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesMoved(touches, with: event)
+        guard let tracked = trackedTouch, touches.contains(tracked), let view else { return }
+        state = .changed
+        track(state: .changed, location: tracked.location(in: view), pointerType: pointerType(for: tracked))
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesEnded(touches, with: event)
+        guard let tracked = trackedTouch, touches.contains(tracked), let view else { return }
+        trackedTouch = nil
+        state = .ended
+        track(state: .ended, location: tracked.location(in: view), pointerType: pointerType(for: tracked))
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesCancelled(touches, with: event)
+        guard let tracked = trackedTouch, touches.contains(tracked), let view else { return }
+        trackedTouch = nil
+        state = .cancelled
+        track(state: .cancelled, location: tracked.location(in: view), pointerType: pointerType(for: tracked))
+    }
+
+    override func reset() {
+        trackedTouch = nil
+        super.reset()
     }
 }
 
