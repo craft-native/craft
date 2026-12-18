@@ -236,7 +236,7 @@ final class CraftMacScriptThread: Thread {
 final class CraftMacRuntime {
     /// What this host offers a screen. `web` (tabs in a `<WebView>`) only in a build made with `webkit: true`.
     static var capabilities: [String] {
-        var list = ["desktop", "statusItem", "globalShortcuts", "navigation", "browser", "share", "fetch", "eventStream", "storage", "secureStorage", "secureStorageSetIfAbsent", "snapshots", "crypto", "clipboard", "dialog", "linking", "haptics"]
+        var list = ["desktop", "statusItem", "globalShortcuts", "navigation", "browser", "share", "fetch", "eventStream", "storage", "secureStorage", "secureStorageSetIfAbsent", "snapshots", "crypto", "clipboard", "dialog", "linking", "haptics", "animation"]
         #if CRAFT_NOTIFICATIONS
         list.append("notifications")
         #endif
@@ -546,6 +546,7 @@ final class CraftMacRuntime {
             #if CRAFT_WEBKIT
             CraftMacWebTabs.shared.closeAll(owner: self)
             #endif
+            self.scene?.renderer.finishActiveAnimation()
             self.held.removeAll()
             self.drawn.removeAll()
         }
@@ -626,7 +627,7 @@ final class CraftMacRuntime {
         }) else { return }
         let payload = message["payload"] as? [String: Any] ?? [:]
         switch message["type"] as? String {
-        case "RENDER", "MUTATE":
+        case "RENDER", "MUTATE", "ANIMATE_NEXT":
             if !headless { DispatchQueue.main.async { [weak self] in self?.whenAttached { self?.handle(message) } } }
         case "NAVIGATE", "NAVIGATE_REPLACE", "NAVIGATE_OPEN", "NAVIGATE_BACK", "NAVIGATE_POP_TO_ROOT", "NAVIGATION_SET_OPTIONS":
             let messageType = message["type"] as? String ?? ""
@@ -670,6 +671,8 @@ final class CraftMacRuntime {
     private func handle(_ message: [String: Any]) {
         let payload = message["payload"] as? [String: Any] ?? [:]
         switch message["type"] as? String {
+        case "ANIMATE_NEXT":
+            scene?.renderer.beginAnimatedChange(payload)
         case "RENDER":
             guard let tree = payload["document"] as? [String: Any] else { return }
             CraftTrace.span("  native RENDER") {

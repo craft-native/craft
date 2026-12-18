@@ -5996,7 +5996,10 @@ describe('native tab route delivery and sparse Pressable release guards (#657, #
 })
 
 describe('animated transform, cornerRadius, and staying-view opacity in craft.animation.next() (#664)', () => {
-  it('animates staying-view transform, cornerRadius, opacity, and background fill on both iOS and Android (#664)', () => {
+  it('animates staying-view transform, cornerRadius, opacity, and background fill on iOS, Android, and macOS (#664)', () => {
+    const macRenderer = readFileSync(join(root, 'packages/macos/templates/CraftMacRenderer.swift'), 'utf8')
+    const macRuntime = readFileSync(join(root, 'packages/macos/templates/CraftMacRuntime.swift'), 'utf8')
+
     expect(ios).toContain('let position: CGPoint')
     expect(ios).toContain('let boundsSize: CGSize')
     expect(ios).toContain('let transform: CATransform3D')
@@ -6009,6 +6012,18 @@ describe('animated transform, cornerRadius, and staying-view opacity in craft.an
     expect(android).toContain('listOf(ChangeBounds(), ChangeTransform(), CraftNativeSurfaceTransition(), Fade())')
     expect(android).toContain('if (bounce > 0.0) OvershootInterpolator((bounce * 3.2).toFloat())')
     expect(android).toContain('if (view.clipToOutline) view.invalidateOutline()')
+
+    expect(macRuntime).toContain('"animation"')
+    expect(macRuntime).toContain('case "RENDER", "MUTATE", "ANIMATE_NEXT":')
+    expect(macRuntime).toContain('case "ANIMATE_NEXT":\n            scene?.renderer.beginAnimatedChange(payload)')
+    expect(macRuntime).toContain('self.scene?.renderer.finishActiveAnimation()')
+    expect(macRenderer).toContain('struct CraftMacAnimationSpec')
+    expect(macRenderer).toContain('func beginAnimatedChange(_ payload: [String: Any], reduceMotion: Bool? = nil)')
+    expect(macRenderer).toContain('func commitAnimatedChange()')
+    expect(macRenderer).toContain('if !CATransform3DEqualToTransform(record.transform, layer.transform)')
+    expect(macRenderer).toContain('animate(layer, "cornerRadius", from: record.cornerRadius, to: layer.cornerRadius)')
+    expect(macRenderer).toContain('animate(layer, "opacity", from: Float(record.opacity), to: Float(stays.alphaValue), spring: false)')
+    expect(macRenderer).toContain('private func applyCornerRadius(_ look: [String: Any], _ duration: CFTimeInterval)')
   })
 })
 
@@ -6042,7 +6057,7 @@ describe('transformOrigin and 3D perspective across TypeScript, iOS, Android, an
 
     // macOS: AppKit layer anchorPoint/frame compensation + m34 perspective
     expect(macos).toContain('struct CraftMacTransformOrigin: Equatable')
-    expect(macos).toContain('func applyTransform(_ look: [String: Any])')
+    expect(macos).toContain('func applyTransform(_ look: [String: Any], duration: CFTimeInterval = 0)')
     expect(macos).toContain('layer.anchorPoint = anchor')
     expect(macos).toContain('threeDimensional.m34 = m34')
   })

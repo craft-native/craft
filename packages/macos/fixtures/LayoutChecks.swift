@@ -510,7 +510,147 @@ final class CraftMacRuntime {
         require(cancelledPans.count == 2 && cancelledPans[0].1["state"] as? String == "began" && cancelledPans[1].1["state"] as? String == "cancelled",
                 "macOS disabling panEnabled mid-drag did not emit cancelled: \(cancelledPans)")
 
-        require(runtime.errors.isEmpty && gestureRuntime.errors.isEmpty, "The renderer reported an unsupported control")
+        // craft.animation.next() (#664): staying-view transform, cornerRadius, bounds.size, opacity,
+        // backgroundColor, shared transitionID morph, Reduce Motion, hostile options, and transitionDuration.
+        let badSpec = CraftMacAnimationSpec(["duration": Double.nan, "bounce": true, "curve": "bogus"])
+        require(close(CGFloat(badSpec.duration), 0.35) && close(badSpec.bounce, 0) && badSpec.curve == "spring",
+                "CraftMacAnimationSpec failed hostile option fallback")
+        let highSpec = CraftMacAnimationSpec(["duration": 999.0, "bounce": 9.0, "curve": "easeInOut"])
+        require(close(CGFloat(highSpec.duration), 1.0) && close(highSpec.bounce, 0.5) && highSpec.curve == "easeInOut",
+                "CraftMacAnimationSpec failed upper clamp")
+        let lowSpec = CraftMacAnimationSpec(["duration": -5.0, "bounce": -1.0, "curve": "linear"])
+        require(close(CGFloat(lowSpec.duration), 0.1) && close(lowSpec.bounce, 0) && lowSpec.curve == "linear",
+                "CraftMacAnimationSpec failed lower clamp")
+
+        let animRuntime = CraftMacRuntime()
+        let animRenderer = CraftMacRenderer(runtime: animRuntime)
+        let animWindow = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 320, height: 240),
+                                  styleMask: [.titled], backing: .buffered, defer: false)
+        animRenderer.window = animWindow
+        animRenderer.root.frame = CGRect(x: 0, y: 0, width: 320, height: 240)
+        animWindow.contentView = animRenderer.root
+        let initialMorph = node("morphBtn", "View", [
+            "position": "absolute", "left": 20, "top": 40, "width": 180, "height": 48,
+            "borderRadius": 10, "opacity": 1.0, "backgroundColor": "#111827",
+            "gradientDirection": "to-r", "gradientFrom": "#111827", "gradientTo": "#1f2937",
+        ])
+        animRenderer.render(node("root", "View", ["flexGrow": 1], [initialMorph]))
+        animRenderer.root.layoutSubtreeIfNeeded()
+        let morphBox = animRenderer.boxes["morphBtn"]!
+        require(close(morphBox.layer?.cornerRadius ?? -1, 10), "Initial morph cornerRadius was not applied")
+
+        animRenderer.beginAnimatedChange(["duration": 0.35, "curve": "spring", "bounce": 0.25], reduceMotion: false)
+        let morphedCircle = node("morphBtn", "View", [
+            "position": "absolute", "left": 86, "top": 40, "width": 48, "height": 48,
+            "borderRadius": 24, "opacity": 0.72, "backgroundColor": "#2563eb",
+            "transform": [["scale": 0.92]],
+            "gradientDirection": "to-r", "gradientFrom": "#2563eb", "gradientTo": "#1d4ed8",
+        ])
+        animRenderer.render(node("root", "View", ["flexGrow": 1], [morphedCircle]))
+        require(morphBox.layer?.animation(forKey: "craft.change.bounds.size") is CASpringAnimation,
+                "macOS craft.animation.next() did not spring-animate bounds.size")
+        let radiusAnim = morphBox.layer?.animation(forKey: "craft.change.cornerRadius") as? CASpringAnimation
+        require(radiusAnim != nil && close((radiusAnim?.fromValue as? CGFloat) ?? -1, 10) && close((radiusAnim?.toValue as? CGFloat) ?? -1, 24),
+                "macOS craft.animation.next() did not spring-animate cornerRadius from 10 to 24")
+        require(morphBox.gradient?.animation(forKey: "craft.change.cornerRadius") is CASpringAnimation,
+                "macOS craft.animation.next() did not animate gradient sublayer cornerRadius")
+        require(morphBox.layer?.animation(forKey: "craft.change.transform") is CASpringAnimation,
+                "macOS craft.animation.next() did not spring-animate staying-view transform")
+        let opacityAnim = morphBox.layer?.animation(forKey: "craft.change.opacity") as? CABasicAnimation
+        require(opacityAnim != nil && !(opacityAnim is CASpringAnimation),
+                "macOS craft.animation.next() opacity animation must be non-spring CABasicAnimation")
+        let bgAnim = morphBox.layer?.animation(forKey: "craft.change.backgroundColor") as? CABasicAnimation
+        require(bgAnim != nil && !(bgAnim is CASpringAnimation),
+                "macOS craft.animation.next() backgroundColor animation must be non-spring CABasicAnimation")
+        require(morphBox.layer?.animation(forKey: "craft.change.position") == nil,
+                "macOS symmetric center morph spuriously animated position despite unchanged center")
+
+        // Interrupting / finishing removes all craft.change.* animations cleanly.
+        animRenderer.finishActiveAnimation()
+        require(morphBox.layer?.animation(forKey: "craft.change.cornerRadius") == nil
+                && morphBox.layer?.animation(forKey: "craft.change.transform") == nil,
+                "macOS finishActiveAnimation() left stale craft.change animations on layer")
+
+        // Changing transformOrigin alone during craft.animation.next() must not spuriously animate position.
+        let originBefore = node("morphBtn", "View", [
+            "position": "absolute", "left": 20, "top": 40, "width": 100, "height": 50,
+            "transformOrigin": "top left", "transform": [["scale": 1.0]],
+        ])
+        animRenderer.render(node("root", "View", ["flexGrow": 1], [originBefore]))
+        animRenderer.root.layoutSubtreeIfNeeded()
+        animRenderer.beginAnimatedChange(["duration": 0.3, "curve": "spring"], reduceMotion: false)
+        let originAfter = node("morphBtn", "View", [
+            "position": "absolute", "left": 20, "top": 40, "width": 100, "height": 50,
+            "transformOrigin": "bottom right", "transform": [["scale": 1.0]],
+        ])
+        animRenderer.render(node("root", "View", ["flexGrow": 1], [originAfter]))
+        require(morphBox.layer?.animation(forKey: "craft.change.position") == nil
+                && morphBox.layer?.animation(forKey: "craft.change.bounds.size") == nil,
+                "macOS transformOrigin-only change spuriously animated position or bounds.size")
+
+        // Partial subtree update(...) commits pending craft.animation.next() and respects linear curve.
+        animRenderer.beginAnimatedChange(["duration": 0.25, "curve": "linear"], reduceMotion: false)
+        let updatedMorph = node("morphBtn", "View", [
+            "position": "absolute", "left": 20, "top": 40, "width": 100, "height": 50,
+            "borderRadius": 20, "opacity": 0.5, "transform": [["rotate": "15deg"]],
+        ])
+        let updatedRoot = node("root", "View", ["flexGrow": 1], [updatedMorph])
+        let updatedInPlace = animRenderer.update(["morphBtn"], parentOf: { $0 == "morphBtn" ? "root" : nil }, node: { $0 == "morphBtn" ? updatedMorph : updatedRoot })
+        require(updatedInPlace, "macOS in-place update returned false for morphBtn")
+        let linearRadius = morphBox.layer?.animation(forKey: "craft.change.cornerRadius") as? CABasicAnimation
+        let linearTransform = morphBox.layer?.animation(forKey: "craft.change.transform") as? CABasicAnimation
+        require(linearRadius != nil && !(linearRadius is CASpringAnimation)
+                && linearTransform != nil && !(linearTransform is CASpringAnimation)
+                && morphBox.layer?.animation(forKey: "craft.change.opacity") != nil,
+                "macOS update() did not commit linear craft.animation.next() animations")
+
+        // Reduce Motion suppresses transform, cornerRadius, bounds.size, and position animations.
+        animRenderer.beginAnimatedChange(["duration": 0.35, "curve": "spring", "bounce": 0.3], reduceMotion: true)
+        let reducedTarget = node("morphBtn", "View", [
+            "position": "absolute", "left": 40, "top": 60, "width": 120, "height": 40,
+            "borderRadius": 6, "opacity": 1.0, "transform": [["scale": 1.15]],
+        ])
+        animRenderer.render(node("root", "View", ["flexGrow": 1], [reducedTarget]))
+        require(morphBox.layer?.animation(forKey: "craft.change.transform") == nil
+                && morphBox.layer?.animation(forKey: "craft.change.cornerRadius") == nil
+                && morphBox.layer?.animation(forKey: "craft.change.bounds.size") == nil
+                && morphBox.layer?.animation(forKey: "craft.change.position") == nil,
+                "macOS Reduce Motion still added transform/cornerRadius/bounds/position animations")
+
+        // Shared-element transitionID handoff between removed and inserted boxes.
+        animRenderer.finishActiveAnimation()
+        let oldPill = node("pillOld", "View", ["position": "absolute", "left": 10, "top": 10, "width": 80, "height": 32, "borderRadius": 16, "backgroundColor": "#2563eb"], props: ["transitionID": "pill"])
+        animRenderer.render(node("root", "View", ["flexGrow": 1], [oldPill]))
+        animRenderer.root.layoutSubtreeIfNeeded()
+        animRenderer.beginAnimatedChange(["duration": 0.3, "curve": "spring"], reduceMotion: false)
+        let newPill = node("pillNew", "View", ["position": "absolute", "left": 120, "top": 10, "width": 120, "height": 32, "borderRadius": 16, "backgroundColor": "#2563eb"], props: ["transitionID": "pill"])
+        animRenderer.render(node("root", "View", ["flexGrow": 1], [newPill]))
+        let newPillBox = animRenderer.boxes["pillNew"]!
+        require(newPillBox.layer?.animation(forKey: "craft.change.transform") is CASpringAnimation
+                && newPillBox.layer?.animation(forKey: "craft.change.opacity") is CABasicAnimation,
+                "macOS shared transitionID handoff did not animate incoming transform and opacity")
+
+        // Per-box transitionDuration eases cornerRadius and transform on hoverStyle.
+        animRenderer.finishActiveAnimation()
+        let hoverPillNode = node("hoverPill", "View", [
+            "position": "absolute", "left": 10, "top": 60, "width": 120, "height": 48,
+            "borderRadius": 8, "transitionDuration": 200,
+            "hoverStyle": ["borderRadius": 20, "transform": [["scale": 1.08]]],
+        ])
+        animRenderer.render(node("root", "View", ["flexGrow": 1], [hoverPillNode]))
+        animRenderer.root.layoutSubtreeIfNeeded()
+        let hoverPill = animRenderer.boxes["hoverPill"]!
+        hoverPill.hovering = true
+        hoverPill.applyAppearance(animated: true)
+        require(close(hoverPill.layer?.cornerRadius ?? -1, 20), "macOS hoverStyle borderRadius was not applied")
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            require(hoverPill.layer?.animation(forKey: "cornerRadius") != nil
+                    && hoverPill.layer?.animation(forKey: "transform") != nil,
+                    "macOS transitionDuration did not animate hoverStyle cornerRadius and transform")
+        }
+        animRenderer.finishActiveAnimation()
+
+        require(runtime.errors.isEmpty && gestureRuntime.errors.isEmpty && animRuntime.errors.isEmpty, "The renderer reported an unsupported control")
         print("PASS native component sizing, text limits, overlays, borders, toolbar actions, filtered scrolling, gradients, pointer styles, remembered measurements, in-place updates, one-pass nested layout, buttons, shared symbols, control sizes, top-down attachment and edge borders")
     }
 }

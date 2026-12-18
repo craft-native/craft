@@ -772,7 +772,6 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         events = node["events"] as? [String: String] ?? [:]
         if panActive && !isPanEnabled { cancelActivePan(handler: previousPanHandler) }
         isHidden = style["display"] as? String == "none" || props["hidden"] as? Bool == true
-        layer?.cornerRadius = number(style["borderRadius"]) ?? 0
         layer?.borderWidth = number(style["borderWidth"]) ?? 0
         // AppKit views may draw their entire visibleRect, which can extend
         // through adjacent panes on newer macOS releases. Native controls
@@ -789,7 +788,6 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             layer?.masksToBounds = false; clipsToBounds = false
             if let inner = control, clipsContent {
                 inner.wantsLayer = true; inner.layer?.masksToBounds = true; inner.layer?.cornerCurve = .continuous
-                inner.layer?.cornerRadius = number(style["borderRadius"]) ?? 0
             }
             layer?.shadowOpacity = Float(opacity); layer?.shadowRadius = number(style["shadowRadius"]) ?? 3
             layer?.shadowOffset = CGSize(width: number(offset["width"]) ?? 0, height: -(number(offset["height"]) ?? 1))
@@ -1139,10 +1137,62 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         return look
     }
 
-    /// Background, border, opacity, gradient and text colour, eased over `transitionDuration` (ms) when it changes.
+    private func resolvedCornerRadius(for look: [String: Any]) -> CGFloat {
+        let raw = max(0, number(look["borderRadius"]) ?? 0)
+        let limit = min(bounds.width, bounds.height) / 2
+        return limit > 0 ? min(raw, limit) : raw
+    }
+
+    private func applyCornerRadius(_ look: [String: Any], _ duration: CFTimeInterval) {
+        guard let layer else { return }
+        let target = resolvedCornerRadius(for: look)
+        let from = (layer.presentation() ?? layer).cornerRadius
+        if layer.shadowOpacity == 0 {
+            layer.masksToBounds = clipsToBounds || target > 0
+        }
+        if duration > 0, abs(from - target) > 0.01 {
+            let animation = CABasicAnimation(keyPath: "cornerRadius")
+            animation.fromValue = from; animation.toValue = target; animation.duration = duration
+            animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            layer.add(animation, forKey: "cornerRadius")
+            if let gradient {
+                let gradientAnim = CABasicAnimation(keyPath: "cornerRadius")
+                gradientAnim.fromValue = (gradient.presentation() ?? gradient).cornerRadius
+                gradientAnim.toValue = target; gradientAnim.duration = duration
+                gradientAnim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                gradient.add(gradientAnim, forKey: "cornerRadius")
+            }
+            if let inner = control?.layer, inner.masksToBounds {
+                let innerAnim = CABasicAnimation(keyPath: "cornerRadius")
+                innerAnim.fromValue = (inner.presentation() ?? inner).cornerRadius
+                innerAnim.toValue = target; innerAnim.duration = duration
+                innerAnim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                inner.add(innerAnim, forKey: "cornerRadius")
+            }
+        }
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        layer.cornerRadius = target
+        gradient?.cornerRadius = target
+        if let inner = control?.layer, inner.masksToBounds { inner.cornerRadius = target }
+        if layer.shadowOpacity > 0, bounds.width > 0, bounds.height > 0 {
+            let nextShadow = CGPath(roundedRect: bounds, cornerWidth: target, cornerHeight: target, transform: nil)
+            if duration > 0, let fromShadow = (layer.presentation() ?? layer).shadowPath, fromShadow != nextShadow {
+                let shadowAnim = CABasicAnimation(keyPath: "shadowPath")
+                shadowAnim.fromValue = fromShadow; shadowAnim.toValue = nextShadow; shadowAnim.duration = duration
+                shadowAnim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                layer.add(shadowAnim, forKey: "shadowPath")
+            }
+            layer.shadowPath = nextShadow
+        }
+        CATransaction.commit()
+    }
+
+    /// Background, border, cornerRadius, opacity, gradient, transform, and text colour, eased over `transitionDuration` (ms) when it changes (#664).
     func applyAppearance(animated: Bool) {
         let look = appearanceStyle
-        let duration = animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? (number(style["transitionDuration"]) ?? 0) / 1000 : 0
+        let allowTransition = animated && renderer?.hasPendingAnimationTransaction != true && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let rawDuration = allowTransition ? (number(style["transitionDuration"]) ?? 0) / 1000 : 0
+        let duration: CFTimeInterval = rawDuration.isFinite && rawDuration > 0 ? min(Double(rawDuration), 10) : 0
         NSApp.effectiveAppearance.performAsCurrentDrawingAppearance {
             ease("backgroundColor", to: CraftMacColor.parse(look["backgroundColor"], fallback: .clear).cgColor, duration)
             ease("borderColor", to: CraftMacColor.parse(look["borderColor"], fallback: .separatorColor).cgColor, duration)
@@ -1151,76 +1201,92 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
                 text.textColor = CraftMacColor.parse(look["color"])
             }
         }
-        let opacity = number(look["opacity"]) ?? 1
+        applyCornerRadius(look, duration)
+        let opacity = min(max(number(look["opacity"]) ?? 1, 0), 1)
         if duration > 0, abs(alphaValue - opacity) > 0.001 {
             NSAnimationContext.runAnimationGroup { context in context.duration = duration; animator().alphaValue = opacity }
         } else { alphaValue = opacity }
-        applyTransform(look)
+        applyTransform(look, duration: duration)
     }
 
     /// Applies `transform`, `transformOrigin` (`layer.anchorPoint` with frame
-    /// compensation), and 3D `perspective` (`CATransform3D.m34`) on macOS (#665).
-    func applyTransform(_ look: [String: Any]) {
+    /// compensation), and 3D `perspective` (`CATransform3D.m34`) on macOS (#665),
+    /// easing `layer.transform` when `duration > 0` (#664).
+    func applyTransform(_ look: [String: Any], duration: CFTimeInterval = 0) {
         guard let layer else { return }
+        let fromTransform = (layer.presentation() ?? layer).transform
         let transforms = look["transform"] as? [[String: Any]] ?? []
         let hasTransformOrigin = look["transformOrigin"] != nil && !(look["transformOrigin"] is NSNull)
         var perspective = CraftMacTransformOrigin.parsePerspective(look["perspective"])
         for entry in transforms {
             if let value = CraftMacTransformOrigin.parsePerspective(entry["perspective"]) { perspective = value }
         }
+        let targetTransform: CATransform3D
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        defer { CATransaction.commit() }
         layer.transform = CATransform3DIdentity
-        guard !transforms.isEmpty || hasTransformOrigin || perspective != nil else {
+        if !transforms.isEmpty || hasTransformOrigin || perspective != nil {
+            let origin = CraftMacTransformOrigin.parse(look["transformOrigin"])
+            let anchor = origin.anchorPoint(for: bounds.size)
+            layer.anchorPoint = anchor
+            layer.frame = frame
+            var affine = CGAffineTransform.identity
+            var threeDimensional = CATransform3DIdentity
+            if let perspective {
+                let m34 = -1.0 / perspective
+                if m34.isFinite { threeDimensional.m34 = m34 }
+            }
+            var hasThreeDimensional = threeDimensional.m34 != 0
+            func finiteNumber(_ raw: Any?) -> CGFloat? {
+                guard let n = raw as? NSNumber, !(raw is Bool) else { return nil }
+                let value = CGFloat(truncating: n)
+                return value.isFinite ? min(max(value, -33_554_432), 33_554_432) : nil
+            }
+            for entry in transforms {
+                if let value = finiteNumber(entry["translateX"]) { affine = affine.translatedBy(x: value, y: 0) }
+                if let value = finiteNumber(entry["translateY"]) { affine = affine.translatedBy(x: 0, y: value) }
+                if let value = finiteNumber(entry["scale"]) { affine = affine.scaledBy(x: value, y: value) }
+                if let value = finiteNumber(entry["scaleX"]) { affine = affine.scaledBy(x: value, y: 1) }
+                if let value = finiteNumber(entry["scaleY"]) { affine = affine.scaledBy(x: 1, y: value) }
+                if let value = CraftMacTransformOrigin.parseAngle(entry["rotate"] ?? entry["rotateZ"]) { affine = affine.rotated(by: value) }
+                if let value = CraftMacTransformOrigin.parseAngle(entry["skewX"]) {
+                    affine = affine.concatenating(CGAffineTransform(a: 1, b: 0, c: tan(value), d: 1, tx: 0, ty: 0))
+                }
+                if let value = CraftMacTransformOrigin.parseAngle(entry["skewY"]) {
+                    affine = affine.concatenating(CGAffineTransform(a: 1, b: tan(value), c: 0, d: 1, tx: 0, ty: 0))
+                }
+                if let value = CraftMacTransformOrigin.parseAngle(entry["rotateX"]) {
+                    threeDimensional = CATransform3DRotate(threeDimensional, value, 1, 0, 0)
+                    hasThreeDimensional = true
+                }
+                if let value = CraftMacTransformOrigin.parseAngle(entry["rotateY"]) {
+                    threeDimensional = CATransform3DRotate(threeDimensional, value, 0, 1, 0)
+                    hasThreeDimensional = true
+                }
+            }
+            if hasThreeDimensional {
+                targetTransform = CATransform3DConcat(threeDimensional, CATransform3DMakeAffineTransform(affine))
+            } else if !affine.isIdentity {
+                targetTransform = CATransform3DMakeAffineTransform(affine)
+            } else {
+                targetTransform = CATransform3DIdentity
+            }
+            layer.transform = targetTransform
+        } else {
             if layer.anchorPoint != .zero {
                 layer.anchorPoint = .zero
                 layer.frame = frame
             }
-            return
+            targetTransform = CATransform3DIdentity
         }
-        let origin = CraftMacTransformOrigin.parse(look["transformOrigin"])
-        let anchor = origin.anchorPoint(for: bounds.size)
-        layer.anchorPoint = anchor
-        layer.frame = frame
-        var affine = CGAffineTransform.identity
-        var threeDimensional = CATransform3DIdentity
-        if let perspective {
-            let m34 = -1.0 / perspective
-            if m34.isFinite { threeDimensional.m34 = m34 }
-        }
-        var hasThreeDimensional = threeDimensional.m34 != 0
-        func finiteNumber(_ raw: Any?) -> CGFloat? {
-            guard let n = raw as? NSNumber, !(raw is Bool) else { return nil }
-            let value = CGFloat(truncating: n)
-            return value.isFinite ? min(max(value, -33_554_432), 33_554_432) : nil
-        }
-        for entry in transforms {
-            if let value = finiteNumber(entry["translateX"]) { affine = affine.translatedBy(x: value, y: 0) }
-            if let value = finiteNumber(entry["translateY"]) { affine = affine.translatedBy(x: 0, y: value) }
-            if let value = finiteNumber(entry["scale"]) { affine = affine.scaledBy(x: value, y: value) }
-            if let value = finiteNumber(entry["scaleX"]) { affine = affine.scaledBy(x: value, y: 1) }
-            if let value = finiteNumber(entry["scaleY"]) { affine = affine.scaledBy(x: 1, y: value) }
-            if let value = CraftMacTransformOrigin.parseAngle(entry["rotate"] ?? entry["rotateZ"]) { affine = affine.rotated(by: value) }
-            if let value = CraftMacTransformOrigin.parseAngle(entry["skewX"]) {
-                affine = affine.concatenating(CGAffineTransform(a: 1, b: 0, c: tan(value), d: 1, tx: 0, ty: 0))
-            }
-            if let value = CraftMacTransformOrigin.parseAngle(entry["skewY"]) {
-                affine = affine.concatenating(CGAffineTransform(a: 1, b: tan(value), c: 0, d: 1, tx: 0, ty: 0))
-            }
-            if let value = CraftMacTransformOrigin.parseAngle(entry["rotateX"]) {
-                threeDimensional = CATransform3DRotate(threeDimensional, value, 1, 0, 0)
-                hasThreeDimensional = true
-            }
-            if let value = CraftMacTransformOrigin.parseAngle(entry["rotateY"]) {
-                threeDimensional = CATransform3DRotate(threeDimensional, value, 0, 1, 0)
-                hasThreeDimensional = true
-            }
-        }
-        if hasThreeDimensional {
-            layer.transform = CATransform3DConcat(threeDimensional, CATransform3DMakeAffineTransform(affine))
-        } else if !affine.isIdentity {
-            layer.transform = CATransform3DMakeAffineTransform(affine)
+        CATransaction.commit()
+        if duration > 0, !CATransform3DEqualToTransform(fromTransform, targetTransform) {
+            let animation = CABasicAnimation(keyPath: "transform")
+            animation.fromValue = NSValue(caTransform3D: fromTransform)
+            animation.toValue = NSValue(caTransform3D: targetTransform)
+            animation.duration = duration
+            animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            layer.add(animation, forKey: "transform")
         }
     }
 
@@ -1625,7 +1691,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         CATransaction.begin(); CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
         super.layout()
-        layer?.cornerRadius = min(number(style["borderRadius"]) ?? 0, min(bounds.width, bounds.height) / 2)
+        layer?.cornerRadius = resolvedCornerRadius(for: appearanceStyle)
         if kind == "Text" {
             let padding = textPadding
             control?.frame = CGRect(x: padding.left, y: padding.top, width: max(0, bounds.width - padding.left - padding.right), height: max(0, bounds.height - padding.top - padding.bottom))
@@ -2865,24 +2931,420 @@ final class CraftMacSvgView: NSView {
     }
 }
 
+/// What `craft.animation.next(options)` asked for on macOS (#664).
+/// `duration` in seconds (`0.1...1`, default `0.35`); `curve` is `"spring"`,
+/// `"easeInOut"`, or `"linear"`; `bounce` in `0...0.5` (default `0`).
+struct CraftMacAnimationSpec {
+    let duration: TimeInterval
+    let curve: String
+    let bounce: CGFloat
+
+    init(_ payload: [String: Any]) {
+        let asked: Double
+        if let raw = payload["duration"] as? NSNumber, !(payload["duration"] is Bool) {
+            asked = raw.doubleValue
+        } else {
+            asked = 0.35
+        }
+        duration = min(max(asked.isFinite ? asked : 0.35, 0.1), 1.0)
+        let name = payload["curve"] as? String ?? "spring"
+        curve = ["spring", "easeInOut", "linear"].contains(name) ? name : "spring"
+        let springiness: Double
+        if let raw = payload["bounce"] as? NSNumber, !(payload["bounce"] is Bool) {
+            springiness = raw.doubleValue
+        } else {
+            springiness = 0
+        }
+        bounce = CGFloat(min(max(springiness.isFinite ? springiness : 0, 0), 0.5))
+    }
+}
+
+/// Snapshot of a `CraftMacBox` captured when `craft.animation.next()` runs (#664).
+final class CraftMacAnimationRecord {
+    let box: CraftMacBox
+    weak var superview: NSView?
+    let frameInRoot: CGRect
+    let position: CGPoint
+    let anchorPoint: CGPoint
+    let boundsSize: CGSize
+    let transform: CATransform3D
+    let cornerRadius: CGFloat
+    let shadowPath: CGPath?
+    let opacity: CGFloat
+    let backgroundColor: CGColor?
+    let borderColor: CGColor?
+    let transitionID: String?
+
+    init(box: CraftMacBox, root: NSView) {
+        self.box = box
+        superview = box.superview
+        frameInRoot = box.convert(box.bounds, to: root)
+        position = box.layer?.position ?? box.frame.origin
+        anchorPoint = box.layer?.anchorPoint ?? .zero
+        boundsSize = box.bounds.size
+        transform = box.layer?.transform ?? CATransform3DIdentity
+        cornerRadius = box.layer?.cornerRadius ?? 0
+        shadowPath = box.layer?.shadowPath
+        opacity = box.alphaValue
+        backgroundColor = box.layer?.backgroundColor
+        borderColor = box.layer?.borderColor
+        let rawTag = (box.props["transitionID"] as? String ?? box.props["transitionId"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        transitionID = (rawTag?.isEmpty == false) ? rawTag : nil
+    }
+}
+
+/// Non-interactive overlay container hosting outgoing snapshots during `craft.animation.next()`.
+final class CraftMacAnimationOverlayView: NSView {
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+/// Pending `craft.animation.next()` state between the request and the tree change (#664).
+final class CraftMacAnimationTransaction {
+    let spec: CraftMacAnimationSpec
+    let reduceMotion: Bool
+    var records: [ObjectIdentifier: CraftMacAnimationRecord] = [:]
+    var removedSnapshots: [ObjectIdentifier: NSImage] = [:]
+    var rootBackground: CGColor?
+    var picture: NSImage?
+    var expiry: DispatchWorkItem?
+
+    init(spec: CraftMacAnimationSpec, reduceMotion: Bool) {
+        self.spec = spec
+        self.reduceMotion = reduceMotion
+    }
+}
+
+/// Active Core Animations for a committed `craft.animation.next()` change (#664).
+final class CraftMacRunningAnimation {
+    static let key = "craft.change"
+    var layers: [(CALayer, String)] = []
+    var cleanup: [() -> Void] = []
+    private var done = false
+
+    func finish() {
+        guard !done else { return }
+        done = true
+        for (layer, key) in layers { layer.removeAnimation(forKey: key) }
+        layers.removeAll()
+        cleanup.forEach { $0() }
+        cleanup.removeAll()
+    }
+}
+
 final class CraftMacRenderer {
     let runtime: CraftMacRuntime
     let root = CraftMacFlow()
     var boxes: [String: CraftMacBox] = [:]
     weak var window: NSWindow?
     var sheets: [String: NSPanel] = [:]
+    /// Pending and active `craft.animation.next()` state (#664).
+    var animationTransaction: CraftMacAnimationTransaction?
+    var runningAnimation: CraftMacRunningAnimation?
+    var hasPendingAnimationTransaction: Bool { animationTransaction != nil }
     /// Boxes whose nodes went away: hidden at once, and taken out of the window once the batch is drawn.
     /// Leaving a window walks a view's whole subtree, every control in it hearing so, and a batch that
     /// replaced a list's rows spent most of its time on the rows it dropped, before any new row showed.
     private var leaving: [CraftMacBox] = []
     init(runtime: CraftMacRuntime) { self.runtime = runtime }
 
+    private static func snapshotImage(of view: NSView) -> NSImage? {
+        guard view.window != nil, view.bounds.width > 0, view.bounds.height > 0,
+              let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return nil }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        let image = NSImage(size: view.bounds.size)
+        image.addRepresentation(rep)
+        return image
+    }
+
     private func discard(_ box: CraftMacBox) {
+        if let transaction = animationTransaction, !transaction.reduceMotion,
+           transaction.records[ObjectIdentifier(box)] != nil,
+           transaction.removedSnapshots[ObjectIdentifier(box)] == nil,
+           let image = Self.snapshotImage(of: box) {
+            transaction.removedSnapshots[ObjectIdentifier(box)] = image
+        }
         box.teardown()
         guard box.superview != nil else { return }
         box.isHidden = true
         if leaving.isEmpty { DispatchQueue.main.async { [weak self] in self?.sweep() } }
         leaving.append(box)
+    }
+
+    /// Cancels any pending or active `craft.animation.next()` transition (#664).
+    func finishActiveAnimation() {
+        if let transaction = animationTransaction {
+            transaction.expiry?.cancel()
+            transaction.expiry = nil
+            animationTransaction = nil
+        }
+        runningAnimation?.finish()
+        runningAnimation = nil
+    }
+
+    /// `craft.animation.next(options)`: records the current visual state so the
+    /// next `render` or `update` smoothly animates position, bounds, transform,
+    /// cornerRadius, shadowPath, opacity, colors, inserts, removes, and shared
+    /// `transitionID` elements (#664).
+    func beginAnimatedChange(_ payload: [String: Any], reduceMotion: Bool? = nil) {
+        runningAnimation?.finish()
+        runningAnimation = nil
+        if animationTransaction != nil { return }
+        let reduced = reduceMotion ?? NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let transaction = CraftMacAnimationTransaction(spec: CraftMacAnimationSpec(payload), reduceMotion: reduced)
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        root.layoutSubtreeIfNeeded()
+        CATransaction.commit()
+        transaction.rootBackground = root.layer?.backgroundColor
+        if reduced {
+            transaction.picture = Self.snapshotImage(of: root)
+        } else {
+            for box in boxes.values where box.isDescendant(of: root) && !box.isHidden && box.kind != "Modal" {
+                transaction.records[ObjectIdentifier(box)] = CraftMacAnimationRecord(box: box, root: root)
+            }
+        }
+        let expiry = DispatchWorkItem { [weak self] in
+            guard let self, self.animationTransaction === transaction else { return }
+            self.animationTransaction = nil
+        }
+        transaction.expiry = expiry
+        animationTransaction = transaction
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: expiry)
+    }
+
+    func commitAnimatedChange() {
+        guard let transaction = animationTransaction else { return }
+        animationTransaction = nil
+        transaction.expiry?.cancel()
+        transaction.expiry = nil
+        let spec = transaction.spec
+        let running = CraftMacRunningAnimation()
+        runningAnimation = running
+
+        if transaction.reduceMotion {
+            guard let picture = transaction.picture, root.bounds.width > 0, root.bounds.height > 0 else {
+                running.finish()
+                return
+            }
+            let overlay = CraftMacAnimationOverlayView(frame: root.bounds)
+            overlay.wantsLayer = true
+            let imageView = NSImageView(frame: overlay.bounds)
+            imageView.image = picture
+            imageView.imageScaling = .scaleAxesIndependently
+            imageView.wantsLayer = true
+            overlay.addSubview(imageView)
+            root.addSubview(overlay)
+            running.cleanup.append { overlay.removeFromSuperview() }
+            if let layer = overlay.layer {
+                layer.opacity = 0
+                let fade = CABasicAnimation(keyPath: "opacity")
+                fade.fromValue = Float(1)
+                fade.toValue = Float(0)
+                fade.duration = 0.3
+                fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                let key = "\(CraftMacRunningAnimation.key).opacity"
+                layer.add(fade, forKey: key)
+                running.layers.append((layer, key))
+            }
+            let settle = DispatchWorkItem { running.finish() }
+            running.cleanup.append { settle.cancel() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: settle)
+            return
+        }
+
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        root.layoutSubtreeIfNeeded()
+        CATransaction.commit()
+
+        let after = boxes.values.filter { $0.isDescendant(of: root) && !$0.isHidden && $0.kind != "Modal" }
+        let present = Set(after.map(ObjectIdentifier.init))
+        let records = transaction.records
+
+        let removed = records.values.filter { !present.contains(ObjectIdentifier($0.box)) }
+        let removedIds = Set(removed.map { ObjectIdentifier($0.box) })
+        let removedRoots = removed.filter { record in
+            guard let parent = record.superview else { return true }
+            return !removedIds.contains(ObjectIdentifier(parent))
+        }
+        let inserted = after.filter { records[ObjectIdentifier($0)] == nil }
+        let insertedIds = Set(inserted.map(ObjectIdentifier.init))
+
+        var oldShared: [String: CraftMacAnimationRecord] = [:]
+        for record in removed { if let tag = record.transitionID { oldShared[tag] = record } }
+        var pairs: [(old: CraftMacAnimationRecord, new: CraftMacBox)] = []
+        for candidate in inserted {
+            let rawTag = (candidate.props["transitionID"] as? String ?? candidate.props["transitionId"] as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if let tag = rawTag, !tag.isEmpty, let old = oldShared.removeValue(forKey: tag) {
+                pairs.append((old, candidate))
+            }
+        }
+        let pairedNew = Set(pairs.map { ObjectIdentifier($0.new) })
+        let pairedOld = Set(pairs.map { ObjectIdentifier($0.old.box) })
+
+        let fades = spec.duration * 0.6
+        var maxLayerDuration: TimeInterval = 0
+        func animate(_ layer: CALayer, _ keyPath: String, from: Any, to: Any, duration: TimeInterval? = nil, spring: Bool = true) {
+            let animation: CABasicAnimation
+            if spring, duration == nil, spec.curve == "spring" {
+                let bouncy = CASpringAnimation(keyPath: keyPath)
+                bouncy.mass = 1
+                bouncy.stiffness = pow(2 * .pi / spec.duration, 2)
+                bouncy.damping = 2 * sqrt(bouncy.stiffness) * (1 - spec.bounce)
+                bouncy.duration = bouncy.settlingDuration
+                animation = bouncy
+            } else {
+                animation = CABasicAnimation(keyPath: keyPath)
+                animation.duration = duration ?? spec.duration
+                animation.timingFunction = CAMediaTimingFunction(name: spec.curve == "linear" ? .linear : .easeInEaseOut)
+            }
+            animation.fromValue = from
+            animation.toValue = to
+            let key = "\(CraftMacRunningAnimation.key).\(keyPath)"
+            layer.add(animation, forKey: key)
+            running.layers.append((layer, key))
+            maxLayerDuration = max(maxLayerDuration, animation.duration)
+        }
+
+        func morph(from start: CGRect, to final: CGRect, anchor: CGPoint = CGPoint(x: 0.5, y: 0.5), uniform: Bool) -> CGAffineTransform {
+            guard final.width > 0, final.height > 0, start.width > 0, start.height > 0 else { return .identity }
+            let sy = start.height / final.height
+            let sx = uniform ? sy : start.width / final.width
+            let anchorX = final.minX + final.width * anchor.x
+            let anchorY = final.minY + final.height * anchor.y
+            let dx = start.midX - anchorX - sx * (final.midX - anchorX)
+            let dy = start.midY - anchorY - sy * (final.midY - anchorY)
+            return CGAffineTransform(translationX: dx, y: dy).scaledBy(x: sx, y: sy)
+        }
+
+        if let before = transaction.rootBackground, let rootLayer = root.layer, let now = rootLayer.backgroundColor, before != now {
+            animate(rootLayer, "backgroundColor", from: before, to: now, spring: false)
+        }
+
+        // Snapshot-based overlay for outgoing removed views & shared elements.
+        var overlay: CraftMacAnimationOverlayView?
+        func ensureOverlay() -> CraftMacAnimationOverlayView {
+            if let existing = overlay { return existing }
+            let container = CraftMacAnimationOverlayView(frame: root.bounds)
+            container.wantsLayer = true
+            root.addSubview(container)
+            overlay = container
+            running.cleanup.append { container.removeFromSuperview() }
+            return container
+        }
+
+        func addOutgoing(_ record: CraftMacAnimationRecord, fadeDuration: TimeInterval, targetMove: CGAffineTransform? = nil) {
+            guard let image = transaction.removedSnapshots[ObjectIdentifier(record.box)],
+                  record.frameInRoot.width > 0, record.frameInRoot.height > 0 else { return }
+            let container = ensureOverlay()
+            let view = NSImageView(frame: record.frameInRoot)
+            view.image = image
+            view.imageScaling = .scaleAxesIndependently
+            view.wantsLayer = true
+            container.addSubview(view)
+            guard let layer = view.layer else { return }
+            CATransaction.begin(); CATransaction.setDisableActions(true)
+            layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+            layer.frame = record.frameInRoot
+            layer.opacity = 0
+            if let move = targetMove {
+                layer.transform = CATransform3DMakeAffineTransform(move)
+            }
+            CATransaction.commit()
+            animate(layer, "opacity", from: Float(record.opacity), to: Float(0), duration: fadeDuration, spring: false)
+            if let move = targetMove {
+                let targetTransform = CATransform3DMakeAffineTransform(move)
+                animate(layer, "transform", from: NSValue(caTransform3D: CATransform3DIdentity), to: NSValue(caTransform3D: targetTransform))
+            }
+        }
+
+        for record in removedRoots where !pairedOld.contains(ObjectIdentifier(record.box)) {
+            addOutgoing(record, fadeDuration: spec.duration * 0.5)
+        }
+
+        for (old, newBox) in pairs {
+            let target = newBox.convert(newBox.bounds, to: root)
+            let newAnchor = newBox.layer?.anchorPoint ?? .zero
+            let move = morph(from: old.frameInRoot, to: target, anchor: newAnchor, uniform: true)
+            let outgoingMove = morph(from: target, to: old.frameInRoot, anchor: CGPoint(x: 0.5, y: 0.5), uniform: true)
+            if let newLayer = newBox.layer {
+                let fromTransform = CATransform3DConcat(newLayer.transform, CATransform3DMakeAffineTransform(move))
+                animate(newLayer, "transform", from: NSValue(caTransform3D: fromTransform), to: NSValue(caTransform3D: newLayer.transform))
+                animate(newLayer, "opacity", from: Float(0), to: Float(newBox.alphaValue), duration: spec.duration * 0.35, spring: false)
+            }
+            addOutgoing(old, fadeDuration: spec.duration * 0.35, targetMove: outgoingMove)
+        }
+
+        for added in inserted where !pairedNew.contains(ObjectIdentifier(added)) {
+            let parentInserted = added.superview.flatMap { view -> Bool in
+                if let parentBox = view as? CraftMacBox { return insertedIds.contains(ObjectIdentifier(parentBox)) }
+                if let parentBox = view.superview as? CraftMacBox { return insertedIds.contains(ObjectIdentifier(parentBox)) }
+                return false
+            } ?? false
+            if !parentInserted, let layer = added.layer {
+                animate(layer, "opacity", from: Float(0), to: Float(added.alphaValue), duration: fades, spring: false)
+            }
+        }
+
+        // Staying boxes: animate untransformed position/bounds.size (with anchorPoint
+        // compensation), transform, cornerRadius (and gradient/clipped inner layers),
+        // shadowPath, opacity, backgroundColor, and borderColor (#664).
+        for record in records.values where present.contains(ObjectIdentifier(record.box)) {
+            let stays = record.box
+            guard let layer = stays.layer else { continue }
+            if record.superview === stays.superview {
+                let startPosition: CGPoint
+                if record.anchorPoint == layer.anchorPoint {
+                    startPosition = record.position
+                } else {
+                    let oldOriginX = record.position.x - record.boundsSize.width * record.anchorPoint.x
+                    let oldOriginY = record.position.y - record.boundsSize.height * record.anchorPoint.y
+                    startPosition = CGPoint(
+                        x: oldOriginX + record.boundsSize.width * layer.anchorPoint.x,
+                        y: oldOriginY + record.boundsSize.height * layer.anchorPoint.y
+                    )
+                }
+                if abs(startPosition.x - layer.position.x) > 0.5 || abs(startPosition.y - layer.position.y) > 0.5 {
+                    animate(layer, "position", from: NSValue(point: startPosition), to: NSValue(point: layer.position))
+                }
+            }
+            if abs(record.boundsSize.width - layer.bounds.size.width) > 0.5 || abs(record.boundsSize.height - layer.bounds.size.height) > 0.5 {
+                animate(layer, "bounds.size", from: NSValue(size: record.boundsSize), to: NSValue(size: layer.bounds.size))
+            }
+            if !CATransform3DEqualToTransform(record.transform, layer.transform) {
+                animate(layer, "transform", from: NSValue(caTransform3D: record.transform), to: NSValue(caTransform3D: layer.transform))
+            }
+            if abs(record.cornerRadius - layer.cornerRadius) > 0.01 {
+                animate(layer, "cornerRadius", from: record.cornerRadius, to: layer.cornerRadius)
+                if let gradient = stays.gradient {
+                    animate(gradient, "cornerRadius", from: record.cornerRadius, to: gradient.cornerRadius)
+                }
+                if let inner = stays.control?.layer, inner.masksToBounds {
+                    animate(inner, "cornerRadius", from: record.cornerRadius, to: inner.cornerRadius)
+                }
+            }
+            if let beforeShadow = record.shadowPath, let nowShadow = layer.shadowPath, beforeShadow != nowShadow {
+                animate(layer, "shadowPath", from: beforeShadow, to: nowShadow)
+            }
+            if abs(record.opacity - stays.alphaValue) > 0.001 {
+                animate(layer, "opacity", from: Float(record.opacity), to: Float(stays.alphaValue), spring: false)
+            }
+            if let before = record.backgroundColor, let now = layer.backgroundColor, before != now {
+                animate(layer, "backgroundColor", from: before, to: now, spring: false)
+            }
+            if let before = record.borderColor, let now = layer.borderColor, before != now {
+                animate(layer, "borderColor", from: before, to: now, spring: false)
+            }
+        }
+
+        guard maxLayerDuration > 0 else {
+            running.finish()
+            return
+        }
+        let settle = DispatchWorkItem { running.finish() }
+        running.cleanup.append { settle.cancel() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + maxLayerDuration + 0.05, execute: settle)
     }
     private func sweep() {
         let gone = leaving; leaving.removeAll()
@@ -2965,11 +3427,13 @@ final class CraftMacRenderer {
             return !targets.contains { other in other != target && boxes[other].map { box.isDescendant(of: $0) } == true }
         }
         CATransaction.begin(); CATransaction.setDisableActions(true)
-        defer { CATransaction.commit() }
         var modals: [CraftMacBox] = []
         for target in chosen {
             guard let box = boxes[target], box.window === window, sheets[target] == nil, box.kind != "Modal",
-                  let node = nodeFor(target), (node["type"] as? String ?? "View") == box.kind else { return false }
+                  let node = nodeFor(target), (node["type"] as? String ?? "View") == box.kind else {
+                CATransaction.commit()
+                return false
+            }
             var before = Set<String>()
             collectIds(box, into: &before)
             var retained = Set<String>()
@@ -2994,6 +3458,8 @@ final class CraftMacRenderer {
         root.layoutSubtreeIfNeeded()
         synchronizeSheets(modals)
         if let window { NSAccessibility.post(element: window, notification: .layoutChanged) }
+        CATransaction.commit()
+        if animationTransaction != nil { commitAnimatedChange() }
         return true
     }
 
@@ -3056,7 +3522,6 @@ final class CraftMacRenderer {
 
     func render(_ document: [String: Any]) {
         CATransaction.begin(); CATransaction.setDisableActions(true)
-        defer { CATransaction.commit() }
         var retained = Set<String>()
         var scrolls: [(CraftMacBox, CGPoint, Bool, Int?)] = []
         for box in boxes.values { if let scroll = box.control as? NSScrollView, box.kind != "Sidebar" {
@@ -3087,6 +3552,8 @@ final class CraftMacRenderer {
         }
         root.needsLayout = true
         if let window { NSAccessibility.post(element: window, notification: .layoutChanged) }
+        CATransaction.commit()
+        if animationTransaction != nil { commitAnimatedChange() }
     }
 }
 
