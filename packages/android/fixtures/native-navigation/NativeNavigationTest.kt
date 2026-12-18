@@ -6002,6 +6002,98 @@ class NativePointerEventsTest {
     }
 
     @Test
+    fun svgStrokeDashoffsetAndMultiStageKeyframesAnimateSmoothly() {
+        instrumentation.runOnMainSync {
+            val ctx = instrumentation.targetContext
+            val container = android.widget.FrameLayout(ctx)
+            val svg = CraftNativeSvgView(ctx)
+            fun svgDoc(dashArray: Any = "120 120", dashOffset: Float = 120f): JSONObject = JSONObject().apply {
+                put("type", "Svg")
+                put("props", JSONObject().apply { put("viewBox", JSONArray(listOf(0, 0, 48, 48))) })
+                put("children", JSONArray().put(JSONObject().apply {
+                    put("id", "ring")
+                    put("type", "Path")
+                    put("props", JSONObject().apply {
+                        put("geometry", JSONArray(listOf(0, 4, 24, 1, 44, 24)))
+                        put("fill", "none")
+                        put("stroke", "#2563eb")
+                        put("strokeWidth", 4)
+                        put("strokeDasharray", dashArray)
+                        put("strokeDashoffset", dashOffset.toDouble())
+                    })
+                }))
+            }
+            container.addView(svg)
+            svg.drawing = svgDoc("120 120", 120f)
+            assertEquals(120f, svg.currentStrokeDashoffsets()["ring"] ?: -1f, 0.01f)
+
+            // CraftNativeSurfaceTransition animates staying SVG strokeDashoffset smoothly.
+            val transition = CraftNativeSurfaceTransition()
+            fun valuesFor(view: View): android.transition.TransitionValues =
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                    android.transition.TransitionValues(view)
+                } else {
+                    @Suppress("DEPRECATION")
+                    android.transition.TransitionValues().apply { this.view = view }
+                }
+            val startValues = valuesFor(svg)
+            transition.captureStartValues(startValues)
+            svg.drawing = svgDoc("120 120", 0f)
+            val endValues = valuesFor(svg)
+            transition.captureEndValues(endValues)
+            val strokeAnim = transition.createAnimator(container, startValues, endValues) as? android.animation.ValueAnimator
+            assertTrue("surface transition creates a ValueAnimator for changed SVG strokeDashoffset", strokeAnim != null)
+            strokeAnim!!.setCurrentFraction(0.5f)
+            assertEquals(60f, svg.effectiveStrokeDashoffset("ring", 0f), 0.5f)
+            strokeAnim.end()
+            assertNull("transition completion clears temporary strokeDashoffset map", svg.transitionFromDashoffsets)
+
+            // Targeted multi-stage keyframes animate scale, alpha, cornerRadius, and SVG strokeDashoffset.
+            val pill = View(ctx).apply {
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    setColor(Color.BLACK)
+                    cornerRadius = 8f
+                }
+            }
+            val pillSpec = CraftNativeAnimationSpec.parse(JSONObject().apply {
+                put("duration", 0.45)
+                put("curve", "easeInOut")
+                put("target", "heart")
+                put("keyframes", JSONArray()
+                    .put(JSONObject().apply { put("offset", 0.0); put("scale", 0.72); put("opacity", 0.5); put("cornerRadius", 8) })
+                    .put(JSONObject().apply { put("offset", 0.5); put("scale", 1.24); put("opacity", 1.0); put("cornerRadius", 20) })
+                    .put(JSONObject().apply { put("offset", 1.0); put("scale", 1.0); put("opacity", 1.0); put("cornerRadius", 16) }))
+            })
+            val pillAnim = CraftNativeSurfaceTransition.createKeyframeAnimator(pill, pillSpec, 1f)
+            assertTrue("multi-stage keyframes create an AnimatorSet for transform/alpha/cornerRadius", pillAnim is android.animation.AnimatorSet)
+            val subAnims = (pillAnim as android.animation.AnimatorSet).childAnimations.map { it as android.animation.ValueAnimator }
+            subAnims.forEach { it.setCurrentFraction(0.5f) }
+            assertEquals(1.24f, pill.scaleX, 0.05f)
+            assertEquals(1.24f, pill.scaleY, 0.05f)
+            assertEquals(20f, CraftNativeSurfaceTransition.extractCornerRadii(pill.background)!![0], 0.5f)
+            subAnims.forEach { it.end() }
+
+            val svgSpec = CraftNativeAnimationSpec.parse(JSONObject().apply {
+                put("duration", 0.4)
+                put("curve", "linear")
+                put("target", "ring")
+                put("keyframes", JSONArray()
+                    .put(JSONObject().apply { put("offset", 0.0); put("strokeDashoffset", 100) })
+                    .put(JSONObject().apply { put("offset", 0.5); put("strokeDashoffset", 20) })
+                    .put(JSONObject().apply { put("offset", 1.0); put("strokeDashoffset", 0) }))
+            })
+            val svgKeyAnim = CraftNativeSurfaceTransition.createKeyframeAnimator(svg, svgSpec, 1f) as? android.animation.ValueAnimator
+            assertTrue("multi-stage SVG keyframes create a ValueAnimator", svgKeyAnim != null)
+            svgKeyAnim!!.setCurrentFraction(0.5f)
+            assertEquals(20f, svg.effectiveStrokeDashoffset("ring", 0f), 0.5f)
+            svgKeyAnim.setCurrentFraction(0.75f)
+            assertEquals(10f, svg.effectiveStrokeDashoffset("ring", 0f), 0.5f)
+            svgKeyAnim.end()
+            assertNull("SVG keyframe completion clears temporary keyframe list", svg.transitionKeyframeDashoffsets)
+        }
+    }
+
+    @Test
     fun transformOriginUpdatesPivotAcrossLayoutsAndPerspectiveScalesCameraDistance() {
         instrumentation.runOnMainSync {
             val view = View(instrumentation.targetContext)

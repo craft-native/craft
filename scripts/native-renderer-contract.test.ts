@@ -6025,7 +6025,7 @@ describe('animated transform, cornerRadius, and staying-view opacity in craft.an
     expect(macRenderer).toContain('animate(layer, "opacity", from: Float(record.opacity), to: Float(stays.alphaValue), spring: false)')
     expect(macRenderer).toContain('private func applyCornerRadius(_ look: [String: Any], _ duration: CFTimeInterval)')
 
-    // iOS stretch goals (#664): SVG strokeDashoffset animation (CraftNativeSvgLayer + scalar <Animate> + string strokeDasharray) and multi-stage keyframes.
+    // iOS & Android stretch goals (#664): SVG strokeDashoffset animation (string strokeDasharray + scalar <Animate> + craft.animation.next()) and multi-stage keyframes.
     const craftDts = readFileSync(join(root, 'packages/typescript/types/craft.d.ts'), 'utf8')
     expect(craftDts).toContain('export interface CraftAnimationKeyframe')
     expect(craftDts).toContain('export interface CraftAnimationNextOptions')
@@ -6036,6 +6036,14 @@ describe('animated transform, cornerRadius, and staying-view opacity in craft.an
     expect(ios).toContain('static func parseDashArray(_ raw: Any?) -> [CGFloat]?')
     expect(ios).toContain('struct CraftNativeAnimationKeyframe')
     expect(ios).toContain('func animateKeyframes(_ layer: CALayer, _ keyPath: String, values: [Any], keyTimes: [NSNumber])')
+
+    expect(android).toContain('internal class CraftNativeSvgView(context: Context) : View(context)')
+    expect(android).toContain('fun parseDashArray(rawValue: Any?): List<Float>?')
+    expect(android).toContain('fun scalarKeyframe(props: JSONObject, attribute: String, elapsed: Double): Float?')
+    expect(android).toContain('internal data class CraftNativeAnimationKeyframe(')
+    expect(android).toContain('internal data class CraftNativeAnimationSpec(')
+    expect(android).toContain('internal fun createKeyframeAnimator(view: View, spec: CraftNativeAnimationSpec, density: Float): Animator?')
+    expect(android).toContain('private const val PROP_SVG_DASHOFFSETS = "craft:surface:svgDashoffsets"')
   })
 })
 

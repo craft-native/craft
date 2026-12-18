@@ -4,6 +4,9 @@ import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.AnimatorSet
 import android.animation.ArgbEvaluator
+import android.animation.Keyframe
+import android.animation.ObjectAnimator
+import android.animation.PropertyValuesHolder
 import android.animation.ValueAnimator
 import android.Manifest
 import android.content.ClipData
@@ -948,7 +951,7 @@ private class CraftNativeChartInspection(private val view: View) {
     }
 }
 
-private class CraftNativeSvgView(context: Context) : View(context) {
+internal class CraftNativeSvgView(context: Context) : View(context) {
     private val inspection = CraftNativeChartInspection(this)
     override fun onTouchEvent(event: MotionEvent): Boolean = inspection.touch(event) || super.onTouchEvent(event)
     override fun performClick(): Boolean = super.performClick()
@@ -957,6 +960,22 @@ private class CraftNativeSvgView(context: Context) : View(context) {
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean =
         CraftNativePointers.dispatch(this, event) { super.dispatchTouchEvent(it) }
+
+    /** Active `craft.animation.next()` starting `strokeDashoffset` per shape key (#664). */
+    internal var transitionFromDashoffsets: Map<String, Float>? = null
+    /** Active multi-stage keyframe `strokeDashoffset` values and normalized times (#664). */
+    internal var transitionKeyframeDashoffsets: List<Float>? = null
+    internal var transitionKeyframeTimes: List<Float>? = null
+    internal var transitionProgress: Float = 1f
+
+    internal fun clearStrokeTransition() {
+        if (transitionFromDashoffsets == null && transitionKeyframeDashoffsets == null) return
+        transitionFromDashoffsets = null
+        transitionKeyframeDashoffsets = null
+        transitionKeyframeTimes = null
+        transitionProgress = 1f
+        invalidate()
+    }
 
     var drawing: JSONObject = JSONObject()
         set(value) {
@@ -1025,8 +1044,13 @@ private class CraftNativeSvgView(context: Context) : View(context) {
         if (children == null) return false
         return (0 until children.length()).any { index ->
             val node = children.optJSONObject(index) ?: return@any false
-            if (node.optString("type") == "Animate") node.optJSONObject("props")?.has("frames") == true
-            else hasAnimation(node.optJSONArray("children"))
+            if (node.optString("type") == "Animate") {
+                val props = node.optJSONObject("props") ?: return@any false
+                val attr = normalizeAnimateAttribute(craftNativeOptionalString(props.opt("attributeName"))) ?: return@any false
+                if (attr == "d") props.has("frames") else hasScalarRange(props)
+            } else {
+                hasAnimation(node.optJSONArray("children"))
+            }
         }
     }
 
@@ -1034,14 +1058,204 @@ private class CraftNativeSvgView(context: Context) : View(context) {
     private fun outline(node: JSONObject): List<Float>? {
         if (isAnimating && animationStart != 0L) {
             val children = node.optJSONArray("children")
-            val animate = children?.let { list -> (0 until list.length()).mapNotNull { list.optJSONObject(it) }.firstOrNull { it.optString("type") == "Animate" } }
+            val animate = children?.let { list ->
+                (0 until list.length()).mapNotNull { list.optJSONObject(it) }.firstOrNull {
+                    it.optString("type") == "Animate" && it.optJSONObject("props")?.optString("attributeName") == "d"
+                }
+            }
             animate?.optJSONObject("props")?.let { keyframe(it, (System.nanoTime() - animationStart) / 1e9) }?.let { return it }
         }
         val geometry = node.optJSONObject("props")?.optJSONArray("geometry") ?: return null
         return (0 until geometry.length()).map { craftNativeNumber(geometry.opt(it))?.toFloat() ?: Float.NaN }
     }
 
+    private fun animatedPaint(node: JSONObject, base: SvgPaint): SvgPaint {
+        if (!isAnimating || animationStart == 0L) return base
+        val children = node.optJSONArray("children") ?: return base
+        val elapsed = (System.nanoTime() - animationStart) / 1e9
+        var paint = base
+        for (index in 0 until children.length()) {
+            val child = children.optJSONObject(index) ?: continue
+            if (child.optString("type") != "Animate") continue
+            val props = child.optJSONObject("props") ?: continue
+            val attr = normalizeAnimateAttribute(craftNativeOptionalString(props.opt("attributeName"))) ?: continue
+            if (attr == "d") continue
+            val value = scalarKeyframe(props, attr, elapsed) ?: continue
+            paint = when (attr) {
+                "strokeDashoffset" -> paint.copy(strokeDashoffset = value)
+                "strokeWidth" -> paint.copy(strokeWidth = value.coerceAtLeast(0f))
+                "opacity" -> paint.copy(opacity = value.coerceIn(0f, 1f))
+                "strokeOpacity" -> paint.copy(strokeOpacity = value.coerceIn(0f, 1f))
+                "fillOpacity" -> paint.copy(fillOpacity = value.coerceIn(0f, 1f))
+                else -> paint
+            }
+        }
+        return paint
+    }
+
+    internal fun currentStrokeDashoffsets(): Map<String, Float> {
+        val result = linkedMapOf<String, Float>()
+        collectStrokeDashoffsets(
+            children = drawing.optJSONArray("children") ?: JSONArray(),
+            inherited = SvgPaint().merge(drawing),
+            pathPrefix = "",
+            result = result,
+        )
+        return result
+    }
+
+    private fun collectStrokeDashoffsets(
+        children: JSONArray,
+        inherited: SvgPaint,
+        pathPrefix: String,
+        result: MutableMap<String, Float>,
+    ) {
+        for (index in 0 until children.length()) {
+            val node = children.optJSONObject(index) ?: continue
+            val style = node.optJSONObject("style") ?: JSONObject()
+            if (craftNativeOptionalString(style.opt("display")) == "none") continue
+            val paint = animatedPaint(node, inherited.merge(node))
+            val nodeId = craftNativeOptionalString(node.opt("id"))?.takeIf { it.isNotEmpty() }
+            val key = nodeId ?: "$pathPrefix/$index"
+            when (node.optString("type")) {
+                "G" -> collectStrokeDashoffsets(node.optJSONArray("children") ?: JSONArray(), paint, key, result)
+                "SvgText", "Animate" -> Unit
+                else -> {
+                    if (!paint.stroke.isNullOrBlank() && paint.stroke != "none" && paint.stroke != "transparent" &&
+                        paint.strokeWidth > 0f && paint.strokeDasharray.isNotEmpty()
+                    ) {
+                        result[key] = effectiveStrokeDashoffset(key, paint.strokeDashoffset)
+                    }
+                }
+            }
+        }
+    }
+
+    internal fun effectiveStrokeDashoffset(key: String, target: Float): Float {
+        val keyframes = transitionKeyframeDashoffsets
+        if (keyframes != null && keyframes.size >= 2) {
+            return interpolateDashoffsetKeyframes(keyframes, transitionKeyframeTimes, transitionProgress)
+        }
+        val from = transitionFromDashoffsets?.get(key)
+        if (from != null) {
+            return from + (target - from) * transitionProgress
+        }
+        return target
+    }
+
     companion object {
+        fun normalizeAnimateAttribute(raw: String?): String? = when (raw) {
+            "d" -> "d"
+            "strokeDashoffset", "stroke-dashoffset" -> "strokeDashoffset"
+            "strokeWidth", "stroke-width" -> "strokeWidth"
+            "opacity" -> "opacity"
+            "strokeOpacity", "stroke-opacity" -> "strokeOpacity"
+            "fillOpacity", "fill-opacity" -> "fillOpacity"
+            else -> null
+        }
+
+        private fun hasScalarRange(props: JSONObject): Boolean {
+            val frames = props.optJSONArray("frames")
+            if (frames != null) {
+                val count = (0 until frames.length()).count { craftNativeNumber(frames.opt(it)) != null }
+                if (count >= 2) return true
+            }
+            return craftNativeNumber(props.opt("from")) != null && craftNativeNumber(props.opt("to")) != null
+        }
+
+        fun parseDashArray(rawValue: Any?): List<Float>? {
+            if (rawValue is JSONArray) {
+                return (0 until rawValue.length()).mapNotNull {
+                    craftNativeNumber(rawValue.opt(it))?.toFloat()?.takeIf { value -> value.isFinite() && value >= 0 }
+                }
+            }
+            val text = (rawValue as? String)?.trim() ?: return null
+            if (text.isEmpty() || text.equals("none", ignoreCase = true)) return emptyList()
+            val parsed = text.split(Regex("[\\s,]+")).mapNotNull { part ->
+                part.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 }?.toFloat()
+            }
+            return if (parsed.isEmpty()) null else parsed
+        }
+
+        /**
+         * Scalar SMIL `<Animate>` interpolation for numeric SVG stroke/paint
+         * attributes (`strokeDashoffset`, `strokeWidth`, `opacity`,
+         * `strokeOpacity`, `fillOpacity`) via `frames` or `from`/`to` (#664).
+         */
+        fun scalarKeyframe(props: JSONObject, attribute: String, elapsed: Double): Float? {
+            val normalized = normalizeAnimateAttribute(craftNativeOptionalString(props.opt("attributeName"))) ?: return null
+            if (normalized != normalizeAnimateAttribute(attribute) || normalized == "d" || elapsed < 0.0) return null
+            val duration = craftNativeNumber(props.opt("duration"))?.takeIf { it.isFinite() && it > 0.0 } ?: return null
+            val frames: List<Float> = run {
+                val raw = props.optJSONArray("frames")
+                if (raw != null) {
+                    val parsed = (0 until raw.length()).mapNotNull { craftNativeNumber(raw.opt(it))?.toFloat() }
+                    if (parsed.size < 2) return null
+                    parsed
+                } else {
+                    val from = craftNativeNumber(props.opt("from"))?.toFloat() ?: return null
+                    val to = craftNativeNumber(props.opt("to"))?.toFloat() ?: return null
+                    listOf(from, to)
+                }
+            }
+            val repeatCount = craftNativeNumber(props.opt("repeatCount"))
+            if (repeatCount != null) {
+                if (!repeatCount.isFinite() || repeatCount <= 0.0) return null
+                if (elapsed >= repeatCount * duration) {
+                    return if (craftNativeOptionalString(props.opt("fill"))?.equals("freeze", ignoreCase = true) == true) {
+                        frames.last()
+                    } else {
+                        null
+                    }
+                }
+            }
+            val given = props.optJSONArray("frameTimes")?.let { arr ->
+                (0 until arr.length()).mapNotNull { craftNativeNumber(arr.opt(it))?.toFloat() }
+            }.orEmpty()
+            val times: List<Float> = if (given.size == frames.size) {
+                var floor = 0f
+                given.map { raw ->
+                    val clamped = raw.coerceIn(floor, 1f)
+                    floor = clamped
+                    clamped
+                }
+            } else {
+                frames.indices.map { it.toFloat() / (frames.size - 1).toFloat() }
+            }
+            val phase = ((elapsed % duration) / duration).coerceIn(0.0, 1.0).toFloat()
+            var index = 0
+            while (index < frames.size - 2 && times[index + 1] <= phase) index++
+            val span = times[index + 1] - times[index]
+            val rawShare = if (span > 0f) ((phase - times[index]) / span).coerceIn(0f, 1f) else 0f
+            val share = when (craftNativeOptionalString(props.opt("easing"))?.lowercase()) {
+                "easein" -> rawShare * rawShare
+                "easeout" -> 1f - (1f - rawShare) * (1f - rawShare)
+                "easeinout" -> if (rawShare < 0.5f) {
+                    2f * rawShare * rawShare
+                } else {
+                    1f - ((-2f * rawShare + 2f) * (-2f * rawShare + 2f)) / 2f
+                }
+                else -> rawShare
+            }
+            return frames[index] + (frames[index + 1] - frames[index]) * share
+        }
+
+        fun interpolateDashoffsetKeyframes(frames: List<Float>, times: List<Float>?, progress: Float): Float {
+            if (frames.isEmpty()) return 0f
+            if (frames.size == 1) return frames[0]
+            val clamped = progress.coerceIn(0f, 1f)
+            val keyTimes = if (times != null && times.size == frames.size) {
+                times
+            } else {
+                frames.indices.map { it.toFloat() / (frames.size - 1).toFloat() }
+            }
+            var index = 0
+            while (index < frames.size - 2 && keyTimes[index + 1] <= clamped) index++
+            val span = keyTimes[index + 1] - keyTimes[index]
+            val share = if (span > 0f) ((clamped - keyTimes[index]) / span).coerceIn(0f, 1f) else 0f
+            return frames[index] + (frames[index + 1] - frames[index]) * share
+        }
+
         /**
          * The outline `elapsed` seconds into an `Animate`'s repetitions, between
          * the keyframes either side of now (SMIL's linear `calcMode`); null when
@@ -1124,12 +1338,7 @@ private class CraftNativeSvgView(context: Context) : View(context) {
                 props.has(name) && !props.isNull(name) -> props.opt(name)
                 else -> null
             }
-            fun dashes(rawValue: Any?): List<Float>? {
-                val values = rawValue as? JSONArray ?: return null
-                return (0 until values.length()).mapNotNull {
-                    craftNativeNumber(values.opt(it))?.toFloat()?.takeIf { value -> value.isFinite() && value >= 0 }
-                }
-            }
+            fun dashes(rawValue: Any?): List<Float>? = CraftNativeSvgView.parseDashArray(rawValue)
             // Keep the cascade explicit: computed style wins over a raw prop
             // when both provide the same SVG paint value.
             val weight = value("fontWeight")
@@ -1214,17 +1423,19 @@ private class CraftNativeSvgView(context: Context) : View(context) {
         return Quadruple(width, height, x, y)
     }
 
-    private fun drawNodes(canvas: Canvas, children: JSONArray, inherited: SvgPaint) {
+    private fun drawNodes(canvas: Canvas, children: JSONArray, inherited: SvgPaint, pathPrefix: String = "") {
         for (index in 0 until children.length()) {
             val node = children.optJSONObject(index) ?: continue
             val style = node.optJSONObject("style") ?: JSONObject()
             if (craftNativeOptionalString(style.opt("display")) == "none") continue
-            val paint = inherited.merge(node)
+            val paint = animatedPaint(node, inherited.merge(node))
+            val nodeId = craftNativeOptionalString(node.opt("id"))?.takeIf { it.isNotEmpty() }
+            val key = nodeId ?: "$pathPrefix/$index"
             when (node.optString("type")) {
-                "G" -> drawNodes(canvas, node.optJSONArray("children") ?: JSONArray(), paint)
+                "G" -> drawNodes(canvas, node.optJSONArray("children") ?: JSONArray(), paint, key)
                 "SvgText" -> drawText(canvas, node, paint)
                 "Animate" -> Unit
-                else -> drawPath(canvas, node, paint)
+                else -> drawPath(canvas, node, paint.copy(strokeDashoffset = effectiveStrokeDashoffset(key, paint.strokeDashoffset)))
             }
         }
     }
@@ -7529,12 +7740,138 @@ internal class CraftNativeSideBorderDrawable(
 }
 
 /**
+ * One stage in a multi-stage `craft.animation.next({ keyframes })` sequence (#664).
+ */
+internal data class CraftNativeAnimationKeyframe(
+    val offset: Float,
+    val scale: Float? = null,
+    val scaleX: Float? = null,
+    val scaleY: Float? = null,
+    val translateX: Float? = null,
+    val translateY: Float? = null,
+    val rotate: Float? = null,
+    val rotateX: Float? = null,
+    val rotateY: Float? = null,
+    val opacity: Float? = null,
+    val cornerRadius: Float? = null,
+    val strokeDashoffset: Float? = null,
+) {
+    val hasScale: Boolean get() = scale != null || scaleX != null || scaleY != null
+
+    companion object {
+        private fun finite(raw: Any?, min: Float, max: Float): Float? {
+            val value = craftNativeNumber(raw)?.toFloat() ?: return null
+            if (!value.isFinite()) return null
+            return value.coerceIn(min, max)
+        }
+
+        private fun parseAngleDegrees(raw: Any?): Float? {
+            if (raw is Boolean || raw == null) return null
+            if (raw is Number) {
+                val value = raw.toFloat()
+                return if (value.isFinite()) value.coerceIn(-36_000f, 36_000f) else null
+            }
+            val text = (raw as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            val degrees = when {
+                text.endsWith("deg") -> text.dropLast(3).toDoubleOrNull()
+                text.endsWith("rad") -> text.dropLast(3).toDoubleOrNull()?.let { Math.toDegrees(it) }
+                text.endsWith("turn") -> text.dropLast(4).toDoubleOrNull()?.times(360.0)
+                else -> text.toDoubleOrNull()
+            } ?: return null
+            return if (degrees.isFinite()) degrees.toFloat().coerceIn(-36_000f, 36_000f) else null
+        }
+
+        fun parseList(raw: JSONArray?): List<CraftNativeAnimationKeyframe> {
+            if (raw == null || raw.length() < 2) return emptyList()
+            val count = min(raw.length(), 32)
+            val result = mutableListOf<CraftNativeAnimationKeyframe>()
+            var floor = 0f
+            for (index in 0 until count) {
+                val item = raw.optJSONObject(index) ?: continue
+                val defaultOffset = index.toFloat() / (count - 1).toFloat()
+                val rawOffset = finite(item.opt("offset"), 0f, 1f) ?: defaultOffset
+                val offset = max(floor, rawOffset)
+                floor = offset
+                val rawCorner = if (item.has("cornerRadius") && !item.isNull("cornerRadius")) {
+                    item.opt("cornerRadius")
+                } else {
+                    item.opt("borderRadius")
+                }
+                val rawRotate = if (item.has("rotate") && !item.isNull("rotate")) {
+                    item.opt("rotate")
+                } else {
+                    item.opt("rotateZ")
+                }
+                result.add(CraftNativeAnimationKeyframe(
+                    offset = offset,
+                    scale = finite(item.opt("scale"), -100f, 100f),
+                    scaleX = finite(item.opt("scaleX"), -100f, 100f),
+                    scaleY = finite(item.opt("scaleY"), -100f, 100f),
+                    translateX = finite(item.opt("translateX"), -CRAFT_NATIVE_LAYOUT_LIMIT, CRAFT_NATIVE_LAYOUT_LIMIT),
+                    translateY = finite(item.opt("translateY"), -CRAFT_NATIVE_LAYOUT_LIMIT, CRAFT_NATIVE_LAYOUT_LIMIT),
+                    rotate = parseAngleDegrees(rawRotate),
+                    rotateX = parseAngleDegrees(item.opt("rotateX")),
+                    rotateY = parseAngleDegrees(item.opt("rotateY")),
+                    opacity = finite(item.opt("opacity"), 0f, 1f),
+                    cornerRadius = finite(rawCorner, 0f, 100_000f),
+                    strokeDashoffset = finite(item.opt("strokeDashoffset"), -CRAFT_NATIVE_LAYOUT_LIMIT, CRAFT_NATIVE_LAYOUT_LIMIT),
+                ))
+            }
+            return if (result.size >= 2) result else emptyList()
+        }
+
+        fun normalizedTimes(raw: List<Float>): List<Float> {
+            if (raw.size < 2) return emptyList()
+            val out = raw.map { it.coerceIn(0f, 1f) }.toMutableList()
+            out[0] = 0f
+            out[out.lastIndex] = 1f
+            for (index in 1 until out.size) {
+                if (out[index] < out[index - 1]) out[index] = out[index - 1]
+            }
+            return out
+        }
+    }
+}
+
+/**
+ * Parsed `craft.animation.next(options)` specification on Android (#664).
+ */
+internal data class CraftNativeAnimationSpec(
+    val duration: Double,
+    val curve: String,
+    val bounce: Double,
+    val target: String?,
+    val keyframes: List<CraftNativeAnimationKeyframe>,
+) {
+    companion object {
+        fun parse(payload: JSONObject): CraftNativeAnimationSpec {
+            val asked = craftNativeNumber(payload.opt("duration"))?.takeIf { it.isFinite() } ?: 0.35
+            val duration = asked.coerceIn(0.1, 1.0)
+            val rawCurve = craftNativeOptionalString(payload.opt("curve")) ?: "spring"
+            val curve = if (rawCurve == "spring" || rawCurve == "easeInOut" || rawCurve == "linear") rawCurve else "spring"
+            val rawBounce = craftNativeNumber(payload.opt("bounce"))?.takeIf { it.isFinite() } ?: 0.0
+            val bounce = rawBounce.coerceIn(0.0, 0.5)
+            val target = (
+                craftNativeOptionalString(payload.opt("target"))
+                    ?: craftNativeOptionalString(payload.opt("testID"))
+                    ?: craftNativeOptionalString(payload.opt("transitionID"))
+                )?.trim()?.takeIf { it.isNotEmpty() }
+            val keyframes = CraftNativeAnimationKeyframe.parseList(payload.optJSONArray("keyframes"))
+            return CraftNativeAnimationSpec(duration, curve, bounce, target, keyframes)
+        }
+    }
+}
+
+/**
  * Animates staying-view surface changes (`alpha`, `GradientDrawable` /
- * `CraftNativeSideBorderDrawable` corner radii, and solid fill color) inside
- * `craft.animation.next()` alongside `ChangeBounds`, `ChangeTransform`, and
- * `Fade` (#664). Appearing/disappearing views remain owned by `Fade`.
+ * `CraftNativeSideBorderDrawable` corner radii, solid fill color, and
+ * `CraftNativeSvgView` `strokeDashoffset`) inside `craft.animation.next()`
+ * alongside `ChangeBounds`, `ChangeTransform`, and `Fade` (#664).
+ * Appearing/disappearing views remain owned by `Fade`.
  */
 internal class CraftNativeSurfaceTransition : Transition() {
+    internal var keyframes: List<CraftNativeAnimationKeyframe> = emptyList()
+
     override fun getTransitionProperties(): Array<String> = PROPERTIES
 
     private fun capture(values: TransitionValues) {
@@ -7543,12 +7880,17 @@ internal class CraftNativeSurfaceTransition : Transition() {
         values.values[PROP_ALPHA] = view.alpha
         extractCornerRadii(view.background)?.let { values.values[PROP_CORNER_RADII] = it }
         solidFillColor(view.background)?.let { values.values[PROP_FILL_COLOR] = it }
+        if (view is CraftNativeSvgView) {
+            val offsets = view.currentStrokeDashoffsets()
+            if (offsets.isNotEmpty()) values.values[PROP_SVG_DASHOFFSETS] = offsets
+        }
     }
 
     override fun captureStartValues(transitionValues: TransitionValues) = capture(transitionValues)
 
     override fun captureEndValues(transitionValues: TransitionValues) = capture(transitionValues)
 
+    @Suppress("UNCHECKED_CAST")
     override fun createAnimator(
         sceneRoot: ViewGroup,
         startValues: TransitionValues?,
@@ -7560,21 +7902,35 @@ internal class CraftNativeSurfaceTransition : Transition() {
         val isVisible = endValues.values[PROP_VISIBLE] as? Boolean == true
         if (!wasVisible || !isVisible) return null
         val animators = mutableListOf<Animator>()
+        val density = view.resources?.displayMetrics?.density?.takeIf { it.isFinite() && it > 0f } ?: 1f
 
         val startAlpha = startValues.values[PROP_ALPHA] as? Float
         val endAlpha = endValues.values[PROP_ALPHA] as? Float
         if (startAlpha != null && endAlpha != null && abs(startAlpha - endAlpha) > 0.001f) {
-            view.alpha = startAlpha
-            animators.add(ValueAnimator.ofFloat(0f, 1f).apply {
-                addUpdateListener { anim ->
-                    val fraction = (anim.animatedValue as Float).coerceIn(0f, 1f)
-                    view.alpha = (startAlpha + (endAlpha - startAlpha) * fraction).coerceIn(0f, 1f)
-                }
-                addListener(object : AnimatorListenerAdapter() {
-                    override fun onAnimationEnd(animation: Animator) { view.alpha = endAlpha }
-                    override fun onAnimationCancel(animation: Animator) { view.alpha = endAlpha }
+            val alphaStages = keyframes.mapNotNull { frame -> frame.opacity?.let { frame.offset to it } }
+            if (alphaStages.size >= 2) {
+                val times = CraftNativeAnimationKeyframe.normalizedTimes(alphaStages.map { it.first })
+                val frames = alphaStages.mapIndexed { idx, (_, alpha) -> Keyframe.ofFloat(times[idx], alpha) }.toTypedArray()
+                view.alpha = alphaStages.first().second
+                animators.add(ObjectAnimator.ofPropertyValuesHolder(view, PropertyValuesHolder.ofKeyframe(View.ALPHA, *frames)).apply {
+                    addListener(object : AnimatorListenerAdapter() {
+                        override fun onAnimationEnd(animation: Animator) { view.alpha = endAlpha }
+                        override fun onAnimationCancel(animation: Animator) { view.alpha = endAlpha }
+                    })
                 })
-            })
+            } else {
+                view.alpha = startAlpha
+                animators.add(ValueAnimator.ofFloat(0f, 1f).apply {
+                    addUpdateListener { anim ->
+                        val fraction = (anim.animatedValue as Float).coerceIn(0f, 1f)
+                        view.alpha = (startAlpha + (endAlpha - startAlpha) * fraction).coerceIn(0f, 1f)
+                    }
+                    addListener(object : AnimatorListenerAdapter() {
+                        override fun onAnimationEnd(animation: Animator) { view.alpha = endAlpha }
+                        override fun onAnimationCancel(animation: Animator) { view.alpha = endAlpha }
+                    })
+                })
+            }
         }
 
         val startRadii = startValues.values[PROP_CORNER_RADII] as? FloatArray
@@ -7584,22 +7940,41 @@ internal class CraftNativeSurfaceTransition : Transition() {
         ) {
             val background = view.background?.mutate()
             if (background is GradientDrawable || background is CraftNativeSideBorderDrawable) {
-                val uniform = isUniform(startRadii) && isUniform(endRadii)
-                val current = FloatArray(8)
-                applyCornerRadii(view, background, startRadii, uniform)
-                animators.add(ValueAnimator.ofFloat(0f, 1f).apply {
-                    addUpdateListener { anim ->
-                        val fraction = anim.animatedValue as Float
-                        for (index in 0 until 8) {
-                            current[index] = (startRadii[index] + (endRadii[index] - startRadii[index]) * fraction).coerceAtLeast(0f)
+                val cornerStages = keyframes.mapNotNull { frame -> frame.cornerRadius?.let { frame.offset to (it * density) } }
+                if (cornerStages.size >= 2) {
+                    val times = CraftNativeAnimationKeyframe.normalizedTimes(cornerStages.map { it.first })
+                    val radiiValues = cornerStages.map { it.second }
+                    val current = FloatArray(8)
+                    val uniform = isUniform(endRadii)
+                    animators.add(ValueAnimator.ofFloat(0f, 1f).apply {
+                        addUpdateListener { anim ->
+                            val r = CraftNativeSvgView.interpolateDashoffsetKeyframes(radiiValues, times, (anim.animatedValue as Float).coerceIn(0f, 1f)).coerceAtLeast(0f)
+                            for (index in 0 until 8) current[index] = r
+                            applyCornerRadii(view, background, current, true)
                         }
-                        applyCornerRadii(view, background, current, uniform)
-                    }
-                    addListener(object : AnimatorListenerAdapter() {
-                        override fun onAnimationEnd(animation: Animator) = applyCornerRadii(view, background, endRadii, uniform)
-                        override fun onAnimationCancel(animation: Animator) = applyCornerRadii(view, background, endRadii, uniform)
+                        addListener(object : AnimatorListenerAdapter() {
+                            override fun onAnimationEnd(animation: Animator) = applyCornerRadii(view, background, endRadii, uniform)
+                            override fun onAnimationCancel(animation: Animator) = applyCornerRadii(view, background, endRadii, uniform)
+                        })
                     })
-                })
+                } else {
+                    val uniform = isUniform(startRadii) && isUniform(endRadii)
+                    val current = FloatArray(8)
+                    applyCornerRadii(view, background, startRadii, uniform)
+                    animators.add(ValueAnimator.ofFloat(0f, 1f).apply {
+                        addUpdateListener { anim ->
+                            val fraction = anim.animatedValue as Float
+                            for (index in 0 until 8) {
+                                current[index] = (startRadii[index] + (endRadii[index] - startRadii[index]) * fraction).coerceAtLeast(0f)
+                            }
+                            applyCornerRadii(view, background, current, uniform)
+                        }
+                        addListener(object : AnimatorListenerAdapter() {
+                            override fun onAnimationEnd(animation: Animator) = applyCornerRadii(view, background, endRadii, uniform)
+                            override fun onAnimationCancel(animation: Animator) = applyCornerRadii(view, background, endRadii, uniform)
+                        })
+                    })
+                }
             }
         }
 
@@ -7623,6 +7998,40 @@ internal class CraftNativeSurfaceTransition : Transition() {
             }
         }
 
+        if (view is CraftNativeSvgView) {
+            val startOffsets = startValues.values[PROP_SVG_DASHOFFSETS] as? Map<String, Float>
+            val endOffsets = endValues.values[PROP_SVG_DASHOFFSETS] as? Map<String, Float>
+            val changed = startOffsets != null && endOffsets != null && endOffsets.any { (key, endVal) ->
+                val startVal = startOffsets[key]
+                startVal != null && abs(startVal - endVal) > 0.001f
+            }
+            if (changed && startOffsets != null) {
+                val strokeStages = keyframes.mapNotNull { frame -> frame.strokeDashoffset?.let { frame.offset to it } }
+                if (strokeStages.size >= 2) {
+                    val times = CraftNativeAnimationKeyframe.normalizedTimes(strokeStages.map { it.first })
+                    view.transitionFromDashoffsets = null
+                    view.transitionKeyframeDashoffsets = strokeStages.map { it.second }
+                    view.transitionKeyframeTimes = times
+                } else {
+                    view.transitionKeyframeDashoffsets = null
+                    view.transitionKeyframeTimes = null
+                    view.transitionFromDashoffsets = startOffsets
+                }
+                view.transitionProgress = 0f
+                view.invalidate()
+                animators.add(ValueAnimator.ofFloat(0f, 1f).apply {
+                    addUpdateListener { anim ->
+                        view.transitionProgress = anim.animatedValue as Float
+                        view.invalidate()
+                    }
+                    addListener(object : AnimatorListenerAdapter() {
+                        override fun onAnimationEnd(animation: Animator) = view.clearStrokeTransition()
+                        override fun onAnimationCancel(animation: Animator) = view.clearStrokeTransition()
+                    })
+                })
+            }
+        }
+
         return when (animators.size) {
             0 -> null
             1 -> animators[0]
@@ -7635,7 +8044,128 @@ internal class CraftNativeSurfaceTransition : Transition() {
         private const val PROP_ALPHA = "craft:surface:alpha"
         private const val PROP_CORNER_RADII = "craft:surface:cornerRadii"
         private const val PROP_FILL_COLOR = "craft:surface:fillColor"
-        private val PROPERTIES = arrayOf(PROP_VISIBLE, PROP_ALPHA, PROP_CORNER_RADII, PROP_FILL_COLOR)
+        private const val PROP_SVG_DASHOFFSETS = "craft:surface:svgDashoffsets"
+        private val PROPERTIES = arrayOf(PROP_VISIBLE, PROP_ALPHA, PROP_CORNER_RADII, PROP_FILL_COLOR, PROP_SVG_DASHOFFSETS)
+
+        /**
+         * Builds a multi-stage UI-thread keyframe animator for a targeted view
+         * (supporting in-place elastic squash/overshoot/settle, opacity,
+         * cornerRadius, and SVG `strokeDashoffset` sequences) (#664).
+         */
+        internal fun createKeyframeAnimator(view: View, spec: CraftNativeAnimationSpec, density: Float): Animator? {
+            if (spec.keyframes.size < 2) return null
+            val animators = mutableListOf<Animator>()
+            val holders = mutableListOf<PropertyValuesHolder>()
+            val scaleDensity = density.takeIf { it.isFinite() && it > 0f } ?: 1f
+
+            fun addFloatKeyframes(property: android.util.Property<View, Float>, pairs: List<Pair<Float, Float>>) {
+                if (pairs.size < 2) return
+                val times = CraftNativeAnimationKeyframe.normalizedTimes(pairs.map { it.first })
+                val frames = pairs.mapIndexed { idx, (_, value) -> Keyframe.ofFloat(times[idx], value) }.toTypedArray()
+                holders.add(PropertyValuesHolder.ofKeyframe(property, *frames))
+            }
+
+            val scaleStages = spec.keyframes.filter { it.hasScale }
+            if (scaleStages.size >= 2) {
+                addFloatKeyframes(
+                    View.SCALE_X,
+                    scaleStages.map { it.offset to craftNativeLayoutNumber((it.scale ?: 1f) * (it.scaleX ?: 1f)) },
+                )
+                addFloatKeyframes(
+                    View.SCALE_Y,
+                    scaleStages.map { it.offset to craftNativeLayoutNumber((it.scale ?: 1f) * (it.scaleY ?: 1f)) },
+                )
+            }
+            addFloatKeyframes(
+                View.TRANSLATION_X,
+                spec.keyframes.mapNotNull { frame -> frame.translateX?.let { frame.offset to craftNativeLayoutNumber(it * scaleDensity) } },
+            )
+            addFloatKeyframes(
+                View.TRANSLATION_Y,
+                spec.keyframes.mapNotNull { frame -> frame.translateY?.let { frame.offset to craftNativeLayoutNumber(it * scaleDensity) } },
+            )
+            addFloatKeyframes(
+                View.ROTATION,
+                spec.keyframes.mapNotNull { frame -> frame.rotate?.let { frame.offset to craftNativeLayoutNumber(it) } },
+            )
+            addFloatKeyframes(
+                View.ROTATION_X,
+                spec.keyframes.mapNotNull { frame -> frame.rotateX?.let { frame.offset to craftNativeLayoutNumber(it) } },
+            )
+            addFloatKeyframes(
+                View.ROTATION_Y,
+                spec.keyframes.mapNotNull { frame -> frame.rotateY?.let { frame.offset to craftNativeLayoutNumber(it) } },
+            )
+            addFloatKeyframes(
+                View.ALPHA,
+                spec.keyframes.mapNotNull { frame -> frame.opacity?.let { frame.offset to it.coerceIn(0f, 1f) } },
+            )
+            if (holders.isNotEmpty()) {
+                animators.add(ObjectAnimator.ofPropertyValuesHolder(view, *holders.toTypedArray()))
+            }
+
+            val cornerStages = spec.keyframes.mapNotNull { frame -> frame.cornerRadius?.let { frame.offset to (it * scaleDensity) } }
+            if (cornerStages.size >= 2) {
+                val background = view.background?.mutate()
+                if (background is GradientDrawable || background is CraftNativeSideBorderDrawable) {
+                    val times = CraftNativeAnimationKeyframe.normalizedTimes(cornerStages.map { it.first })
+                    val radiiValues = cornerStages.map { it.second }
+                    val finalRadius = radiiValues.last().coerceAtLeast(0f)
+                    val finalRadii = FloatArray(8) { finalRadius }
+                    val current = FloatArray(8)
+                    animators.add(ValueAnimator.ofFloat(0f, 1f).apply {
+                        addUpdateListener { anim ->
+                            val r = CraftNativeSvgView.interpolateDashoffsetKeyframes(radiiValues, times, (anim.animatedValue as Float).coerceIn(0f, 1f)).coerceAtLeast(0f)
+                            for (index in 0 until 8) current[index] = r
+                            applyCornerRadii(view, background, current, true)
+                        }
+                        addListener(object : AnimatorListenerAdapter() {
+                            override fun onAnimationEnd(animation: Animator) = applyCornerRadii(view, background, finalRadii, true)
+                            override fun onAnimationCancel(animation: Animator) = applyCornerRadii(view, background, finalRadii, true)
+                        })
+                    })
+                }
+            }
+
+            if (view is CraftNativeSvgView) {
+                val strokeStages = spec.keyframes.mapNotNull { frame -> frame.strokeDashoffset?.let { frame.offset to it } }
+                if (strokeStages.size >= 2) {
+                    val times = CraftNativeAnimationKeyframe.normalizedTimes(strokeStages.map { it.first })
+                    val values = strokeStages.map { it.second }
+                    view.transitionFromDashoffsets = null
+                    view.transitionKeyframeDashoffsets = values
+                    view.transitionKeyframeTimes = times
+                    view.transitionProgress = 0f
+                    view.invalidate()
+                    animators.add(ValueAnimator.ofFloat(0f, 1f).apply {
+                        addUpdateListener { anim ->
+                            view.transitionProgress = (anim.animatedValue as Float).coerceIn(0f, 1f)
+                            view.invalidate()
+                        }
+                        addListener(object : AnimatorListenerAdapter() {
+                            override fun onAnimationEnd(animation: Animator) = view.clearStrokeTransition()
+                            override fun onAnimationCancel(animation: Animator) = view.clearStrokeTransition()
+                        })
+                    })
+                }
+            }
+
+            if (animators.isEmpty()) return null
+            val durationMs = (spec.duration * 1000.0).toLong()
+            val interpolator = if (spec.curve == "linear") LinearInterpolator() else PathInterpolator(0.42f, 0f, 0.58f, 1f)
+            return if (animators.size == 1) {
+                animators[0].apply {
+                    duration = durationMs
+                    this.interpolator = interpolator
+                }
+            } else {
+                AnimatorSet().apply {
+                    playTogether(animators)
+                    duration = durationMs
+                    this.interpolator = interpolator
+                }
+            }
+        }
 
         private fun isUniform(radii: FloatArray): Boolean {
             val first = radii[0]
@@ -7790,6 +8320,7 @@ class MainActivity : AppCompatActivity() {
         val mutations = CraftNativeMutationDocument()
         val capabilityScope = UUID.randomUUID().toString()
         val pendingCapabilities = mutableSetOf<String>()
+        val activeKeyframeAnimators = mutableListOf<Animator>()
         val capabilityTimeouts = mutableMapOf<String, Runnable>()
         val audio = CraftNativeAudio()
         val sounds = CraftNativeSounds(view.context)
@@ -12957,13 +13488,31 @@ class MainActivity : AppCompatActivity() {
      * one. Android's own transitions, which follow the person's animation
      * scale: with animations off it is a cut, as the system's own are.
      */
+    private fun findKeyframeTargets(root: View, target: String, out: MutableList<View>) {
+        if (root.transitionName == target || root.tag?.toString() == target || root.contentDescription?.toString() == target) {
+            out.add(root)
+        }
+        if (root is ViewGroup) {
+            for (index in 0 until root.childCount) {
+                findKeyframeTargets(root.getChildAt(index), target, out)
+            }
+        }
+    }
+
     private fun animateNextChange(screen: Screen, payload: JSONObject) {
-        val seconds = payload.optDouble("duration", 0.35).takeIf { it.isFinite() } ?: 0.35
-        val curve = payload.optString("curve", "spring")
-        val bounce = payload.optDouble("bounce", 0.0).takeIf { it.isFinite() }?.coerceIn(0.0, 0.5) ?: 0.0
+        val spec = CraftNativeAnimationSpec.parse(payload)
+        val seconds = spec.duration
+        val curve = spec.curve
+        val bounce = spec.bounce
+        screen.activeKeyframeAnimators.toList().forEach { it.cancel() }
+        screen.activeKeyframeAnimators.clear()
         val transition = TransitionSet()
         transition.setOrdering(TransitionSet.ORDERING_TOGETHER)
-        listOf(ChangeBounds(), ChangeTransform(), CraftNativeSurfaceTransition(), Fade()).forEach { part ->
+        val parts = listOf(ChangeBounds(), ChangeTransform(), CraftNativeSurfaceTransition(), Fade())
+        if (spec.target == null && spec.keyframes.size >= 2) {
+            parts.filterIsInstance<CraftNativeSurfaceTransition>().firstOrNull()?.keyframes = spec.keyframes
+        }
+        parts.forEach { part ->
             part.setMatchOrder(Transition.MATCH_NAME, Transition.MATCH_INSTANCE)
             transition.addTransition(part)
         }
@@ -12978,6 +13527,21 @@ class MainActivity : AppCompatActivity() {
             },
         )
         TransitionManager.beginDelayedTransition(screen.view, transition)
+        val target = spec.target
+        if (target != null && spec.keyframes.size >= 2 && ValueAnimator.areAnimatorsEnabled()) {
+            val matches = mutableListOf<View>()
+            findKeyframeTargets(screen.view, target, matches)
+            val density = resources.displayMetrics.density
+            for (view in matches) {
+                val animator = CraftNativeSurfaceTransition.createKeyframeAnimator(view, spec, density) ?: continue
+                screen.activeKeyframeAnimators.add(animator)
+                animator.addListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: Animator) { screen.activeKeyframeAnimators.remove(animation) }
+                    override fun onAnimationCancel(animation: Animator) { screen.activeKeyframeAnimators.remove(animation) }
+                })
+                animator.start()
+            }
+        }
     }
 
     // MARK: Picture in Picture
@@ -13211,6 +13775,8 @@ class MainActivity : AppCompatActivity() {
         }
         screen.pendingSyncResults.clear()
         CraftNativeHub.unregister(screen.capabilityScope)
+        screen.activeKeyframeAnimators.toList().forEach { it.cancel() }
+        screen.activeKeyframeAnimators.clear()
         screen.timers.values.forEach(capabilityHandler::removeCallbacks)
         screen.timers.clear()
         if (visibleScreen === screen) visibleScreen = null
