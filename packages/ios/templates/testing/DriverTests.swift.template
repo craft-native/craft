@@ -220,11 +220,21 @@ final class DriverTests: XCTestCase {
                 let matches = query.matching(predicate)
                 for index in 0..<min(matches.count, 25) {
                     let candidate = matches.element(boundBy: index)
-                    if candidate.exists && candidate.isHittable { return candidate }
+                    if exactCandidate(candidate, label: label) { return candidate }
                 }
             }
         }
         return nil
+    }
+
+    func exactCandidate(_ candidate: XCUIElement, label: String) -> Bool {
+        // A matching index can change while a screen is laying out. XCTest can
+        // fail the test outright if asked for a hit point on an empty frame.
+        guard let snapshot = try? candidate.snapshot(), snapshot.label == label else { return false }
+        let frame = snapshot.frame
+        guard !frame.isEmpty, !frame.isInfinite,
+              [frame.minX, frame.maxX, frame.minY, frame.maxY].allSatisfy({ $0.isFinite }) else { return false }
+        return candidate.isHittable
     }
 
     func poll(_ seconds: Double, _ find: () -> XCUIElement?) -> XCUIElement? {

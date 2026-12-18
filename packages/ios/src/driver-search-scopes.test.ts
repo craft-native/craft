@@ -88,3 +88,55 @@ for label in ["Your order was updated.", "Tip for your courier · €2.00"] {
   }
   finally { removeTempDir(dir) }
 }, 60_000)
+
+test.skipIf(process.platform !== 'darwin')('exact label lookup skips unlaid-out or replaced matches before asking XCTest for a hit point', async () => {
+  const template = readFileSync(join(import.meta.dir, '../templates/testing/DriverTests.swift.template'), 'utf8')
+  const start = template.indexOf('    func exactCandidate(')
+  const end = template.indexOf('    func poll(', start)
+  expect(start).toBeGreaterThan(0)
+  expect(end).toBeGreaterThan(start)
+  expect(template).toContain('if exactCandidate(candidate, label: label) { return candidate }')
+  const dir = createTempDir('craft-exact-frame-')
+  try {
+    const source = join(dir, 'main.swift')
+    writeFileSync(source, `import Foundation
+import CoreGraphics
+struct Snapshot {
+    var frame: CGRect
+    var label: String
+}
+class XCUIElement {
+    var current: Snapshot?
+    var hittable = false
+    var queries = 0
+    func snapshot() throws -> Snapshot {
+        guard let current else { throw NSError(domain: "detached", code: 1) }
+        return current
+    }
+    var isHittable: Bool { queries += 1; return hittable }
+}
+${template.slice(start, end)}
+let label = "Restaurant"
+let candidate = XCUIElement()
+precondition(!exactCandidate(candidate, label: label))
+for frame in [CGRect.zero, .null, .infinite, CGRect(x: CGFloat.nan, y: 12, width: 10, height: 10),
+              CGRect(x: 0, y: 0, width: 20, height: 0)] {
+    candidate.current = Snapshot(frame: frame, label: label)
+    precondition(!exactCandidate(candidate, label: label))
+}
+let visible = CGRect(x: 16, y: 80, width: 200, height: 36)
+candidate.current = Snapshot(frame: visible, label: "Replaced")
+precondition(!exactCandidate(candidate, label: label))
+precondition(candidate.queries == 0)
+candidate.current = Snapshot(frame: visible, label: label)
+precondition(!exactCandidate(candidate, label: label))
+candidate.hittable = true
+precondition(exactCandidate(candidate, label: label))
+precondition(candidate.queries == 2)
+`)
+    const child = Bun.spawn(['swift', source], { stdout: 'pipe', stderr: 'pipe' })
+    const [stderr, code] = await Promise.all([new Response(child.stderr).text(), child.exited])
+    expect(code, stderr).toBe(0)
+  }
+  finally { removeTempDir(dir) }
+}, 60_000)
