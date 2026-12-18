@@ -262,6 +262,12 @@ export type {
   // Events
   LayoutEvent,
   ScrollEvent,
+  GesturePhase,
+  PanAxis,
+  PointerType,
+  PanEvent,
+  PointerMoveEvent,
+  HoverEvent,
 } from './components/index.js'
 
 // Export styling utilities (Headwind CSS integration + Sidebar styles)

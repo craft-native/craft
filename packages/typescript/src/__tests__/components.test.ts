@@ -169,6 +169,23 @@ describe('Component System', () => {
       onPressOut: () => {},
       onHoldComplete: () => {},
       onHoldCancel: () => {},
+      panEnabled: true,
+      panAxis: 'horizontal',
+      onPan: (event) => {
+        expect(typeof event.translationX).toBe('number')
+        expect(typeof event.velocityX).toBe('number')
+        expect(['began', 'changed', 'ended', 'cancelled']).toContain(event.state)
+      },
+      onHoverChange: (event) => {
+        expect(typeof event.hovered).toBe('boolean')
+      },
+      onHoverMove: (event) => {
+        expect(typeof event.normalizedX).toBe('number')
+      },
+      onPointerMove: (event) => {
+        expect(typeof event.x).toBe('number')
+        expect(typeof event.y).toBe('number')
+      },
     }
     // This platform-specific press option is not implemented by either native host.
     // @ts-expect-error hitSlop is intentionally outside the native Pressable contract.
@@ -176,6 +193,7 @@ describe('Component System', () => {
     expect(pressable.disabled).toBe(false)
     expect(pressable.delayLongPress).toBe(400)
     expect(pressable.holdProgress).toBe('linear')
+    expect(pressable.panAxis).toBe('horizontal')
     const map: MapProps = {
       initialRegion: {
         center: { latitude: 47, longitude: 11 },

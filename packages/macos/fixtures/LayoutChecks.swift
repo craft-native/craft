@@ -413,7 +413,104 @@ final class CraftMacRuntime {
         renderer.root.layoutSubtreeIfNeeded()
         require(close(originLayer.transform.m34, 0, 0.00001) && close(originLayer.transform.m14, 0, 0.00001), "macOS non-positive perspective was not rejected")
 
-        require(runtime.errors.isEmpty, "The renderer reported an unsupported control")
+        // #666: generic continuous onPan (began/changed/ended/cancelled + velocity + axis lock)
+        // and continuous hover/pointer tracking (NSTrackingArea .mouseMoved, coordinates + normalizedX/Y).
+        let gestureRuntime = CraftMacRuntime()
+        let gestureRenderer = CraftMacRenderer(runtime: gestureRuntime)
+        let gestureWindow = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 320, height: 300),
+                                     styleMask: [.titled], backing: .buffered, defer: false)
+        gestureWindow.contentView = gestureRenderer.root
+        gestureRenderer.window = gestureWindow
+
+        var hoverCard = node("hoverCard", "Pressable", ["position": "absolute", "left": 20, "top": 40, "width": 200, "height": 100])
+        hoverCard["events"] = [
+            "onHoverChange": "hover-change",
+            "onHoverMove": "hover-move",
+            "onPointerMove": "pointer-move",
+            "onPan": "pan-card",
+            "onPress": "press-card",
+        ]
+        gestureRenderer.render(node("root", "View", ["flexGrow": 1], [hoverCard]))
+        gestureRenderer.root.layoutSubtreeIfNeeded()
+        let cardBox = gestureRenderer.boxes["hoverCard"]!
+        require(cardBox.hoverArea != nil && cardBox.hoverArea!.options.contains(.mouseMoved), "macOS onHoverMove/onPointerMove did not enable .mouseMoved tracking area")
+
+        func winPoint(_ localX: CGFloat, _ localY: CGFloat) -> NSPoint {
+            cardBox.convert(NSPoint(x: localX, y: localY), to: nil)
+        }
+        func makeMouse(_ type: NSEvent.EventType, localX: CGFloat, localY: CGFloat, timestamp: TimeInterval) -> NSEvent {
+            NSEvent.mouseEvent(with: type, location: winPoint(localX, localY), modifierFlags: [], timestamp: timestamp,
+                               windowNumber: gestureWindow.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        }
+        func makeEnterExit(_ type: NSEvent.EventType, localX: CGFloat, localY: CGFloat, timestamp: TimeInterval) -> NSEvent {
+            NSEvent.enterExitEvent(with: type, location: winPoint(localX, localY), modifierFlags: [], timestamp: timestamp,
+                                   windowNumber: gestureWindow.windowNumber, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil)!
+        }
+
+        // Hover enter -> move -> exit emits coordinates and normalized [0, 1] ratios.
+        cardBox.mouseEntered(with: makeEnterExit(.mouseEntered, localX: 50, localY: 25, timestamp: 1.0))
+        cardBox.mouseMoved(with: makeMouse(.mouseMoved, localX: 150, localY: 75, timestamp: 1.05))
+        cardBox.mouseExited(with: makeEnterExit(.mouseExited, localX: 200, localY: 100, timestamp: 1.1))
+        let hoverChanges = gestureRuntime.events.filter { $0.0 == "hover-change" }
+        require(hoverChanges.count == 2 && hoverChanges[0].1["hovered"] as? Bool == true && hoverChanges[1].1["hovered"] as? Bool == false,
+                "macOS onHoverChange did not emit enter/exit pair")
+        require(close(hoverChanges[0].1["x"] as? CGFloat ?? -1, 50) && close(hoverChanges[0].1["normalizedX"] as? CGFloat ?? -1, 0.25)
+                && close(hoverChanges[0].1["normalizedY"] as? CGFloat ?? -1, 0.25),
+                "macOS onHoverChange did not include local and normalized cursor coordinates: \(hoverChanges[0].1)")
+        let hoverMoves = gestureRuntime.events.filter { $0.0 == "hover-move" }
+        require(hoverMoves.count == 3 && hoverMoves[0].1["state"] as? String == "began"
+                && hoverMoves[1].1["state"] as? String == "changed" && hoverMoves[2].1["state"] as? String == "ended",
+                "macOS onHoverMove lifecycle mismatch: \(hoverMoves)")
+        require(close(hoverMoves[1].1["x"] as? CGFloat ?? -1, 150) && close(hoverMoves[1].1["y"] as? CGFloat ?? -1, 75)
+                && close(hoverMoves[1].1["normalizedX"] as? CGFloat ?? -1, 0.75) && close(hoverMoves[1].1["normalizedY"] as? CGFloat ?? -1, 0.75),
+                "macOS onHoverMove coordinates mismatch: \(hoverMoves[1].1)")
+
+        // Continuous onPan emits began/changed/ended with downward-positive translationY & velocity, and suppresses onPress.
+        gestureRuntime.events.removeAll()
+        cardBox.mouseDown(with: makeMouse(.leftMouseDown, localX: 40, localY: 20, timestamp: 2.0))
+        cardBox.mouseDragged(with: makeMouse(.leftMouseDragged, localX: 60, localY: 35, timestamp: 2.05))
+        cardBox.mouseDragged(with: makeMouse(.leftMouseDragged, localX: 100, localY: 65, timestamp: 2.10))
+        cardBox.mouseUp(with: makeMouse(.leftMouseUp, localX: 100, localY: 65, timestamp: 2.12))
+        let panEvents = gestureRuntime.events.filter { $0.0 == "pan-card" }
+        require(panEvents.count == 3 && panEvents[0].1["state"] as? String == "began"
+                && panEvents[1].1["state"] as? String == "changed" && panEvents[2].1["state"] as? String == "ended",
+                "macOS onPan lifecycle mismatch: \(panEvents)")
+        require(close(panEvents[1].1["translationX"] as? CGFloat ?? 0, 60) && close(panEvents[1].1["translationY"] as? CGFloat ?? 0, 45),
+                "macOS onPan translation mismatch: \(panEvents[1].1)")
+        require((panEvents[1].1["velocityX"] as? CGFloat ?? 0) > 200 && (panEvents[1].1["velocityY"] as? CGFloat ?? 0) > 150,
+                "macOS onPan velocity mismatch: \(panEvents[1].1)")
+        require(!gestureRuntime.events.contains(where: { $0.0 == "press-card" }),
+                "macOS onPress fired even though onPan consumed the drag")
+
+        // Click without dragging still fires deferred onPress.
+        gestureRuntime.events.removeAll()
+        cardBox.mouseDown(with: makeMouse(.leftMouseDown, localX: 50, localY: 50, timestamp: 3.0))
+        cardBox.mouseUp(with: makeMouse(.leftMouseUp, localX: 50, localY: 50, timestamp: 3.05))
+        require(gestureRuntime.events.contains(where: { $0.0 == "press-card" }) && !gestureRuntime.events.contains(where: { $0.0 == "pan-card" }),
+                "macOS stationary click on a pan-enabled view did not fire onPress")
+
+        // Axis lock (`panAxis: "horizontal"`) rejects vertical drags and cancels active pan when disabled mid-drag.
+        var axisCard = node("hoverCard", "Pressable", ["position": "absolute", "left": 20, "top": 40, "width": 200, "height": 100], props: ["panAxis": "horizontal"])
+        axisCard["events"] = ["onPan": "pan-card"]
+        gestureRenderer.render(node("root", "View", ["flexGrow": 1], [axisCard]))
+        gestureRenderer.root.layoutSubtreeIfNeeded()
+        require(cardBox.hoverArea == nil, "macOS kept hover tracking area after hover/pointer handlers were removed")
+        gestureRuntime.events.removeAll()
+        cardBox.mouseDown(with: makeMouse(.leftMouseDown, localX: 50, localY: 20, timestamp: 4.0))
+        cardBox.mouseDragged(with: makeMouse(.leftMouseDragged, localX: 51, localY: 50, timestamp: 4.05))
+        cardBox.mouseUp(with: makeMouse(.leftMouseUp, localX: 51, localY: 50, timestamp: 4.10))
+        require(gestureRuntime.events.isEmpty, "macOS horizontal panAxis fired on a vertical drag: \(gestureRuntime.events)")
+
+        cardBox.mouseDown(with: makeMouse(.leftMouseDown, localX: 50, localY: 50, timestamp: 5.0))
+        cardBox.mouseDragged(with: makeMouse(.leftMouseDragged, localX: 80, localY: 52, timestamp: 5.05))
+        var disabledCard = node("hoverCard", "Pressable", ["position": "absolute", "left": 20, "top": 40, "width": 200, "height": 100], props: ["panEnabled": false])
+        disabledCard["events"] = ["onPan": "pan-card"]
+        gestureRenderer.render(node("root", "View", ["flexGrow": 1], [disabledCard]))
+        let cancelledPans = gestureRuntime.events.filter { $0.0 == "pan-card" }
+        require(cancelledPans.count == 2 && cancelledPans[0].1["state"] as? String == "began" && cancelledPans[1].1["state"] as? String == "cancelled",
+                "macOS disabling panEnabled mid-drag did not emit cancelled: \(cancelledPans)")
+
+        require(runtime.errors.isEmpty && gestureRuntime.errors.isEmpty, "The renderer reported an unsupported control")
         print("PASS native component sizing, text limits, overlays, borders, toolbar actions, filtered scrolling, gradients, pointer styles, remembered measurements, in-place updates, one-pass nested layout, buttons, shared symbols, control sizes, top-down attachment and edge borders")
     }
 }

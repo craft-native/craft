@@ -584,6 +584,18 @@ export interface ViewProps extends BaseProps {
   onHoldComplete?: () => void
   /** Fired when a hold-to-confirm gesture is released early or dragged outside touch slop (#667). */
   onHoldCancel?: () => void
+  /** Continuous pan gesture handler reporting translation, velocity, and phase (#666). */
+  onPan?: (event: PanEvent) => void
+  /** Enable or disable the `onPan` gesture recognizer without removing its handler (defaults to `true`) (#666). */
+  panEnabled?: boolean
+  /** Restrict `onPan` recognition to a primary axis so orthogonal scroll containers keep scrolling (#666). */
+  panAxis?: PanAxis
+  /** Hover enter/exit callback with pointer coordinates when available (#666). */
+  onHoverChange?: (event: HoverEvent) => void
+  /** Continuous pointer hover movement callback with local and normalized coordinates (#666). */
+  onHoverMove?: (event: PointerMoveEvent) => void
+  /** Continuous pointer movement callback for hover and active touch/mouse movement (#666). */
+  onPointerMove?: (event: PointerMoveEvent) => void
   /**
    * What the view shows under the finger when it can be pressed. A view with
    * `onPress` is covered with the platform's row highlight while it is
@@ -657,6 +669,18 @@ export interface TextProps extends BaseProps {
   onHoldComplete?: () => void
   /** Fired when a hold-to-confirm gesture is released early or dragged outside touch slop (#667). */
   onHoldCancel?: () => void
+  /** Continuous pan gesture handler reporting translation, velocity, and phase (#666). */
+  onPan?: (event: PanEvent) => void
+  /** Enable or disable the `onPan` gesture recognizer without removing its handler (defaults to `true`) (#666). */
+  panEnabled?: boolean
+  /** Restrict `onPan` recognition to a primary axis so orthogonal scroll containers keep scrolling (#666). */
+  panAxis?: PanAxis
+  /** Hover enter/exit callback with pointer coordinates when available (#666). */
+  onHoverChange?: (event: HoverEvent) => void
+  /** Continuous pointer hover movement callback with local and normalized coordinates (#666). */
+  onHoverMove?: (event: PointerMoveEvent) => void
+  /** Continuous pointer movement callback for hover and active touch/mouse movement (#666). */
+  onPointerMove?: (event: PointerMoveEvent) => void
 }
 
 /** Native button/link action props. */
@@ -666,6 +690,18 @@ export interface ButtonProps extends BaseProps {
   style?: StyleValue<TextStyle>
   onPress?: () => void
   onClick?: () => void
+  /** Hover enter/exit callback with pointer coordinates when available (#666). */
+  onHoverChange?: (event: HoverEvent) => void
+  /** Continuous pointer hover movement callback with local and normalized coordinates (#666). */
+  onHoverMove?: (event: PointerMoveEvent) => void
+  /** Continuous pointer movement callback for hover and active touch/mouse movement (#666). */
+  onPointerMove?: (event: PointerMoveEvent) => void
+  /** Continuous pan gesture handler reporting translation, velocity, and phase (#666). */
+  onPan?: (event: PanEvent) => void
+  /** Enable or disable the `onPan` gesture recognizer (defaults to `true`) (#666). */
+  panEnabled?: boolean
+  /** Restrict `onPan` recognition to a primary axis (#666). */
+  panAxis?: PanAxis
   disabled?: boolean
   color?: string
 }
@@ -1262,6 +1298,59 @@ export interface ScrollEvent {
     contentSize: { width: number; height: number }
     layoutMeasurement: { width: number; height: number }
   }
+}
+
+/** Shared phase lifecycle for continuous pan and pointer-move events (#666). */
+export type GesturePhase = 'began' | 'changed' | 'ended' | 'cancelled'
+
+/** Axis lock for generic `onPan` gestures (#666). */
+export type PanAxis = 'both' | 'horizontal' | 'vertical'
+
+/** Input device kind reported by continuous pointer/hover events (#666). */
+export type PointerType = 'mouse' | 'touch' | 'pen' | 'unknown'
+
+/**
+ * Continuous pan gesture event reported in logical points/dp and points/dp per second (#666).
+ */
+export interface PanEvent {
+  state: GesturePhase
+  translationX: number
+  translationY: number
+  velocityX: number
+  velocityY: number
+  x: number
+  y: number
+  normalizedX: number
+  normalizedY: number
+  width: number
+  height: number
+}
+
+/**
+ * Continuous hover/pointer movement event with local and `[0, 1]` normalized coordinates (#666).
+ */
+export interface PointerMoveEvent {
+  state: GesturePhase
+  x: number
+  y: number
+  normalizedX: number
+  normalizedY: number
+  width: number
+  height: number
+  pointerType: PointerType
+}
+
+/**
+ * Hover enter/exit event with optional pointer coordinates (#666).
+ */
+export interface HoverEvent {
+  hovered: boolean
+  x?: number
+  y?: number
+  normalizedX?: number
+  normalizedY?: number
+  width?: number
+  height?: number
 }
 
 // ============================================================================

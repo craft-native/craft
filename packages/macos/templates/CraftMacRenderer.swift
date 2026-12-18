@@ -552,6 +552,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
     /// The pointer is over the box, or pressing it: `hoverStyle` and `pressStyle` apply on top of `style`.
     var hovering = false, pressing = false
     var hoverArea: NSTrackingArea?
+    var hoverAreaTracksMove = false
     var gradient: CAGradientLayer?
     var configuredOnce = false
     /// Drag and drop: where a press started (a drag begins 3pt away), and the last position reported to a drop target.
@@ -559,6 +560,14 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
     var downPoint: NSPoint?
     var lastDropPosition = ""
     var acceptsDrops = false
+    /// Generic continuous pan & pointer-move state (#666).
+    var panStartWindow: NSPoint?
+    var panLastWindow: NSPoint?
+    var panLastTimestamp: TimeInterval = 0
+    var panVelocity: CGPoint = .zero
+    var panCandidate = false
+    var panActive = false
+    var pointerDragging = false
     var wantedFocus = false
     /// The list under a single-line `TextInput` with `suggestions` (craft#623); nil for every other field.
     var suggestions: CraftMacSuggestions?
@@ -572,6 +581,12 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
 
     func teardown() {
         cancelImageTask()
+        panStartWindow = nil
+        panLastWindow = nil
+        panVelocity = .zero
+        panCandidate = false
+        panActive = false
+        pointerDragging = false
         suggestions?.close()
         suggestions = nil
         #if CRAFT_MAPS
@@ -750,10 +765,12 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
 
     func configure(_ node: [String: Any]) {
         controlSize = nil; mergedLayoutStyle = nil
+        let previousPanHandler = events["onPan"]
         props = node["props"] as? [String: Any] ?? [:]
         flow?.componentScope = props["data-stx-component-wrapper"] != nil
         style = node["style"] as? [String: Any] ?? [:]
         events = node["events"] as? [String: String] ?? [:]
+        if panActive && !isPanEnabled { cancelActivePan(handler: previousPanHandler) }
         isHidden = style["display"] as? String == "none" || props["hidden"] as? Bool == true
         layer?.cornerRadius = number(style["borderRadius"]) ?? 0
         layer?.borderWidth = number(style["borderWidth"]) ?? 0
@@ -1247,25 +1264,137 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         layer.startPoint = points.0; layer.endPoint = points.1
     }
 
+    /// Continuous pan eligibility: disabled when `panEnabled: false`, `disabled: true`, or AppKit drag-and-drop owns the box (#666).
+    var isPanEnabled: Bool {
+        events["onPan"] != nil && props["panEnabled"] as? Bool != false && props["disabled"] as? Bool != true && props["draggable"] as? Bool != true
+    }
+
+    var panAxisMode: String {
+        (props["panAxis"] as? String)?.lowercased() ?? "both"
+    }
+
+    private func sanitizedNumber(_ value: CGFloat) -> CGFloat {
+        value.isFinite ? value : 0
+    }
+
+    func pointerPayload(at local: NSPoint, state: String, pointerType: String = "mouse") -> [String: Any] {
+        let w = bounds.width.isFinite ? max(0, bounds.width) : 0
+        let h = bounds.height.isFinite ? max(0, bounds.height) : 0
+        let x = sanitizedNumber(local.x)
+        let y = sanitizedNumber(local.y)
+        let nx = w > 0 ? min(1, max(0, x / w)) : 0
+        let ny = h > 0 ? min(1, max(0, y / h)) : 0
+        return [
+            "state": state,
+            "x": x,
+            "y": y,
+            "normalizedX": nx,
+            "normalizedY": ny,
+            "width": w,
+            "height": h,
+            "pointerType": pointerType,
+        ]
+    }
+
+    func hoverPayload(hovered: Bool, at local: NSPoint) -> [String: Any] {
+        let w = bounds.width.isFinite ? max(0, bounds.width) : 0
+        let h = bounds.height.isFinite ? max(0, bounds.height) : 0
+        let x = sanitizedNumber(local.x)
+        let y = sanitizedNumber(local.y)
+        let nx = w > 0 ? min(1, max(0, x / w)) : 0
+        let ny = h > 0 ? min(1, max(0, y / h)) : 0
+        return [
+            "hovered": hovered,
+            "x": x,
+            "y": y,
+            "normalizedX": nx,
+            "normalizedY": ny,
+            "width": w,
+            "height": h,
+        ]
+    }
+
+    func panPayload(state: String, translation: CGPoint, velocity: CGPoint, at local: NSPoint) -> [String: Any] {
+        let w = bounds.width.isFinite ? max(0, bounds.width) : 0
+        let h = bounds.height.isFinite ? max(0, bounds.height) : 0
+        let x = sanitizedNumber(local.x)
+        let y = sanitizedNumber(local.y)
+        let nx = w > 0 ? min(1, max(0, x / w)) : 0
+        let ny = h > 0 ? min(1, max(0, y / h)) : 0
+        return [
+            "state": state,
+            "translationX": sanitizedNumber(translation.x),
+            "translationY": sanitizedNumber(translation.y),
+            "velocityX": sanitizedNumber(velocity.x),
+            "velocityY": sanitizedNumber(velocity.y),
+            "x": x,
+            "y": y,
+            "normalizedX": nx,
+            "normalizedY": ny,
+            "width": w,
+            "height": h,
+        ]
+    }
+
+    private func resetPanState() {
+        panStartWindow = nil
+        panLastWindow = nil
+        panLastTimestamp = 0
+        panVelocity = .zero
+        panCandidate = false
+        panActive = false
+    }
+
+    private func cancelActivePan(handler: String? = nil) {
+        guard panActive else { resetPanState(); return }
+        let start = panStartWindow ?? .zero
+        let last = panLastWindow ?? start
+        let translation = CGPoint(x: last.x - start.x, y: start.y - last.y)
+        let local = convert(last, from: nil)
+        resetPanState()
+        let payload = panPayload(state: "cancelled", translation: translation, velocity: .zero, at: local)
+        if let handler, !handler.isEmpty { fireHandler(handler, payload) } else { fire("onPan", payload) }
+    }
+
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        let wanted = style["hoverStyle"] is [String: Any] || style["pressStyle"] is [String: Any] || events["onHoverChange"] != nil
-        if !wanted, let area = hoverArea { removeTrackingArea(area); hoverArea = nil; hovering = false; pressing = false }
+        let wantsMove = events["onHoverMove"] != nil || events["onPointerMove"] != nil
+        let wanted = style["hoverStyle"] is [String: Any] || style["pressStyle"] is [String: Any] || events["onHoverChange"] != nil || wantsMove
+        if (!wanted || (hoverArea != nil && hoverAreaTracksMove != wantsMove)), let area = hoverArea {
+            removeTrackingArea(area); hoverArea = nil; hoverAreaTracksMove = false
+            if !wanted { hovering = false; pressing = false }
+        }
         if wanted, hoverArea == nil {
-            let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self)
-            addTrackingArea(area); hoverArea = area
+            var options: NSTrackingArea.Options = [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect]
+            if wantsMove { options.insert(.mouseMoved) }
+            let area = NSTrackingArea(rect: .zero, options: options, owner: self)
+            addTrackingArea(area); hoverArea = area; hoverAreaTracksMove = wantsMove
         }
     }
     override func mouseEntered(with event: NSEvent) {
         guard hoverArea != nil, !hovering else { return }
         hovering = true; applyAppearance(animated: true)
-        fire("onHoverChange", ["hovered": true])
+        let local = convert(event.locationInWindow, from: nil)
+        fire("onHoverChange", hoverPayload(hovered: true, at: local))
+        if events["onHoverMove"] != nil { fire("onHoverMove", pointerPayload(at: local, state: "began")) }
+        if events["onPointerMove"] != nil { fire("onPointerMove", pointerPayload(at: local, state: "began")) }
+    }
+    override func mouseMoved(with event: NSEvent) {
+        guard events["onHoverMove"] != nil || events["onPointerMove"] != nil else { super.mouseMoved(with: event); return }
+        let local = convert(event.locationInWindow, from: nil)
+        if events["onHoverMove"] != nil { fire("onHoverMove", pointerPayload(at: local, state: "changed")) }
+        if events["onPointerMove"] != nil { fire("onPointerMove", pointerPayload(at: local, state: "changed")) }
     }
     override func mouseExited(with event: NSEvent) {
         guard hovering || pressing else { return }
         let was = hovering
         hovering = false; pressing = false; applyAppearance(animated: true)
-        if was { fire("onHoverChange", ["hovered": false]) }
+        let local = convert(event.locationInWindow, from: nil)
+        if was {
+            fire("onHoverChange", hoverPayload(hovered: false, at: local))
+            if events["onHoverMove"] != nil { fire("onHoverMove", pointerPayload(at: local, state: "ended")) }
+            if !pointerDragging, events["onPointerMove"] != nil { fire("onPointerMove", pointerPayload(at: local, state: "ended")) }
+        }
     }
 
     // MARK: drag and drop
@@ -1274,6 +1403,60 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
     // (or `inside`, with `dropInside`), with the data, links or files they carry.
 
     override func mouseDragged(with event: NSEvent) {
+        if pointerDragging, events["onPointerMove"] != nil {
+            let local = convert(event.locationInWindow, from: nil)
+            fire("onPointerMove", pointerPayload(at: local, state: "changed"))
+        }
+        if (panCandidate || panActive), let start = panStartWindow {
+            let loc = event.locationInWindow
+            let dx = loc.x - start.x
+            // AppKit window y increases upward while Craft boxes are flipped (y increases downward).
+            let dy = start.y - loc.y
+            let prev = panLastWindow ?? start
+            let dt = event.timestamp - panLastTimestamp
+            if dt > 0.0005 && dt < 0.25 {
+                let instVX = (loc.x - prev.x) / CGFloat(dt)
+                let instVY = (prev.y - loc.y) / CGFloat(dt)
+                panVelocity = panActive
+                    ? CGPoint(x: panVelocity.x * 0.4 + instVX * 0.6, y: panVelocity.y * 0.4 + instVY * 0.6)
+                    : CGPoint(x: instVX, y: instVY)
+            } else if dt >= 0.25 {
+                panVelocity = .zero
+            }
+            panLastWindow = loc
+            panLastTimestamp = event.timestamp
+            if !panActive {
+                let slop: CGFloat = 3
+                let axis = panAxisMode
+                var activate = false
+                if axis == "horizontal" {
+                    if abs(dy) > slop && abs(dy) >= abs(dx) {
+                        panCandidate = false
+                        super.mouseDragged(with: event)
+                        return
+                    }
+                    activate = abs(dx) > slop && abs(dx) > abs(dy) * 1.2
+                } else if axis == "vertical" {
+                    if abs(dx) > slop && abs(dx) >= abs(dy) {
+                        panCandidate = false
+                        super.mouseDragged(with: event)
+                        return
+                    }
+                    activate = abs(dy) > slop && abs(dy) > abs(dx) * 1.2
+                } else {
+                    activate = hypot(dx, dy) > slop
+                }
+                guard activate else { return }
+                panActive = true
+                if pressing { pressing = false; applyAppearance(animated: false) }
+                let local = convert(loc, from: nil)
+                fire("onPan", panPayload(state: "began", translation: CGPoint(x: dx, y: dy), velocity: panVelocity, at: local))
+                return
+            }
+            let local = convert(loc, from: nil)
+            fire("onPan", panPayload(state: "changed", translation: CGPoint(x: dx, y: dy), velocity: panVelocity, at: local))
+            return
+        }
         guard props["draggable"] as? Bool == true, let start = downPoint,
               hypot(event.locationInWindow.x - start.x, event.locationInWindow.y - start.y) > 3 else { super.mouseDragged(with: event); return }
         downPoint = nil
@@ -1339,6 +1522,23 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
     }
     override func mouseUp(with event: NSEvent) {
         if pressing { pressing = false; applyAppearance(animated: true) }
+        let local = convert(event.locationInWindow, from: nil)
+        if panActive, let start = panStartWindow {
+            let loc = event.locationInWindow
+            let dx = loc.x - start.x
+            let dy = start.y - loc.y
+            if event.timestamp - panLastTimestamp > 0.1 { panVelocity = .zero }
+            let vel = panVelocity
+            resetPanState()
+            fire("onPan", panPayload(state: "ended", translation: CGPoint(x: dx, y: dy), velocity: vel, at: local))
+        } else if panCandidate {
+            resetPanState()
+            if events["onPress"] != nil && bounds.contains(local) { fire("onPress") }
+        }
+        if pointerDragging {
+            pointerDragging = false
+            if events["onPointerMove"] != nil { fire("onPointerMove", pointerPayload(at: local, state: "ended")) }
+        }
         super.mouseUp(with: event)
     }
 
@@ -1669,7 +1869,25 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         if isPressable && (isPressDisabled || isHiddenOrHasHiddenAncestor) { return }
         downPoint = event.locationInWindow
         if style["pressStyle"] is [String: Any] { pressing = true; applyAppearance(animated: false) }
-        if events["onPress"] != nil { fire("onPress") } else { super.mouseDown(with: event) }
+        let trackingPan = isPanEnabled
+        if trackingPan {
+            panStartWindow = event.locationInWindow
+            panLastWindow = event.locationInWindow
+            panLastTimestamp = event.timestamp
+            panVelocity = .zero
+            panCandidate = true
+            panActive = false
+        } else if events["onPress"] != nil {
+            fire("onPress")
+        }
+        if events["onPointerMove"] != nil {
+            pointerDragging = true
+            let local = convert(event.locationInWindow, from: nil)
+            fire("onPointerMove", pointerPayload(at: local, state: "began"))
+        }
+        if !trackingPan && events["onPress"] == nil && events["onPointerMove"] == nil {
+            super.mouseDown(with: event)
+        }
     }
     override func rightMouseDown(with event: NSEvent) { fire("onLongPress", ["x": event.locationInWindow.x, "y": event.locationInWindow.y]) }
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -1680,6 +1898,10 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         if events["onLongPress"] != nil, NSApp.currentEvent?.type == .rightMouseDown { return self }
         // A draggable row takes the whole press, or its label would start a text selection instead of a drag.
         if props["draggable"] as? Bool == true, NSApp.currentEvent?.type == .leftMouseDown { return self }
+        if isPanEnabled, NSApp.currentEvent?.type == .leftMouseDown {
+            if let hit = super.hitTest(point), hit is NSControl || hit is NSTextView { return hit }
+            return self
+        }
         return super.hitTest(point)
     }
 }
