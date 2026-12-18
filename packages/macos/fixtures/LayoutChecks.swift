@@ -650,6 +650,115 @@ final class CraftMacRuntime {
         }
         animRenderer.finishActiveAnimation()
 
+        // macOS SVG strokeDasharray parsing, scalar <Animate>, CraftMacSvgLayer strokeDashoffset
+        // transitions, and multi-stage CAKeyframeAnimation sequences (#664).
+        require(CraftMacSvgView.parseDashArray("24 12") == [24, 12]
+                && CraftMacSvgView.parseDashArray("10, 5.5") == [10, 5.5]
+                && CraftMacSvgView.parseDashArray("none") == []
+                && CraftMacSvgView.parseDashArray([12, -4, true, Double.nan, 6] as [Any]) == [12, 6],
+                "macOS CraftMacSvgView.parseDashArray failed string/hostile parsing")
+        let macDashAnimate: [String: Any] = [
+            "attributeName": "stroke-dashoffset", "duration": 2.0, "from": 100, "to": 0,
+            "repeatCount": 1, "fill": "freeze", "easing": "easeInOut",
+        ]
+        require(close(CraftMacSvgView.scalarKeyframe(macDashAnimate, attribute: "strokeDashoffset", at: 0) ?? -1, 100)
+                && close(CraftMacSvgView.scalarKeyframe(macDashAnimate, attribute: "strokeDashoffset", at: 0.5) ?? -1, 87.5)
+                && close(CraftMacSvgView.scalarKeyframe(macDashAnimate, attribute: "strokeDashoffset", at: 2.5) ?? -1, 0),
+                "macOS CraftMacSvgView.scalarKeyframe easeInOut/freeze failed")
+        var macNonFrozen = macDashAnimate; macNonFrozen.removeValue(forKey: "fill")
+        require(CraftMacSvgView.scalarKeyframe(macNonFrozen, attribute: "strokeDashoffset", at: 2.5) == nil,
+                "macOS non-frozen scalarKeyframe did not return nil after completion")
+
+        func svgRingNode(dashOffset: CGFloat) -> [String: Any] {
+            var ring: [String: Any] = [
+                "id": "ring", "type": "Path",
+                "props": [
+                    "geometry": [0, 4, 24, 1, 44, 24], "fill": "none", "stroke": "#2563eb",
+                    "strokeWidth": 4, "strokeDasharray": "120 120", "strokeDashoffset": dashOffset,
+                ],
+            ]
+            ring["style"] = [:]
+            return node("svgRing", "Svg", ["position": "absolute", "left": 20, "top": 20, "width": 48, "height": 48], [ring], props: ["testID": "progress-ring", "viewBox": [0, 0, 48, 48]])
+        }
+        animRenderer.render(node("root", "View", ["flexGrow": 1], [svgRingNode(dashOffset: 120)]))
+        animRenderer.root.layoutSubtreeIfNeeded()
+        let svgBox = animRenderer.boxes["svgRing"]!
+        let macSvg = svgBox.control as! CraftMacSvgView
+        require(macSvg.layer is CraftMacSvgLayer, "CraftMacSvgView must use CraftMacSvgLayer backing layer")
+        require(close(macSvg.currentStrokeDashoffsets()["ring"] ?? -1, 120), "Initial macOS SVG strokeDashoffset mismatch")
+
+        animRenderer.beginAnimatedChange(["duration": 0.4, "curve": "spring", "bounce": 0.15], reduceMotion: false)
+        animRenderer.render(node("root", "View", ["flexGrow": 1], [svgRingNode(dashOffset: 0)]))
+        require(macSvg.layer?.animation(forKey: "craft.change.craftStrokeProgress") is CASpringAnimation,
+                "macOS craft.animation.next() did not spring-animate SVG craftStrokeProgress")
+        macSvg.transitionProgressOverride = 0.5
+        require(close(macSvg.effectiveStrokeDashoffset(for: "ring", target: 0), 60),
+                "macOS mid-flight SVG strokeDashoffset interpolation mismatch")
+        macSvg.transitionProgressOverride = nil
+
+        // Reduce Motion suppresses SVG strokeDashoffset animation and cleans prior state.
+        animRenderer.beginAnimatedChange(["duration": 0.3, "curve": "spring"], reduceMotion: true)
+        require(macSvg.transitionFromDashoffsets == nil && macSvg.layer?.animation(forKey: "craft.change.craftStrokeProgress") == nil,
+                "macOS interrupting SVG transition did not clear prior state")
+        animRenderer.render(node("root", "View", ["flexGrow": 1], [svgRingNode(dashOffset: 90)]))
+        require(macSvg.layer?.animation(forKey: "craft.change.craftStrokeProgress") == nil,
+                "macOS Reduce Motion added SVG strokeDashoffset animation")
+
+        // Multi-stage keyframes: hostile sanitization + in-place targeted CAKeyframeAnimation + anchorPoint centering.
+        let macHostileFrames = (0..<40).map { i -> [String: Any] in
+            ["offset": i == 5 ? Double.nan : Double(i) / 40.0, "scale": i == 0 ? true : 1.0]
+        }
+        let macHostileSpec = CraftMacAnimationSpec(["duration": Double.nan, "bounce": true, "testID": "  heart  ", "keyframes": macHostileFrames])
+        require(macHostileSpec.target == "heart" && macHostileSpec.keyframes.count == 32 && macHostileSpec.keyframes.first?.scale == nil,
+                "CraftMacAnimationSpec failed hostile keyframe sanitization")
+
+        let heartNode = node("heart", "View", ["position": "absolute", "left": 40, "top": 40, "width": 60, "height": 60, "borderRadius": 12, "backgroundColor": "#ef4444"], props: ["testID": "liquid-heart"])
+        animRenderer.render(node("root", "View", ["flexGrow": 1], [heartNode, svgRingNode(dashOffset: 100)]))
+        animRenderer.root.layoutSubtreeIfNeeded()
+        let heartBox = animRenderer.boxes["heart"]!
+        animRenderer.beginAnimatedChange([
+            "duration": 0.45, "curve": "easeInOut", "target": "liquid-heart",
+            "keyframes": [
+                ["offset": 0.0, "scale": 0.72, "opacity": 0.6, "cornerRadius": 8],
+                ["offset": 0.45, "scale": 1.24, "opacity": 1.0, "cornerRadius": 22],
+                ["offset": 0.78, "scale": 0.94, "cornerRadius": 14],
+                ["offset": 1.0, "scale": 1.0, "opacity": 1.0, "cornerRadius": 12],
+            ],
+        ], reduceMotion: false)
+        animRenderer.commitAnimatedChange()
+        let heartTransformAnim = heartBox.layer?.animation(forKey: "craft.change.transform") as? CAKeyframeAnimation
+        let heartOpacityAnim = heartBox.layer?.animation(forKey: "craft.change.opacity") as? CAKeyframeAnimation
+        let heartRadiusAnim = heartBox.layer?.animation(forKey: "craft.change.cornerRadius") as? CAKeyframeAnimation
+        require(heartTransformAnim?.values?.count == 4 && heartTransformAnim?.keyTimes?.map(\.doubleValue) == [0.0, 0.45, 0.78, 1.0],
+                "macOS targeted multi-stage transform CAKeyframeAnimation mismatch")
+        require(heartOpacityAnim?.values?.count == 3 && heartOpacityAnim?.keyTimes?.map(\.doubleValue) == [0.0, 0.45, 1.0],
+                "macOS targeted multi-stage opacity CAKeyframeAnimation mismatch")
+        require((heartRadiusAnim?.values as? [NSNumber])?.map(\.doubleValue) == [8, 22, 14, 12],
+                "macOS targeted multi-stage cornerRadius CAKeyframeAnimation mismatch")
+        require(close(heartBox.layer?.anchorPoint.x ?? -1, 0.5) && close(heartBox.layer?.anchorPoint.y ?? -1, 0.5),
+                "macOS targeted keyframe transform did not center anchorPoint to transformOrigin")
+
+        // Targeted multi-stage SVG strokeDashoffset keyframes.
+        let svgBox2 = animRenderer.boxes["svgRing"]!
+        let macSvg2 = svgBox2.control as! CraftMacSvgView
+        animRenderer.beginAnimatedChange([
+            "duration": 0.4, "curve": "linear", "target": "progress-ring",
+            "keyframes": [
+                ["offset": 0.0, "strokeDashoffset": 100],
+                ["offset": 0.5, "strokeDashoffset": 20],
+                ["offset": 1.0, "strokeDashoffset": 0],
+            ],
+        ], reduceMotion: false)
+        animRenderer.commitAnimatedChange()
+        require(macSvg2.layer?.animation(forKey: "craft.change.craftStrokeProgress") is CABasicAnimation
+                && macSvg2.transitionKeyframeDashoffsets == [100, 20, 0],
+                "macOS targeted multi-stage SVG strokeDashoffset keyframes failed")
+        macSvg2.transitionProgressOverride = 0.75
+        require(close(macSvg2.effectiveStrokeDashoffset(for: "ring", target: 0), 10),
+                "macOS targeted SVG keyframe interpolation at 0.75 mismatch")
+        macSvg2.transitionProgressOverride = nil
+        animRenderer.finishActiveAnimation()
+
         require(runtime.errors.isEmpty && gestureRuntime.errors.isEmpty && animRuntime.errors.isEmpty, "The renderer reported an unsupported control")
         print("PASS native component sizing, text limits, overlays, borders, toolbar actions, filtered scrolling, gradients, pointer styles, remembered measurements, in-place updates, one-pass nested layout, buttons, shared symbols, control sizes, top-down attachment and edge borders")
     }

@@ -6020,12 +6020,12 @@ describe('animated transform, cornerRadius, and staying-view opacity in craft.an
     expect(macRenderer).toContain('struct CraftMacAnimationSpec')
     expect(macRenderer).toContain('func beginAnimatedChange(_ payload: [String: Any], reduceMotion: Bool? = nil)')
     expect(macRenderer).toContain('func commitAnimatedChange()')
-    expect(macRenderer).toContain('if !CATransform3DEqualToTransform(record.transform, layer.transform)')
+    expect(macRenderer).toContain('let transformChanged = !CATransform3DEqualToTransform(record.transform, layer.transform)')
     expect(macRenderer).toContain('animate(layer, "cornerRadius", from: record.cornerRadius, to: layer.cornerRadius)')
     expect(macRenderer).toContain('animate(layer, "opacity", from: Float(record.opacity), to: Float(stays.alphaValue), spring: false)')
     expect(macRenderer).toContain('private func applyCornerRadius(_ look: [String: Any], _ duration: CFTimeInterval)')
 
-    // iOS & Android stretch goals (#664): SVG strokeDashoffset animation (string strokeDasharray + scalar <Animate> + craft.animation.next()) and multi-stage keyframes.
+    // iOS, Android, & macOS stretch goals (#664): SVG strokeDashoffset animation (string strokeDasharray + scalar <Animate> + craft.animation.next()) and multi-stage keyframes.
     const craftDts = readFileSync(join(root, 'packages/typescript/types/craft.d.ts'), 'utf8')
     expect(craftDts).toContain('export interface CraftAnimationKeyframe')
     expect(craftDts).toContain('export interface CraftAnimationNextOptions')
@@ -6044,6 +6044,13 @@ describe('animated transform, cornerRadius, and staying-view opacity in craft.an
     expect(android).toContain('internal data class CraftNativeAnimationSpec(')
     expect(android).toContain('internal fun createKeyframeAnimator(view: View, spec: CraftNativeAnimationSpec, density: Float): Animator?')
     expect(android).toContain('private const val PROP_SVG_DASHOFFSETS = "craft:surface:svgDashoffsets"')
+
+    expect(macRenderer).toContain('final class CraftMacSvgLayer: CALayer')
+    expect(macRenderer).toContain('override func makeBackingLayer() -> CALayer { CraftMacSvgLayer() }')
+    expect(macRenderer).toContain('static func parseDashArray(_ raw: Any?) -> [CGFloat]?')
+    expect(macRenderer).toContain('static func scalarKeyframe(_ props: [String: Any], attribute: String, at elapsed: CFTimeInterval) -> CGFloat?')
+    expect(macRenderer).toContain('struct CraftMacAnimationKeyframe')
+    expect(macRenderer).toContain('func animateKeyframes(_ layer: CALayer, _ keyPath: String, values: [Any], keyTimes: [NSNumber])')
   })
 })
 
