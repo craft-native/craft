@@ -69,7 +69,18 @@ class XCUIElement {
     var allElementsBoundByIndex: [XCUIElement] { [] }
 }
 let app = XCUIElement()
+var liveWebLabel: String?
+func webViewContains(_ label: String) -> Bool {
+    guard let liveWebLabel else { fatalError("unexpected web query") }
+    return label == liveWebLabel
+}
 ${template.slice(start, end)}
+// An attached Safari surface may be absent from the app snapshot entirely.
+app.tree = XCUIElementSnapshot(elementType: .app)
+liveWebLabel = "Pay in test mode"
+let remote = presentedScopes(matching: "Pay in test mode")
+precondition(remote.count == 1 && remote[0] === app)
+precondition(presentedScopes(matching: "Pay").isEmpty)
 // Safari may expose a button to a live query while omitting its label from
 // the app snapshot during editing. Never query dialogs for this missing label.
 app.tree = XCUIElementSnapshot(elementType: .app, children: [
@@ -78,11 +89,13 @@ app.tree = XCUIElementSnapshot(elementType: .app, children: [
 ])
 let editing = presentedScopes(matching: "Pay in test mode")
 precondition(editing.count == 1 && editing[0] === app)
+liveWebLabel = nil
 for blocker in [Role.alert, Role.sheet] {
     app.tree?.children.append(XCUIElementSnapshot(elementType: blocker))
     precondition(presentedScopes(matching: "Pay in test mode").isEmpty)
     app.tree?.children.removeLast()
 }
+liveWebLabel = ""
 app.tree = XCUIElementSnapshot(elementType: .app, children: [XCUIElementSnapshot(elementType: .keyboard)])
 precondition(presentedScopes(matching: "Pay in test mode").isEmpty)
 for label in ["Your order was updated.", "Tip for your courier · €2.00"] {

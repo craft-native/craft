@@ -183,6 +183,10 @@ final class DriverTests: XCTestCase {
         }
     }
 
+    func webViewContains(_ label: String) -> Bool {
+        app.webViews.containing(NSPredicate(format: "label == %@", label)).firstMatch.exists
+    }
+
     /// Where a label is looked for, in order: the topmost presented alert,
     /// then the topmost sheet, then the whole app. A sheet's "Sign out" and
     /// the row that opened it share a label, and the row behind the sheet
@@ -198,20 +202,18 @@ final class DriverTests: XCTestCase {
         var hasAlert = label == nil, hasSheet = label == nil
         if let label {
             guard let snapshot = try? app.snapshot() else { return [] }
-            var found = false, hasWebView = false, hasKeyboard = false
+            var found = false
             func collect(_ node: XCUIElementSnapshot) {
-                if node.elementType == .webView { hasWebView = true }
-                if node.elementType == .keyboard { hasKeyboard = true }
                 if node.elementType == .alert { hasAlert = true }
                 if node.elementType == .sheet { hasSheet = true }
                 if node.label == label { found = true }
                 for child in node.children { collect(child) }
             }
             collect(snapshot)
-            // During Safari editing the app snapshot can omit a web control
-            // that live queries still expose. Only search the unobstructed app.
-            // exactCandidate still requires a matching label, frame and hit point.
-            guard found || (hasWebView && hasKeyboard && !hasAlert && !hasSheet) else { return [] }
+            // Safari can omit its entire remote tree from the app snapshot.
+            // Require a live web descendant with this exact label before
+            // searching the app. Never go behind a presented dialog.
+            guard found || (!hasAlert && !hasSheet && webViewContains(label)) else { return [] }
         }
         let alerts = hasAlert ? app.alerts.allElementsBoundByIndex.filter { $0.exists } : []
         let sheets = hasSheet ? app.sheets.allElementsBoundByIndex.filter { $0.exists } : []
