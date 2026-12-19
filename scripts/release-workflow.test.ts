@@ -11,6 +11,7 @@ import { nativeTestResultBundle } from '../packages/ios/scripts/native-test-resu
 afterAll(removeAllTempDirs)
 
 type Job = {
+  permissions?: Record<string, string>
   'timeout-minutes'?: number
   env?: Record<string, string>
   needs?: string | string[]
@@ -771,7 +772,8 @@ test('npm publication follows artifact validation, and macOS downloads run on bo
   expect(steps(release.jobs.npm)).not.toContain('pantry publish --npm')
   expect(steps(release.jobs.npm)).not.toContain('npm-packages.ts')
   expect(steps(release.jobs['prepare-npm'])).not.toContain('publish-npm-archives.ts')
-  expect(release.jobs.npm.steps!.find(step => step.name === 'Publish scanned npm archives')?.env?.NODE_AUTH_TOKEN).toBe('${{ secrets.NPM_TOKEN }}')
+  expect(release.jobs.npm.permissions).toEqual({ contents: 'read', 'id-token': 'write' })
+  expect(JSON.stringify(release.jobs.npm)).not.toMatch(/NPM_TOKEN|NODE_AUTH_TOKEN|BUN_AUTH_TOKEN/)
   const native = release.jobs.pantry.steps!
   expect(native.findIndex(step => step.name === 'Scan binaries prepared for publication')).toBeGreaterThan(native.findIndex(step => step.name === 'Notarize macOS binaries'))
   expect(native.findIndex(step => step.name === 'Stage draft release')).toBeGreaterThan(native.findIndex(step => step.name === 'Scan binaries prepared for publication'))

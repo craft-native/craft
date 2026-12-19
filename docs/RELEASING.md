@@ -58,6 +58,14 @@ publishes the GitHub release. Only then does a separate job publish the Zig
 package to pantry and notify the registry to index the complete release.
 Discord is notified only after the complete release is public, never from an
 individual platform's staging job.
+Every public npm package must trust the GitHub Actions workflow `release.yml`
+in `craft-native/craft`. Check the list with `pantry publisher:list` before
+tagging. For an existing package missing that trust, run
+`pantry publisher:add --package NAME --repository craft-native/craft --workflow release.yml`
+as an npm owner. A new package needs its initial publication before npm accepts
+a trust configuration. Verify that its packed repository URL points to this
+repository. The release job authenticates through OIDC alone.
+
 The npm preparation job builds and scans the exact public JavaScript archives.
 The npm publication job waits for the verified GitHub release to become public
 and publishes those scanned archives without rebuilding them. npm's acceptance

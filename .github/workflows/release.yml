@@ -971,7 +971,7 @@ jobs:
     # npm may accept an upload well before its scanning makes it installable.
     timeout-minutes: 75
     permissions:
-      contents: write
+      contents: read
       id-token: write
 
     steps:
@@ -986,7 +986,6 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
-          registry-url: https://registry.npmjs.org
           package-manager-cache: false
 
       - name: Install npm CLI with trusted publishing support
@@ -1000,5 +999,3 @@ jobs:
 
       - name: Publish scanned npm archives
         run: bun scripts/publish-npm-archives.ts "$RUNNER_TEMP/craft-npm-archives"
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

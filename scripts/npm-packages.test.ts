@@ -54,10 +54,12 @@ test('exports every verified npm archive with its exact digest', async () => {
       const path = join(output, archive.file)
       expect(existsSync(path)).toBe(true)
       expect(createHash('sha256').update(readFileSync(path)).digest('hex')).toBe(archive.sha256)
+      const packed = Bun.spawnSync(['tar', '-xOzf', path, 'package/package.json'], { stdout: 'pipe', stderr: 'pipe' })
+      expect(packed.exitCode).toBe(0)
+      const pkg = JSON.parse(packed.stdout.toString())
+      expect(pkg.repository?.url, archive.name).toBe('git+https://github.com/craft-native/craft.git')
       if (['@craft-native/react', '@craft-native/svelte', '@craft-native/vue'].includes(archive.name)) {
-        const packed = Bun.spawnSync(['tar', '-xOzf', path, 'package/package.json'], { stdout: 'pipe', stderr: 'pipe' })
-        expect(packed.exitCode).toBe(0)
-        expect(JSON.parse(packed.stdout.toString()).dependencies['craft-native'])
+        expect(pkg.dependencies['craft-native'])
           .toBe(manifest.packages.find(item => item.name === 'craft-native')!.version)
       }
     }

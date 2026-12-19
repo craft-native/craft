@@ -5,6 +5,11 @@
   "description": "Native Apple TV (tvOS) UIKit/TVUIKit host & XcodeGen builder for Craft and STX (zero WebKit)",
   "author": "Chris Breuer <chris@stacksjs.org>",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/craft-native/craft.git",
+    "directory": "packages/tvos"
+  },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "bin": {
