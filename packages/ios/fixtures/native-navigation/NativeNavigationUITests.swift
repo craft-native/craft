@@ -1746,7 +1746,10 @@ final class NativeNavigationUITests: XCTestCase {
         field.tap()
         XCTAssertTrue(app.staticTexts["Focuses: 1"].waitForExistence(timeout: 5))
         field.typeText("Ada")
-        XCTAssertEqual(app.staticTexts["greeting"].label, "Hello Ada")
+        XCTAssertEqual(field.value as? String, "Ada")
+        // The final input event can reach the reactive label after typeText returns.
+        let greeting = app.staticTexts["greeting"]
+        XCTAssertTrue(waitForLabel(greeting, "Hello Ada"), "Last rendered greeting: \(greeting.label)")
         field.typeText("\n")
         XCTAssertEqual(app.staticTexts["name-submits"].label, "Submits: 1")
         notes.tap()
