@@ -1,5 +1,45 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.594...v0.0.596)
+
+## 🚀 Features
+
+- **tvos**: add @craft-native/tvos UIKit/TVUIKit native Apple TV host package ([0fbab02](https://github.com/craft-native/craft/commit/0fbab02)) _(by Chris Breuer)_
+- **macos**: add 2D Grid, GPU animations, WebSocket, and wallboard window/power controls ([c086a62](https://github.com/craft-native/craft/commit/c086a62)) _(by Chris Breuer)_
+- **zig**: add 2D weighted CSS Grid C-ABI (craft_native_grid_v2) to native_layout ([86c57e0](https://github.com/craft-native/craft/commit/86c57e0)) _(by Chris Breuer)_
+- **macos**: add native horizontal trackpad ScrollView and scroll test driver action ([7c55bdc](https://github.com/craft-native/craft/commit/7c55bdc)) _(by Chris)_
+
+## 🐛 Bug Fixes
+
+- **ios**: check exact label geometry before requesting XCTest hit points ([7f193cf](https://github.com/craft-native/craft/commit/7f193cf)) _(by Chris Breuer)_ ([stacksjs/tipami#353](https://github.com/stacksjs/tipami/issues/353))
+- **android**: apply native live regions and reset recycled views ([85957f1](https://github.com/craft-native/craft/commit/85957f1)) _(by Chris Breuer)_ ([#669](https://github.com/craft-native/craft/issues/669))
+- **ios**: announce changes to visible native live regions for VoiceOver ([c8799b2](https://github.com/craft-native/craft/commit/c8799b2)) _(by Chris Breuer)_ ([#669](https://github.com/craft-native/craft/issues/669))
+- **tvos**: ship standalone declarations and embed native builder sources ([6af2e30](https://github.com/craft-native/craft/commit/6af2e30)) _(by Chris Breuer)_
+- **ios**: check the accessibility snapshot before querying dismissing browser dialogs ([b3097a7](https://github.com/craft-native/craft/commit/b3097a7)) _(by Chris Breuer)_ ([#649](https://github.com/craft-native/craft/issues/649))
+- **macos**: bind native grid layout through C-compatible pointers ([9c67846](https://github.com/craft-native/craft/commit/9c67846)) _(by Chris Breuer)_
+- **tvos**: ship resolvable SDK declarations and run host tests on macOS ([6a4449b](https://github.com/craft-native/craft/commit/6a4449b)) _(by Chris Breuer)_
+- **native**: allow SplitView as a container in CraftNativeMutation ([145add8](https://github.com/craft-native/craft/commit/145add8)) _(by Chris)_
+- **macos**: send STACKS_DESKTOP_LAUNCH_TOKEN on /native/session and add split/session test driver hooks ([12a3743](https://github.com/craft-native/craft/commit/12a3743)) _(by Chris)_
+- **macos**: expand SplitView thin-divider hit-target, support dividerColor, and place dynamically mounted panes ([ec2a161](https://github.com/craft-native/craft/commit/ec2a161)) _(by Chris Breuer)_
+- **macos**: vertically center single-line TextInput and suppress double bezels on custom-bordered inputs ([dd9562e](https://github.com/craft-native/craft/commit/dd9562e)) _(by Chris)_
+- **macos**: match circular cornerCurve on rounded-full layers, gradients, and clipped controls ([2b8030e](https://github.com/craft-native/craft/commit/2b8030e)) _(by Chris)_
+- **macos**: allow loopback --api-url for packaged apps backed by an embedded local agent ([ba4d304](https://github.com/craft-native/craft/commit/ba4d304)) _(by Chris Breuer)_
+- **macos**: measure text tightly and center labels vertically inside pills and badges ([e785fbd](https://github.com/craft-native/craft/commit/e785fbd)) _(by Chris Breuer)_
+
+## 🧪 Tests
+
+- **ios**: verify typed input and wait for the rendered greeting ([12db412](https://github.com/craft-native/craft/commit/12db412)) _(by Chris Breuer)_
+
+## 🧹 Chores
+
+- **sdk**: export craft-native/tvos in TypeScript SDK build ([9292970](https://github.com/craft-native/craft/commit/9292970)) _(by Chris Breuer)_
+- release v0.0.595 ([e780276](https://github.com/craft-native/craft/commit/e780276)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris_
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.594...v0.0.595)
 
 ## 🐛 Bug Fixes
