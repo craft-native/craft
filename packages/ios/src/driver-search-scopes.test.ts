@@ -51,7 +51,7 @@ test.skipIf(process.platform !== 'darwin')('a closing remote browser cannot trig
   try {
     const source = join(dir, 'main.swift')
     writeFileSync(source, `import Foundation
-enum Role { case app, webView, staticText, alert, sheet }
+enum Role { case app, webView, staticText, alert, sheet, keyboard }
 struct XCUIElementSnapshot {
     var elementType: Role
     var label = ""
@@ -70,6 +70,21 @@ class XCUIElement {
 }
 let app = XCUIElement()
 ${template.slice(start, end)}
+// Safari may expose a button to a live query while omitting its label from
+// the app snapshot during editing. Never query dialogs for this missing label.
+app.tree = XCUIElementSnapshot(elementType: .app, children: [
+    XCUIElementSnapshot(elementType: .webView),
+    XCUIElementSnapshot(elementType: .keyboard)
+])
+let editing = presentedScopes(matching: "Pay in test mode")
+precondition(editing.count == 1 && editing[0] === app)
+for blocker in [Role.alert, Role.sheet] {
+    app.tree?.children.append(XCUIElementSnapshot(elementType: blocker))
+    precondition(presentedScopes(matching: "Pay in test mode").isEmpty)
+    app.tree?.children.removeLast()
+}
+app.tree = XCUIElementSnapshot(elementType: .app, children: [XCUIElementSnapshot(elementType: .keyboard)])
+precondition(presentedScopes(matching: "Pay in test mode").isEmpty)
 for label in ["Your order was updated.", "Tip for your courier · €2.00"] {
     app.tree = nil
     precondition(presentedScopes(matching: label).isEmpty)
