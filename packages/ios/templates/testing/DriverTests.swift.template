@@ -267,6 +267,32 @@ final class DriverTests: XCTestCase {
         return CGRect(x: frame.minX, y: top, width: frame.width, height: max(0, bottom - top))
     }
 
+    /// SpringBoard hosts Safari's keyboard. Its dock also covers the input
+    /// accessory row and the first-use typing tutorial above the keys.
+    func keyboardFrame(in node: XCUIElementSnapshot, window: CGRect) -> CGRect? {
+        if node.elementType == .keyboard {
+            return node.frame.intersects(window) ? node.frame : nil
+        }
+        for child in node.children {
+            guard let keys = keyboardFrame(in: child, window: window) else { continue }
+            let frame = node.frame
+            if frame.minY > window.minY, frame.maxY == window.maxY,
+               frame.contains(keys), frame.minX <= window.minX, frame.maxX >= window.maxX {
+                return frame
+            }
+            return keys
+        }
+        return nil
+    }
+
+    func unobscuredContent(_ content: CGRect, keyboard: CGRect?) -> CGRect {
+        guard let keyboard, keyboard.intersects(content),
+              keyboard.minX <= content.minX, keyboard.maxX >= content.maxX else { return content }
+        var visible = content
+        visible.size.height = max(0, keyboard.minY - content.minY)
+        return visible
+    }
+
     func scrollViewport(in snapshot: XCUIElementSnapshot) -> (window: CGRect, content: CGRect, keyboard: CGRect?)? {
         // A bar can disappear between an existence query and a frame query
         // during activation. Measure all chrome from the same accessibility tree.
@@ -967,10 +993,13 @@ final class DriverTests: XCTestCase {
             var previousY: CGFloat?
             for attempt in 0...12 {
                 guard let snapshot = try? app.snapshot(),
-                      let (windowFrame, viewport, keyboard) = scrollViewport(in: snapshot) else {
+                      let (windowFrame, content, localKeyboard) = scrollViewport(in: snapshot) else {
                     Thread.sleep(forTimeInterval: 0.25)
                     continue
                 }
+                let keyboard = localKeyboard ?? (try? XCUIApplication(bundleIdentifier: "com.apple.springboard").snapshot())
+                    .flatMap { keyboardFrame(in: $0, window: windowFrame) }
+                let viewport = unobscuredContent(content, keyboard: keyboard)
                 let found = element(containing: arg)
                 if scrollTargetVisible(found, in: viewport) {
                     check(true, "scrollto \(arg)")

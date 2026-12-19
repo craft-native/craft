@@ -13,12 +13,33 @@ test.skipIf(process.platform !== 'darwin')('keeps Safari page gestures and contr
   expect(contentEnd).toBeGreaterThan(contentStart)
   const dragStart = template.indexOf('    func scrollDrag(')
   const dragEnd = template.indexOf('    /// Whether', dragStart)
+  expect(template).toContain('let viewport = unobscuredContent(content, keyboard: keyboard)')
   const dir = createTempDir('craft-browser-scroll-')
   try {
     const source = join(dir, 'main.swift')
     writeFileSync(source, `import Foundation
 import CoreGraphics
+enum Role { case keyboard, other }
+struct XCUIElementSnapshot {
+    let elementType: Role
+    let frame: CGRect
+    var children: [XCUIElementSnapshot] = []
+}
 ${template.slice(contentStart, contentEnd)}
+// iOS 27.2 exposes the typing tutorial in the keyboard container, above the keys.
+let screen = CGRect(x: 0, y: 0, width: 393, height: 852)
+let keys = XCUIElementSnapshot(elementType: .keyboard, frame: CGRect(x: 0, y: 568, width: 393, height: 226))
+let dock = XCUIElementSnapshot(elementType: .other, frame: CGRect(x: 0, y: 483, width: 393, height: 369), children: [keys])
+let system = XCUIElementSnapshot(elementType: .other, frame: screen, children: [dock])
+let obstruction = keyboardFrame(in: system, window: screen)
+precondition(obstruction == dock.frame)
+let visible = unobscuredContent(screen, keyboard: obstruction)
+precondition(visible.maxY == 483)
+precondition(!visibleScrollFrame(CGRect(x: 32, y: 514, width: 150, height: 47), in: visible))
+precondition(visibleScrollFrame(CGRect(x: 32, y: 340, width: 150, height: 47), in: visible))
+precondition(keyboardFrame(in: XCUIElementSnapshot(elementType: .other, frame: screen), window: screen) == nil)
+precondition(unobscuredContent(screen, keyboard: nil) == screen)
+precondition(unobscuredContent(screen, keyboard: CGRect(x: 70, y: 330, width: 240, height: 220)) == screen)
 ${template.slice(visibleStart, visibleEnd)}
 ${template.slice(dragStart, dragEnd)}
 // Recorded from an actual SFSafariViewController on a 375x667 phone.
