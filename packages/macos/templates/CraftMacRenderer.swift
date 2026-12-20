@@ -1353,6 +1353,14 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
     }
     override func mouseUp(with event: NSEvent) {
         if pressing { pressing = false; applyAppearance(animated: true) }
+        // A drag consumes downPoint when its session begins. Only a release
+        // inside the original row without a drag should activate that row.
+        let pending = downPoint != nil
+        downPoint = nil
+        if props["draggable"] as? Bool == true, events["onPress"] != nil {
+            if pending, !isPressDisabled, bounds.contains(convert(event.locationInWindow, from: nil)) { pressed() }
+            return
+        }
         super.mouseUp(with: event)
     }
 
@@ -1777,17 +1785,30 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         if isPressable && isPressDisabled { return }
         downPoint = event.locationInWindow
         if style["pressStyle"] is [String: Any] { pressing = true; applyAppearance(animated: false) }
-        if events["onPress"] != nil { fire("onPress") } else { super.mouseDown(with: event) }
+        if events["onPress"] != nil {
+            if props["draggable"] as? Bool != true { pressed() }
+        } else { super.mouseDown(with: event) }
     }
     override func rightMouseDown(with event: NSEvent) { fire("onLongPress", ["x": event.locationInWindow.x, "y": event.locationInWindow.y]) }
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard !isHidden, bounds.contains(convert(point, from: superview)) else { return nil }
-        // Rows handle the whole click. Transcript text keeps AppKit selection,
-        // while a right click is routed to the STX conversation/message menu.
-        if kind == "Pressable", events["onPress"] != nil || (events["onLongPress"] != nil && NSApp.currentEvent?.type == .rightMouseDown) { return self }
         if events["onLongPress"] != nil, NSApp.currentEvent?.type == .rightMouseDown { return self }
-        // A draggable row takes the whole press, or its label would start a text selection instead of a drag.
-        if props["draggable"] as? Bool == true, NSApp.currentEvent?.type == .leftMouseDown { return self }
+        let capturesPress = isPressable && events["onPress"] != nil
+        let capturesDrag = props["draggable"] as? Bool == true && NSApp.currentEvent?.type == .leftMouseDown
+        if capturesPress || capturesDrag {
+            // A row owns its text and decoration, but not an embedded control.
+            // Keep the original AppKit hit for controls and nested actions.
+            if !isPressDisabled, let hit = super.hitTest(point) {
+                var view: NSView? = hit
+                while let child = view, child !== self {
+                    if child is NSButton || child is NSSwitch || child is NSSlider { return hit }
+                    if let nested = child as? CraftMacBox,
+                       nested.kind == "TextInput" || (nested.isPressable && nested.events["onPress"] != nil) { return hit }
+                    view = child.superview
+                }
+            }
+            return self
+        }
         return super.hitTest(point)
     }
 }

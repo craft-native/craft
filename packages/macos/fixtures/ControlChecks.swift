@@ -81,6 +81,35 @@ final class CraftMacRuntime {
         require(options.isAccessibilityElement() && !options.isAccessibilityEnabled(), "A disabled Pressable did not report its disabled state")
         require(!options.acceptsFirstResponder && !options.accessibilityPerformPress(), "A disabled Pressable could still be activated")
         require(runtime.events.count == before + 2, "The disabled Pressable dispatched an action")
+
+        let caption = node("caption", "Text", ["width": 120, "height": 36], props: ["text": "Drag here"])
+        let action = node("action", "Button", ["width": 72, "height": 32], props: ["title": "More"], events: ["onPress": "menu"])
+        let detail = node("detail", "Pressable", ["width": 72, "height": 32], [node("count", "Text", props: ["text": "2"])], events: ["onPress": "details"])
+        let row = node("row", "Pressable", ["flexDirection": "row", "height": 40], [caption, action, detail],
+                       props: ["draggable": true], events: ["onPress": "open"])
+        renderer.render(node("root", "View", ["flexGrow": 1], [row]))
+        let box = renderer.boxes["row"]!
+        func center(_ name: String) -> CGPoint {
+            let child = renderer.boxes[name]!
+            return child.convert(CGPoint(x: child.bounds.midX, y: child.bounds.midY), to: box.superview)
+        }
+        require(box.hitTest(center("action")) === renderer.boxes["action"]!.control, "The parent intercepted the embedded button")
+        require(box.hitTest(center("detail")) === renderer.boxes["detail"], "The parent intercepted the embedded action")
+        require(box.hitTest(center("caption")) === box, "Plain text stole the drag target")
+        let point = box.superview!.convert(center("caption"), to: nil)
+        func mouse(_ type: NSEvent.EventType) -> NSEvent {
+            NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                               context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        }
+        let count = runtime.events.count
+        box.mouseDown(with: mouse(.leftMouseDown))
+        require(runtime.events.count == count, "A potential drag activated the row on mouse down")
+        box.mouseUp(with: mouse(.leftMouseUp))
+        require(runtime.events.count == count + 1 && runtime.events.last?.0 == "open", "A click must activate exactly once")
+        box.mouseDown(with: mouse(.leftMouseDown))
+        box.downPoint = nil // The drag session took the gesture.
+        box.mouseUp(with: mouse(.leftMouseUp))
+        require(runtime.events.count == count + 1, "A drag must not activate the row")
     }
 
     static func buttonTitleChecks(_ renderer: CraftMacRenderer, _ window: NSWindow) {
