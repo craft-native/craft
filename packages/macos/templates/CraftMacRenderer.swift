@@ -691,9 +691,6 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         case "Sidebar": control = CraftMacSidebar(box: self)
         case "SplitView": control = CraftMacSplit(box: self)
         case "Svg": control = CraftMacSvgView()
-        case "SegmentedControl":
-            let seg = NSSegmentedControl(labels: [], trackingMode: .selectOne, target: self, action: #selector(changed))
-            control = seg
         #if CRAFT_MAPS
         case "Map": control = CraftMacMapView(box: self)
         #endif
@@ -713,6 +710,11 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
     func configure(_ node: [String: Any]) {
         controlSize = nil; mergedLayoutStyle = nil
         props = node["props"] as? [String: Any] ?? [:]
+        // A fixed-color surface can differ from the window. Let AppKit propagate
+        // its appearance to descendants, including menus and field editors.
+        let scheme = props["appearance"] as? String
+        let overrideName: NSAppearance.Name? = scheme == "dark" ? .darkAqua : scheme == "light" ? .aqua : nil
+        if appearance?.name != overrideName { appearance = overrideName.flatMap { NSAppearance(named: $0) } }
         flow?.componentScope = props["data-stx-component-wrapper"] != nil
         style = node["style"] as? [String: Any] ?? [:]
         events = node["events"] as? [String: String] ?? [:]
@@ -786,14 +788,6 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
                 }
             }
         }
-        if let seg = control as? NSSegmentedControl {
-            let items = (props["values"] as? [String]) ?? (props["options"] as? [[String: Any]])?.compactMap { $0["label"] as? String ?? $0["title"] as? String } ?? []
-            if seg.segmentCount != items.count { seg.segmentCount = items.count }
-            for (idx, title) in items.enumerated() { seg.setLabel(title, forSegment: idx) }
-            if let selected = (props["selectedIndex"] as? NSNumber)?.intValue, selected >= 0, selected < seg.segmentCount {
-                seg.selectedSegment = selected
-            }
-        }
         let identifier = props["testID"] as? String ?? props["testId"] as? String ?? props["accessibilityIdentifier"] as? String ?? id
         let label = props["accessibilityLabel"] as? String ?? props["aria-label"] as? String ?? props["title"] as? String
         if isPressable {
@@ -811,7 +805,15 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         let tooltip = props["tooltip"] as? String ?? props["title"] as? String
         self.toolTip = tooltip
         control?.toolTip = tooltip
-        let fontSize = number(style["fontSize"]) ?? 13
+        let size: NSControl.ControlSize
+        switch props["controlSize"] as? String {
+        case "mini": size = .mini
+        case "small": size = .small
+        case "large": size = .large
+        default: size = .regular
+        }
+        if kind != "Text", let native = control as? NSControl, native.controlSize != size { native.controlSize = size }
+        let fontSize = number(style["fontSize"]) ?? NSFont.systemFontSize(for: size)
         let weightString = (style["fontWeight"] as? String)?.lowercased() ?? ""
         let weightValue = number(style["fontWeight"]) ?? CGFloat(Double(weightString) ?? 0)
         let weight: NSFont.Weight
@@ -851,29 +853,23 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             toggle.isEnabled = props["disabled"] as? Bool != true
             if let label { toggle.setAccessibilityLabel(label) }
         }
-        if let button = control as? NSButton {
+        if let button = control as? NSButton, !(button is NSPopUpButton) {
             let title = props["title"] as? String ?? nativeText(node)
             button.title = props["iconOnly"] as? Bool == true ? "" : title
-            button.setAccessibilityLabel(label ?? title)
+            button.setAccessibilityLabel(label?.isEmpty == false ? label : title)
             button.font = font
             button.alignment = style["textAlign"] as? String == "left" ? .left : style["textAlign"] as? String == "right" ? .right : .center
             button.isEnabled = props["disabled"] as? Bool != true
             if kind == "Switch" || kind == "Checkbox" { button.state = (props["value"] as? Bool ?? props["checked"] as? Bool ?? false) ? .on : .off }
-            button.bezelStyle = props["variant"] as? String == "toolbar" ? .texturedRounded : .rounded
-            button.isBordered = !["toolbar", "ghost"].contains(props["variant"] as? String ?? "")
-            button.contentTintColor = CraftMacColor.parse(style["color"], fallback: .controlAccentColor)
-            if (kind == "Button" || kind == "Link"), !button.title.isEmpty, let color = style["color"] {
-                // AppKit uses contentTintColor for the symbol; the title needs its own foreground.
-                let paragraph = NSMutableParagraphStyle()
-                paragraph.alignment = button.alignment
-                paragraph.lineBreakMode = button.lineBreakMode
-                button.attributedTitle = NSAttributedString(string: title, attributes: [
-                    .font: font, .foregroundColor: CraftMacColor.parse(color), .paragraphStyle: paragraph,
-                ])
+            if kind != "Checkbox" {
+                button.bezelStyle = props["variant"] as? String == "toolbar" ? .texturedRounded : .rounded
+                button.isBordered = !["toolbar", "ghost"].contains(props["variant"] as? String ?? "")
             }
+            let primary = props["variant"] as? String == "primary"
+            updateButtonTint()
             if let symbol = props["symbol"] as? String { button.image = CraftMacSymbols.image(symbol, description: button.title); button.imagePosition = button.title.isEmpty ? .imageOnly : .imageLeading }
             if button.image != nil { button.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: number(style["fontSize"]) ?? 16, weight: .regular) }
-            if props["variant"] as? String == "primary" { button.bezelColor = .controlAccentColor }
+            button.bezelColor = primary && button.isEnabled ? .controlAccentColor : nil
             if props["variant"] as? String == "danger" { button.contentTintColor = .systemRed }
         }
         if kind == "TextInput" {
@@ -900,7 +896,16 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             }
             let old = picker.itemArray.map { $0.representedObject as? String ?? "" }
             let new = rawOptions.map { String(describing: $0["value"] ?? "") }
-            if old != new { picker.removeAllItems(); for option in rawOptions { picker.addItem(withTitle: option["label"] as? String ?? ""); picker.lastItem?.representedObject = String(describing: option["value"] ?? "") } }
+            let labels = rawOptions.map { $0["label"] as? String ?? "" }
+            if old != new || picker.itemTitles != labels {
+                picker.removeAllItems()
+                for (index, title) in labels.enumerated() {
+                    // addItem(withTitle:) collapses duplicate display names. IDs, not titles, identify rows.
+                    let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+                    item.representedObject = new[index]
+                    picker.menu?.addItem(item)
+                }
+            }
             if let value = props["value"] ?? props["selectedValue"], let index = new.firstIndex(of: String(describing: value)) { picker.selectItem(at: index) }
             picker.isEnabled = props["disabled"] as? Bool != true
         }
@@ -989,6 +994,9 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             if (search && !(current is NSSearchField)) || (secure && !(current is NSSecureTextField)) {
                 current.removeFromSuperview()
                 let field: NSTextField = search ? NSSearchField() : NSSecureTextField()
+                field.controlSize = current.controlSize
+                field.setAccessibilityLabel(current.accessibilityLabel())
+                field.toolTip = current.toolTip
                 field.delegate = self; control = field; addSubview(field)
             }
         }
@@ -1016,7 +1024,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
                 if editor.markdown != markdown || (markdown && editor.string != editor.lastStyled) { editor.markdown = markdown; editor.restyle(); editor.lastStyled = editor.string }
                 editor.placeholder = props["placeholder"] as? String ?? ""; editor.ghost = props["ghostText"] as? String ?? ""; editor.needsDisplay = true }
             text.setAccessibilityIdentifier(props["testID"] as? String ?? props["testId"] as? String ?? id)
-            text.setAccessibilityLabel(props["placeholder"] as? String ?? "Message")
+            text.setAccessibilityLabel(props["accessibilityLabel"] as? String ?? props["placeholder"] as? String ?? "Message")
         } else if let field = control as? NSTextField {
             if field.stringValue != value { field.stringValue = value }
             field.font = font; field.isEnabled = props["disabled"] as? Bool != true
@@ -1170,6 +1178,23 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
     }
 
     /// Background, border, opacity, gradient and text colour, eased over `transitionDuration` (ms) when it changes.
+    // AppKit removes the accent bezel when a window resigns key. A fixed light
+    // title would then disappear against the inactive light-mode button.
+    func updateButtonTint() {
+        guard let button = control as? NSButton, !(button is NSPopUpButton) else { return }
+        let primary = props["variant"] as? String == "primary"
+        let inactive = primary && (window?.isKeyWindow == false || !button.isEnabled)
+        let tint = inactive ? NSColor.controlTextColor : CraftMacColor.parse(style["color"], fallback: primary ? .white : .controlAccentColor)
+        button.contentTintColor = tint
+        guard kind == "Button" || kind == "Link", !button.title.isEmpty, primary || style["color"] != nil else { return }
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = button.alignment
+        paragraph.lineBreakMode = button.lineBreakMode
+        button.attributedTitle = NSAttributedString(string: button.title, attributes: [
+            .font: button.font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize), .foregroundColor: tint, .paragraphStyle: paragraph,
+        ])
+    }
+
     func applyAppearance(animated: Bool) {
         let look = appearanceStyle
         let duration = animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? (number(style["transitionDuration"]) ?? 0) / 1000 : 0
@@ -1556,7 +1581,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
     private(set) var segmentValues: [String] = []
     private func configureSegments(_ segments: NSSegmentedControl, font: NSFont) {
         // `items` ({ label, value, disabled }) as on iOS, or plain `values` with `selectedIndex`.
-        let items: [[String: Any]] = props["items"] as? [[String: Any]] ?? (props["values"] as? [Any] ?? []).map { ["label": String(describing: $0), "value": String(describing: $0)] }
+        let items: [[String: Any]] = props["items"] as? [[String: Any]] ?? props["options"] as? [[String: Any]] ?? (props["values"] as? [Any] ?? []).map { ["label": String(describing: $0), "value": String(describing: $0)] }
         let labels = items.map { $0["label"] as? String ?? CraftMacDates.text($0["value"]) ?? "" }
         // AppKit owns the segments; they are rebuilt only when the choices change, so a selection survives.
         if segments.segmentCount != labels.count || labels.enumerated().contains(where: { segments.label(forSegment: $0.offset) != $0.element }) {
@@ -1647,12 +1672,6 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
     }
 
     @objc func changed() {
-        if let seg = control as? NSSegmentedControl {
-            let idx = seg.selectedSegment
-            let label = idx >= 0 && idx < seg.segmentCount ? (seg.label(forSegment: idx) ?? "") : ""
-            fire("onValueChange", ["selectedIndex": idx, "value": label, "nativeEvent": ["selectedIndex": idx, "value": label]])
-            return
-        }
         let state: NSControl.StateValue? = (control as? NSSwitch)?.state ?? (control as? NSButton)?.state
         let value: Any = (control as? NSPopUpButton)?.selectedItem?.representedObject ?? (state == .on)
         fire("onValueChange", ["value": value, "nativeEvent": ["value": value]])

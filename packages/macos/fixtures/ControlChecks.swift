@@ -228,10 +228,28 @@ final class CraftMacRuntime {
     }
 
     static func formChecks(_ renderer: CraftMacRenderer, _ runtime: CraftMacRuntime) {
+        renderer.render(node("root", "View", [:], [
+            node("sections", "SegmentedControl", props: ["controlSize": "large"]),
+            node("disabledAction", "Button", props: ["variant": "primary", "disabled": true, "title": "Create"]),
+            node("filter", "Checkbox", props: ["checked": true]),
+            node("secret", "TextInput", props: ["type": "password", "controlSize": "large", "accessibilityLabel": "Password"]),
+            node("members", "Picker", props: ["options": [["value": "1", "label": "Sam"], ["value": "2", "label": "Sam"]], "value": "2"]),
+        ], props: ["appearance": "dark"]))
+        let disabledAction = renderer.boxes["disabledAction"]!.control as! NSButton
+        require(!disabledAction.isEnabled && disabledAction.bezelColor == nil, "A disabled action kept its accent fill")
+        let filter = renderer.boxes["filter"]!.control as! NSButton
+        require(!filter.isBordered && filter.state == .on, "Checkbox received a push button border")
+        let members = renderer.boxes["members"]!.control as! NSPopUpButton
+        require(members.numberOfItems == 2 && members.indexOfSelectedItem == 1, "A duplicate name hid a picker option")
+        require(renderer.boxes["secret"]!.control?.accessibilityLabel() == "Password", "Secure input lost its accessible name")
+        let large = renderer.boxes["sections"]!.control as! NSSegmentedControl
+        require(large.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua, "Native controls did not inherit the dark surface")
+        require(large.controlSize == .large && (renderer.boxes["secret"]!.control as? NSSecureTextField)?.controlSize == .large, "Form control sizes were ignored")
         renderer.render(form("keys", slider: 0.3, date: "2026-10-12"))
         let segments = renderer.boxes["sections"]!.control as! NSSegmentedControl
         let slider = renderer.boxes["zoom"]!.control as! NSSlider
         let picker = renderer.boxes["since"]!.control as! NSDatePicker
+        require(renderer.boxes["root"]!.appearance == nil && segments.controlSize == .regular, "An appearance or size override survived removal")
         require(segments.segmentCount == 3 && segments.label(forSegment: 1) == "Keys" && segments.selectedSegment == 1, "The segments or their selection were not applied")
         require(abs(slider.doubleValue - 0.3) < 0.0001 && slider.numberOfTickMarks == 11 && slider.allowsTickMarkValuesOnly, "The slider's value or steps were not applied")
         require(CraftMacDates.event(picker.dateValue, mode: "date")["value"] as? String == "2026-10-12" && picker.datePickerElements == .yearMonthDay, "The date picker's value or mode was not applied")

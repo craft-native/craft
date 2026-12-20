@@ -286,8 +286,17 @@ final class CraftMacScene: NSObject, NSWindowDelegate {
         for other in CraftMacApplication.shared.allRuntimes where other !== runtime { other.send("CRAFT_EVENT", ["event": "craftDesktopWindowClosed", "detail": ["name": name]]) }
         CraftMacApplication.shared.quitReady(scene: name)
     }
-    func windowDidBecomeKey(_ notification: Notification) { runtime.send("SCREEN_FOCUS", ["focused": true]) }
+    private func updatePrimaryButtons() {
+        for box in renderer.boxes.values where box.props["variant"] as? String == "primary" {
+            box.updateButtonTint()
+        }
+    }
+    func windowDidBecomeKey(_ notification: Notification) {
+        updatePrimaryButtons()
+        runtime.send("SCREEN_FOCUS", ["focused": true])
+    }
     func windowDidResignKey(_ notification: Notification) {
+        updatePrimaryButtons()
         runtime.send("SCREEN_FOCUS", ["focused": false])
         // Another app or window took the focus: a click outside the popover.
         statusItem?.outsideClick()
