@@ -517,6 +517,14 @@ final class CraftMacRuntime {
         require(!split.panes[0].isHidden && split.currentSizes()[0] == before, "Expanding did not bring the sidebar back at its size: \(split.currentSizes())")
         require(runtime.events.filter { $0.0 == "collapse" }.map { $0.1["collapsed"] as? Bool } == [true, false], "Expanding did not fire onCollapseChange")
 
+        // Signals update a single pane without redrawing the parent split.
+        for hidden in [true, false] {
+            let side = node("side", "Sidebar", props: ["collapsible": true, "collapsed": hidden, "initialSize": 200, "minSize": 120, "maxSize": 300])
+            require(renderer.update(["side"], parentOf: { _ in "split" }, node: { _ in side }), "Could not update just the sidebar")
+            layout()
+            require(split.panes[0].isHidden == hidden, "A pane-only mutation lost the collapse change")
+        }
+
         // The View menu's sidebar item, through the split and through the window's scene.
         let item = NSMenuItem(title: "", action: #selector(CraftMacSplit.toggleSidebar(_:)), keyEquivalent: "s")
         require(split.validateMenuItem(item) && item.title == "Hide Sidebar", "The sidebar item was not offered")

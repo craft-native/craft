@@ -2052,6 +2052,16 @@ final class CraftMacSplit: NSSplitView, NSSplitViewDelegate {
         placed = true
         place(fit(restored ?? initial, keeping: nil))
         reportedSizes = currentSizes()
+        // A restored sidebar can differ from the initial value in the screen.
+        // Report that state so the first click on its toggle expands it.
+        if restored != nil {
+            for (index, rule) in rules.enumerated() {
+                if let initial = rule.collapsed, initial != panes[index].isHidden {
+                    reportedCollapse[boxes[index].id] = initial
+                }
+            }
+            settled()
+        }
     }
 
     /// Collapses or expands pane `index` and reports it; the other panes take up or give the space.
@@ -2139,7 +2149,14 @@ final class CraftMacSplit: NSSplitView, NSSplitViewDelegate {
     // MARK: NSSplitViewDelegate
 
     func splitView(_ splitView: NSSplitView, resizeSubviewsWithOldSize oldSize: NSSize) {
-        if !placed { placeFirst(); if !placed { adjustSubviews() }; return }
+        // A split may be measured at zero while its parent is joining the window.
+        // Wait for a usable size before applying pane minimums.
+        guard available > 0 else {
+            for pane in panes { pane.frame = .zero }
+            placed = false
+            return
+        }
+        if !placed { placeFirst(); return }
         place(fit(currentSizes(), keeping: nil))
     }
     func splitView(_ splitView: NSSplitView, canCollapseSubview subview: NSView) -> Bool {
@@ -2833,6 +2850,10 @@ final class CraftMacRenderer {
             collectIds(box, into: &before)
             var retained = Set<String>()
             _ = reconcile(node, retained: &retained)
+            // The split owns collapse state even when a signal only redraws the pane.
+            if let pane = box.superview as? CraftMacSplitPane, let split = pane.superview as? CraftMacSplit {
+                split.setPanes(split.boxes)
+            }
             for id in before where !retained.contains(id) {
                 guard let gone = boxes.removeValue(forKey: id) else { continue }
                 discard(gone)
