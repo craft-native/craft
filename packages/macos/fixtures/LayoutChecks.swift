@@ -110,6 +110,46 @@ final class CraftMacRuntime {
         require(issueList.contentView.bounds.minY == 600, "A new scroll position was not clamped to the end of the document")
         scrollRenderer.render(scrollTree(3, 0))
         require(issueList.contentView.bounds.minY == 0, "A new scroll position could not return to the top")
+        let wideDocument = node("list", "ScrollView", ["flexGrow": 1], [node("rows", "View", ["height": 900])],
+                         props: ["contentContainerStyle": ["minWidth": 960], "showsHorizontalScrollIndicator": true,
+                                 "scrollPosition": ["key": 4, "x": 320, "y": 120]])
+        scrollRenderer.render(node("root", "View", ["flexGrow": 1], [wideDocument]))
+        require(issueList.documentView?.frame.width == 960 && issueList.hasHorizontalScroller, "Wide scroll content was squeezed into the viewport")
+        require(issueList.contentView.bounds.origin == CGPoint(x: 320, y: 120), "A wide document must scroll on both axes")
+        scrollRenderer.render(scrollTree(5, 0))
+        require(!issueList.hasHorizontalScroller && issueList.documentView?.frame.width == issueList.contentSize.width && issueList.contentView.bounds.minX == 0, "Horizontal overflow survived clearing the minimum width")
+
+
+        func revealTree(_ key: Int, margin: Int = 0) -> [String: Any] {
+            let rows = [node("above", "View", ["height": 480]),
+                        node("item", "View", ["height": 44], props: ["testID": "selected"]),
+                        node("below", "View", ["height": 420])]
+            let list = node("list", "ScrollView", ["flexGrow": 1], rows, props: ["scrollTarget": ["id": "selected", "key": key, "margin": margin]])
+            return node("root", "View", ["flexGrow": 1], [list])
+        }
+        scrollRenderer.render(revealTree(1))
+        require(issueList.contentView.bounds.maxY >= 524, "Scroll target did not reveal the selected row")
+        issueList.contentView.scroll(to: .zero)
+        scrollRenderer.render(revealTree(1))
+        require(issueList.contentView.bounds.minY == 0, "An unchanged target overrode manual scrolling")
+        scrollRenderer.render(revealTree(2))
+        require(issueList.contentView.bounds.maxY >= 524, "Changing the target key did not reveal the same row again")
+
+        scrollRenderer.render(revealTree(3, margin: 12))
+        require(issueList.contentView.bounds.maxY >= 536, "Reveal did not leave the requested space around the row")
+
+        func fieldHeight(_ value: String, width: CGFloat = 300, grow: Bool = true) -> CGFloat {
+            let field = node("title", "TextInput", ["fontSize": 18, "minHeight": 36, "maxHeight": 84],
+                             props: ["value": value, "multiline": true, "autoGrow": grow, "bordered": false])
+            renderer.render(node("root", "View", ["flexGrow": 1], [field]))
+            return renderer.boxes["title"]!.measure(width: width).height
+        }
+        let short = fieldHeight("A title")
+        require(short >= 36 && short < 48 && fieldHeight("") == short, "Single-line editor or minimum height was wrong")
+        require(fieldHeight("A title\n") > short, "Trailing newline must reserve a caret row")
+        require(fieldHeight("A longer title with wrapping", width: 104) > short, "Editor did not reflow at a narrower width")
+        require(fieldHeight(String(repeating: "many words ", count: 20)) == 84, "Editor exceeded its limit")
+        require(fieldHeight("Fixed", grow: false) == 48, "Existing multiline controls must keep their default height")
 
         renderer.render(node("root", "View", ["flexGrow": 1], [node("first", "View", ["height": 100, "flexGrow": 1]), node("second", "View", ["height": 0, "flexGrow": 1])]))
         require(abs(renderer.boxes["first"]!.frame.height - 200) < 1 && abs(renderer.boxes["second"]!.frame.height - 100) < 1, "Explicit flexGrow discarded its auto basis")

@@ -547,6 +547,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
     var imageSource = ""
     var scrollKey = ""
     private(set) var appliedScrollPositionKey: Int?
+    private(set) var appliedScrollTarget: String?
     private var reportedScrollOrigin = CGPoint.zero
     private var scrollReportPending = false
     var modal: NSPanel?
@@ -952,9 +953,9 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             scroll.horizontalOnly = horiz
             let showH = (props["showsHorizontalScrollIndicator"] as? Bool) ?? false
             let showV = (props["showsVerticalScrollIndicator"] as? Bool) ?? true
-            scroll.hasHorizontalScroller = horiz && showH
+            scroll.hasHorizontalScroller = (horiz || minimumDocumentWidth > 0) && showH
             scroll.hasVerticalScroller = !horiz && showV
-            scroll.horizontalScrollElasticity = horiz ? .automatic : .none
+            scroll.horizontalScrollElasticity = horiz || minimumDocumentWidth > 0 ? .automatic : .none
             scroll.verticalScrollElasticity = horiz ? .none : .automatic
             if horiz, style["flexDirection"] == nil {
                 var rowStyle = style
@@ -967,6 +968,14 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             flow?.style = style
         }
         needsLayout = true
+    }
+
+    // A vertical document can also overflow horizontally, e.g. a board with many lanes.
+    // Unlike a horizontal strip, keep both scrollers and vertical wheel events.
+    private var minimumDocumentWidth: CGFloat {
+        let container = props["contentContainerStyle"] as? [String: Any]
+        guard let width = number(container?["minWidth"]), width.isFinite else { return 0 }
+        return max(0, width)
     }
 
     var isHorizontalScroll: Bool {
@@ -1413,7 +1422,23 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         else if let drawing = control as? CraftMacSvgView { size = CGSize(width: limit, height: drawing.viewBox.map { limit * $0.height / $0.width } ?? 0) }
         else if kind == "Icon" { size = CGSize(width: 18, height: 18) }
         else if kind == "Image" || kind == "Video" { size = CGSize(width: limit, height: 160) }
-        else if kind == "TextInput" { size = CGSize(width: limit, height: props["multiline"] as? Bool == true ? 48 : 28) }
+        else if kind == "TextInput" {
+            size.height = props["multiline"] as? Bool == true ? 48 : 28
+            if props["autoGrow"] as? Bool == true, style["height"] == nil,
+               let scroll = control as? NSScrollView, let editor = scroll.documentView as? NSTextView {
+                // Measure without resizing the live text container or disturbing its selection.
+                let font = editor.font ?? NSFont.systemFont(ofSize: 13)
+                let padding = editor.textContainer?.lineFragmentPadding ?? 5
+                let inset = editor.textContainerInset
+                let border: CGFloat = scroll.borderType == .noBorder ? 0 : 4
+                let available = max(1, limit - 2 * (inset.width + padding) - border)
+                let value = editor.string
+                let sample = value.isEmpty || value.hasSuffix("\n") ? value + " " : value
+                let rect = (sample as NSString).boundingRect(with: CGSize(width: available, height: 1_000_000),
+                    options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: font])
+                size.height = ceil(rect.height) + 2 * inset.height + border
+            }
+        }
         // A slider has no width of its own: it takes the width offered, as a UISlider does.
         else if kind == "Slider" { size = CGSize(width: limit, height: 24) }
         else if let control = control as? NSControl {
@@ -1517,7 +1542,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
                     flow.layoutBoxes(in: flow.bounds.size)
                     restoreScrollPosition(scroll)
                 } else {
-                    let width = scroll.contentSize.width
+                    let width = max(scroll.contentSize.width, minimumDocumentWidth)
                     flow.frame = CGRect(x: 0, y: 0, width: width, height: max(scroll.contentSize.height, flow.fitting(width: width).height))
                     flow.layoutBoxes(in: flow.bounds.size)
                     restoreScrollPosition(scroll)
@@ -1526,7 +1551,31 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             if let text = scroll.documentView as? NSTextView { text.frame.size.width = scroll.contentSize.width; text.textContainer?.containerSize = CGSize(width: scroll.contentSize.width, height: .greatestFiniteMagnitude) }
         } else if let flow { flow.layoutBoxes(in: bounds.size) }
     }
+    // Reveal the requested descendant with the smallest possible scroll, on either axis.
+    // Respect manual scrolling until the caller changes the target or its request key.
+    private func revealScrollTarget(_ scroll: NSScrollView) {
+        let raw = props["scrollTarget"]
+        let target = raw as? [String: Any]
+        guard let id = (target?["id"] ?? raw) as? String, !id.isEmpty else {
+            appliedScrollTarget = nil
+            return
+        }
+        let token = "\(id.utf8.count):\(id):\(target?["key"] ?? "")"
+        guard token != appliedScrollTarget, let document = scroll.documentView,
+              let child = renderer?.boxes.values.first(where: {
+                  ($0.props["testID"] ?? $0.props["testId"]) as? String == id && $0.isDescendant(of: document)
+              }), !child.isHiddenOrHasHiddenAncestor, !child.bounds.isEmpty else { return }
+        let rect = document.convert(child.bounds, from: child)
+        guard document.bounds.intersects(rect) else { return }
+        appliedScrollTarget = token
+        let margin = max(0, number(target?["margin"]) ?? 0)
+        let dx = min(margin, max(0, (scroll.contentSize.width - rect.width) / 2))
+        let dy = min(margin, max(0, (scroll.contentSize.height - rect.height) / 2))
+        document.scrollToVisible(rect.insetBy(dx: -dx, dy: -dy).intersection(document.bounds))
+    }
+
     private func restoreScrollPosition(_ scroll: NSScrollView) {
+        defer { revealScrollTarget(scroll) }
         guard let position = (props["scrollPosition"] ?? props["scroll-position"]) as? [String: Any] else {
             appliedScrollPositionKey = nil
             return
@@ -2936,11 +2985,11 @@ final class CraftMacRenderer {
         CATransaction.begin(); CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
         var retained = Set<String>()
-        var scrolls: [(CraftMacBox, CGPoint, Bool, Int?)] = []
+        var scrolls: [(CraftMacBox, CGPoint, Bool, Int?, String?)] = []
         for box in boxes.values { if let scroll = box.control as? NSScrollView, box.kind != "Sidebar" {
             let bounds = scroll.contentView.bounds
             let bottom = bounds.maxY >= (scroll.documentView?.bounds.height ?? 0) - 8
-            scrolls.append((box, bounds.origin, bottom, box.appliedScrollPositionKey))
+            scrolls.append((box, bounds.origin, bottom, box.appliedScrollPositionKey, box.appliedScrollTarget))
         } }
         // The top box joins the window before its children are made (see reconcileChildren).
         let box = configured(document, retained: &retained)
@@ -2954,9 +3003,9 @@ final class CraftMacRenderer {
         }
         box.frame = root.bounds; box.layoutSubtreeIfNeeded(); root.layoutBoxes(in: root.bounds.size)
         synchronizeSheets(boxes.values.filter { $0.kind == "Modal" })
-        for (box, origin, bottom, positionKey) in scrolls {
+        for (box, origin, bottom, positionKey, target) in scrolls {
             guard let scroll = box.control as? NSScrollView, box.kind != "TextInput",
-                  positionKey == box.appliedScrollPositionKey else { continue }
+                  positionKey == box.appliedScrollPositionKey, target == box.appliedScrollTarget else { continue }
             let key = box.props["scrollKey"] as? String ?? ""
             let changed = key != box.scrollKey; box.scrollKey = key
             let maxX = max(0, (scroll.documentView?.frame.width ?? 0) - scroll.contentSize.width)
