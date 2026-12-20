@@ -31,7 +31,9 @@ import {
   renderEntitlements,
   renderOrientations,
   renderPrivacyManifest,
+  renderLocalizedUsageDescriptions,
   renderUsageDescriptions,
+  writeLocalizedUsageDescriptions,
   renderAppBoundDomains,
   renderUrlTypes,
   renderWatchEntitlements,
@@ -185,6 +187,34 @@ describe('Craft iOS builder', () => {
     expect(custom).toContain('A &amp; B &lt;photos&gt;')
     expect(custom).not.toContain('NSMicrophoneUsageDescription')
     expect(renderUsageDescriptions({ ...base, enableVideoRecording: true })).toContain('NSMicrophoneUsageDescription')
+  })
+
+  it('writes translated purpose strings for the keys the Info.plist carries, one InfoPlist.strings per language', () => {
+    const config = {
+      appName: 'Permissions',
+      bundleId: 'dev.craft.permissions',
+      enableCamera: true,
+      usageDescriptions: { NSCameraUsageDescription: 'Shows the courier your door.' },
+      localizedUsageDescriptions: {
+        de: { NSCameraUsageDescription: 'Zeigt dem "Kurier" deine Tür.\nDanke', NSMicrophoneUsageDescription: 'Not carried' },
+        nl: { NSCameraUsageDescription: '  ' },
+      },
+    }
+    expect(renderLocalizedUsageDescriptions(config)).toEqual({
+      de: '"NSCameraUsageDescription" = "Zeigt dem \\"Kurier\\" deine Tür.\\nDanke";\n',
+    })
+    expect(() => renderLocalizedUsageDescriptions({ ...config, localizedUsageDescriptions: { '../x': {} } })).toThrow('not a language code')
+
+    const output = mkdtempSync(join(tmpdir(), 'craft-localized-'))
+    try {
+      mkdirSync(join(output, 'Localizations', 'fr.lproj'), { recursive: true })
+      expect(writeLocalizedUsageDescriptions(output, config)).toEqual(['de'])
+      expect(readFileSync(join(output, 'Localizations', 'de.lproj', 'InfoPlist.strings'), 'utf8')).toContain('Kurier')
+      expect(existsSync(join(output, 'Localizations', 'fr.lproj'))).toBe(false)
+    }
+    finally {
+      rmSync(output, { recursive: true, force: true })
+    }
   })
 
   it('derives independent permission bits and feature dependencies without using purpose strings as feature flags', () => {

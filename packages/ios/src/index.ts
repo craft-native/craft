@@ -243,6 +243,15 @@ export interface CraftConfig {
    */
   usageDescriptions?: Record<string, string>
   /**
+   * The purpose strings in other languages, by language and Info.plist key
+   * (`{ de: { NSCameraUsageDescription: 'Zeigt dem Kurier deine Tür.' } }`).
+   * Written as `<language>.lproj/InfoPlist.strings`, so iOS asks for a
+   * permission in the language the phone is set to. Only keys the app's
+   * Info.plist carries are written; the plist itself keeps the development
+   * language.
+   */
+  localizedUsageDescriptions?: Record<string, Record<string, string>>
+  /**
    * The app's site. With `renderer: "web"` it is the page the web view loads.
    * With `renderer: "native"` and `nativeScreens` there is no web view: its
    * path is the path the app starts on (`/` when unset), and a path no native
@@ -892,6 +901,48 @@ export function renderUsageDescriptions(config: CraftConfig): string {
     .filter((entry): entry is [string, string] => entry !== null)
     .map(([key, value]) => plistString(key, value))
     .join('\n')
+}
+
+const LOCALIZATION_LANGUAGE = /^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/
+
+function stringsLiteral(value: string): string {
+  return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\r?\n/g, '\\n')}"`
+}
+
+/**
+ * `InfoPlist.strings` for each language of `localizedUsageDescriptions`, by
+ * language: the purpose strings the Info.plist carries, translated. A key
+ * the plist does not carry, or an empty translation, is left out (iOS then
+ * falls back to the plist's own sentence).
+ */
+export function renderLocalizedUsageDescriptions(config: CraftConfig): Record<string, string> {
+  const carried = new Set([...renderUsageDescriptions(config).matchAll(/<key>([^<]+)<\/key>/g)].map(match => match[1]))
+  const files: Record<string, string> = {}
+  for (const [language, strings] of Object.entries(config.localizedUsageDescriptions ?? {})) {
+    if (!LOCALIZATION_LANGUAGE.test(language))
+      throw new Error(`localizedUsageDescriptions: "${language}" is not a language code`)
+    const lines = Object.entries(strings ?? {})
+      .filter(([key, value]) => carried.has(key) && typeof value === 'string' && value.trim())
+      .map(([key, value]) => `${stringsLiteral(key)} = ${stringsLiteral(value.trim())};`)
+    if (lines.length)
+      files[language] = `${lines.join('\n')}\n`
+  }
+  return files
+}
+
+/** Where the localized purpose strings live in a generated project. */
+const LOCALIZATIONS_DIR = 'Localizations'
+
+/** Write `Localizations/<language>.lproj/InfoPlist.strings`, replacing what an earlier generation wrote. */
+export function writeLocalizedUsageDescriptions(output: string, config: CraftConfig): string[] {
+  const dir = join(output, LOCALIZATIONS_DIR)
+  rmSync(dir, { recursive: true, force: true })
+  const files = renderLocalizedUsageDescriptions(config)
+  for (const [language, contents] of Object.entries(files)) {
+    mkdirSync(join(dir, `${language}.lproj`), { recursive: true })
+    writeFileSync(join(dir, `${language}.lproj`, 'InfoPlist.strings'), contents)
+  }
+  return Object.keys(files)
 }
 
 export function renderOrientations(config: CraftConfig): string {
@@ -1763,6 +1814,9 @@ function refreshUsageDescriptions(output: string, config: CraftConfig): void {
   const end = plist.lastIndexOf('</dict>')
   if (end < 0) throw new Error('Info.plist must contain a root dictionary')
   writeFileSync(path, `${plist.slice(0, end).trimEnd()}\n${renderUsageDescriptions(config)}\n${plist.slice(end)}`)
+  // Only into a project generated with the folder in its sources.
+  if (existsSync(join(output, LOCALIZATIONS_DIR)))
+    writeLocalizedUsageDescriptions(output, config)
 }
 
 function retirePreviousShellSources(output: string, currentName: string): void {
@@ -1892,6 +1946,7 @@ export async function init(options: InitOptions): Promise<void> {
     .replace(/\{\{APP_TRANSPORT_SECURITY\}\}/g, renderAppTransportSecurity(config))
 
   writeFileSync(join(output, 'Info.plist'), infoPlist)
+  const localizedLanguages = writeLocalizedUsageDescriptions(output, config)
 
   // Generate project.yml for xcodegen
   const projectYmlTemplate = readFileSync(join(TEMPLATES_DIR, 'project.yml.template'), 'utf-8')
@@ -1948,7 +2003,12 @@ export async function init(options: InitOptions): Promise<void> {
   }
 
   const projectYml = projectYmlTemplate
-    .replace(/\{\{NATIVE_FONT_RESOURCES\}\}/g, nativeFontFiles.length ? '      - path: NativeFonts\n        type: folder\n        buildPhase: resources' : '')
+    .replace(/\{\{NATIVE_FONT_RESOURCES\}\}/g, [
+      nativeFontFiles.length ? '      - path: NativeFonts\n        type: folder\n        buildPhase: resources' : '',
+      // A group, not a folder reference, so XcodeGen makes each
+      // `InfoPlist.strings` a variant of one localized resource.
+      localizedLanguages.length ? `      - path: ${LOCALIZATIONS_DIR}\n        buildPhase: resources` : '',
+    ].filter(Boolean).join('\n'))
     .replace(/\{\{CRAFT_RUNTIME_SETTINGS\}\}/g, hasRuntime ? renderRuntimeSettings() : '')
     .replace(/\{\{FEATURE_SETTINGS\}\}/g, renderFeatureSettings(config))
     .replace(/\{\{APP_NAME\}\}/g, name)
