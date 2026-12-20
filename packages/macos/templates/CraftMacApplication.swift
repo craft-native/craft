@@ -356,6 +356,8 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
     var testMenuChoice: String?
     #endif
     var appearanceObservation: NSKeyValueObservation?
+    private var modifierMonitor: Any?
+    private var lastModifierFlags: (command: Bool, shift: Bool, option: Bool, control: Bool) = (false, false, false, false)
     /// The main window's screen, started before AppKit launched, waiting for its window.
     var preparedMain: CraftMacRuntime?
     /// The appearance it started with, which AppKit could not be asked yet.
@@ -458,6 +460,10 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
         appearanceObservation = NSApp.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
             DispatchQueue.main.async { self?.appearanceChanged() }
         }
+        modifierMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            self?.emitModifiers(event.modifierFlags)
+            return event
+        }
         hotKeys.onPress = { [weak self] id in self?.broadcastEvent("craftGlobalShortcut", ["id": id, "accelerator": self?.hotKeys.accelerator(of: id) ?? ""]) }
         hotKeys.registerDeclared(declaredShortcuts)
         for raw in declaredStatusItems { _ = try? makeStatusItem(raw) }
@@ -524,7 +530,30 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
         guard let probe = URL(string: "https://example.com"), let handler = NSWorkspace.shared.urlForApplication(toOpen: probe) else { return false }
         return handler.standardizedFileURL == Bundle.main.bundleURL.standardizedFileURL
     }
+    private func emitModifiers(_ flags: NSEvent.ModifierFlags) {
+        let next = (
+            command: flags.contains(.command),
+            shift: flags.contains(.shift),
+            option: flags.contains(.option),
+            control: flags.contains(.control)
+        )
+        guard next != lastModifierFlags else { return }
+        lastModifierFlags = next
+        broadcastEvent("craftModifierKeys", [
+            "command": next.command,
+            "shift": next.shift,
+            "option": next.option,
+            "control": next.control,
+        ])
+    }
+    func applicationDidBecomeActive(_ notification: Notification) {
+        emitModifiers(NSEvent.modifierFlags)
+    }
+    func applicationDidResignActive(_ notification: Notification) {
+        emitModifiers([])
+    }
     func applicationWillTerminate(_ notification: Notification) {
+        if let monitor = modifierMonitor { NSEvent.removeMonitor(monitor); modifierMonitor = nil }
         hotKeys.unregisterAll()
         appRuntime?.dispose()
         appRuntime = nil

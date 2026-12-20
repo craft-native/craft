@@ -240,6 +240,22 @@ final class CraftMacRuntime {
         pressBox.mouseDown(with: NSEvent.mouseEvent(with: .leftMouseDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!)
         require(runtime.events.last?.0 == "chart-press", "A press on the drawing did not fire onPress")
 
+        // A press and pointer move on the drawing report viewBox coordinates and hit-tested shape ids.
+        let hitSvg = node("hit-svg", "Svg", ["width": 200, "height": 100], [
+            node("shape-us", "Path", [:], props: ["id": "US", "fill": "#4f46e5", "geometry": [0, 10, 10, 1, 90, 10, 1, 90, 90, 1, 10, 90, 4]]),
+        ], props: ["viewBox": "0 0 200 100"], events: ["onPointerMove": "svg-move", "onPress": "svg-press"])
+        renderer.render(node("root", "View", ["flexGrow": 1, "alignItems": "flex-start"], [hitSvg]))
+        runtime.events.removeAll()
+        let hitBox = renderer.boxes["hit-svg"]!
+        let insideWin = hitBox.convert(CGPoint(x: 50, y: 50), to: nil)
+        let outsideWin = hitBox.convert(CGPoint(x: 150, y: 50), to: nil)
+        hitBox.mouseMoved(with: NSEvent.mouseEvent(with: .mouseMoved, location: insideWin, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 0, pressure: 0)!)
+        require(runtime.events.last?.0 == "svg-move" && runtime.events.last?.1["shapeId"] as? String == "US" && abs((runtime.events.last?.1["viewBoxX"] as? Double ?? -1) - 50) < 1, "Pointer move on SVG did not report hit shape: \(String(describing: runtime.events.last))")
+        hitBox.mouseDown(with: NSEvent.mouseEvent(with: .leftMouseDown, location: insideWin, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!)
+        require(runtime.events.last?.0 == "svg-press" && runtime.events.last?.1["shapeId"] as? String == "US", "Press on SVG did not report hit shape: \(String(describing: runtime.events.last))")
+        hitBox.mouseMoved(with: NSEvent.mouseEvent(with: .mouseMoved, location: outsideWin, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 0, pressure: 0)!)
+        require(runtime.events.last?.0 == "svg-move" && runtime.events.last?.1["shapeId"] == nil, "Pointer move outside shape still reported shapeId: \(String(describing: runtime.events.last))")
+
         // CSS colours as the iOS host reads them.
         require(CraftMacColor.css("#f00")?.usingColorSpace(.sRGB)?.redComponent == 1, "#rgb was not read")
         require(abs((CraftMacColor.css("rgba(0, 0, 255, 0.5)")?.alphaComponent ?? 0) - 0.5) < 0.01, "rgba() lost its alpha")
@@ -257,6 +273,12 @@ final class CraftMacRuntime {
     }
 
     static func formChecks(_ renderer: CraftMacRenderer, _ runtime: CraftMacRuntime) {
+        renderer.render(node("root", "View", [:], [
+            node("seg-compat", "SegmentedControl", props: ["segments": ["24h", "7d", "30d"], "selectedIndex": 1]),
+        ]))
+        let compatSeg = renderer.boxes["seg-compat"]!.control as! NSSegmentedControl
+        require(compatSeg.segmentCount == 3 && compatSeg.label(forSegment: 1) == "7d" && compatSeg.selectedSegment == 1, "SegmentedControl did not accept the segments prop")
+
         renderer.render(node("root", "View", [:], [
             node("sections", "SegmentedControl", props: ["controlSize": "large"]),
             node("disabledAction", "Button", props: ["variant": "primary", "disabled": true, "title": "Create"]),

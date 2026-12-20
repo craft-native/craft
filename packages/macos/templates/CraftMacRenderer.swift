@@ -557,6 +557,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
     /// The pointer is over the box, or pressing it: `hoverStyle` and `pressStyle` apply on top of `style`.
     var hovering = false, pressing = false
     var hoverArea: NSTrackingArea?
+    var hoverTracksMove = false
     var gradient: CAGradientLayer?
     var configuredOnce = false
     /// Drag and drop: where a press started (a drag begins 3pt away), and the last position reported to a drop target.
@@ -1263,17 +1264,53 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        let wanted = style["hoverStyle"] is [String: Any] || style["pressStyle"] is [String: Any] || events["onHoverChange"] != nil
-        if !wanted, let area = hoverArea { removeTrackingArea(area); hoverArea = nil; hovering = false; pressing = false }
-        if wanted, hoverArea == nil {
-            let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self)
-            addTrackingArea(area); hoverArea = area
+        let tracksMove = events["onPointerMove"] != nil
+        let wanted = style["hoverStyle"] is [String: Any] || style["pressStyle"] is [String: Any] || events["onHoverChange"] != nil || tracksMove
+        if (!wanted || tracksMove != hoverTracksMove), let area = hoverArea {
+            removeTrackingArea(area); hoverArea = nil; hoverTracksMove = false
+            if !wanted { hovering = false; pressing = false }
         }
+        if wanted, hoverArea == nil {
+            var options: NSTrackingArea.Options = [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect]
+            if tracksMove { options.insert(.mouseMoved) }
+            let area = NSTrackingArea(rect: .zero, options: options, owner: self)
+            addTrackingArea(area); hoverArea = area; hoverTracksMove = tracksMove
+        }
+    }
+    func pointerPayload(for event: NSEvent) -> [String: Any] {
+        let local = convert(event.locationInWindow, from: nil)
+        let w = bounds.width, h = bounds.height
+        let rx = w > 0 ? max(0, min(1, local.x / w)) : 0
+        let ry = h > 0 ? max(0, min(1, local.y / h)) : 0
+        var payload: [String: Any] = [
+            "x": Double((local.x * 100).rounded() / 100),
+            "y": Double((local.y * 100).rounded() / 100),
+            "width": Double((w * 100).rounded() / 100),
+            "height": Double((h * 100).rounded() / 100),
+            "ratioX": Double((rx * 10000).rounded() / 10000),
+            "ratioY": Double((ry * 10000).rounded() / 10000),
+        ]
+        if let svg = control as? CraftMacSvgView {
+            let svgPoint = svg.convert(event.locationInWindow, from: nil)
+            if let hit = svg.hitTest(at: svgPoint) {
+                payload["viewBoxX"] = Double((hit.viewBoxPoint.x * 100).rounded() / 100)
+                payload["viewBoxY"] = Double((hit.viewBoxPoint.y * 100).rounded() / 100)
+                if let shapeId = hit.shapeId { payload["shapeId"] = shapeId }
+            }
+        }
+        return payload
     }
     override func mouseEntered(with event: NSEvent) {
         guard hoverArea != nil, !hovering else { return }
         hovering = true; applyAppearance(animated: true)
-        fire("onHoverChange", ["hovered": true])
+        let pointer = pointerPayload(for: event)
+        var hover = pointer; hover["hovered"] = true
+        fire("onHoverChange", hover)
+        if events["onPointerMove"] != nil { fire("onPointerMove", pointer) }
+    }
+    override func mouseMoved(with event: NSEvent) {
+        guard hoverTracksMove, events["onPointerMove"] != nil else { super.mouseMoved(with: event); return }
+        fire("onPointerMove", pointerPayload(for: event))
     }
     override func mouseExited(with event: NSEvent) {
         guard hovering || pressing else { return }
@@ -1637,8 +1674,8 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
     /// The segments' values, in order; the labels live in the control.
     private(set) var segmentValues: [String] = []
     private func configureSegments(_ segments: NSSegmentedControl, font: NSFont) {
-        // `items` ({ label, value, disabled }) as on iOS, or plain `values` with `selectedIndex`.
-        let items: [[String: Any]] = props["items"] as? [[String: Any]] ?? props["options"] as? [[String: Any]] ?? (props["values"] as? [Any] ?? []).map { ["label": String(describing: $0), "value": String(describing: $0)] }
+        // `items` ({ label, value, disabled }) as on iOS, or plain `values`/`segments` with `selectedIndex`.
+        let items: [[String: Any]] = props["items"] as? [[String: Any]] ?? props["options"] as? [[String: Any]] ?? ((props["values"] as? [Any]) ?? (props["segments"] as? [Any]) ?? []).map { ["label": String(describing: $0), "value": String(describing: $0)] }
         let labels = items.map { $0["label"] as? String ?? CraftMacDates.text($0["value"]) ?? "" }
         // AppKit owns the segments; they are rebuilt only when the choices change, so a selection survives.
         if segments.segmentCount != labels.count || labels.enumerated().contains(where: { segments.label(forSegment: $0.offset) != $0.element }) {
@@ -1786,7 +1823,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         downPoint = event.locationInWindow
         if style["pressStyle"] is [String: Any] { pressing = true; applyAppearance(animated: false) }
         if events["onPress"] != nil {
-            if props["draggable"] as? Bool != true { pressed() }
+            if props["draggable"] as? Bool != true { fire("onPress", pointerPayload(for: event)) }
         } else { super.mouseDown(with: event) }
     }
     override func rightMouseDown(with event: NSEvent) { fire("onLongPress", ["x": event.locationInWindow.x, "y": event.locationInWindow.y]) }
@@ -2590,7 +2627,51 @@ final class CraftMacTable: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
 /// The shapes are not boxes of their own: a change to one redraws its drawing, which keeps its view.
 final class CraftMacSvgView: NSView {
     override var isFlipped: Bool { true }
-    var drawing: [String: Any] = [:] { didSet { needsDisplay = true } }
+    var drawing: [String: Any] = [:] { didSet { cachedHitShapes = nil; needsDisplay = true } }
+    private var cachedHitShapes: [(id: String, path: CGPath, evenOdd: Bool)]?
+
+    private func hitShapes() -> [(id: String, path: CGPath, evenOdd: Bool)] {
+        if let cached = cachedHitShapes { return cached }
+        var out: [(id: String, path: CGPath, evenOdd: Bool)] = []
+        func walk(_ children: [Any], fillRule: String) {
+            for case let shape as [String: Any] in children {
+                let style = shape["style"] as? [String: Any] ?? [:]
+                if style["display"] as? String == "none" { continue }
+                let props = shape["props"] as? [String: Any] ?? [:]
+                let rule = (style["fillRule"] as? String) ?? (props["fillRule"] as? String) ?? fillRule
+                if shape["type"] as? String == "G" {
+                    walk(shape["children"] as? [Any] ?? [], fillRule: rule)
+                    continue
+                }
+                let shapeId = (props["id"] as? String) ?? (props["data-id"] as? String) ?? (props["name"] as? String) ?? (props["testID"] as? String)
+                guard let shapeId, !shapeId.isEmpty, let cgPath = Self.path(props["geometry"]) else { continue }
+                out.append((id: shapeId, path: cgPath, evenOdd: rule == "evenodd"))
+            }
+        }
+        walk(drawing["children"] as? [Any] ?? [], fillRule: "nonzero")
+        cachedHitShapes = out
+        return out
+    }
+
+    func hitTest(at localPoint: CGPoint) -> (viewBoxPoint: CGPoint, shapeId: String?)? {
+        guard bounds.width > 0, bounds.height > 0 else { return nil }
+        var viewTransform = CGAffineTransform.identity
+        if let box = viewBox {
+            let props = drawing["props"] as? [String: Any] ?? [:]
+            guard let transform = Self.transform(box: box, bounds: bounds.size, preserveAspectRatio: props["preserveAspectRatio"] as? String) else { return nil }
+            viewTransform = transform
+        }
+        let vbPoint = localPoint.applying(viewTransform.inverted())
+        for item in hitShapes().reversed() {
+            let bbox = item.path.boundingBoxOfPath
+            let small = bbox.width <= 14 && bbox.height <= 14
+            if !bbox.insetBy(dx: small ? -4 : -1, dy: small ? -4 : -1).contains(vbPoint) { continue }
+            if small || item.path.contains(vbPoint, using: item.evenOdd ? .evenOdd : .winding) {
+                return (vbPoint, item.id)
+            }
+        }
+        return (vbPoint, nil)
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
