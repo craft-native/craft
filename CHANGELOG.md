@@ -1,5 +1,27 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.596...v0.0.597)
+
+## 🚀 Features
+
+- **macos**: emit modifier keys, pointer move with SVG hit-testing, and segments prop ([df32316](https://github.com/craft-native/craft/commit/df32316)) _(by Chris Breuer)_
+- **macos**: persist window appearance and drive segmented controls in tests ([270a5aa](https://github.com/craft-native/craft/commit/270a5aa)) _(by Chris Breuer)_
+- **macos**: reveal scroll targets and fit multiline editors to content ([3ba4c8a](https://github.com/craft-native/craft/commit/3ba4c8a)) _(by Chris Breuer)_
+
+## 🐛 Bug Fixes
+
+- **macos**: distinguish card drags from clicks on nested controls ([43d9c4a](https://github.com/craft-native/craft/commit/43d9c4a)) _(by Chris Breuer)_
+- **macos**: synchronize split panes after restore and resize ([0d261ff](https://github.com/craft-native/craft/commit/0d261ff)) _(by Chris Breuer)_
+- **macos**: preserve native control sizing, appearance and picker identities ([32d05b8](https://github.com/craft-native/craft/commit/32d05b8)) _(by Chris Breuer)_
+- **ios**: keep scroll targets above the system keyboard and its accessory views ([5ecae60](https://github.com/craft-native/craft/commit/5ecae60)) _(by Chris Breuer)_ ([#672](https://github.com/craft-native/craft/issues/672), [stacksjs/tipami#356](https://github.com/stacksjs/tipami/issues/356))
+- **ios**: verify exact labels in live Safari views omitted from app snapshots ([bf7be42](https://github.com/craft-native/craft/commit/bf7be42)) _(by Chris Breuer)_ ([#672](https://github.com/craft-native/craft/issues/672))
+- **ios**: check live web controls during keyboard editing when snapshot labels are absent ([f3e557c](https://github.com/craft-native/craft/commit/f3e557c)) _(by Chris Breuer)_
+- **release**: require npm OIDC and verify repository metadata before publication ([6b4fd6b](https://github.com/craft-native/craft/commit/6b4fd6b)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.594...v0.0.596)
 
 ## 🚀 Features
