@@ -90,7 +90,7 @@ test('a stalled child is stopped and named, not waited on (#597)', () => {
   expect(changelogGenerateLimitMs).toBe(120_000)
   const source = readFileSync(join(import.meta.dir, 'changelog-preview.ts'), 'utf8')
   expect(source.match(/Bun\.spawnSync\(/g)?.length).toBe(source.match(/timeout: changelog(Git|Generate)LimitMs/g)?.length)
-})
+}, 30_000)
 
 test('real merge commit preview has only one linked reference', () => {
   fixture((directory, git) => {

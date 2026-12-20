@@ -98,12 +98,39 @@ function readBlocks(source: string, opening: RegExp): TestBlock[] {
   return blocks
 }
 
+// Last character of a comment or regex. A slash after an operand is
+// division: keep scanning its right-hand side for calls and budgets.
+function slashEnd(source: string, start: number): number {
+  if (source[start + 1] === '/') {
+    const end = source.indexOf('\n', start + 2)
+    return (end < 0 ? source.length : end) - 1
+  }
+  if (source[start + 1] === '*') {
+    const end = source.indexOf('*/', start + 2)
+    return end < 0 ? source.length - 1 : end + 1
+  }
+  let before = start - 1
+  while (before >= 0 && /\s/.test(source[before]!)) before--
+  if (before >= 0 && !'=([{,:;!?&|>'.includes(source[before]!)
+    && !/\b(?:return|throw|case|yield)$/.test(source.slice(Math.max(0, before - 7), before + 1))) return start
+
+  let inClass = false
+  for (let index = start + 1; index < source.length; index++) {
+    const char = source[index]
+    if (char === '\n' || char === '\r') break
+    if (char === '\\') { index++; continue }
+    if (char === '[') inClass = true
+    else if (char === ']') inClass = false
+    else if (char === '/' && !inClass) return index
+  }
+  return start
+}
+
 function matchingParen(source: string, open: number): number | null {
   let depth = 0
   for (let index = open; index < source.length; index++) {
     const character = source[index]!
-    if (character === '/' && source[index + 1] === '/') { index = indexOrEnd(source.indexOf('\n', index)); continue }
-    if (character === '/' && source[index + 1] === '*') { index = indexOrEnd(source.indexOf('*/', index)) + 1; continue }
+    if (character === '/') { index = slashEnd(source, index); continue }
     if (character === '\'' || character === '"' || character === '`') { index = skipString(source, index); continue }
     if (character === '(' || character === '[' || character === '{') depth++
     else if (character === ')' || character === ']' || character === '}') {
@@ -112,28 +139,39 @@ function matchingParen(source: string, open: number): number | null {
     }
   }
   return null
-
-  function indexOrEnd(found: number) { return found === -1 ? source.length : found }
 }
 
-function skipString(source: string, start: number): number {
+function skipString(source: string, start: number, blank?: (from: number, to: number) => void): number {
   const quote = source[start]!
-  for (let index = start + 1; index < source.length; index++) {
+  let text = start + 1
+  for (let index = text; index < source.length; index++) {
     const character = source[index]!
     if (character === '\\') { index++; continue }
     if (quote === '`' && character === '$' && source[index + 1] === '{') {
+      blank?.(text, index)
       let depth = 1
       index += 2
       for (; index < source.length && depth > 0; index++) {
-        if (source[index] === '{') depth++
-        else if (source[index] === '}') depth--
-        else if (source[index] === '\'' || source[index] === '"' || source[index] === '`') index = skipString(source, index)
+        const char = source[index]
+        if (char === '{') depth++
+        else if (char === '}') depth--
+        else if (char === '\'' || char === '"' || char === '`') index = skipString(source, index, blank)
+        else if (char === '/') {
+          const end = slashEnd(source, index)
+          if (end > index) blank?.(index, end + 1)
+          index = end
+        }
       }
+      text = index
       index--
       continue
     }
-    if (character === quote) return index
+    if (character === quote) {
+      blank?.(text, index)
+      return index
+    }
   }
+  blank?.(text, source.length)
   return source.length
 }
 
@@ -152,40 +190,13 @@ export function blankLiterals(source: string): string {
   }
   for (let index = 0; index < source.length; index++) {
     const character = source[index]!
-    if (character === '/' && source[index + 1] === '/') {
-      const end = source.indexOf('\n', index)
-      blank(index, end === -1 ? source.length : end)
-      index = end === -1 ? source.length : end
-      continue
-    }
-    if (character === '/' && source[index + 1] === '*') {
-      const end = source.indexOf('*/', index)
-      blank(index, end === -1 ? source.length : end + 2)
-      index = end === -1 ? source.length : end + 1
-      continue
-    }
-    if (character === '\'' || character === '"' || character === '`') {
-      const end = skipString(source, index)
-      if (character === '`') {
-        // Keep `${ … }` contents: they are expressions, not text.
-        let cursor = index + 1
-        while (cursor < end) {
-          const open = source.indexOf('${', cursor)
-          if (open === -1 || open >= end) break
-          blank(cursor, open)
-          let depth = 1, scan = open + 2
-          for (; scan < end && depth > 0; scan++) {
-            if (source[scan] === '{') depth++
-            else if (source[scan] === '}') depth--
-            else if (source[scan] === '\'' || source[scan] === '"' || source[scan] === '`') scan = skipString(source, scan)
-          }
-          cursor = scan
-        }
-        blank(cursor, end)
-      }
-      else { blank(index + 1, end) }
+    if (character === '/') {
+      const end = slashEnd(source, index)
+      if (end > index) blank(index, end + 1)
       index = end
-      continue
+    }
+    else if (character === '\'' || character === '"' || character === '`') {
+      index = skipString(source, index, blank)
     }
   }
   return out.join('')
