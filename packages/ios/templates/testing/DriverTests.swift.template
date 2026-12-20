@@ -335,6 +335,12 @@ final class DriverTests: XCTestCase {
                 || covers(target.minY, target.maxY, viewport.minY, viewport.maxY))
     }
 
+    // Resolving a web control can outlast a keyboard transition. Discard
+    // the original measurement if the usable area changed during the query.
+    func confirmedScrollTarget(_ frame: CGRect, measuredIn viewport: CGRect, current: CGRect?) -> Bool {
+        current == viewport && visibleScrollFrame(frame, in: viewport)
+    }
+
     func scrollTargetVisible(_ target: XCUIElement?, in viewport: CGRect) -> Bool {
         guard let target, target.exists, target.isHittable else { return false }
         let frame = target.frame
@@ -991,17 +997,27 @@ final class DriverTests: XCTestCase {
             let columns: [CGFloat] = [0.5, 0.12, 0.88]
             var columnIndex = 0
             var previousY: CGFloat?
-            for attempt in 0...12 {
+            func measure() -> (window: CGRect, viewport: CGRect, keyboard: CGRect?)? {
                 guard let snapshot = try? app.snapshot(),
-                      let (windowFrame, content, localKeyboard) = scrollViewport(in: snapshot) else {
+                      let (windowFrame, content, localKeyboard) = scrollViewport(in: snapshot) else { return nil }
+                var keyboard = localKeyboard
+                if keyboard == nil {
+                    let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+                    guard let tree = try? system.snapshot() else { return nil }
+                    keyboard = keyboardFrame(in: tree, window: windowFrame)
+                }
+                let viewport = unobscuredContent(content, keyboard: keyboard)
+                return (windowFrame, viewport, keyboard)
+            }
+            for attempt in 0...12 {
+                guard let (windowFrame, viewport, keyboard) = measure() else {
                     Thread.sleep(forTimeInterval: 0.25)
                     continue
                 }
-                let keyboard = localKeyboard ?? (try? XCUIApplication(bundleIdentifier: "com.apple.springboard").snapshot())
-                    .flatMap { keyboardFrame(in: $0, window: windowFrame) }
-                let viewport = unobscuredContent(content, keyboard: keyboard)
                 let found = element(containing: arg)
-                if scrollTargetVisible(found, in: viewport) {
+                if let found, scrollTargetVisible(found, in: viewport) {
+                    let current = measure()?.viewport
+                    guard confirmedScrollTarget(found.frame, measuredIn: viewport, current: current) else { continue }
                     check(true, "scrollto \(arg)")
                     return
                 }
