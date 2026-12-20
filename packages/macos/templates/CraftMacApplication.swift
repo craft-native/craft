@@ -431,7 +431,27 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
         }
     }
 
-    func applicationWillFinishLaunching(_ notification: Notification) { CraftTrace.mark("will finish launching") }
+    private let appearanceKey = "CraftAppAppearance"
+    private var preferredAppearance: String {
+        switch UserDefaults.standard.string(forKey: appearanceKey) {
+        case "dark": return "dark"
+        case "light": return "light"
+        default: return "system"
+        }
+    }
+
+    private func applyAppAppearance(_ preference: String) {
+        switch preference {
+        case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
+        case "light": NSApp.appearance = NSAppearance(named: .aqua)
+        default: NSApp.appearance = nil
+        }
+    }
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        CraftTrace.mark("will finish launching")
+        if preferredAppearance != "system" { applyAppAppearance(preferredAppearance) }
+    }
     func applicationDidFinishLaunching(_ notification: Notification) {
         CraftTrace.mark("did finish launching")
         CraftTrace.span("menus installed") { installMenus() }
@@ -928,6 +948,13 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
         case "quit":
             reply(true)
             NSApp.perform(#selector(NSApplication.terminate(_:)), with: nil, afterDelay: 0)
+        case "getAppearance": reply(preferredAppearance)
+        case "setAppearance":
+            guard let value = args.first as? String, ["system", "light", "dark"].contains(value) else { reply(NSNull()); return }
+            if value == "system" { UserDefaults.standard.removeObject(forKey: appearanceKey) }
+            else { UserDefaults.standard.set(value, forKey: appearanceKey) }
+            applyAppAppearance(value)
+            reply(preferredAppearance)
         case "getLaunchAtLogin":
             reply(launchAtLoginState())
         case "setLaunchAtLogin":
@@ -1263,6 +1290,11 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
             else { return ["ok": false, "error": "Not a text input"] }
         case "pick":
             if let picker = box.control as? NSPopUpButton, let item = picker.itemArray.first(where: { ($0.representedObject as? String) == action["value"] as? String }) { picker.select(item); box.changed() }
+            else if let segments = box.control as? NSSegmentedControl, let value = action["value"] as? String,
+                    let index = box.segmentValues.firstIndex(of: value), segments.isEnabled(forSegment: index) {
+                segments.selectedSegment = index
+                box.segmentChanged()
+            }
             else if let sidebar = box.control as? CraftMacSidebar, let id = action["value"] as? String {
                 guard let row = (0..<sidebar.outline.numberOfRows).first(where: { (sidebar.outline.item(atRow: $0) as? CraftMacSidebar.Item)?.id == id }) else { return ["ok": false, "error": "Sidebar item not found"] }
                 sidebar.outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
@@ -1303,7 +1335,10 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
                 var node: [String: Any] = ["id": box.props["testID"] as? String ?? box.props["testId"] as? String ?? box.id, "type": box.kind,
                     "nativeClass": box.control.map { String(describing: type(of: $0)) } ?? "NSView", "visible": !box.isHiddenOrHasHiddenAncestor && box.window?.isVisible == true && !box.visibleRect.isEmpty,
                     "frame": [box.frame.minX, box.frame.minY, box.frame.width, box.frame.height]]
-                if let field = box.control as? NSTextField { node["value"] = field.stringValue }
+                if let segments = box.control as? NSSegmentedControl, box.segmentValues.indices.contains(segments.selectedSegment) {
+                    node["value"] = box.segmentValues[segments.selectedSegment]
+                }
+                if let field = box.control as? NSTextField, !(field is NSSecureTextField) { node["value"] = field.stringValue }
                 if let field = box.control as? NSTextField { node["fontSize"] = field.font?.pointSize; node["lines"] = field.maximumNumberOfLines }
                 let frame = box.convert(box.bounds, to: scene.renderer.root)
                 node["windowFrame"] = [frame.minX, frame.minY, frame.width, frame.height]
