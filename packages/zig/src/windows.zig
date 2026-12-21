@@ -2,6 +2,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const bridge_autolaunch = @import("bridge_autolaunch.zig");
 const bridge_error = @import("bridge_error.zig");
+const bridge_log = @import("bridge_log.zig");
 const bridge_origin = @import("bridge_origin.zig");
 const bridge_timers = @import("bridge_timers.zig");
 const bridge_tray = @import("bridge_tray.zig");
@@ -1227,6 +1228,34 @@ fn handleDesktopAction(entry: desktop_window_registry.Entry, kind: []const u8, a
         try global_tray_bridge.?.handleMessageInternal(action, data orelse "");
         return;
     }
+    if (eql(u8, kind, "log")) {
+        var log_bridge = bridge_log.LogBridge.init(std.heap.c_allocator);
+        try log_bridge.handleMessage(action, data orelse "");
+        return;
+    }
+    if (eql(u8, kind, "fs")) {
+        if (comptime bridgeCompiled(.fs)) {
+            if (eql(u8, action, "watch") or eql(u8, action, "unwatch")) {
+                return error.PlatformNotSupported;
+            }
+            if (global_fs_bridge == null) {
+                global_fs_bridge = @import("bridge_fs.zig").FSBridge.init(std.heap.c_allocator);
+            }
+            try global_fs_bridge.?.handleMessageInternal(action, data orelse "");
+            return;
+        }
+        return error.CapabilityDisabled;
+    }
+    if (eql(u8, kind, "shell")) {
+        if (comptime bridgeCompiled(.shell)) {
+            if (global_shell_bridge == null) {
+                global_shell_bridge = @import("bridge_shell.zig").ShellBridge.init(std.heap.c_allocator);
+            }
+            try global_shell_bridge.?.handleMessageInternal(action, data orelse "");
+            return;
+        }
+        return error.CapabilityDisabled;
+    }
     if (eql(u8, kind, "autoLaunch")) {
         if (comptime bridgeCompiled(.auto_launch)) {
             var autolaunch = bridge_autolaunch.AutoLaunchBridge.init(std.heap.c_allocator);
@@ -1701,6 +1730,25 @@ var app_quitting: bool = false;
 var window_class_registered = false;
 var global_tray_handle: ?*anyopaque = null;
 var global_tray_bridge: ?bridge_tray.TrayBridge = null;
+var global_fs_bridge: if (bridgeCompiled(.fs)) ?@import("bridge_fs.zig").FSBridge else void =
+    if (bridgeCompiled(.fs)) null else {};
+var global_shell_bridge: if (bridgeCompiled(.shell)) ?@import("bridge_shell.zig").ShellBridge else void =
+    if (bridgeCompiled(.shell)) null else {};
+
+fn teardownOptionalBridges() void {
+    if (comptime bridgeCompiled(.fs)) {
+        if (global_fs_bridge) |*fs_bridge| {
+            fs_bridge.deinit();
+            global_fs_bridge = null;
+        }
+    }
+    if (comptime bridgeCompiled(.shell)) {
+        if (global_shell_bridge) |*shell_bridge| {
+            shell_bridge.deinit();
+            global_shell_bridge = null;
+        }
+    }
+}
 
 pub fn setQuitOnLastWindowClosed(value: bool) void {
     quit_on_last_window_closed = value;
@@ -2658,6 +2706,15 @@ test "Windows tray lifecycle policy and headless/data_store style wiring (#588, 
     try std.testing.expectEqualStrings("pause-queue", tray_menu.getPendingAction().?);
     dispatchTrayClick("left");
     try std.testing.expect(tray_menu.takePendingClick());
+
+    // Log, fs, and shell desktop routing honor guards and avoid no-op fs.watch (#396, #397).
+    try handleDesktopAction(dummy_entry, "log", "log", "{\"level\":\"info\",\"message\":\"windows probe\"}");
+    try std.testing.expectError(error.UnknownAction, handleDesktopAction(dummy_entry, "log", "badAction", "{}"));
+    try std.testing.expectError(error.PlatformNotSupported, handleDesktopAction(dummy_entry, "fs", "watch", "{\"id\":\"w1\",\"path\":\"C:\\\\Temp\"}"));
+    try std.testing.expectError(error.MissingData, handleDesktopAction(dummy_entry, "fs", "readFile", ""));
+    try std.testing.expectError(error.UrlSchemeNotAllowed, handleDesktopAction(dummy_entry, "shell", "openUrl", "{\"url\":\"javascript:alert(1)\"}"));
+    try std.testing.expectError(error.UnsafeCommand, handleDesktopAction(dummy_entry, "shell", "exec", "{\"command\":\"dir & del *.*\"}"));
+    teardownOptionalBridges();
 }
 
 pub const WindowStyle = struct {
@@ -3275,6 +3332,7 @@ pub const App = struct {
 
     pub fn quit() void {
         app_quitting = true;
+        teardownOptionalBridges();
         app_running = false;
         PostQuitMessage(0);
     }

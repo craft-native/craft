@@ -41,7 +41,7 @@ pub const ShellBridge = struct {
         };
     }
 
-    fn handleMessageInternal(self: *Self, action: []const u8, data: []const u8) !void {
+    pub fn handleMessageInternal(self: *Self, action: []const u8, data: []const u8) !void {
         if (std.mem.eql(u8, action, "exec")) {
             try self.exec(data);
         } else if (std.mem.eql(u8, action, "spawn")) {
@@ -64,14 +64,7 @@ pub const ShellBridge = struct {
     }
 
     fn reportError(self: *Self, action: []const u8, err: anyerror) void {
-        const bridge_err: BridgeError = switch (err) {
-            BridgeError.MissingData => BridgeError.MissingData,
-            BridgeError.InvalidJSON => BridgeError.InvalidJSON,
-            BridgeError.UnsafeCommand => BridgeError.UnsafeCommand,
-            BridgeError.UrlSchemeNotAllowed => BridgeError.UrlSchemeNotAllowed,
-            else => BridgeError.NativeCallFailed,
-        };
-        bridge_error.sendErrorToJS(self.allocator, action, bridge_err);
+        bridge_error.sendErrorToJS(self.allocator, action, bridge_error.fromHandlerError(err));
     }
 
     /// Fire-and-forget spawn used by `openUrl` / `openPath` / `showInFinder`
@@ -551,7 +544,16 @@ pub const ShellBridge = struct {
             };
         } else if (comptime builtin.os.tag == .windows) {
             const argv = shell_url.windowsArgv(url);
-            self.fireAndForget(&argv);
+            const io = io_context.get();
+            var child = std.process.spawn(io, .{
+                .argv = &argv,
+                .stdout = .ignore,
+                .stderr = .ignore,
+                .stdin = .ignore,
+            }) catch return BridgeError.NativeCallFailed;
+            _ = child.wait(io) catch |err| {
+                std.log.debug("child process wait failed: {}", .{err});
+            };
         }
 
         bridge_error.sendResultToJS(self.allocator, "openUrl", "{\"opened\":true}");
@@ -1059,4 +1061,11 @@ test "a payload from before this change still spawns the same program" {
     defer argv.deinit(testing.allocator);
     try testing.expectEqual(@as(usize, 1), argv.items.len);
     try testing.expectEqualStrings("/usr/bin/true", argv.items[0]);
+}
+
+test "ShellBridge guards reject disallowed schemes and unsafe commands (#396, #397)" {
+    try testing.expectError(BridgeError.UrlSchemeNotAllowed, ShellBridge.validateUrl("javascript:alert(1)"));
+    try testing.expectError(BridgeError.UrlSchemeNotAllowed, ShellBridge.validateUrl("ssh://example.com"));
+    try testing.expectError(BridgeError.UnsafeCommand, ShellBridge.validateCommand("ls; rm -rf /"));
+    try testing.expectError(BridgeError.UnsafeCommand, ShellBridge.validatePath("/tmp/a;b"));
 }

@@ -116,7 +116,7 @@ pub const FSBridge = struct {
         };
     }
 
-    fn handleMessageInternal(self: *Self, action: []const u8, data: []const u8) !void {
+    pub fn handleMessageInternal(self: *Self, action: []const u8, data: []const u8) !void {
         if (std.mem.eql(u8, action, "readFile")) {
             try self.readFile(data);
         } else if (std.mem.eql(u8, action, "writeFile")) {
@@ -155,14 +155,7 @@ pub const FSBridge = struct {
     }
 
     fn reportError(self: *Self, action: []const u8, err: anyerror) void {
-        const bridge_err: BridgeError = switch (err) {
-            BridgeError.MissingData => BridgeError.MissingData,
-            BridgeError.InvalidJSON => BridgeError.InvalidJSON,
-            BridgeError.NotFound => BridgeError.NotFound,
-            BridgeError.PermissionDenied => BridgeError.PermissionDenied,
-            else => BridgeError.NativeCallFailed,
-        };
-        bridge_error.sendErrorToJS(self.allocator, action, bridge_err);
+        bridge_error.sendErrorToJS(self.allocator, action, bridge_error.fromHandlerError(err));
     }
 
     /// Read file contents
@@ -682,6 +675,7 @@ pub const FSBridge = struct {
     /// The sink: one change, as a `craft:fs:change` event in the page. On the
     /// main thread, where FSEvents' main-queue callback already is.
     fn deliverToPage(context: ?*anyopaque, id: []const u8, change: fs_watch.ChangeType, path: []const u8) void {
+        if (comptime builtin.os.tag != .macos) return;
         if (context == null) return;
         const allocator = std.heap.c_allocator;
         const script = fs_watch.eventScript(allocator, id, change, path) catch return;
@@ -692,6 +686,7 @@ pub const FSBridge = struct {
     }
 
     fn releasePage(context: ?*anyopaque) void {
+        if (comptime builtin.os.tag != .macos) return;
         if (context == null) return;
         @import("macos.zig").msgSendVoid0(context, "release");
     }
