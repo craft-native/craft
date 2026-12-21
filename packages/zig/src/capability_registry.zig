@@ -22,6 +22,7 @@ const bridge_app = @import("bridge_app.zig");
 const bridge_capabilities = @import("bridge_capabilities.zig");
 const bridge_clipboard = @import("bridge_clipboard_actions.zig");
 const bridge_haptics = @import("bridge_haptics.zig");
+const bridge_prefs = @import("bridge_prefs_actions.zig");
 const bridge_screen = @import("bridge_screen_actions.zig");
 const bridge_timers = @import("bridge_timers.zig");
 const bridge_tray = @import("bridge_tray.zig");
@@ -73,11 +74,7 @@ pub const registry = [_]capabilities.NamespaceDecl{
     .{ .name = "pdf", .status = .undeclared },
     .{ .name = "permissions", .status = .undeclared },
     .{ .name = "power", .status = .undeclared },
-    // Landed after this registry was written, and the conformance test caught
-    // it — which is the mechanism doing its job on a real integration rather
-    // than on a contrived one. A good stage-1 candidate: its action names are
-    // already centralised in bridge_prefs_actions.zig.
-    .{ .name = "prefs", .status = .undeclared },
+    .{ .name = "prefs", .status = .declared, .actions = &bridge_prefs.capability_actions },
     .{ .name = "printing", .status = .undeclared },
     .{ .name = "screen", .status = .declared, .actions = &bridge_screen.capability_actions },
     .{ .name = "screenCapture", .status = .undeclared },

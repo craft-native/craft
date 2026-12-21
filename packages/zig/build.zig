@@ -1828,6 +1828,8 @@ pub fn build(b: *std.Build) void {
         "src/bridge_screen_actions.zig",
         "src/bridge_haptics.zig",
         "src/bridge_timers.zig",
+        "src/bridge_prefs.zig",
+        "src/bridge_prefs_actions.zig",
         "src/bridge_capabilities.zig",
         "src/bridge_capabilities_actions.zig",
         "src/js/craft-bridge.js",

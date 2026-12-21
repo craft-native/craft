@@ -8,6 +8,8 @@
 //! Namespace-qualified on purpose; see `bridge_prefs.zig` for why a bare `get`
 //! would be drained by another bridge's pending replies.
 
+const capabilities = @import("capabilities.zig");
+
 pub const get = "prefs:get";
 pub const set = "prefs:set";
 pub const delete = "prefs:delete";
@@ -17,3 +19,13 @@ pub const info = "prefs:info";
 
 /// What an unrecognised action is reported under. Never the bytes that arrived.
 pub const unknown = "prefs:unknownAction";
+
+/// What craft serves on the `prefs` namespace.
+pub const capability_actions = [_]capabilities.ActionDecl{
+    .{ .name = get, .reply = .result },
+    .{ .name = set, .reply = .result },
+    .{ .name = delete, .reply = .result },
+    .{ .name = clear, .reply = .result },
+    .{ .name = keys, .reply = .result },
+    .{ .name = info, .reply = .result },
+};

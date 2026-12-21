@@ -49,6 +49,12 @@ const declared_sources = [_]struct {
     .{ .namespace = "haptics", .path = "src/bridge_haptics.zig", .source = @embedFile("src/bridge_haptics.zig") },
     .{ .namespace = "timers", .path = "src/bridge_timers.zig", .source = @embedFile("src/bridge_timers.zig") },
     .{
+        .namespace = "prefs",
+        .path = "src/bridge_prefs.zig",
+        .source = @embedFile("src/bridge_prefs.zig"),
+        .names = @embedFile("src/bridge_prefs_actions.zig"),
+    },
+    .{
         .namespace = "capabilities",
         .path = "src/bridge_capabilities.zig",
         .source = @embedFile("src/bridge_capabilities.zig"),
@@ -66,7 +72,7 @@ const dispatcher_source = @embedFile("src/macos.zig");
 /// A ratchet, not a target. It exists so `undeclared` cannot quietly become
 /// where surfaces go to avoid being audited — the number may only ever be
 /// lowered, and lowering it is what "declaring a namespace" costs.
-const max_undeclared: usize = 45;
+const max_undeclared: usize = 44;
 
 /// The injected bridge script, so the channel list can be checked against the
 /// events the page actually subscribes to.
@@ -420,6 +426,7 @@ test "the manifest renders and parses" {
     const namespaces = parsed.value.object.get("namespaces").?.object;
     try testing.expectEqual(registry.len, namespaces.count());
     try testing.expectEqualStrings("declared", namespaces.get("clipboard").?.object.get("status").?.string);
+    try testing.expectEqualStrings("declared", namespaces.get("prefs").?.object.get("status").?.string);
     try testing.expectEqualStrings("unavailable", namespaces.get("updater").?.object.get("status").?.string);
 
     // Every channel is reported, including the dead ones — an app has to be

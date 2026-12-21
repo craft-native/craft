@@ -43,14 +43,15 @@ const is_supported_os = builtin.os.tag == .macos or builtin.os.tag == .linux or 
 const log = logging.prefs;
 const BridgeError = bridge_error.BridgeError;
 
-const actions = @import("bridge_prefs_actions.zig");
+pub const A = @import("bridge_prefs_actions.zig");
+pub const capability_actions = A.capability_actions;
 
-pub const action_get = actions.get;
-pub const action_set = actions.set;
-pub const action_delete = actions.delete;
-pub const action_clear = actions.clear;
-pub const action_keys = actions.keys;
-pub const action_info = actions.info;
+pub const action_get = A.get;
+pub const action_set = A.set;
+pub const action_delete = A.delete;
+pub const action_clear = A.clear;
+pub const action_keys = A.keys;
+pub const action_info = A.info;
 
 /// The action every reply about an unrecognised action is filed under.
 ///
@@ -60,7 +61,7 @@ pub const action_info = actions.info;
 /// bare name; and `sendErrorToJS` interpolates the action into a single-quoted
 /// JS literal with no escaping, so echoing caller-supplied bytes is an
 /// injection. Every action string this file passes is a compile-time constant.
-pub const action_unknown = actions.unknown;
+pub const action_unknown = A.unknown;
 
 pub const PrefsBridge = struct {
     allocator: std.mem.Allocator,
@@ -97,17 +98,17 @@ pub const PrefsBridge = struct {
     }
 
     fn handleMessageInternal(self: *Self, action: []const u8, data: []const u8) !void {
-        if (std.mem.eql(u8, action, action_get)) {
+        if (std.mem.eql(u8, action, A.get)) {
             try self.handleGet(data);
-        } else if (std.mem.eql(u8, action, action_set)) {
+        } else if (std.mem.eql(u8, action, A.set)) {
             try self.handleSet(data);
-        } else if (std.mem.eql(u8, action, action_delete)) {
+        } else if (std.mem.eql(u8, action, A.delete)) {
             try self.handleDelete(data);
-        } else if (std.mem.eql(u8, action, action_clear)) {
+        } else if (std.mem.eql(u8, action, A.clear)) {
             try self.handleClear();
-        } else if (std.mem.eql(u8, action, action_keys)) {
+        } else if (std.mem.eql(u8, action, A.keys)) {
             try self.handleKeys();
-        } else if (std.mem.eql(u8, action, action_info)) {
+        } else if (std.mem.eql(u8, action, A.info)) {
             try self.handleInfo();
         } else {
             return BridgeError.UnknownAction;
