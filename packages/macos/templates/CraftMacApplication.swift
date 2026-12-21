@@ -510,8 +510,19 @@ final class CraftMacScene: NSObject, NSWindowDelegate {
             .filter { $0.window === window && $0.sidebarIndex != nil }
             .min { depth($0) < depth($1) }
     }
+    var inspectorSplit: CraftMacSplit? {
+        func depth(_ view: NSView) -> Int { var count = 0, current = view.superview; while let next = current { count += 1; current = next.superview }; return count }
+        return renderer.boxes.values.compactMap { $0.control as? CraftMacSplit }
+            .filter { $0.window === window && $0.inspectorIndex != nil }
+            .min { depth($0) < depth($1) }
+    }
     @objc func toggleSidebar(_ sender: Any?) { sidebarSplit?.toggleSidebar(sender) }
+    @objc func toggleInspector(_ sender: Any?) { inspectorSplit?.toggleInspector(sender) }
     @objc func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(toggleInspector(_:)) {
+            guard let split = inspectorSplit else { return false }
+            return split.validateMenuItem(item)
+        }
         guard item.action == #selector(toggleSidebar(_:)) else { return true }
         guard let split = sidebarSplit else { return false }
         return split.validateMenuItem(item)
@@ -813,6 +824,7 @@ final class CraftMacScene: NSObject, NSWindowDelegate {
     }
     func windowWillClose(_ notification: Notification) {
         popoverController.closeAll()
+        CraftMacFontPanelCoordinator.shared.close(token: ObjectIdentifier(self))
         runtime.dispose()
         CraftMacApplication.shared.scenes.removeValue(forKey: name)
         // The app's other windows learn it is gone (its tabs closed with it), so none waits on it.
@@ -1293,6 +1305,8 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
         let view = NSMenu(title: "View")
         let sidebar = view.addItem(withTitle: "Hide Sidebar", action: #selector(CraftMacSplit.toggleSidebar(_:)), keyEquivalent: "s")
         sidebar.keyEquivalentModifierMask = [.control, .command]
+        let inspector = view.addItem(withTitle: "Hide Inspector", action: #selector(CraftMacSplit.toggleInspector(_:)), keyEquivalent: "i")
+        inspector.keyEquivalentModifierMask = [.control, .command]
         view.addItem(.separator())
         let back = view.addItem(withTitle: "Back", action: #selector(navigateBack(_:)), keyEquivalent: "[")
         back.target = self
@@ -1487,6 +1501,28 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
         case "closePopover", "hidePopover":
             let popoverId = (args.first as? String) ?? (options["id"] as? String)
             reply(scene?.closePopover(id: popoverId) ?? false)
+        case "openFontPanel":
+            guard let scene else { reply(["opened": false]); return }
+            let family = (options["family"] as? String) ?? (options["fontFamily"] as? String)
+            let size = (options["size"] as? NSNumber).map { CGFloat($0.doubleValue) }
+            let weight = options["weight"] ?? options["fontWeight"]
+            let result = CraftMacFontPanelCoordinator.shared.open(
+                family: family,
+                size: size,
+                weight: weight,
+                token: ObjectIdentifier(scene),
+                orderFront: true
+            ) { [weak scene] payload in
+                guard let scene else { return }
+                var detail = payload
+                detail["window"] = scene.name
+                scene.runtime.send("CRAFT_EVENT", ["event": "craft:fontPanel:change", "detail": detail])
+            }
+            reply(result)
+        case "closeFontPanel":
+            if let scene { CraftMacFontPanelCoordinator.shared.close(token: ObjectIdentifier(scene)) }
+            else { CraftMacFontPanelCoordinator.shared.close() }
+            reply(true)
         case "holdQuit": scene?.holdsQuit = args.first as? Bool != false; reply(true)
         case "quitReady": if let scene { quitReady(scene: scene.name, token: args.first as? String) }; reply(true)
         default: reply(["error": "Unsupported desktop operation: \(method)"])

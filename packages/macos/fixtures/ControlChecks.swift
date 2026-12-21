@@ -59,6 +59,7 @@ final class CraftMacRuntime {
         formChecks(renderer, runtime)
         tableChecks(renderer, runtime, window)
         splitChecks(renderer, runtime, window)
+        appKitControlsChecks(renderer, runtime, window)
         suggestionChecks(renderer, runtime, window)
         require(runtime.errors.isEmpty, "The renderer reported an unsupported control: \(runtime.errors)")
         print("PASS native drawings, segmented controls, sliders and date pickers, tables, split views, suggestions")
@@ -970,5 +971,138 @@ final class CraftMacRuntime {
 
         renderer.render(node("root", "View", ["flexGrow": 1], []))
         _ = window
+    }
+
+    static func appKitControlsChecks(_ renderer: CraftMacRenderer, _ runtime: CraftMacRuntime, _ window: NSWindow) {
+        let originalStyleMask = window.styleMask
+        defer { window.styleMask = originalStyleMask }
+
+        // 1. NSTabView (`TabView`) with top tabs bezel border and controlled/user switching (#678)
+        runtime.events.removeAll()
+        renderer.render(node("root", "View", ["flexGrow": 1, "flexDirection": "column"], [
+            node("prefs-tabs", "TabView", ["width": 380, "height": 220], [
+                node("tab-account", "View", ["flexGrow": 1], [
+                    node("tab-account-text", "Text", ["height": 20], props: ["text": "Account Information"]),
+                ], props: ["tabId": "account", "label": "Account Information"]),
+                node("tab-mailbox", "View", ["flexGrow": 1], [
+                    node("tab-mailbox-text", "Text", ["height": 20], props: ["text": "Mailbox Behaviors"]),
+                ], props: ["tabId": "mailbox", "label": "Mailbox Behaviors"]),
+                node("tab-server", "View", ["flexGrow": 1], [
+                    node("tab-server-text", "Text", ["height": 20], props: ["text": "Server Settings"]),
+                ], props: ["tabId": "server", "label": "Server Settings"]),
+            ], props: ["tabViewType": "topTabsBezelBorder", "selectedIndex": 0], events: ["onChange": "tabChanged"]),
+        ]))
+        renderer.root.frame = CGRect(x: 0, y: 0, width: 400, height: 400)
+        renderer.root.needsLayout = true
+        renderer.root.layoutSubtreeIfNeeded()
+
+        let tabView = renderer.boxes["prefs-tabs"]!.control as! CraftMacTabView
+        require(tabView.tabViewType == .topTabsBezelBorder, "TabView did not default to .topTabsBezelBorder")
+        require(tabView.numberOfTabViewItems == 3, "TabView did not create 3 tabs: \(tabView.numberOfTabViewItems)")
+        require(tabView.tabViewItem(at: 0).label == "Account Information" && tabView.tabViewItem(at: 2).label == "Server Settings", "TabView labels mismatch")
+        require((tabView.selectedTabViewItem?.identifier as? String) == "account", "Initial tab selection failed")
+        require(runtime.events.isEmpty, "Initial TabView render must not fire onChange")
+
+        tabView.selectTabViewItem(at: 2)
+        let tabEvent = runtime.events.last { $0.0 == "tabChanged" }
+        require(tabEvent != nil && (tabEvent!.1["index"] as? Int) == 2 && (tabEvent!.1["value"] as? String) == "server",
+                "TabView selection did not emit index/value onChange: \(runtime.events)")
+
+        // Borderless `.noTabsNoBorder` mode
+        renderer.render(node("root", "View", ["flexGrow": 1], [
+            node("prefs-tabs", "TabView", ["width": 380, "height": 200], [
+                node("tab-account", "View", ["flexGrow": 1], [], props: ["tabId": "account", "label": "Account"]),
+                node("tab-server", "View", ["flexGrow": 1], [], props: ["tabId": "server", "label": "Server"]),
+            ], props: ["tabViewType": "noTabsNoBorder", "selectedTab": "server"]),
+        ]))
+        require(tabView.tabViewType == .noTabsNoBorder && (tabView.selectedTabViewItem?.identifier as? String) == "server",
+                "TabView did not switch to .noTabsNoBorder + selectedTab")
+
+        // 2. NSBox (`GroupBox` + `Separator`), NSColorWell (`ColorWell`), and NSFontPanel (`FontPicker`) (#678)
+        runtime.events.removeAll()
+        renderer.render(node("root", "View", ["flexGrow": 1, "flexDirection": "column", "gap": 8], [
+            node("grp", "GroupBox", ["width": 360], [
+                node("grp-label", "Text", ["height": 20], props: ["text": "Outgoing Mail Server"]),
+            ], props: ["title": "SMTP Settings"]),
+            node("sep", "Separator", ["width": 360], []),
+            node("color", "ColorWell", ["width": 44, "height": 26], props: [
+                "value": "#3366cc",
+                "colorWellStyle": "minimal",
+                "accessibilityLabel": "Quote Color",
+            ], events: ["onChange": "colorChanged"]),
+            node("font", "FontPicker", ["width": 260, "height": 28], props: [
+                "family": "Helvetica Neue",
+                "size": 14,
+            ], events: ["onChange": "fontChanged"]),
+        ]))
+        renderer.root.needsLayout = true
+        renderer.root.layoutSubtreeIfNeeded()
+
+        let groupBox = renderer.boxes["grp"]!.control as! NSBox
+        require(groupBox.boxType == .primary && groupBox.title == "SMTP Settings" && groupBox.titlePosition == .atTop,
+                "GroupBox did not configure primary NSBox with title")
+        require(renderer.boxes["grp-label"]!.isDescendant(of: groupBox), "GroupBox child was not mounted inside NSBox.contentView")
+
+        let separator = renderer.boxes["sep"]!.control as! NSBox
+        require(separator.boxType == .separator, "Separator did not configure NSBox.BoxType.separator")
+
+        let colorWell = renderer.boxes["color"]!.control as! NSColorWell
+        require(CraftMacColor.hexString(of: colorWell.color) == "#3366cc", "ColorWell initial color mismatch: \(CraftMacColor.hexString(of: colorWell.color))")
+        if #available(macOS 13.0, *) {
+            require(colorWell.colorWellStyle == .minimal, "ColorWell did not apply .minimal style")
+        }
+        colorWell.color = NSColor(srgbRed: 1, green: 0.2, blue: 0, alpha: 1)
+        renderer.boxes["color"]!.colorChanged()
+        let colorEvt = runtime.events.last { $0.0 == "colorChanged" }
+        require(colorEvt != nil && (colorEvt!.1["hex"] as? String) == "#ff3300",
+                "ColorWell onChange did not emit expected hex: \(runtime.events)")
+
+        let fontPicker = renderer.boxes["font"]!.control as! CraftMacFontPicker
+        require(fontPicker.previewField.stringValue.contains("14"), "FontPicker did not format initial font size: \(fontPicker.previewField.stringValue)")
+        let chosenFont = NSFont(name: "Courier", size: 16) ?? NSFont.monospacedSystemFont(ofSize: 16, weight: .regular)
+        fontPicker.applySelectedFont(chosenFont)
+        let fontEvt = runtime.events.last { $0.0 == "fontChanged" }
+        require(fontEvt != nil && (fontEvt!.1["size"] as? Double) == 16 && (fontEvt!.1["family"] as? String)?.isEmpty == false,
+                "FontPicker onChange did not report selected font: \(runtime.events)")
+
+        // 3. Full-height NSSplitViewController sidebar & trailing inspector pane (#678)
+        runtime.events.removeAll()
+        renderer.render(node("root", "View", ["flexGrow": 1], [
+            node("full-split", "SplitView", ["flexGrow": 1], [
+                node("fs-sidebar", "Sidebar", [:], props: ["minSize": 140, "maxSize": 260, "collapsible": true, "sections": [["id": "inbox", "label": "Inbox"]]]),
+                node("fs-content", "View", [:], [node("fs-content-txt", "Text", [:], props: ["text": "Main"])], props: ["minSize": 180]),
+                node("fs-inspector", "View", [:], [node("fs-insp-txt", "Text", [:], props: ["text": "Inspector"])], props: ["role": "inspector", "minSize": 160, "maxSize": 320]),
+            ], props: ["fullHeightSidebar": true, "inspector": true, "animateCollapse": false], events: ["onCollapseChange": "splitCollapse"]),
+        ]))
+        renderer.root.frame = CGRect(x: 0, y: 0, width: 800, height: 500)
+        renderer.root.needsLayout = true
+        renderer.root.layoutSubtreeIfNeeded()
+
+        let fullSplit = renderer.boxes["full-split"]!.control as! CraftMacSplit
+        require(fullSplit.fullHeightSidebar, "SplitView did not record fullHeightSidebar")
+        require(fullSplit.splitController != nil, "fullHeightSidebar SplitView did not instantiate NSSplitViewController")
+        let items = fullSplit.splitController!.splitViewItems
+        require(items.count == 3, "NSSplitViewController did not register 3 split view items: \(items.count)")
+        require(items[0].behavior == .sidebar && items[0].allowsFullHeightLayout, "Leading item is not a full-height sidebar NSSplitViewItem")
+        if #available(macOS 14.0, *) {
+            require(items[2].behavior == .inspector && items[2].allowsFullHeightLayout, "Trailing item is not a full-height inspector NSSplitViewItem")
+        } else {
+            require(items[2].canCollapse, "Trailing inspector item must be collapsible")
+        }
+        require(window.styleMask.contains(.fullSizeContentView), "fullHeightSidebar did not enable .fullSizeContentView on window")
+        require(fullSplit.inspectorIndex == 2, "inspectorIndex did not resolve trailing inspector pane")
+
+        fullSplit.toggleInspector(nil)
+        require(items[2].isCollapsed, "toggleInspector did not collapse inspector pane")
+        fullSplit.toggleInspector(nil)
+        require(!items[2].isCollapsed, "Second toggleInspector did not re-expand inspector pane")
+
+        fullSplit.toggleSidebar(nil)
+        require(items[0].isCollapsed, "toggleSidebar did not collapse full-height sidebar")
+        fullSplit.toggleSidebar(nil)
+        require(!items[0].isCollapsed, "Second toggleSidebar did not re-expand full-height sidebar")
+
+        renderer.render(node("root", "View", ["flexGrow": 1], []))
+        renderer.root.frame = CGRect(x: 0, y: 0, width: 400, height: 400)
     }
 }

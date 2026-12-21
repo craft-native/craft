@@ -88,6 +88,24 @@ enum CraftMacColor {
         let named: [String: (CGFloat, CGFloat, CGFloat)] = ["red": (1, 0, 0), "green": (0, 0.5, 0), "blue": (0, 0, 1), "gray": (0.5, 0.5, 0.5), "grey": (0.5, 0.5, 0.5)]
         return named[text].map { NSColor(srgbRed: $0.0, green: $0.1, blue: $0.2, alpha: 1) }
     }
+
+    static func rgbaComponents(of color: NSColor) -> (r: Int, g: Int, b: Int, a: Double) {
+        let resolved = color.usingColorSpace(.sRGB) ?? color
+        let r = Int((min(max(resolved.redComponent, 0), 1) * 255).rounded())
+        let g = Int((min(max(resolved.greenComponent, 0), 1) * 255).rounded())
+        let b = Int((min(max(resolved.blueComponent, 0), 1) * 255).rounded())
+        let a = Double(min(max(resolved.alphaComponent, 0), 1))
+        return (r, g, b, a)
+    }
+
+    static func hexString(of color: NSColor, includeAlpha: Bool = false) -> String {
+        let (r, g, b, a) = rgbaComponents(of: color)
+        if includeAlpha || a < 0.999 {
+            let alphaByte = Int((a * 255).rounded())
+            return String(format: "#%02x%02x%02x%02x", r, g, b, alphaByte)
+        }
+        return String(format: "#%02x%02x%02x", r, g, b)
+    }
 }
 
 /// A DatePicker's values as the iOS host reads and writes them: `2026-10-12`, `07:30` (today), `2026-10-12T07:30`
@@ -663,6 +681,9 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         pointerDragging = false
         suggestions?.close()
         suggestions = nil
+        if let well = control as? NSColorWell, well.isActive { well.deactivate() }
+        (control as? CraftMacFontPicker)?.teardown()
+        (control as? CraftMacSplit)?.teardown()
         #if CRAFT_MAPS
         // Its moves, photo downloads and marker handlers go with it.
         (control as? CraftMacMapView)?.destroy()
@@ -820,6 +841,27 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             NotificationCenter.default.addObserver(self, selector: #selector(scrollBoundsChanged), name: NSView.boundsDidChangeNotification, object: scroll.contentView)
         case "Sidebar": control = CraftMacSidebar(box: self)
         case "SplitView": control = CraftMacSplit(box: self)
+        case "TabView": control = CraftMacTabView(box: self)
+        case "GroupBox", "Box":
+            let box = NSBox(frame: .zero)
+            box.boxType = .primary
+            box.titlePosition = .noTitle
+            let content = CraftMacFlow()
+            content.style = ["flexDirection": "column"]
+            box.contentView = content
+            flow = content
+            control = box
+        case "Separator":
+            let sep = NSBox(frame: .zero)
+            sep.boxType = .separator
+            sep.titlePosition = .noTitle
+            control = sep
+        case "ColorWell":
+            let well = NSColorWell(frame: .zero)
+            well.target = self
+            well.action = #selector(colorChanged)
+            control = well
+        case "FontPicker": control = CraftMacFontPicker(box: self)
         case "Svg": control = CraftMacSvgView()
         #if CRAFT_MAPS
         case "Map": control = CraftMacMapView(box: self)
@@ -1033,6 +1075,10 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         #endif
         if let sidebar = control as? CraftMacSidebar { sidebar.configure(props) }
         if let split = control as? CraftMacSplit { split.configure(props) }
+        if let tabView = control as? CraftMacTabView { tabView.configure(props) }
+        if let nsBox = control as? NSBox { configureGroupBox(nsBox, font: font, label: label, identifier: identifier) }
+        if let well = control as? NSColorWell { configureColorWell(well, label: label, identifier: identifier) }
+        if let fontPicker = control as? CraftMacFontPicker { fontPicker.configure(props, label: label, identifier: identifier) }
         if let segments = control as? NSSegmentedControl { configureSegments(segments, font: font) }
         if let slider = control as? NSSlider { configureSlider(slider) }
         if let picker = control as? NSDatePicker { configureDatePicker(picker) }
@@ -1843,6 +1889,21 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         } else if kind == "ScrollView" || kind == "FlatList" || kind == "SectionList" || kind == "Sidebar" { size = CGSize(width: limit, height: 100) }
         else if kind == "WebView" || kind == "Map" { size = CGSize(width: limit, height: 300) }
         else if let split = control as? CraftMacSplit { size = split.fitting(width: limit) }
+        else if let tabView = control as? CraftMacTabView { size = tabView.fitting(width: limit) }
+        else if let nsBox = control as? NSBox {
+            if nsBox.boxType == .separator {
+                let vertical = (props["orientation"] as? String) == "vertical"
+                size = vertical ? CGSize(width: 1, height: max(1, dimension(style["height"], base: 1000) ?? 20)) : CGSize(width: limit, height: 1)
+            } else {
+                let margins = nsBox.contentViewMargins
+                let innerWidth = max(1, limit - margins.width * 2 - 8)
+                let contentSize = flow?.fitting(width: innerWidth, stretchChildren: false) ?? .zero
+                let titleChrome: CGFloat = nsBox.titlePosition == .noTitle ? 8 : 26
+                size = CGSize(width: min(limit, max(contentSize.width + margins.width * 2 + 8, 40)), height: contentSize.height + margins.height * 2 + titleChrome)
+            }
+        }
+        else if control is NSColorWell { size = CGSize(width: 44, height: 26) }
+        else if control is CraftMacFontPicker { size = CGSize(width: min(limit, 220), height: 28) }
         // A drawing's height follows its viewBox's proportions when no style gives one, as on iOS.
         else if let drawing = control as? CraftMacSvgView { size = CGSize(width: limit, height: drawing.viewBox.map { limit * $0.height / $0.width } ?? 0) }
         else if kind == "Icon" { size = CGSize(width: 18, height: 18) }
@@ -1864,7 +1925,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         if let maximum = dimension(style["maxWidth"], base: width) { size.width = min(size.width, maximum) }
         // A naturally sized column can be narrower than its measurement limit.
         // Measure its wrapped children again at the width it will actually get.
-        if let flow, !(control is NSScrollView), style["flexDirection"] as? String != "row" {
+        if let flow, !(control is NSScrollView), !(control is NSBox), style["flexDirection"] as? String != "row" {
             size.height = flow.fitting(width: size.width).height
         }
         size.height = dimension(style["height"], base: 1000) ?? size.height
@@ -2064,6 +2125,97 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
     @objc func datePicked() {
         guard let picker = control as? NSDatePicker else { return }
         fireValue(CraftMacDates.event(picker.dateValue, mode: datePickerMode))
+    }
+
+    private func configureGroupBox(_ nsBox: NSBox, font: NSFont, label: String?, identifier: String) {
+        let variant = (props["variant"] as? String) ?? (props["boxType"] as? String) ?? ""
+        let isSeparator = kind == "Separator" || variant == "separator"
+        if isSeparator {
+            nsBox.boxType = .separator
+            nsBox.titlePosition = .noTitle
+            nsBox.title = ""
+            flow = nil
+        } else {
+            nsBox.boxType = variant == "custom" ? .custom : .primary
+            let title = props["title"] as? String ?? ""
+            nsBox.title = title
+            if title.isEmpty {
+                nsBox.titlePosition = .noTitle
+            } else {
+                let posMap: [String: NSBox.TitlePosition] = [
+                    "noTitle": .noTitle,
+                    "aboveTop": .aboveTop,
+                    "atTop": .atTop,
+                    "belowTop": .belowTop,
+                    "aboveBottom": .aboveBottom,
+                    "atBottom": .atBottom,
+                    "belowBottom": .belowBottom,
+                ]
+                nsBox.titlePosition = posMap[props["titlePosition"] as? String ?? ""] ?? .atTop
+            }
+            nsBox.titleFont = font
+            if nsBox.boxType == .custom {
+                nsBox.borderType = .lineBorder
+                if let bg = style["backgroundColor"] { nsBox.fillColor = CraftMacColor.parse(bg, fallback: .clear) }
+                if let border = style["borderColor"] { nsBox.borderColor = CraftMacColor.parse(border, fallback: .separatorColor) }
+                if let radius = number(style["borderRadius"]) { nsBox.cornerRadius = radius }
+            }
+            let padX = number(props["paddingHorizontal"]) ?? number(props["contentMarginX"]) ?? 10
+            let padY = number(props["paddingVertical"]) ?? number(props["contentMarginY"]) ?? 8
+            nsBox.contentViewMargins = CGSize(width: max(0, padX), height: max(0, padY))
+            if flow == nil {
+                let content = CraftMacFlow()
+                content.style = style
+                nsBox.contentView = content
+                flow = content
+            }
+        }
+        nsBox.setAccessibilityIdentifier(identifier)
+        if let accessible = label ?? (nsBox.title.isEmpty ? nil : nsBox.title) {
+            nsBox.setAccessibilityLabel(accessible)
+        }
+    }
+
+    private func configureColorWell(_ well: NSColorWell, label: String?, identifier: String) {
+        let rawColor = props["value"] ?? props["color"]
+        if let rawColor {
+            let parsed = CraftMacColor.parse(rawColor, fallback: .controlAccentColor)
+            if CraftMacColor.hexString(of: well.color, includeAlpha: true) != CraftMacColor.hexString(of: parsed, includeAlpha: true) {
+                well.color = parsed
+            }
+        }
+        well.isEnabled = props["disabled"] as? Bool != true
+        let supportsAlpha = props["supportsAlpha"] as? Bool == true
+        if #available(macOS 13.0, *) {
+            let styleName = (props["colorWellStyle"] as? String) ?? (props["style"] as? String) ?? (props["variant"] as? String) ?? "default"
+            switch styleName {
+            case "minimal": well.colorWellStyle = .minimal
+            case "expanded": well.colorWellStyle = .expanded
+            default: well.colorWellStyle = .default
+            }
+        }
+        if #available(macOS 14.0, *) {
+            well.supportsAlpha = supportsAlpha
+        }
+        if supportsAlpha { NSColorPanel.shared.showsAlpha = true }
+        well.setAccessibilityIdentifier(identifier)
+        well.setAccessibilityLabel(label ?? "Color")
+    }
+
+    @objc func colorChanged() {
+        guard let well = control as? NSColorWell else { return }
+        let supportsAlpha = props["supportsAlpha"] as? Bool == true
+        let hex = CraftMacColor.hexString(of: well.color, includeAlpha: supportsAlpha)
+        let (r, g, b, a) = CraftMacColor.rgbaComponents(of: well.color)
+        fireValue([
+            "value": hex,
+            "color": hex,
+            "hex": hex,
+            "r": r,
+            "g": g,
+            "b": b,
+            "a": a,
+        ])
     }
 
     @objc func changed() {
@@ -2577,14 +2729,417 @@ final class CraftMacSidebar: NSScrollView, NSOutlineViewDataSource, NSOutlineVie
     }
 }
 
+/// Flipped container for one `NSTabViewItem`'s child subtree so Craft's top-left layout fills `contentRect` cleanly (#678).
+final class CraftMacTabPane: NSView {
+    let box: CraftMacBox
+    init(box: CraftMacBox) {
+        self.box = box
+        super.init(frame: .zero)
+        autoresizingMask = [.width, .height]
+        addSubview(box)
+    }
+    required init?(coder: NSCoder) { fatalError("Native tab panes are created from STX") }
+    override var isFlipped: Bool { true }
+    override func layout() {
+        super.layout()
+        box.frame = bounds
+    }
+}
+
+/// Native `NSTabView` container supporting `.topTabsBezelBorder`, `.noTabsNoBorder`, and controlled tab selection (#678).
+final class CraftMacTabView: NSTabView, NSTabViewDelegate {
+    weak var box: CraftMacBox?
+    private(set) var boxes: [CraftMacBox] = []
+    private var tabSpecs: [(id: String, label: String)] = []
+    private var isUpdating = false
+
+    init(box: CraftMacBox) {
+        self.box = box
+        super.init(frame: .zero)
+        self.delegate = self
+        self.tabViewType = .topTabsBezelBorder
+    }
+    required init?(coder: NSCoder) { fatalError("Native tab views are created from STX") }
+
+    func configure(_ props: [String: Any]) {
+        isUpdating = true
+        defer { isUpdating = false }
+        let rawType = (props["tabViewType"] as? String) ?? (props["variant"] as? String) ?? "topTabsBezelBorder"
+        switch rawType {
+        case "noTabs", "noTabsNoBorder", "borderless": tabViewType = .noTabsNoBorder
+        case "noTabsBezelBorder": tabViewType = .noTabsBezelBorder
+        case "noTabsLineBorder": tabViewType = .noTabsLineBorder
+        case "bottomTabs", "bottomTabsBezelBorder": tabViewType = .bottomTabsBezelBorder
+        case "leftTabs", "leftTabsBezelBorder": tabViewType = .leftTabsBezelBorder
+        case "rightTabs", "rightTabsBezelBorder": tabViewType = .rightTabsBezelBorder
+        default: tabViewType = .topTabsBezelBorder
+        }
+        if let sizeName = props["controlSize"] as? String {
+            switch sizeName {
+            case "mini": controlSize = .mini
+            case "small": controlSize = .small
+            case "large": controlSize = .large
+            default: controlSize = .regular
+            }
+        }
+        applySelectedProp(props)
+    }
+
+    func setTabs(_ children: [CraftMacBox], props: [String: Any]) {
+        isUpdating = true
+        defer { isUpdating = false }
+
+        let shown = children.filter { $0.kind != "Modal" }
+        let rawTabs = props["tabs"] as? [Any] ?? []
+        var specs: [(id: String, label: String)] = []
+        for (index, child) in shown.enumerated() {
+            let tabEntry = index < rawTabs.count ? rawTabs[index] : nil
+            let entryDict = tabEntry as? [String: Any]
+            let tabId = (entryDict?["id"] as? String)
+                ?? (child.props["tabId"] as? String)
+                ?? (child.props["value"] as? String)
+                ?? child.id
+            let tabLabel = (entryDict?["label"] as? String)
+                ?? (entryDict?["title"] as? String)
+                ?? (tabEntry as? String)
+                ?? (child.props["label"] as? String)
+                ?? (child.props["title"] as? String)
+                ?? "Tab \(index + 1)"
+            specs.append((id: tabId, label: tabLabel))
+        }
+
+        let sameBoxes = shown.count == boxes.count && zip(shown, boxes).allSatisfy { $0 === $1 }
+        let sameSpecs = specs.count == tabSpecs.count && zip(specs, tabSpecs).allSatisfy { $0.id == $1.id && $0.label == $1.label }
+
+        if !sameBoxes || !sameSpecs {
+            let previousSelectedId = selectedTabViewItem?.identifier as? String
+            var existingPanes: [String: CraftMacTabPane] = [:]
+            for item in tabViewItems {
+                if let pane = item.view as? CraftMacTabPane { existingPanes[pane.box.id] = pane }
+                removeTabViewItem(item)
+            }
+            boxes = shown
+            tabSpecs = specs
+            for (child, spec) in zip(shown, specs) {
+                let item = NSTabViewItem(identifier: spec.id)
+                item.label = spec.label
+                let pane = existingPanes[child.id] ?? CraftMacTabPane(box: child)
+                if child.superview !== pane { pane.addSubview(child) }
+                item.view = pane
+                addTabViewItem(item)
+            }
+            if let previousSelectedId, let match = tabViewItems.first(where: { ($0.identifier as? String) == previousSelectedId }) {
+                selectTabViewItem(match)
+            } else if !tabViewItems.isEmpty {
+                selectTabViewItem(at: 0)
+            }
+        }
+        applySelectedProp(props)
+        needsLayout = true
+    }
+
+    private func applySelectedProp(_ props: [String: Any]) {
+        guard !tabViewItems.isEmpty else { return }
+        if let wantedId = (props["selectedTab"] as? String) ?? (props["value"] as? String),
+           let idx = tabViewItems.firstIndex(where: { ($0.identifier as? String) == wantedId }) {
+            if indexOfTabViewItem(selectedTabViewItem ?? tabViewItems[0]) != idx {
+                selectTabViewItem(at: idx)
+            }
+            return
+        }
+        if let rawIndex = number(props["selectedIndex"]) {
+            let idx = Int(rawIndex)
+            if tabViewItems.indices.contains(idx) {
+                let current = selectedTabViewItem.map { indexOfTabViewItem($0) } ?? -1
+                if current != idx { selectTabViewItem(at: idx) }
+            }
+        }
+    }
+
+    func fitting(width: CGFloat) -> CGSize {
+        let chromeH: CGFloat = tabViewType == .noTabsNoBorder ? 0 : 40
+        let chromeW: CGFloat = tabViewType == .noTabsNoBorder ? 0 : 24
+        let innerW = max(1, width - chromeW)
+        let selectedBox = (selectedTabViewItem?.view as? CraftMacTabPane)?.box ?? boxes.first
+        let contentHeight = selectedBox?.measure(width: innerW, stretch: true).height ?? 0
+        return CGSize(width: width, height: max(chromeH + 24, contentHeight + chromeH))
+    }
+
+    override func layout() {
+        super.layout()
+        if let pane = selectedTabViewItem?.view as? CraftMacTabPane {
+            pane.frame = contentRect
+            pane.needsLayout = true
+            pane.box.needsLayout = true
+        }
+    }
+
+    func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
+        guard let item = tabViewItem else { return }
+        if let pane = item.view as? CraftMacTabPane {
+            pane.frame = contentRect
+            pane.needsLayout = true
+            pane.box.needsLayout = true
+        }
+        guard !isUpdating else { return }
+        let index = indexOfTabViewItem(item)
+        let id = item.identifier as? String ?? ""
+        let payload: [String: Any] = ["index": index, "value": id, "id": id, "label": item.label]
+        if let tabHandler = box?.events["onTabChange"] {
+            var full = payload; full["nativeEvent"] = payload
+            box?.renderer?.runtime.event(tabHandler, payload: full)
+        } else {
+            box?.fireValue(payload)
+        }
+    }
+}
+
+/// Shared coordinator bridging `NSFontManager.shared` / `NSFontPanel.shared` to `FontPicker` controls and `craft.fontPanel` (#678).
+final class CraftMacFontPanelCoordinator: NSObject {
+    static let shared = CraftMacFontPanelCoordinator()
+    private var activeToken: ObjectIdentifier?
+    private var currentFont: NSFont = .systemFont(ofSize: 13)
+    private var changeHandler: (([String: Any]) -> Void)?
+
+    static func resolveWeight(_ raw: Any?) -> NSFont.Weight {
+        if let num = number(raw) {
+            if num >= 800 { return .heavy }
+            if num >= 700 { return .bold }
+            if num >= 600 { return .semibold }
+            if num >= 500 { return .medium }
+            if num <= 200 { return .ultraLight }
+            if num <= 300 { return .light }
+            return .regular
+        }
+        switch (raw as? String)?.lowercased() ?? "" {
+        case "ultralight", "100": return .ultraLight
+        case "thin", "200": return .thin
+        case "light", "300": return .light
+        case "medium", "500": return .medium
+        case "semibold", "600": return .semibold
+        case "bold", "700": return .bold
+        case "heavy", "800": return .heavy
+        case "black", "900": return .black
+        default: return .regular
+        }
+    }
+
+    static func resolveFont(family: String?, size: CGFloat?, weight: Any?) -> NSFont {
+        let pointSize = max(6, size ?? 13)
+        let fontWeight = resolveWeight(weight)
+        if let family, !family.isEmpty, family.lowercased() != "system" {
+            let traits: NSFontTraitMask = fontWeight.rawValue >= NSFont.Weight.semibold.rawValue ? [.boldFontMask] : []
+            if let matched = NSFontManager.shared.font(withFamily: family, traits: traits, weight: fontWeight.rawValue >= NSFont.Weight.semibold.rawValue ? 9 : 5, size: pointSize) {
+                return matched
+            }
+            if let direct = NSFont(name: family, size: pointSize) { return direct }
+        }
+        return NSFont.systemFont(ofSize: pointSize, weight: fontWeight)
+    }
+
+    static func fontPayload(_ font: NSFont) -> [String: Any] {
+        let traits = NSFontManager.shared.traits(of: font)
+        let isBold = traits.contains(.boldFontMask)
+        let isItalic = traits.contains(.italicFontMask)
+        let numericWeight = NSFontManager.shared.weight(of: font)
+        let weightName: String
+        switch numericWeight {
+        case ...2: weightName = "ultraLight"
+        case 3...4: weightName = "light"
+        case 5: weightName = "regular"
+        case 6...7: weightName = "medium"
+        case 8: weightName = "semibold"
+        case 9...10: weightName = "bold"
+        default: weightName = "heavy"
+        }
+        return [
+            "family": font.familyName ?? font.displayName ?? font.fontName,
+            "fontName": font.fontName,
+            "size": Double(font.pointSize),
+            "weight": weightName,
+            "bold": isBold,
+            "italic": isItalic,
+        ]
+    }
+
+    @discardableResult
+    func open(
+        family: String?,
+        size: CGFloat?,
+        weight: Any?,
+        token: ObjectIdentifier,
+        orderFront: Bool = true,
+        onChange: @escaping ([String: Any]) -> Void
+    ) -> [String: Any] {
+        let font = Self.resolveFont(family: family, size: size, weight: weight)
+        currentFont = font
+        activeToken = token
+        changeHandler = onChange
+        let manager = NSFontManager.shared
+        manager.target = self
+        manager.action = #selector(changeFont(_:))
+        manager.setSelectedFont(font, isMultiple: false)
+        if orderFront { manager.orderFrontFontPanel(nil) }
+        var result = Self.fontPayload(font)
+        result["opened"] = true
+        return result
+    }
+
+    func close(token: ObjectIdentifier? = nil) {
+        if let token, activeToken != token { return }
+        activeToken = nil
+        changeHandler = nil
+        if NSFontManager.shared.target === self { NSFontManager.shared.target = nil }
+        if NSFontPanel.sharedFontPanelExists { NSFontPanel.shared.orderOut(nil) }
+    }
+
+    @objc func changeFont(_ sender: Any?) {
+        let converted: NSFont
+        if let manager = sender as? NSFontManager {
+            converted = manager.convert(currentFont)
+        } else {
+            converted = NSFontManager.shared.convert(currentFont)
+        }
+        applyFont(converted)
+    }
+
+    func applyFont(_ font: NSFont) {
+        currentFont = font
+        changeHandler?(Self.fontPayload(font))
+    }
+}
+
+/// Native macOS `FontPicker` row (preview label + "Select…" button wired to `NSFontPanel`) (#678).
+final class CraftMacFontPicker: NSView {
+    weak var box: CraftMacBox?
+    let previewField: NSTextField
+    let selectButton: NSButton
+    private(set) var selectedFont: NSFont = .systemFont(ofSize: 13)
+
+    init(box: CraftMacBox) {
+        self.box = box
+        self.previewField = NSTextField(labelWithString: "")
+        self.selectButton = NSButton(title: "Select…", target: nil, action: nil)
+        super.init(frame: .zero)
+        previewField.isBezeled = true
+        previewField.bezelStyle = .roundedBezel
+        previewField.isEditable = false
+        previewField.isSelectable = false
+        previewField.drawsBackground = true
+        previewField.lineBreakMode = .byTruncatingTail
+        selectButton.bezelStyle = .rounded
+        selectButton.target = self
+        selectButton.action = #selector(openPanel)
+        addSubview(previewField)
+        addSubview(selectButton)
+        refreshLabel()
+    }
+    required init?(coder: NSCoder) { fatalError("Native font pickers are created from STX") }
+
+    func configure(_ props: [String: Any], label: String?, identifier: String) {
+        let family = (props["family"] as? String) ?? (props["fontFamily"] as? String)
+        let size = number(props["size"]) ?? number(props["fontSize"])
+        let weight = props["weight"] ?? props["fontWeight"]
+        if family != nil || size != nil || weight != nil {
+            selectedFont = CraftMacFontPanelCoordinator.resolveFont(family: family, size: size, weight: weight)
+            refreshLabel()
+        }
+        selectButton.title = (props["buttonTitle"] as? String) ?? "Select…"
+        let enabled = props["disabled"] as? Bool != true
+        selectButton.isEnabled = enabled
+        previewField.isEnabled = enabled
+        setAccessibilityIdentifier(identifier)
+        selectButton.setAccessibilityLabel(label ?? "Select Font")
+        needsLayout = true
+    }
+
+    private func refreshLabel() {
+        let family = selectedFont.familyName ?? selectedFont.displayName ?? selectedFont.fontName
+        let sizeText = selectedFont.pointSize.truncatingRemainder(dividingBy: 1) == 0
+            ? String(Int(selectedFont.pointSize))
+            : String(format: "%.1f", selectedFont.pointSize)
+        previewField.stringValue = "\(family) \(sizeText)"
+        previewField.font = NSFont(descriptor: selectedFont.fontDescriptor, size: min(14, max(10, selectedFont.pointSize))) ?? selectedFont
+    }
+
+    @objc func openPanel() {
+        _ = CraftMacFontPanelCoordinator.shared.open(
+            family: selectedFont.familyName ?? selectedFont.fontName,
+            size: selectedFont.pointSize,
+            weight: nil,
+            token: ObjectIdentifier(self),
+            orderFront: true
+        ) { [weak self] payload in
+            guard let self else { return }
+            let fam = payload["family"] as? String
+            let sz = (payload["size"] as? Double).map { CGFloat($0) }
+            let wt = payload["weight"]
+            self.selectedFont = CraftMacFontPanelCoordinator.resolveFont(family: fam, size: sz, weight: wt)
+            self.refreshLabel()
+            self.box?.fireValue(payload)
+        }
+    }
+
+    func applySelectedFont(_ font: NSFont) {
+        selectedFont = font
+        refreshLabel()
+        box?.fireValue(CraftMacFontPanelCoordinator.fontPayload(font))
+    }
+
+    func teardown() {
+        CraftMacFontPanelCoordinator.shared.close(token: ObjectIdentifier(self))
+    }
+
+    override func layout() {
+        super.layout()
+        let buttonWidth = max(72, selectButton.intrinsicContentSize.width + 12)
+        let spacing: CGFloat = 8
+        let fieldWidth = max(40, bounds.width - buttonWidth - spacing)
+        let fieldHeight = min(bounds.height, 24)
+        let y = max(0, (bounds.height - fieldHeight) / 2)
+        previewField.frame = CGRect(x: 0, y: y, width: fieldWidth, height: fieldHeight)
+        selectButton.frame = CGRect(x: fieldWidth + spacing, y: max(0, (bounds.height - 24) / 2), width: buttonWidth, height: 24)
+    }
+}
+
 /// One pane of a split: the box it shows fills it. A pane rather than the box itself, because the split
 /// hides a collapsed pane and a box's own `isHidden` belongs to its style.
 final class CraftMacSplitPane: NSView {
     let box: CraftMacBox
+    private var sidebarBackdrop: NSVisualEffectView?
     init(box: CraftMacBox) { self.box = box; super.init(frame: .zero); addSubview(box) }
     required init?(coder: NSCoder) { fatalError("Native split panes are created from STX") }
     override var isFlipped: Bool { true }
-    override func layout() { super.layout(); box.frame = bounds }
+    func setSidebarMaterial(_ enabled: Bool) {
+        if enabled {
+            if sidebarBackdrop == nil {
+                let material = NSVisualEffectView(frame: bounds)
+                material.material = .sidebar
+                material.blendingMode = .behindWindow
+                material.state = .followsWindowActiveState
+                addSubview(material, positioned: .below, relativeTo: box)
+                sidebarBackdrop = material
+            }
+        } else if let material = sidebarBackdrop {
+            material.removeFromSuperview()
+            sidebarBackdrop = nil
+        }
+    }
+    override func layout() {
+        super.layout()
+        sidebarBackdrop?.frame = bounds
+        box.frame = bounds
+    }
+}
+
+/// Companion `NSSplitViewController` used when `SplitView` opts into `fullHeightSidebar` or trailing `inspector` panes (#678).
+final class CraftMacSplitController: NSSplitViewController {
+    weak var owner: CraftMacSplit?
+
+    override func splitViewDidResizeSubviews(_ notification: Notification) {
+        super.splitViewDidResizeSubviews(notification)
+        owner?.handleControllerResize()
+    }
 }
 
 /// `SplitView`: its children side by side (`orientation="horizontal"`, the default) or stacked
@@ -2600,6 +3155,10 @@ final class CraftMacSplit: NSSplitView, NSSplitViewDelegate {
     weak var box: CraftMacBox?
     private(set) var boxes: [CraftMacBox] = []
     private(set) var panes: [CraftMacSplitPane] = []
+    private(set) var splitController: CraftMacSplitController?
+    private(set) var fullHeightSidebar = false
+    private(set) var hasInspectorProp = false
+    private var animateCollapse = true
     private var rules: [Rule] = []
     private var saveName: String?
     /// Sizes are placed once the split has a size: from what was saved, else from the panes' initial sizes.
@@ -2629,6 +3188,102 @@ final class CraftMacSplit: NSSplitView, NSSplitViewDelegate {
         if style != dividerStyle { dividerStyle = style }
         let name = (props["autosaveName"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         if name != saveName { saveName = name; placed = false; needsLayout = true }
+        let wantFullHeight = Self.flag(props["fullHeightSidebar"]) == true
+        let wantInspector = Self.flag(props["inspector"]) == true
+        animateCollapse = Self.flag(props["animateCollapse"]) ?? true
+        if wantFullHeight != fullHeightSidebar || wantInspector != hasInspectorProp {
+            fullHeightSidebar = wantFullHeight
+            hasInspectorProp = wantInspector
+            if !boxes.isEmpty { rebuildControllerIfNeeded() }
+        }
+        applyFullHeightWindowStyle()
+    }
+
+    private var usesController: Bool {
+        fullHeightSidebar || hasInspectorProp || inspectorIndex != nil
+    }
+
+    private func applyFullHeightWindowStyle() {
+        guard fullHeightSidebar, let win = window else { return }
+        if !win.styleMask.contains(.fullSizeContentView) {
+            win.styleMask.insert(.fullSizeContentView)
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        applyFullHeightWindowStyle()
+    }
+
+    func teardown() {
+        if let controller = splitController {
+            for item in controller.splitViewItems { controller.removeSplitViewItem(item) }
+            controller.owner = nil
+            splitController = nil
+        }
+    }
+
+    private func makeSplitViewItem(for index: Int, pane: CraftMacSplitPane, rule: Rule) -> NSSplitViewItem {
+        let vc = NSViewController()
+        vc.view = pane
+        let item: NSSplitViewItem
+        let isLeadingSidebar = fullHeightSidebar && index == 0
+        let isTrailingInspector = index == inspectorIndex
+        if isLeadingSidebar {
+            item = NSSplitViewItem(sidebarWithViewController: vc)
+            item.allowsFullHeightLayout = true
+            item.titlebarSeparatorStyle = .automatic
+            pane.setSidebarMaterial(pane.box.style["backgroundColor"] == nil)
+        } else if isTrailingInspector {
+            if #available(macOS 14.0, *) {
+                item = NSSplitViewItem(inspectorWithViewController: vc)
+            } else {
+                item = NSSplitViewItem(viewController: vc)
+            }
+            item.allowsFullHeightLayout = true
+            item.canCollapse = true
+            pane.setSidebarMaterial(false)
+        } else {
+            item = NSSplitViewItem(viewController: vc)
+            pane.setSidebarMaterial(false)
+        }
+        item.canCollapse = rule.collapsible || isTrailingInspector || (isLeadingSidebar && rule.collapsible)
+        if rule.min > 0 { item.minimumThickness = rule.min }
+        if rule.max.isFinite { item.maximumThickness = rule.max }
+        return item
+    }
+
+    private func rebuildControllerIfNeeded() {
+        guard usesController || splitController != nil else { return }
+        let controller = splitController ?? CraftMacSplitController()
+        controller.owner = self
+        if controller.splitView !== self {
+            for item in controller.splitViewItems { controller.removeSplitViewItem(item) }
+            subviews = []
+            controller.splitView = self
+        } else {
+            for item in controller.splitViewItems { controller.removeSplitViewItem(item) }
+        }
+        splitController = controller
+        rules = boxes.map(rule(for:))
+        for (index, pane) in panes.enumerated() {
+            let item = makeSplitViewItem(for: index, pane: pane, rule: rules[index])
+            controller.addSplitViewItem(item)
+            if let wanted = rules[index].collapsed, item.canCollapse {
+                item.isCollapsed = wanted
+                appliedCollapse[boxes[index].id] = wanted
+                reportedCollapse[boxes[index].id] = wanted
+            }
+        }
+        applyFullHeightWindowStyle()
+    }
+
+    func handleControllerResize() {
+        guard let controller = splitController else { return }
+        for (index, item) in controller.splitViewItems.enumerated() where index < panes.count {
+            panes[index].isHidden = item.isCollapsed
+        }
+        settled()
     }
 
     static func flag(_ value: Any?) -> Bool? {
@@ -2704,8 +3359,14 @@ final class CraftMacSplit: NSSplitView, NSSplitViewDelegate {
             }
             boxes = shown
             for pane in panes where pane.box.superview !== pane { pane.addSubview(pane.box) }
-            // Setting the list reorders the panes that stay without taking them out of the window.
-            subviews = panes
+            if usesController {
+                rebuildControllerIfNeeded()
+            } else {
+                // Setting the list reorders the panes that stay without taking them out of the window.
+                subviews = panes
+            }
+        } else if usesController && splitController == nil {
+            rebuildControllerIfNeeded()
         }
         rules = boxes.map(rule(for:))
         if changed && placed {
@@ -2837,6 +3498,22 @@ final class CraftMacSplit: NSSplitView, NSSplitViewDelegate {
 
     /// Collapses or expands pane `index` and reports it; the other panes take up or give the space.
     func setCollapsed(_ index: Int, _ collapsed: Bool) {
+        if let controller = splitController, controller.splitViewItems.indices.contains(index) {
+            let item = controller.splitViewItems[index]
+            guard item.isCollapsed != collapsed else { return }
+            let shouldAnimate = animateCollapse && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            if shouldAnimate {
+                NSAnimationContext.runAnimationGroup { ctx in
+                    ctx.allowsImplicitAnimation = true
+                    item.animator().isCollapsed = collapsed
+                }
+            } else {
+                item.isCollapsed = collapsed
+            }
+            if panes.indices.contains(index) { panes[index].isHidden = collapsed }
+            settled()
+            return
+        }
         guard panes.indices.contains(index), panes[index].isHidden != collapsed else { return }
         var sizes = currentSizes()
         if collapsed {
@@ -2855,16 +3532,45 @@ final class CraftMacSplit: NSSplitView, NSSplitViewDelegate {
     /// The pane the View menu's sidebar item collapses: a `Sidebar` pane, else the first, when it may collapse.
     var sidebarIndex: Int? {
         let index = boxes.firstIndex { $0.kind == "Sidebar" || $0.componentRoot?.kind == "Sidebar" } ?? 0
-        return rules.indices.contains(index) && rules[index].collapsible ? index : nil
+        return rules.indices.contains(index) && (rules[index].collapsible || (fullHeightSidebar && index == 0)) ? index : nil
+    }
+    /// Optional trailing inspector pane (`role="inspector"` / `inspector=true` on child, or trailing pane when `SplitView` has `inspector=true`).
+    var inspectorIndex: Int? {
+        if let explicit = boxes.firstIndex(where: { $0.props["role"] as? String == "inspector" || Self.flag($0.props["inspector"]) == true }) {
+            return explicit
+        }
+        if hasInspectorProp, boxes.count >= 3 { return boxes.count - 1 }
+        return nil
     }
     @objc func toggleSidebar(_ sender: Any?) {
         guard let index = sidebarIndex else { return }
-        setCollapsed(index, !panes[index].isHidden)
+        let collapsed = splitController?.splitViewItems.indices.contains(index) == true
+            ? splitController!.splitViewItems[index].isCollapsed
+            : panes[index].isHidden
+        setCollapsed(index, !collapsed)
+    }
+    @objc func toggleInspector(_ sender: Any?) {
+        guard let index = inspectorIndex else { return }
+        let collapsed = splitController?.splitViewItems.indices.contains(index) == true
+            ? splitController!.splitViewItems[index].isCollapsed
+            : panes[index].isHidden
+        setCollapsed(index, !collapsed)
     }
     @objc func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(toggleInspector(_:)) {
+            guard let index = inspectorIndex else { return false }
+            let collapsed = splitController?.splitViewItems.indices.contains(index) == true
+                ? splitController!.splitViewItems[index].isCollapsed
+                : panes[index].isHidden
+            item.title = collapsed ? "Show Inspector" : "Hide Inspector"
+            return true
+        }
         guard item.action == #selector(toggleSidebar(_:)) else { return true }
         guard let index = sidebarIndex else { return false }
-        item.title = panes[index].isHidden ? "Show Sidebar" : "Hide Sidebar"
+        let collapsed = splitController?.splitViewItems.indices.contains(index) == true
+            ? splitController!.splitViewItems[index].isCollapsed
+            : panes[index].isHidden
+        item.title = collapsed ? "Show Sidebar" : "Hide Sidebar"
         return true
     }
 
@@ -4401,6 +5107,13 @@ final class CraftMacRenderer {
             for (child, childNode) in zip(children, nodes) { reconcileChildren(of: child, childNode, retained: &retained) }
             return
         }
+        if let tabView = box.control as? CraftMacTabView {
+            let nodes = (node["children"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }
+            let children = nodes.map { configured($0, retained: &retained) }
+            tabView.setTabs(children, props: box.props)
+            for (child, childNode) in zip(children, nodes) { reconcileChildren(of: child, childNode, retained: &retained) }
+            return
+        }
         guard let flow = box.flow, box.kind != "Button" else { return }
         let nodes = (node["children"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }
         let children = nodes.map { configured($0, retained: &retained) }
@@ -4502,7 +5215,11 @@ final class CraftMacRenderer {
 
     private func collectIds(_ box: CraftMacBox, into ids: inout Set<String>) {
         ids.insert(box.id)
-        for child in box.flow?.boxes ?? (box.control as? CraftMacSplit)?.boxes ?? [] { collectIds(child, into: &ids) }
+        let children = box.flow?.boxes
+            ?? (box.control as? CraftMacSplit)?.boxes
+            ?? (box.control as? CraftMacTabView)?.boxes
+            ?? []
+        for child in children { collectIds(child, into: &ids) }
     }
 
     private func dismissSheet(_ id: String) {
