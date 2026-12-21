@@ -1,5 +1,24 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.597...v0.0.598)
+
+## 🚀 Features
+
+- **macos**: blend individual shadows directly against window materials ([9f8395a](https://github.com/craft-native/craft/commit/9f8395a)) _(by Chris Breuer)_
+- **macos**: composite stacked inset and outer box shadows on AppKit surfaces ([af11bf0](https://github.com/craft-native/craft/commit/af11bf0)) _(by Chris Breuer)_
+- **ios**: localized permission purpose strings (InfoPlist.strings) ([20999de](https://github.com/craft-native/craft/commit/20999de)) _(by Chris)_
+
+## 🐛 Bug Fixes
+
+- **macos**: preserve AppKit button spacing when positioning traffic lights ([269606d](https://github.com/craft-native/craft/commit/269606d)) _(by Chris Breuer)_
+- **ci**: keep regex literals from hiding subprocess deadlines ([9f22b3f](https://github.com/craft-native/craft/commit/9f22b3f)) _(by Chris Breuer)_
+- **ios**: recheck the keyboard viewport before confirming scroll targets ([ef8c7c9](https://github.com/craft-native/craft/commit/ef8c7c9)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris_
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.596...v0.0.597)
 
 ## 🚀 Features
