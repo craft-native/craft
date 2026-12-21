@@ -414,4 +414,62 @@ describe('typed window-handle routing', () => {
     offPrefs()
     expect(listeners.get('craft:toolbar:select')?.size ?? 0).toBe(0)
   })
+
+  it('forwards top-anchored animated setSize, native NSPopover actions, and scoped popover lifecycle events (#677)', async () => {
+    const id = fixtureId('prefs-popover')
+    const prefs = await windowManager.create({ id, html: '<main>Settings</main>' })
+
+    await prefs.setSize({ width: 540, height: 480, animate: true, anchor: 'top-left' })
+    await windowManager.setSize(620, 420, true, 'top-center')
+
+    callResult = { id: 'accounts-help', shown: true }
+    const shown = await prefs.showPopover({
+      id: 'accounts-help',
+      title: 'Accounts Help',
+      message: 'Configure IMAP and SMTP settings.',
+      behavior: 'transient',
+      preferredEdge: 'top',
+      rect: { x: 480, y: 420, width: 24, height: 24 },
+    })
+    expect(shown).toEqual({ id: 'accounts-help', shown: true })
+
+    callResult = { closed: true }
+    expect(await prefs.closePopover('accounts-help')).toBe(true)
+
+    expect(call.mock.calls).toEqual([
+      ['setSize', { width: 540, height: 480, animate: true, anchor: 'top-left' }, id],
+      ['setSize', { width: 620, height: 420, animate: true, anchor: 'top-center' }, 'main'],
+      ['showPopover', {
+        id: 'accounts-help',
+        title: 'Accounts Help',
+        message: 'Configure IMAP and SMTP settings.',
+        behavior: 'transient',
+        preferredEdge: 'top',
+        rect: { x: 480, y: 420, width: 24, height: 24 },
+      }, id],
+      ['closePopover', { id: 'accounts-help' }, id],
+    ])
+
+    const mainOpen = mock(() => {})
+    const prefsOpen = mock(() => {})
+    const prefsClose = mock(() => {})
+    const offMain = windowManager.onPopoverOpen(mainOpen)
+    const offPrefsOpen = prefs.onPopoverOpen(prefsOpen)
+    const offPrefsClose = prefs.onPopoverClose(prefsClose)
+
+    const openEvt = { detail: { window: id, id: 'accounts-help' } } as CustomEvent
+    for (const listener of listeners.get('craft:popover:open') ?? []) listener(openEvt)
+    expect(mainOpen).not.toHaveBeenCalled()
+    expect(prefsOpen).toHaveBeenCalledWith({ window: id, id: 'accounts-help' })
+
+    const closeEvt = { detail: { window: id, id: 'accounts-help' } } as CustomEvent
+    for (const listener of listeners.get('craft:popover:close') ?? []) listener(closeEvt)
+    expect(prefsClose).toHaveBeenCalledWith({ window: id, id: 'accounts-help' })
+
+    offMain()
+    offPrefsOpen()
+    offPrefsClose()
+    expect(listeners.get('craft:popover:open')?.size ?? 0).toBe(0)
+    expect(listeners.get('craft:popover:close')?.size ?? 0).toBe(0)
+  })
 })

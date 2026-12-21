@@ -18,7 +18,8 @@ export interface WindowBridge {
   center(): Promise<void>;
   toggleFullscreen(): Promise<void>;
   setFullscreen(options: { fullscreen: boolean }): Promise<void>;
-  setSize(options: { width: number; height: number }): Promise<void>;
+  setSize(options: SetSizeOptions): Promise<void>;
+  setSize(width: number, height: number, options?: boolean | { animate?: boolean; anchor?: WindowResizeAnchor }): Promise<void>;
   setPosition(options: { x: number; y: number }): Promise<void>;
   setTitle(options: { title: string }): Promise<void>;
   reload(): Promise<void>;
@@ -38,6 +39,65 @@ export interface WindowBridge {
   setToolbar(options: SetToolbarOptions): Promise<void>;
   setToolbarSelectedItem(itemId: string | null): Promise<{ selected: boolean }>;
   onToolbarSelect(callback: (detail: ToolbarSelectEvent) => void): () => void;
+  showPopover(options: PopoverOptions): Promise<{ id: string; shown: boolean }>;
+  closePopover(id?: string | null | { id?: string | null }): Promise<{ closed: boolean }>;
+  onPopoverOpen(callback: (detail: PopoverEvent) => void): () => void;
+  onPopoverClose(callback: (detail: PopoverEvent) => void): () => void;
+}
+
+export type WindowResizeAnchor =
+  | 'top-left'
+  | 'top-center'
+  | 'center'
+  | 'bottom-left';
+
+export interface SetSizeOptions {
+  width: number;
+  height: number;
+  animate?: boolean;
+  anchor?: WindowResizeAnchor;
+}
+
+export type PopoverBehavior =
+  | 'transient'
+  | 'semitransient'
+  | 'applicationDefined';
+
+export type PopoverEdge =
+  | 'top'
+  | 'bottom'
+  | 'left'
+  | 'right'
+  | 'minX'
+  | 'maxX'
+  | 'minY'
+  | 'maxY';
+
+export interface PopoverRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface PopoverOptions {
+  id?: string;
+  title?: string;
+  message?: string;
+  text?: string;
+  html?: string;
+  url?: string;
+  width?: number;
+  height?: number;
+  behavior?: PopoverBehavior;
+  preferredEdge?: PopoverEdge;
+  animates?: boolean;
+  rect?: PopoverRect;
+}
+
+export interface PopoverEvent {
+  window: string;
+  id: string;
 }
 
 export type ToolbarStyle =

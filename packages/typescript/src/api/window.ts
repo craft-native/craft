@@ -151,6 +151,67 @@ export interface WindowToolbarSelectEvent {
 }
 
 /**
+ * Anchor preserved during macOS window resizing (`#677`).
+ */
+export type WindowResizeAnchor =
+  | 'top-left'
+  | 'top-center'
+  | 'center'
+  | 'bottom-left'
+
+export interface WindowSizeOptions {
+  width: number
+  height: number
+  animate?: boolean
+  anchor?: WindowResizeAnchor
+}
+
+export type WindowPopoverBehavior =
+  | 'transient'
+  | 'semitransient'
+  | 'applicationDefined'
+
+export type WindowPopoverEdge =
+  | 'top'
+  | 'bottom'
+  | 'left'
+  | 'right'
+  | 'minX'
+  | 'maxX'
+  | 'minY'
+  | 'maxY'
+
+export interface WindowPopoverRect {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export interface WindowPopoverOptions {
+  id?: string
+  title?: string
+  message?: string
+  text?: string
+  html?: string
+  url?: string
+  route?: string
+  params?: Record<string, unknown>
+  anchorId?: string
+  width?: number
+  height?: number
+  behavior?: WindowPopoverBehavior
+  preferredEdge?: WindowPopoverEdge
+  animates?: boolean
+  rect?: WindowPopoverRect
+}
+
+export interface WindowPopoverEvent {
+  window: string
+  id: string
+}
+
+/**
  * Window creation options
  */
 export interface WindowCreateOptions {
@@ -350,6 +411,7 @@ export class Window {
   private _closed: boolean = false
   private _domListeners: Map<WindowEventType, EventListener> = new Map()
   private _toolbarListeners: Set<EventListener> = new Set()
+  private _popoverListeners: Set<{ eventName: string, handler: EventListener }> = new Set()
 
   constructor(id: string) {
     this._id = id
@@ -433,6 +495,10 @@ export class Window {
         globalThis.window.removeEventListener('craft:toolbar:select', handler)
       }
       this._toolbarListeners.clear()
+      for (const entry of this._popoverListeners) {
+        globalThis.window.removeEventListener(entry.eventName, entry.handler)
+      }
+      this._popoverListeners.clear()
     }
   }
 
@@ -619,10 +685,26 @@ export class Window {
   }
 
   /**
-   * Set window size
+   * Set window size, optionally animating while pinning the top edge or center (`#677`).
    */
-  async setSize(width: number, height: number, animate?: boolean): Promise<void> {
-    await this._call('setSize', { width, height, animate })
+  async setSize(_options: WindowSizeOptions): Promise<void>
+  async setSize(_width: number, _height: number, _animate?: boolean, _anchor?: WindowResizeAnchor): Promise<void>
+  async setSize(
+    widthOrOptions: number | WindowSizeOptions,
+    height?: number,
+    animate?: boolean,
+    anchor?: WindowResizeAnchor,
+  ): Promise<void> {
+    if (typeof widthOrOptions === 'object' && widthOrOptions !== null) {
+      await this._call('setSize', {
+        width: widthOrOptions.width,
+        height: widthOrOptions.height,
+        animate: widthOrOptions.animate,
+        anchor: widthOrOptions.anchor,
+      })
+      return
+    }
+    await this._call('setSize', { width: widthOrOptions, height, animate, anchor })
   }
 
   /**
@@ -905,6 +987,64 @@ export class Window {
     }
   }
 
+  /**
+   * Present a native macOS `NSPopover` anchored to a viewport rect or rendered control (`#677`).
+   */
+  async showPopover(options: WindowPopoverOptions): Promise<{ id: string, shown: boolean }> {
+    const result = await this._call<{ id?: string, shown?: boolean }>('showPopover', options as Record<string, unknown>)
+    return {
+      id: result?.id ?? options.id ?? 'default',
+      shown: result?.shown !== false,
+    }
+  }
+
+  /**
+   * Close a native `NSPopover` by id, or all popovers anchored to this window when omitted (`#677`).
+   */
+  async closePopover(id?: string | null): Promise<boolean> {
+    const result = await this._call<{ closed?: boolean } | boolean>('closePopover', { id: id ?? null })
+    return typeof result === 'boolean' ? result : Boolean(result?.closed)
+  }
+
+  private _subscribePopoverEvent(eventName: 'craft:popover:open' | 'craft:popover:close', handler: (_event: WindowPopoverEvent) => void): () => void {
+    if (
+      typeof globalThis.window === 'undefined'
+      || typeof globalThis.window.addEventListener !== 'function'
+    ) {
+      return () => {}
+    }
+    const domHandler = ((event: CustomEvent<WindowPopoverEvent>) => {
+      const detail = event.detail
+      if (!detail) return
+      if (!detail.window || detail.window === this._id) {
+        handler(detail)
+      }
+    }) as EventListener
+    const entry = { eventName, handler: domHandler }
+    this._popoverListeners.add(entry)
+    globalThis.window.addEventListener(eventName, domHandler)
+    return () => {
+      this._popoverListeners.delete(entry)
+      if (typeof globalThis.window !== 'undefined' && typeof globalThis.window.removeEventListener === 'function') {
+        globalThis.window.removeEventListener(eventName, domHandler)
+      }
+    }
+  }
+
+  /**
+   * Subscribe to native `NSPopover` open events for this window (`#677`).
+   */
+  onPopoverOpen(handler: (_event: WindowPopoverEvent) => void): () => void {
+    return this._subscribePopoverEvent('craft:popover:open', handler)
+  }
+
+  /**
+   * Subscribe to native `NSPopover` close events for this window (`#677`).
+   */
+  onPopoverClose(handler: (_event: WindowPopoverEvent) => void): () => void {
+    return this._subscribePopoverEvent('craft:popover:close', handler)
+  }
+
   // ==========================================================================
   // Windows Specific
   // ==========================================================================
@@ -1129,8 +1269,19 @@ class WindowManager {
   /** Set current window title */
   setTitle = (title: string): Promise<void> => this.current.setTitle(title)
 
-  /** Set current window size */
-  setSize = (width: number, height: number, animate?: boolean): Promise<void> => this.current.setSize(width, height, animate)
+  /** Set current window size (supports animated top-anchored options object or positional args) */
+  setSize: {
+    (_options: WindowSizeOptions): Promise<void>
+    (_width: number, _height: number, _animate?: boolean, _anchor?: WindowResizeAnchor): Promise<void>
+  } = (
+    widthOrOptions: number | WindowSizeOptions,
+    height?: number,
+    animate?: boolean,
+    anchor?: WindowResizeAnchor,
+  ): Promise<void> =>
+    typeof widthOrOptions === 'object' && widthOrOptions !== null
+      ? this.current.setSize(widthOrOptions)
+      : this.current.setSize(widthOrOptions, height!, animate, anchor)
 
   /** Set current window position */
   setPosition = (x: number, y: number, animate?: boolean): Promise<void> => this.current.setPosition(x, y, animate)
@@ -1164,6 +1315,18 @@ class WindowManager {
 
   /** Subscribe to native toolbar item selections on the current window (macOS) */
   onToolbarSelect = (handler: (_event: WindowToolbarSelectEvent) => void): (() => void) => this.current.onToolbarSelect(handler)
+
+  /** Present a native `NSPopover` on the current window (macOS) */
+  showPopover = (options: WindowPopoverOptions): Promise<{ id: string, shown: boolean }> => this.current.showPopover(options)
+
+  /** Close a native `NSPopover` on the current window (macOS) */
+  closePopover = (id?: string | null): Promise<boolean> => this.current.closePopover(id)
+
+  /** Subscribe to native `NSPopover` open events on the current window (macOS) */
+  onPopoverOpen = (handler: (_event: WindowPopoverEvent) => void): (() => void) => this.current.onPopoverOpen(handler)
+
+  /** Subscribe to native `NSPopover` close events on the current window (macOS) */
+  onPopoverClose = (handler: (_event: WindowPopoverEvent) => void): (() => void) => this.current.onPopoverClose(handler)
 
   /** Set current window resizable */
   setResizable = (resizable: boolean): Promise<void> => this.current.setResizable(resizable)

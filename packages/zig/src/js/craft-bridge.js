@@ -511,7 +511,9 @@
         getState: 1,
         getFocused: 1,
         executeJavaScript: 1,
-        setToolbarSelectedItem: 1
+        setToolbarSelectedItem: 1,
+        showPopover: 1,
+        closePopover: 1
       }
       return reads[name]
         ? _req('window', name, _stringify(payload))
@@ -537,7 +539,18 @@
     // values into AppKit (worst case, only seen in DEBUG builds). Coerce
     // to a finite, non-negative integer at the JS boundary so app code
     // that does math doesn't have to remember.
-    setSize:      function (w, h)     { return _send('window', 'setSize', _stringify({ width: _finite(w, 800), height: _finite(h, 600) })) },
+    setSize:      function (w, h, opts) {
+      if (w && typeof w === 'object') {
+        const width = _finite(w.width, 800)
+        const height = _finite(w.height, 600)
+        const animate = !!w.animate
+        const anchor = typeof w.anchor === 'string' ? w.anchor : 'top-left'
+        return _send('window', 'setSize', _stringify({ width: width, height: height, animate: animate, anchor: anchor }))
+      }
+      const animate = typeof opts === 'boolean' ? opts : !!(opts && opts.animate)
+      const anchor = opts && typeof opts === 'object' && typeof opts.anchor === 'string' ? opts.anchor : 'top-left'
+      return _send('window', 'setSize', _stringify({ width: _finite(w, 800), height: _finite(h, 600), animate: animate, anchor: anchor }))
+    },
     setPosition:  function (x, y)     { return _send('window', 'setPosition', _stringify({ x: _finiteSigned(x, 100), y: _finiteSigned(y, 100) })) },
     moveBy:       function (dx, dy)   { return _send('window', 'moveBy', _stringify({ dx: Number(dx) || 0, dy: Number(dy) || 0 })) },
     setMinSize:   function (w, h)     { return _send('window', 'setMinSize', _stringify({ width: _finite(w, 0), height: _finite(h, 0) })) },
@@ -562,6 +575,11 @@
     setToolbarSelectedItem: function (itemId) {
       const id = itemId == null ? null : String(itemId)
       return _req('window', 'setToolbarSelectedItem', _stringify({ itemId: id }))
+    },
+    showPopover:  function (opts)     { return _req('window', 'showPopover', _stringify(opts || {})) },
+    closePopover: function (id)       {
+      const popoverId = id == null ? null : String(typeof id === 'object' ? (id.id || '') : id)
+      return _req('window', 'closePopover', _stringify({ id: popoverId }))
     },
 
     // Open a second window, or bring forward the one already open under this
@@ -656,6 +674,8 @@
   window.craft.window.onLeaveFullscreen = _evt('craft:window:leave-fullscreen')
   window.craft.window.onReopen          = _evt('craft:window:reopen')
   window.craft.window.onToolbarSelect   = _evt('craft:toolbar:select')
+  window.craft.window.onPopoverOpen     = _evt('craft:popover:open')
+  window.craft.window.onPopoverClose    = _evt('craft:popover:close')
 
   // -------------------------------------------------------------------------
   // dialog — file pickers + alerts
