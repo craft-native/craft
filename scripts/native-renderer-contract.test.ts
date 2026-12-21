@@ -6392,3 +6392,41 @@ describe('macOS top-anchored animated resize, native NSPopover, and Help button 
     expect(tsWindow).toContain('onPopoverClose(')
   })
 })
+
+describe('macOS AppKit NSTabView, NSBox, NSColorWell, NSFontPanel, and full-height NSSplitViewController (#678)', () => {
+  it('implements TabView, GroupBox/Separator, ColorWell, FontPicker/craft.fontPanel, and full-height SplitViewController with ControlChecks coverage (#678)', () => {
+    const macRenderer = readFileSync(join(root, 'packages/macos/templates/CraftMacRenderer.swift'), 'utf8')
+    const macApp = readFileSync(join(root, 'packages/macos/templates/CraftMacApplication.swift'), 'utf8')
+    const macRuntime = readFileSync(join(root, 'packages/macos/templates/CraftMacRuntime.swift'), 'utf8')
+    const macChecks = readFileSync(join(root, 'packages/macos/fixtures/ControlChecks.swift'), 'utf8')
+    const tsNative = readFileSync(join(root, 'packages/typescript/src/components/native.ts'), 'utf8')
+
+    expect(macRenderer).toContain('final class CraftMacTabView: NSTabView, NSTabViewDelegate')
+    expect(macRenderer).toContain('case "TabView": control = CraftMacTabView(box: self)')
+    expect(macRenderer).toContain('case "GroupBox", "Box":')
+    expect(macRenderer).toContain('case "Separator":')
+    expect(macRenderer).toContain('sep.boxType = .separator')
+    expect(macRenderer).toContain('case "ColorWell":')
+    expect(macRenderer).toContain('let well = NSColorWell(frame: .zero)')
+    expect(macRenderer).toContain('final class CraftMacFontPanelCoordinator: NSObject')
+    expect(macRenderer).toContain('final class CraftMacFontPicker: NSView')
+    expect(macRenderer).toContain('final class CraftMacSplitController: NSSplitViewController')
+    expect(macRenderer).toContain('NSSplitViewItem(sidebarWithViewController: vc)')
+    expect(macRenderer).toContain('NSSplitViewItem(inspectorWithViewController: vc)')
+    expect(macRenderer).toContain('item.allowsFullHeightLayout = true')
+
+    expect(macApp).toContain('toggleInspector(_ sender: Any?)')
+    expect(macApp).toContain('case "openFontPanel":')
+    expect(macApp).toContain('case "closeFontPanel":')
+
+    expect(macRuntime).toContain('"fontPanel"')
+    expect(macRuntime).toContain('craft.fontPanel = (function() {')
+    expect(macRuntime).toContain('case "FontPanel":')
+
+    expect(macChecks).toContain('static func appKitControlsChecks(')
+    expect(tsNative).toContain('fullHeightSidebar?: boolean')
+    expect(tsNative).toContain('export interface TabViewConfig')
+    expect(tsNative).toContain('export interface ColorWellConfig')
+    expect(tsNative).toContain('export interface FontPanelSelection')
+  })
+})

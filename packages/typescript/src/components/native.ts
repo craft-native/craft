@@ -89,6 +89,95 @@ export interface SplitViewConfig extends ComponentProps {
   maxPositions?: [number, number]
   /** Autosave position with key */
   autosaveName?: string
+  /** Enable full-height NSSplitViewController sidebar extending behind traffic lights (macOS) */
+  fullHeightSidebar?: boolean
+  /** Enable collapsible trailing inspector pane (macOS) */
+  inspector?: boolean
+  /** Animate sidebar/inspector collapse transitions when Reduce Motion is off (macOS) */
+  animateCollapse?: boolean
+}
+
+/**
+ * Native macOS `NSTabView` visual style (`#678`)
+ */
+export type TabViewType =
+  | 'topTabsBezelBorder'
+  | 'noTabsNoBorder'
+  | 'noTabsBezelBorder'
+  | 'noTabsLineBorder'
+  | 'bottomTabsBezelBorder'
+  | 'leftTabsBezelBorder'
+  | 'rightTabsBezelBorder'
+
+/**
+ * Native macOS `TabView` (`NSTabView`) configuration (`#678`)
+ */
+export interface TabViewConfig extends ComponentProps {
+  tabViewType?: TabViewType
+  selectedIndex?: number
+  selectedTab?: string
+  controlSize?: 'mini' | 'small' | 'regular' | 'large'
+  tabs?: Array<string | { id?: string; label: string }>
+}
+
+/**
+ * Native macOS `GroupBox` / `Separator` (`NSBox`) configuration (`#678`)
+ */
+export interface GroupBoxConfig extends ComponentProps {
+  title?: string
+  variant?: 'primary' | 'custom' | 'separator'
+  titlePosition?: 'noTitle' | 'aboveTop' | 'atTop' | 'belowTop' | 'aboveBottom' | 'atBottom' | 'belowBottom'
+  orientation?: 'horizontal' | 'vertical'
+  paddingHorizontal?: number
+  paddingVertical?: number
+}
+
+/**
+ * Native macOS `NSColorWell` style (`#678`)
+ */
+export type ColorWellStyle = 'default' | 'minimal' | 'expanded'
+
+/**
+ * Native macOS `ColorWell` (`NSColorWell`) configuration (`#678`)
+ */
+export interface ColorWellConfig extends ComponentProps {
+  value?: string
+  color?: string
+  colorWellStyle?: ColorWellStyle
+  supportsAlpha?: boolean
+  disabled?: boolean
+}
+
+/**
+ * Native macOS `NSFontPanel` / `FontPicker` selection payload (`#678`)
+ */
+export interface FontPanelSelection {
+  family: string
+  fontName: string
+  size: number
+  weight: string
+  bold: boolean
+  italic: boolean
+}
+
+/**
+ * Native macOS `craft.fontPanel.open(...)` options (`#678`)
+ */
+export interface FontPanelOptions {
+  family?: string
+  size?: number
+  weight?: string | number
+}
+
+/**
+ * Native macOS `FontPicker` configuration (`#678`)
+ */
+export interface FontPickerConfig extends ComponentProps {
+  family?: string
+  size?: number
+  weight?: string | number
+  buttonTitle?: string
+  disabled?: boolean
 }
 
 /**

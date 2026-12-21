@@ -236,7 +236,7 @@ final class CraftMacScriptThread: Thread {
 final class CraftMacRuntime {
     /// What this host offers a screen. `web` (tabs in a `<WebView>`) only in a build made with `webkit: true`.
     static var capabilities: [String] {
-        var list = ["desktop", "toolbar", "popover", "statusItem", "globalShortcuts", "navigation", "browser", "share", "fetch", "eventStream", "storage", "secureStorage", "secureStorageSetIfAbsent", "snapshots", "crypto", "clipboard", "dialog", "linking", "haptics", "animation"]
+        var list = ["desktop", "toolbar", "popover", "fontPanel", "statusItem", "globalShortcuts", "navigation", "browser", "share", "fetch", "eventStream", "storage", "secureStorage", "secureStorageSetIfAbsent", "snapshots", "crypto", "clipboard", "dialog", "linking", "haptics", "animation"]
         #if CRAFT_NOTIFICATIONS
         list.append("notifications")
         #endif
@@ -362,6 +362,36 @@ final class CraftMacRuntime {
         }
         context.setObject(updaterStatus, forKeyedSubscript: "craftNativeUpdaterStatus" as NSString)
         context.setObject(updaterCall, forKeyedSubscript: "craftNativeUpdater" as NSString)
+        let fontPanelCall: @convention(block) (String, String, Int) -> Void = { [weak self] method, optionsJSON, callId in
+            guard let self else { return }
+            DispatchQueue.main.async {
+                self.whenAttached {
+                    let parsed = (try? JSONSerialization.jsonObject(with: Data(optionsJSON.utf8))) as? [String: Any] ?? [:]
+                    switch method {
+                    case "open":
+                        let family = (parsed["family"] as? String) ?? (parsed["fontFamily"] as? String)
+                        let size = (parsed["size"] as? NSNumber).map { CGFloat($0.doubleValue) }
+                        let weight = parsed["weight"] ?? parsed["fontWeight"]
+                        let result = CraftMacFontPanelCoordinator.shared.open(
+                            family: family,
+                            size: size,
+                            weight: weight,
+                            token: ObjectIdentifier(self),
+                            orderFront: true
+                        ) { [weak self] payload in
+                            self?.fontPanelChanged(payload)
+                        }
+                        self.fontPanelAnswer(callId, result, nil)
+                    case "close":
+                        CraftMacFontPanelCoordinator.shared.close(token: ObjectIdentifier(self))
+                        self.fontPanelAnswer(callId, ["closed": true], nil)
+                    default:
+                        self.fontPanelAnswer(callId, NSNull(), "Unsupported fontPanel method: \(method)")
+                    }
+                }
+            }
+        }
+        context.setObject(fontPanelCall, forKeyedSubscript: "craftNativeFontPanel" as NSString)
         context.setObject(storageGet, forKeyedSubscript: "craftNativeStorageGet" as NSString)
         context.setObject(storageSet, forKeyedSubscript: "craftNativeStorageSet" as NSString)
         context.setObject(secureGet, forKeyedSubscript: "craftNativeSecureGet" as NSString)
@@ -464,6 +494,32 @@ final class CraftMacRuntime {
                 return Promise.reject(err);
             }
         };
+        craft.fontPanel = (function() {
+            var listeners = [], calls = {}, sequence = 0;
+            function read(text) { try { return JSON.parse(text); } catch (e) { return null; } }
+            globalThis.__craftFontPanelChanged = function(text) {
+                var font = read(text); if (!font) return;
+                listeners.slice().forEach(function(listener) { try { listener(font); } catch (e) { console.error(String(e)); } });
+            };
+            globalThis.__craftFontPanelAnswer = function(id, text, failure) {
+                var call = calls[id]; if (!call) return; delete calls[id];
+                if (typeof failure === 'string') call.reject(new Error(failure)); else call.resolve(read(text));
+            };
+            return {
+                open: function(options) {
+                    var payload = JSON.stringify(options && typeof options === 'object' ? options : {});
+                    return new Promise(function(resolve, reject) { var id = ++sequence; calls[id] = { resolve: resolve, reject: reject }; craftNativeFontPanel('open', payload, id); });
+                },
+                close: function() {
+                    return new Promise(function(resolve, reject) { var id = ++sequence; calls[id] = { resolve: resolve, reject: reject }; craftNativeFontPanel('close', '{}', id); });
+                },
+                onChange: function(callback) {
+                    if (typeof callback !== 'function') return function() {};
+                    listeners.push(callback);
+                    return function() { var index = listeners.indexOf(callback); if (index >= 0) listeners.splice(index, 1); };
+                }
+            };
+        })();
         globalThis.console = {};
         ['log','info','warn','error','debug'].forEach(function(level) {
             console[level] = function() { craftNativeLog(level, Array.from(arguments).map(String).join(' ')); };
@@ -582,6 +638,7 @@ final class CraftMacRuntime {
         pendingMainRequests.removeAll()
         cancelLock.unlock()
         let tearDownMain = {
+            CraftMacFontPanelCoordinator.shared.close(token: ObjectIdentifier(self))
             #if CRAFT_WEBKIT
             CraftMacWebTabs.shared.closeAll(owner: self)
             #endif
@@ -641,6 +698,25 @@ final class CraftMacRuntime {
             ZJSContextRunMicrotasks(context)
         }
         send("CRAFT_EVENT", ["event": "craftUpdaterChange", "detail": status])
+    }
+
+    private func fontPanelAnswer(_ call: Int, _ result: Any, _ failure: String?) {
+        let text = Self.json(result)
+        thread.run { [weak self] in
+            guard let self, !self.stopped, let context = self.context else { return }
+            context.objectForKeyedSubscript("__craftFontPanelAnswer")?.call(withArguments: [call, text, failure ?? NSNull()] as [Any])
+            ZJSContextRunMicrotasks(context)
+        }
+    }
+
+    func fontPanelChanged(_ payload: [String: Any]) {
+        let text = Self.json(payload)
+        thread.run { [weak self] in
+            guard let self, !self.stopped, let context = self.context else { return }
+            context.objectForKeyedSubscript("__craftFontPanelChanged")?.call(withArguments: [text])
+            ZJSContextRunMicrotasks(context)
+        }
+        send("CRAFT_EVENT", ["event": "craft:fontPanel:change", "detail": payload])
     }
 
     func event(_ id: String?, payload: [String: Any] = [:]) {
@@ -998,6 +1074,28 @@ final class CraftMacRuntime {
                 fail(id, "UNAVAILABLE", "Native camera card scanning is not supported on macOS")
             default:
                 fail(id, "UNKNOWN_ACTION", "Unsupported CardScanner method")
+            }
+        case "FontPanel":
+            switch method {
+            case "open":
+                let family = (options["family"] as? String) ?? (options["fontFamily"] as? String)
+                let size = (options["size"] as? NSNumber).map { CGFloat($0.doubleValue) }
+                let weight = options["weight"] ?? options["fontWeight"]
+                let result = CraftMacFontPanelCoordinator.shared.open(
+                    family: family,
+                    size: size,
+                    weight: weight,
+                    token: ObjectIdentifier(self),
+                    orderFront: true
+                ) { [weak self] payload in
+                    self?.fontPanelChanged(payload)
+                }
+                answer(id, result)
+            case "close":
+                CraftMacFontPanelCoordinator.shared.close(token: ObjectIdentifier(self))
+                answer(id, ["closed": true])
+            default:
+                fail(id, "UNKNOWN_ACTION", "Unsupported FontPanel method")
             }
         default: fail(id, "CAPABILITY_DISABLED", "Unsupported native capability \(module).\(method)")
         }

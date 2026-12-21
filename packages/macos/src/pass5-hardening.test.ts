@@ -694,4 +694,54 @@ print("PASS CraftMacWindowResize+Popover")
       rmSync(dir, { recursive: true, force: true })
     }
   }, 60_000)
+
+  it('exposes craft.fontPanel open/close/onChange bridge on macOS AppKit runtime (#678)', async () => {
+    expect(runtime).toContain('"fontPanel"')
+    expect(runtime).toContain('case "FontPanel":')
+    expect(runtime).toContain('craftNativeFontPanel')
+
+    const start = runtime.indexOf('craft.fontPanel = (function() {')
+    const end = runtime.indexOf('globalThis.console = {};', start)
+    expect(start).toBeGreaterThan(0)
+    expect(end).toBeGreaterThan(start)
+
+    const snippet = runtime.slice(start, end)
+    const calls: Array<[string, string, number]> = []
+    const craftObj: {
+      fontPanel?: {
+        open: (options?: Record<string, unknown>) => Promise<Record<string, unknown>>
+        close: () => Promise<Record<string, unknown>>
+        onChange: (cb: (font: Record<string, unknown>) => void) => () => void
+      }
+    } = {}
+    const sandboxGlobal: Record<string, unknown> = {
+      craftNativeFontPanel: (method: string, payload: string, id: number) => {
+        calls.push([method, payload, id])
+      },
+    }
+
+    // eslint-disable-next-line no-new-func
+    const setup = new Function('craft', 'globalThis', 'craftNativeFontPanel', snippet)
+    setup(craftObj, sandboxGlobal, sandboxGlobal.craftNativeFontPanel)
+
+    const seen: Array<Record<string, unknown>> = []
+    const off = craftObj.fontPanel!.onChange(font => seen.push(font))
+
+    const openPromise = craftObj.fontPanel!.open({ family: 'Helvetica Neue', size: 15 })
+    expect(calls[0]).toEqual(['open', '{"family":"Helvetica Neue","size":15}', 1])
+    ;(sandboxGlobal.__craftFontPanelAnswer as (id: number, text: string) => void)(1, JSON.stringify({ opened: true, family: 'Helvetica Neue', size: 15 }))
+    await expect(openPromise).resolves.toEqual({ opened: true, family: 'Helvetica Neue', size: 15 })
+
+    ;(sandboxGlobal.__craftFontPanelChanged as (text: string) => void)(JSON.stringify({ family: 'Menlo', fontName: 'Menlo-Regular', size: 13, weight: 'regular', bold: false, italic: false }))
+    expect(seen).toEqual([{ family: 'Menlo', fontName: 'Menlo-Regular', size: 13, weight: 'regular', bold: false, italic: false }])
+
+    off()
+    ;(sandboxGlobal.__craftFontPanelChanged as (text: string) => void)(JSON.stringify({ family: 'Courier', size: 12 }))
+    expect(seen).toHaveLength(1)
+
+    const closePromise = craftObj.fontPanel!.close()
+    expect(calls[1]).toEqual(['close', '{}', 2])
+    ;(sandboxGlobal.__craftFontPanelAnswer as (id: number, text: string) => void)(2, '{"closed":true}')
+    await expect(closePromise).resolves.toEqual({ closed: true })
+  })
 })
