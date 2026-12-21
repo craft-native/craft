@@ -82,6 +82,32 @@ final class CraftMacRuntime {
         require(render([outer], 170).first?.shadowPath?.boundingBox.width == 172, "Stale shadow on resize")
         let crisp = render([["offsetX": 0, "offsetY": 0, "spreadDistance": 0.5]], 170).first as! CAShapeLayer
         require(crisp.path?.boundingBox.width == 171 && crisp.shadowPath == nil, "Zero blur must keep a sharp half-point spread")
+        // AppKit attaches view-backed layers to the layer tree when the view enters a window.
+        let window = NSWindow(contentRect: renderer.root.bounds, styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = renderer.root
+        defer { window.contentView = nil; window.close() }
+        let blended = outer.merging(["blendMode": "plusDarker"]) { _, new in new }
+        let mixed = render([blended, inner], 170)
+        let card = renderer.boxes["card"]!
+        guard let host = card.subviews.first(where: { $0 !== card.control }) else {
+            fatalError("Missing native blend host")
+        }
+        window.orderFrontRegardless()
+        window.displayIfNeeded()
+        CATransaction.flush()
+        require(mixed.count == 1 && host.hitTest(.zero) == nil, "Blended shadows cannot claim input")
+        require(host.frame.contains(card.bounds) && host.frame.width > 170, "Spread or blur was clipped")
+        guard let order = card.layer?.sublayers, let normal = order.firstIndex(of: mixed[0]),
+              let painted = host.layer, let blendedIndex = order.firstIndex(of: painted) else {
+            fatalError("Missing blended shadow layer")
+        }
+        require(normal < blendedIndex, "Incorrect mixed shadow order")
+        let lighter = inner.merging(["blendMode": "plusLighter"]) { _, new in new }
+        _ = render([lighter, outer], 210)
+        require(host.superview === card && host.frame.width >= 210, "Reused blend host did not follow resize")
+        _ = render([outer], 170)
+        require(host.superview == nil, "Removing blend mode left a stale host")
         require(render([], 170).isEmpty, "Clearing shadows left stale layers")
     }
 

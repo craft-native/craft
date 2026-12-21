@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 #if CRAFT_MEDIA
 import AVKit
 #endif
@@ -536,6 +537,29 @@ final class CraftMacTextView: NSTextView {
     }
 }
 
+/// Blend the clipped shadow with the window material itself. A Core Image
+/// filter on the backing layer only sees the window's transparent color buffer.
+private struct CraftShadowPaint: View {
+    var caster = Path()
+    var clip = Path()
+    var color = Color.clear
+    var blur: CGFloat = 0
+    var mode: BlendMode = .normal
+
+    var body: some View {
+        caster.fill(color, style: FillStyle(eoFill: true))
+            .blur(radius: blur)
+            .clipShape(clip, style: FillStyle(eoFill: true))
+            .blendMode(mode)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
+private final class CraftShadowHost: NSHostingView<CraftShadowPaint> {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
 /// Core Animation normally casts a solid shadow behind translucent fills. CSS box shadows
 /// instead stop at the box edge, and an inset shadow casts from the inverse of the box.
 private final class CraftBoxShadow {
@@ -544,7 +568,22 @@ private final class CraftBoxShadow {
     private var inset = false
     private var spread: CGFloat = 0
 
-    init() {
+    let host: CraftShadowHost?
+    private var blendMode: BlendMode = .normal
+
+    static func mode(_ spec: [String: Any]) -> BlendMode {
+        switch spec["blendMode"] as? String {
+        case "plusDarker": return .plusDarker
+        case "plusLighter": return .plusLighter
+        default: return .normal
+        }
+    }
+
+    init(blended: Bool) {
+        host = blended ? CraftShadowHost(rootView: CraftShadowPaint()) : nil
+        if #available(macOS 13, *) { host?.sizingOptions = [] }
+        // Paint in the box coordinate space even under a transparent window title bar.
+        if #available(macOS 13.3, *) { host?.safeAreaRegions = [] }
         layer.name = "boxShadow"
         layer.mask = clip
         clip.fillRule = .evenOdd
@@ -552,6 +591,7 @@ private final class CraftBoxShadow {
     }
 
     func configure(_ spec: [String: Any]) {
+        blendMode = Self.mode(spec)
         inset = spec["inset"] as? Bool == true
         spread = number(spec["spreadDistance"]) ?? 0
         layer.shadowColor = CraftMacColor.parse(spec["color"], fallback: .black).cgColor
@@ -583,6 +623,13 @@ private final class CraftBoxShadow {
         if !caster.isEmpty {
             let r = radius > 0 ? max(0, min(radius - delta, min(caster.width, caster.height) / 2)) : 0
             path.addRoundedRect(in: caster, cornerWidth: r, cornerHeight: r)
+        }
+        if let host, let color = layer.shadowColor {
+            let translate = CGAffineTransform(translationX: offset.width, y: offset.height)
+            host.frame = layer.frame
+            host.rootView = CraftShadowPaint(caster: Path(path).applying(translate), clip: Path(mask),
+                                            color: Color(cgColor: color), blur: layer.shadowRadius, mode: blendMode)
+            return
         }
         // A zero-radius CA shadow still filters the edge. Draw a hard spread
         // as a vector fill at the backing resolution, using the same clip.
@@ -1283,11 +1330,20 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             applyGradient(look, duration)
             let shadows = look["boxShadow"] as? [[String: Any]] ?? []
             if !shadows.isEmpty || !boxShadows.isEmpty {
-                while boxShadows.count > shadows.count { boxShadows.removeLast().layer.removeFromSuperlayer() }
-                while boxShadows.count < shadows.count {
-                    let shadow = CraftBoxShadow()
-                    layer?.insertSublayer(shadow.layer, at: UInt32(boxShadows.count + (gradient == nil ? 0 : 1)))
-                    boxShadows.append(shadow)
+                let blended = shadows.reversed().map { CraftBoxShadow.mode($0) != .normal }
+                if boxShadows.map({ $0.host != nil }) != blended {
+                    for shadow in boxShadows {
+                        shadow.host?.removeFromSuperview()
+                        shadow.layer.removeFromSuperlayer()
+                    }
+                    boxShadows = blended.map { CraftBoxShadow(blended: $0) }
+                    // Insert the AppKit views first, then interleave normal shadows in paint order.
+                    for shadow in boxShadows {
+                        if let host = shadow.host { addSubview(host, positioned: .below, relativeTo: control) }
+                    }
+                    for (i, shadow) in boxShadows.enumerated() where shadow.host == nil {
+                        layer?.insertSublayer(shadow.layer, at: UInt32(i + (gradient == nil ? 0 : 1)))
+                    }
                 }
                 for (shadow, spec) in zip(boxShadows, shadows.reversed()) { shadow.configure(spec) }
                 needsLayout = true
