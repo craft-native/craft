@@ -1,5 +1,19 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.600...v0.0.601)
+
+## 🚀 Features
+
+- **macos**: add craft.menu.popup with native NSMenu positioning ([d00fb79](https://github.com/craft-native/craft/commit/d00fb79)) _(by Chris Breuer)_
+
+## 🐛 Bug Fixes
+
+- **ts**: type bridge request params and result in popupMenu ([40814fa](https://github.com/craft-native/craft/commit/40814fa)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.599...v0.0.600)
 
 ## 🚀 Features
