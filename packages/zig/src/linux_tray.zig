@@ -1,5 +1,6 @@
 const std = @import("std");
 const builtin = @import("builtin");
+const tray_menu = @import("tray_menu.zig");
 
 // dlopen/dlsym/dlclose wrappers. Gated to Linux because (a) this file's
 // callers are all behind `if (builtin.os.tag == .linux)` so they never run
@@ -27,6 +28,14 @@ const dl = if (builtin.os.tag == .linux) struct {
     }
 } else struct {};
 
+pub const ActionCallback = *const fn ([]const u8) void;
+
+var global_action_callback: ?ActionCallback = null;
+
+pub fn setActionCallback(cb: ?ActionCallback) void {
+    global_action_callback = cb;
+}
+
 // Only compile on Linux
 pub const LinuxTray = if (builtin.os.tag == .linux) LinuxTrayImpl else struct {
     pub fn init(_: std.mem.Allocator, _: []const u8) !LinuxTray {
@@ -35,10 +44,17 @@ pub const LinuxTray = if (builtin.os.tag == .linux) LinuxTrayImpl else struct {
     pub fn deinit(_: *LinuxTray) void {}
     pub fn setLabel(_: *LinuxTray, _: []const u8) !void {}
     pub fn setTooltip(_: *LinuxTray, _: []const u8) !void {}
+    pub fn setIcon(_: *LinuxTray, _: []const u8) !void {}
+    pub fn setMenu(_: *LinuxTray, _: []const tray_menu.MenuItemConfig) !void {}
+    pub fn hide(_: *LinuxTray) void {}
+    pub fn show(_: *LinuxTray) void {}
+    pub fn getState(_: *const LinuxTray) tray_menu.TrayState {
+        return .{};
+    }
 };
 
 const LinuxTrayImpl = if (builtin.os.tag == .linux) struct {
-    // libappindicator3 types
+    // libappindicator3 / libayatana-appindicator3 types
     const AppIndicator = opaque {};
     const GtkMenu = opaque {};
     const GtkMenuItem = opaque {};
@@ -61,6 +77,7 @@ const LinuxTrayImpl = if (builtin.os.tag == .linux) struct {
     // Function pointers (dynamically loaded)
     var libappindicator: ?*anyopaque = null;
     var libgtk: ?*anyopaque = null;
+    var libgobject: ?*anyopaque = null;
     var initialized = false;
 
     // AppIndicator function pointers
@@ -91,148 +108,225 @@ const LinuxTrayImpl = if (builtin.os.tag == .linux) struct {
         icon_name: [*:0]const u8,
     ) callconv(.c) void = null;
 
-    // GTK function pointers
+    // GTK & GObject function pointers
     var gtk_init: ?*const fn (argc: ?*c_int, argv: ?*[*][*:0]u8) callconv(.c) void = null;
     var gtk_menu_new: ?*const fn () callconv(.c) ?*GtkMenu = null;
     var gtk_menu_item_new_with_label: ?*const fn (label: [*:0]const u8) callconv(.c) ?*GtkMenuItem = null;
+    var gtk_check_menu_item_new_with_label: ?*const fn (label: [*:0]const u8) callconv(.c) ?*GtkMenuItem = null;
+    var gtk_check_menu_item_set_active: ?*const fn (item: *GtkMenuItem, is_active: c_int) callconv(.c) void = null;
+    var gtk_separator_menu_item_new: ?*const fn () callconv(.c) ?*GtkMenuItem = null;
+    var gtk_menu_item_set_submenu: ?*const fn (item: *GtkMenuItem, submenu: *GtkMenu) callconv(.c) void = null;
     var gtk_menu_shell_append: ?*const fn (shell: *GtkMenu, child: *GtkWidget) callconv(.c) void = null;
+    var gtk_widget_set_sensitive: ?*const fn (widget: *GtkWidget, sensitive: c_int) callconv(.c) void = null;
     var gtk_widget_show_all: ?*const fn (widget: *GtkWidget) callconv(.c) void = null;
+    var gtk_widget_destroy: ?*const fn (widget: *GtkWidget) callconv(.c) void = null;
+    var g_signal_connect_data: ?*const fn (
+        instance: *anyopaque,
+        detailed_signal: [*:0]const u8,
+        c_handler: *const anyopaque,
+        data: ?*anyopaque,
+        destroy_data: ?*anyopaque,
+        connect_flags: c_int,
+    ) callconv(.c) c_ulong = null;
 
     indicator: *AppIndicator,
     menu: *GtkMenu,
     allocator: std.mem.Allocator,
+    action_strings: std.ArrayListUnmanaged([:0]u8) = .empty,
+    title_copy: ?[]u8 = null,
+    tooltip_copy: ?[]u8 = null,
+    visible: bool = true,
+    has_icon: bool = true,
+
+    fn onMenuItemActivated(_: *anyopaque, data: ?*anyopaque) callconv(.c) void {
+        const ptr = data orelse return;
+        const action = std.mem.span(@as([*:0]const u8, @ptrCast(ptr)));
+        if (global_action_callback) |cb| {
+            cb(action);
+        } else {
+            tray_menu.enqueuePendingAction(action);
+        }
+    }
 
     fn loadLibraries() !void {
         if (initialized) return;
 
-        // Try to load libappindicator3
-        libappindicator = dl.open("libappindicator3.so.1") orelse
+        // Support both Ayatana AppIndicator (Debian/Ubuntu 22.04+) and legacy libappindicator3.
+        libappindicator = dl.open("libayatana-appindicator3.so.1") orelse
+            dl.open("libappindicator3.so.1") orelse
             dl.open("libappindicator3.so") orelse
             return error.AppIndicatorNotFound;
 
-        // Try to load libgtk-3
         libgtk = dl.open("libgtk-3.so.0") orelse
             dl.open("libgtk-3.so") orelse
             return error.GtkNotFound;
 
-        // Load AppIndicator function pointers
-        app_indicator_new = @ptrCast(@alignCast(dl.sym(
-            libappindicator,
-            "app_indicator_new",
-        ) orelse return error.SymbolNotFound));
+        app_indicator_new = @ptrCast(@alignCast(dl.sym(libappindicator, "app_indicator_new") orelse return error.SymbolNotFound));
+        app_indicator_set_status = @ptrCast(@alignCast(dl.sym(libappindicator, "app_indicator_set_status") orelse return error.SymbolNotFound));
+        app_indicator_set_menu = @ptrCast(@alignCast(dl.sym(libappindicator, "app_indicator_set_menu") orelse return error.SymbolNotFound));
+        app_indicator_set_label = @ptrCast(@alignCast(dl.sym(libappindicator, "app_indicator_set_label") orelse return error.SymbolNotFound));
+        app_indicator_set_icon = @ptrCast(@alignCast(dl.sym(libappindicator, "app_indicator_set_icon") orelse return error.SymbolNotFound));
 
-        app_indicator_set_status = @ptrCast(@alignCast(dl.sym(
-            libappindicator,
-            "app_indicator_set_status",
-        ) orelse return error.SymbolNotFound));
+        gtk_init = @ptrCast(@alignCast(dl.sym(libgtk, "gtk_init") orelse return error.SymbolNotFound));
+        gtk_menu_new = @ptrCast(@alignCast(dl.sym(libgtk, "gtk_menu_new") orelse return error.SymbolNotFound));
+        gtk_menu_item_new_with_label = @ptrCast(@alignCast(dl.sym(libgtk, "gtk_menu_item_new_with_label") orelse return error.SymbolNotFound));
+        gtk_check_menu_item_new_with_label = @ptrCast(@alignCast(dl.sym(libgtk, "gtk_check_menu_item_new_with_label") orelse return error.SymbolNotFound));
+        gtk_check_menu_item_set_active = @ptrCast(@alignCast(dl.sym(libgtk, "gtk_check_menu_item_set_active") orelse return error.SymbolNotFound));
+        gtk_separator_menu_item_new = @ptrCast(@alignCast(dl.sym(libgtk, "gtk_separator_menu_item_new") orelse return error.SymbolNotFound));
+        gtk_menu_item_set_submenu = @ptrCast(@alignCast(dl.sym(libgtk, "gtk_menu_item_set_submenu") orelse return error.SymbolNotFound));
+        gtk_menu_shell_append = @ptrCast(@alignCast(dl.sym(libgtk, "gtk_menu_shell_append") orelse return error.SymbolNotFound));
+        gtk_widget_set_sensitive = @ptrCast(@alignCast(dl.sym(libgtk, "gtk_widget_set_sensitive") orelse return error.SymbolNotFound));
+        gtk_widget_show_all = @ptrCast(@alignCast(dl.sym(libgtk, "gtk_widget_show_all") orelse return error.SymbolNotFound));
+        gtk_widget_destroy = @ptrCast(@alignCast(dl.sym(libgtk, "gtk_widget_destroy") orelse return error.SymbolNotFound));
 
-        app_indicator_set_menu = @ptrCast(@alignCast(dl.sym(
-            libappindicator,
-            "app_indicator_set_menu",
-        ) orelse return error.SymbolNotFound));
+        const connect_sym = dl.sym(libgtk, "g_signal_connect_data") orelse blk: {
+            libgobject = dl.open("libgobject-2.0.so.0") orelse dl.open("libgobject-2.0.so");
+            break :blk if (libgobject) |gobj| dl.sym(gobj, "g_signal_connect_data") else null;
+        };
+        g_signal_connect_data = @ptrCast(@alignCast(connect_sym orelse return error.SymbolNotFound));
 
-        app_indicator_set_label = @ptrCast(@alignCast(dl.sym(
-            libappindicator,
-            "app_indicator_set_label",
-        ) orelse return error.SymbolNotFound));
-
-        app_indicator_set_icon = @ptrCast(@alignCast(dl.sym(
-            libappindicator,
-            "app_indicator_set_icon",
-        ) orelse return error.SymbolNotFound));
-
-        // Load GTK function pointers
-        gtk_init = @ptrCast(@alignCast(dl.sym(
-            libgtk,
-            "gtk_init",
-        ) orelse return error.SymbolNotFound));
-
-        gtk_menu_new = @ptrCast(@alignCast(dl.sym(
-            libgtk,
-            "gtk_menu_new",
-        ) orelse return error.SymbolNotFound));
-
-        gtk_menu_item_new_with_label = @ptrCast(@alignCast(dl.sym(
-            libgtk,
-            "gtk_menu_item_new_with_label",
-        ) orelse return error.SymbolNotFound));
-
-        gtk_menu_shell_append = @ptrCast(@alignCast(dl.sym(
-            libgtk,
-            "gtk_menu_shell_append",
-        ) orelse return error.SymbolNotFound));
-
-        gtk_widget_show_all = @ptrCast(@alignCast(dl.sym(
-            libgtk,
-            "gtk_widget_show_all",
-        ) orelse return error.SymbolNotFound));
-
-        // Initialize GTK
         gtk_init.?(null, null);
-
         initialized = true;
     }
 
     pub fn init(allocator: std.mem.Allocator, title: []const u8) !LinuxTrayImpl {
         try loadLibraries();
 
-        // Create null-terminated strings
         const id = try @import("memory.zig").dupeZ(allocator, u8, "craft-app");
         defer allocator.free(id);
 
         const icon_name = try @import("memory.zig").dupeZ(allocator, u8, "application-default-icon");
         defer allocator.free(icon_name);
 
-        // Create indicator
         const indicator = app_indicator_new.?(
             id.ptr,
             icon_name.ptr,
             .application,
         ) orelse return error.FailedToCreateIndicator;
 
-        // Create a basic menu (required by libappindicator)
-        const menu = try createDefaultMenu(allocator);
-
-        // Set menu
-        app_indicator_set_menu.?(indicator, menu);
-
-        // Create tray instance
         var tray = LinuxTrayImpl{
             .indicator = indicator,
-            .menu = menu,
+            .menu = undefined,
             .allocator = allocator,
         };
+        errdefer tray.clearActionStrings();
 
-        // Set label
+        const default_items = [_]tray_menu.MenuItemConfig{
+            .{ .label = "Show Window", .action = "show" },
+            .{ .type = "separator" },
+            .{ .label = "Quit", .action = "quit" },
+        };
+        tray.menu = try tray.buildGtkMenu(&default_items, &tray.action_strings);
+        app_indicator_set_menu.?(indicator, tray.menu);
+
         try tray.setLabel(title);
-
-        // Set status to active
         app_indicator_set_status.?(indicator, .active);
-
         return tray;
     }
 
+    fn clearActionStrings(self: *LinuxTrayImpl) void {
+        for (self.action_strings.items) |s| self.allocator.free(s);
+        self.action_strings.deinit(self.allocator);
+        self.action_strings = .empty;
+    }
+
+    fn buildGtkMenu(
+        self: *LinuxTrayImpl,
+        items: []const tray_menu.MenuItemConfig,
+        owned_actions: *std.ArrayListUnmanaged([:0]u8),
+    ) !*GtkMenu {
+        const menu = gtk_menu_new.?() orelse return error.FailedToCreateMenu;
+        errdefer gtk_widget_destroy.?(@ptrCast(menu));
+
+        for (items) |item| {
+            if (std.mem.eql(u8, item.type, "separator")) {
+                const sep = gtk_separator_menu_item_new.?() orelse return error.FailedToCreateMenuItem;
+                gtk_menu_shell_append.?(menu, @ptrCast(sep));
+                continue;
+            }
+            const label = item.label orelse "";
+            const label_z = try @import("memory.zig").dupeZ(self.allocator, u8, label);
+            defer self.allocator.free(label_z);
+
+            const is_check = std.mem.eql(u8, item.type, "checkbox") or std.mem.eql(u8, item.type, "radio");
+            const menu_item = (if (is_check)
+                gtk_check_menu_item_new_with_label.?(label_z.ptr)
+            else
+                gtk_menu_item_new_with_label.?(label_z.ptr)) orelse return error.FailedToCreateMenuItem;
+
+            if (is_check) {
+                gtk_check_menu_item_set_active.?(menu_item, if (item.checked) 1 else 0);
+            }
+            if (!item.enabled) {
+                gtk_widget_set_sensitive.?(@ptrCast(menu_item), 0);
+            }
+            if (item.submenu) |sub_items| {
+                const sub_menu = try self.buildGtkMenu(sub_items, owned_actions);
+                gtk_menu_item_set_submenu.?(menu_item, sub_menu);
+            } else if (item.action orelse item.id) |action| {
+                if (action.len > 0) {
+                    const action_z = try @import("memory.zig").dupeZ(self.allocator, u8, action);
+                    errdefer self.allocator.free(action_z);
+                    try owned_actions.append(self.allocator, action_z);
+                    _ = g_signal_connect_data.?(
+                        @ptrCast(menu_item),
+                        "activate",
+                        @ptrCast(&onMenuItemActivated),
+                        @ptrCast(action_z.ptr),
+                        null,
+                        0,
+                    );
+                }
+            }
+            gtk_menu_shell_append.?(menu, @ptrCast(menu_item));
+        }
+        gtk_widget_show_all.?(@ptrCast(menu));
+        return menu;
+    }
+
+    pub fn setMenu(self: *LinuxTrayImpl, items: []const tray_menu.MenuItemConfig) !void {
+        var next_actions: std.ArrayListUnmanaged([:0]u8) = .empty;
+        errdefer {
+            for (next_actions.items) |s| self.allocator.free(s);
+            next_actions.deinit(self.allocator);
+        }
+        const next_menu = try self.buildGtkMenu(items, &next_actions);
+        const old_menu = self.menu;
+        app_indicator_set_menu.?(self.indicator, next_menu);
+        self.menu = next_menu;
+        gtk_widget_destroy.?(@ptrCast(old_menu));
+        self.clearActionStrings();
+        self.action_strings = next_actions;
+    }
+
     pub fn deinit(self: *LinuxTrayImpl) void {
-        // Set to passive before cleanup
         app_indicator_set_status.?(self.indicator, .passive);
-        // AppIndicator is managed by GTK, no manual cleanup needed
+        gtk_widget_destroy.?(@ptrCast(self.menu));
+        self.clearActionStrings();
+        if (self.title_copy) |s| self.allocator.free(s);
+        if (self.tooltip_copy) |s| self.allocator.free(s);
     }
 
     pub fn setLabel(self: *LinuxTrayImpl, label: []const u8) !void {
+        const copy = try self.allocator.dupe(u8, label);
+        errdefer self.allocator.free(copy);
         const label_z = try @import("memory.zig").dupeZ(self.allocator, u8, label);
         defer self.allocator.free(label_z);
 
-        app_indicator_set_label.?(
-            self.indicator,
-            label_z.ptr,
-            label_z.ptr, // guide (same as label)
-        );
+        app_indicator_set_label.?(self.indicator, label_z.ptr, label_z.ptr);
+        if (self.title_copy) |old| self.allocator.free(old);
+        self.title_copy = copy;
     }
 
     pub fn setTooltip(self: *LinuxTrayImpl, tooltip: []const u8) !void {
-        // libappindicator doesn't have separate tooltip support
-        // Tooltip is derived from label, so set the label instead
-        try self.setLabel(tooltip);
+        const copy = try self.allocator.dupe(u8, tooltip);
+        if (self.tooltip_copy) |old| self.allocator.free(old);
+        self.tooltip_copy = copy;
+        // AppIndicator exposes label text rather than a separate hover tooltip;
+        // update the label only if no explicit title was set yet.
+        if (self.title_copy == null or self.title_copy.?.len == 0) {
+            try self.setLabel(tooltip);
+        }
     }
 
     pub fn setIcon(self: *LinuxTrayImpl, icon_path: []const u8) !void {
@@ -240,29 +334,36 @@ const LinuxTrayImpl = if (builtin.os.tag == .linux) struct {
         defer self.allocator.free(icon_z);
 
         app_indicator_set_icon.?(self.indicator, icon_z.ptr);
+        self.has_icon = icon_path.len > 0;
     }
 
-    fn createDefaultMenu(allocator: std.mem.Allocator) !*GtkMenu {
-        const menu = gtk_menu_new.?() orelse return error.FailedToCreateMenu;
+    pub fn hide(self: *LinuxTrayImpl) void {
+        app_indicator_set_status.?(self.indicator, .passive);
+        self.visible = false;
+    }
 
-        // Add a "Quit" menu item as a placeholder
-        const quit_label = try @import("memory.zig").dupeZ(allocator, u8, "Quit");
-        defer allocator.free(quit_label);
+    pub fn show(self: *LinuxTrayImpl) void {
+        app_indicator_set_status.?(self.indicator, .active);
+        self.visible = true;
+    }
 
-        const menu_item = gtk_menu_item_new_with_label.?(quit_label.ptr) orelse {
-            return error.FailedToCreateMenuItem;
+    pub fn getState(self: *const LinuxTrayImpl) tray_menu.TrayState {
+        return .{
+            .title = self.title_copy orelse "",
+            .tooltip = self.tooltip_copy orelse "",
+            .visible = self.visible,
+            .has_icon = self.has_icon,
         };
-
-        gtk_menu_shell_append.?(menu, @ptrCast(menu_item));
-        gtk_widget_show_all.?(@ptrCast(menu));
-
-        return menu;
     }
 
     pub fn unloadLibraries() void {
         if (libappindicator) |lib| {
             dl.close(lib);
             libappindicator = null;
+        }
+        if (libgobject) |lib| {
+            dl.close(lib);
+            libgobject = null;
         }
         if (libgtk) |lib| {
             dl.close(lib);

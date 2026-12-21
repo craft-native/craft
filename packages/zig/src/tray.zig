@@ -1,5 +1,6 @@
 const std = @import("std");
 const builtin = @import("builtin");
+const tray_menu = @import("tray_menu.zig");
 
 /// System Tray / Status Bar Icon Support
 /// Cross-platform implementation for macOS, Windows, and Linux
@@ -136,8 +137,11 @@ pub const SystemTray = struct {
 
     /// Set icon image
     pub fn setIcon(self: *Self, icon_path: []const u8) !void {
-        if (builtin.target.os.tag == .macos) {
-            try macosSetIcon(self.platform_handle.?, icon_path);
+        const handle = self.platform_handle orelse return;
+        switch (builtin.target.os.tag) {
+            .macos => try macosSetIcon(handle, icon_path),
+            .linux => try linuxSetIcon(handle, icon_path),
+            else => {},
         }
     }
 
@@ -335,7 +339,6 @@ fn macosCreate(title: []const u8, icon_text: ?[]const u8) !*anyopaque {
     _ = msgSend0(menuTarget, "retain"); // Keep it alive
 
     // Register the menu action method on NSObject class
-    const tray_menu = @import("tray_menu.zig");
     const method_sel = objc.sel_registerName("menuAction:");
     const method_imp: objc.IMP = @ptrCast(@constCast(&tray_menu.menuActionCallback));
     _ = objc.class_addMethod(
@@ -602,27 +605,51 @@ fn windowsCreate(title: []const u8, _: ?[]const u8) !*anyopaque {
 
     // Pass null to let WindowsTray create its own message-only window
     tray.* = try windows_tray.WindowsTray.init(std.heap.c_allocator, null, title);
+    windows_tray.setActiveTray(tray);
 
     return @ptrCast(tray);
 }
 
-fn windowsSetTitle(handle: *anyopaque, title: []const u8) !void {
+pub fn windowsSetTitle(handle: *anyopaque, title: []const u8) !void {
     if (builtin.target.os.tag != .windows) return;
 
     const tray = @as(*windows_tray.WindowsTray, @ptrCast(@alignCast(handle)));
     try tray.setTitle(title);
 }
 
-fn windowsSetTooltip(handle: *anyopaque, tooltip: []const u8) !void {
+pub fn windowsSetTooltip(handle: *anyopaque, tooltip: []const u8) !void {
     if (builtin.target.os.tag != .windows) return;
 
     const tray = @as(*windows_tray.WindowsTray, @ptrCast(@alignCast(handle)));
     try tray.setTooltip(tooltip);
 }
 
-fn windowsHide(_: *anyopaque) void {
-    // Windows doesn't have a hide function; you delete and re-add
-    // For now, this is a no-op
+pub fn windowsSetMenu(handle: *anyopaque, items: []const tray_menu.MenuItemConfig) !void {
+    if (builtin.target.os.tag != .windows) return;
+
+    const tray = @as(*windows_tray.WindowsTray, @ptrCast(@alignCast(handle)));
+    try tray.setMenu(items);
+}
+
+pub fn windowsHide(handle: *anyopaque) void {
+    if (builtin.target.os.tag != .windows) return;
+
+    const tray = @as(*windows_tray.WindowsTray, @ptrCast(@alignCast(handle)));
+    tray.hide();
+}
+
+pub fn windowsShow(handle: *anyopaque) void {
+    if (builtin.target.os.tag != .windows) return;
+
+    const tray = @as(*windows_tray.WindowsTray, @ptrCast(@alignCast(handle)));
+    tray.show();
+}
+
+pub fn windowsGetState(handle: *anyopaque) tray_menu.TrayState {
+    if (builtin.target.os.tag != .windows) return .{};
+
+    const tray = @as(*windows_tray.WindowsTray, @ptrCast(@alignCast(handle)));
+    return tray.getState();
 }
 
 fn windowsDestroy(handle: *anyopaque) void {
@@ -634,7 +661,7 @@ fn windowsDestroy(handle: *anyopaque) void {
 }
 
 // ============================================================================
-// Linux Implementation using libappindicator3
+// Linux Implementation using libappindicator3 / libayatana-appindicator3
 // ============================================================================
 
 const linux_tray = if (builtin.target.os.tag == .linux) @import("linux_tray.zig") else struct {};
@@ -653,23 +680,53 @@ fn linuxCreate(title: []const u8, icon_text: ?[]const u8) !*anyopaque {
     return @ptrCast(tray);
 }
 
-fn linuxSetTitle(handle: *anyopaque, title: []const u8) !void {
+pub fn linuxSetTitle(handle: *anyopaque, title: []const u8) !void {
     if (builtin.target.os.tag != .linux) return;
 
     const tray = @as(*linux_tray.LinuxTray, @ptrCast(@alignCast(handle)));
     try tray.setLabel(title);
 }
 
-fn linuxSetTooltip(handle: *anyopaque, tooltip: []const u8) !void {
+pub fn linuxSetTooltip(handle: *anyopaque, tooltip: []const u8) !void {
     if (builtin.target.os.tag != .linux) return;
 
     const tray = @as(*linux_tray.LinuxTray, @ptrCast(@alignCast(handle)));
     try tray.setTooltip(tooltip);
 }
 
-fn linuxHide(_: *anyopaque) void {
-    // libappindicator doesn't have a direct hide function
-    // Status is set to passive on deinit
+pub fn linuxSetMenu(handle: *anyopaque, items: []const tray_menu.MenuItemConfig) !void {
+    if (builtin.target.os.tag != .linux) return;
+
+    const tray = @as(*linux_tray.LinuxTray, @ptrCast(@alignCast(handle)));
+    try tray.setMenu(items);
+}
+
+pub fn linuxSetIcon(handle: *anyopaque, icon_path: []const u8) !void {
+    if (builtin.target.os.tag != .linux) return;
+
+    const tray = @as(*linux_tray.LinuxTray, @ptrCast(@alignCast(handle)));
+    try tray.setIcon(icon_path);
+}
+
+pub fn linuxHide(handle: *anyopaque) void {
+    if (builtin.target.os.tag != .linux) return;
+
+    const tray = @as(*linux_tray.LinuxTray, @ptrCast(@alignCast(handle)));
+    tray.hide();
+}
+
+pub fn linuxShow(handle: *anyopaque) void {
+    if (builtin.target.os.tag != .linux) return;
+
+    const tray = @as(*linux_tray.LinuxTray, @ptrCast(@alignCast(handle)));
+    tray.show();
+}
+
+pub fn linuxGetState(handle: *anyopaque) tray_menu.TrayState {
+    if (builtin.target.os.tag != .linux) return .{};
+
+    const tray = @as(*linux_tray.LinuxTray, @ptrCast(@alignCast(handle)));
+    return tray.getState();
 }
 
 fn linuxDestroy(handle: *anyopaque) void {

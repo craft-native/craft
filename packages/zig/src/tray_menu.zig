@@ -86,17 +86,41 @@ fn createNSString(str: []const u8) if (builtin.target.os.tag == .macos) objc.id 
     return msgSend1(NSString, "stringWithUTF8String:", cstr.ptr);
 }
 
+/// Shared state snapshot returned by `craft.tray.getState()` on Linux and Windows.
+pub const TrayState = struct {
+    title: []const u8 = "",
+    tooltip: []const u8 = "",
+    visible: bool = true,
+    has_icon: bool = false,
+};
+
 /// Menu item configuration from JavaScript
 pub const MenuItemConfig = struct {
     id: ?[]const u8 = null,
     label: ?[]const u8 = null,
     type: []const u8 = "normal", // "normal", "separator", "checkbox", "radio"
+    owns_type: bool = false,
     checked: bool = false,
     enabled: bool = true,
     action: ?[]const u8 = null,
     shortcut: ?[]const u8 = null,
     submenu: ?[]const MenuItemConfig = null,
 };
+
+const max_submenu_depth: usize = 8;
+
+/// Free a menu tree returned by `parseMenuJSON`.
+pub fn freeMenuItems(allocator: std.mem.Allocator, items: []const MenuItemConfig) void {
+    for (items) |item| {
+        if (item.id) |s| allocator.free(s);
+        if (item.label) |s| allocator.free(s);
+        if (item.owns_type) allocator.free(item.type);
+        if (item.action) |s| allocator.free(s);
+        if (item.shortcut) |s| allocator.free(s);
+        if (item.submenu) |sub| freeMenuItems(allocator, sub);
+    }
+    allocator.free(items);
+}
 
 /// Parse menu JSON from JavaScript
 pub fn parseMenuJSON(allocator: std.mem.Allocator, json_str: []const u8) ![]MenuItemConfig {
@@ -116,28 +140,35 @@ pub fn parseMenuJSON(allocator: std.mem.Allocator, json_str: []const u8) ![]Menu
         return error.InvalidMenuJSON;
     }
 
-    const items_array = root.array.items;
-    log.debug("parseMenuJSON: array has {} items", .{items_array.len});
+    return parseMenuArray(allocator, root.array.items, 0);
+}
 
+fn parseMenuArray(allocator: std.mem.Allocator, items_array: []const std.json.Value, depth: usize) anyerror![]MenuItemConfig {
+    if (depth > max_submenu_depth) return error.InvalidMenuJSON;
     var items = try allocator.alloc(MenuItemConfig, items_array.len);
+    var parsed_count: usize = 0;
+    errdefer freeMenuItems(allocator, items[0..parsed_count]);
 
     for (items_array, 0..) |item_value, i| {
-        log.debug("parseMenuJSON: parsing item {}", .{i});
-        items[i] = parseMenuItem(allocator, item_value) catch |err| {
-            log.debug("parseMenuJSON: item {} parse error: {}", .{ i, err });
-            return err;
-        };
+        items[i] = try parseMenuItem(allocator, item_value, depth);
+        parsed_count += 1;
     }
-
-    log.debug("parseMenuJSON: all items parsed successfully", .{});
     return items;
 }
 
-fn parseMenuItem(allocator: std.mem.Allocator, value: std.json.Value) !MenuItemConfig {
+fn parseMenuItem(allocator: std.mem.Allocator, value: std.json.Value, depth: usize) anyerror!MenuItemConfig {
     if (value != .object) return error.InvalidMenuItem;
 
     const obj = value.object;
     var item = MenuItemConfig{};
+    errdefer {
+        if (item.id) |s| allocator.free(s);
+        if (item.label) |s| allocator.free(s);
+        if (item.owns_type) allocator.free(item.type);
+        if (item.action) |s| allocator.free(s);
+        if (item.shortcut) |s| allocator.free(s);
+        if (item.submenu) |sub| freeMenuItems(allocator, sub);
+    }
 
     if (obj.get("id")) |id_val| {
         if (id_val == .string) {
@@ -154,6 +185,7 @@ fn parseMenuItem(allocator: std.mem.Allocator, value: std.json.Value) !MenuItemC
     if (obj.get("type")) |type_val| {
         if (type_val == .string) {
             item.type = try allocator.dupe(u8, type_val.string);
+            item.owns_type = true;
         }
     }
 
@@ -178,6 +210,12 @@ fn parseMenuItem(allocator: std.mem.Allocator, value: std.json.Value) !MenuItemC
     if (obj.get("shortcut")) |shortcut_val| {
         if (shortcut_val == .string) {
             item.shortcut = try allocator.dupe(u8, shortcut_val.string);
+        }
+    }
+
+    if (obj.get("submenu")) |submenu_val| {
+        if (submenu_val == .array) {
+            item.submenu = try parseMenuArray(allocator, submenu_val.array.items, depth + 1);
         }
     }
 
@@ -311,37 +349,61 @@ pub export fn menuActionCallback(self: objc.id, _: objc.SEL, sender: objc.id) vo
     }
 }
 
-// Queue for pending menu actions
+// Queue for pending menu actions (owns copied bytes so replacing a menu never
+// leaves a queued action pointing at freed strings).
+const ActionSlot = struct {
+    buf: [128]u8 = undefined,
+    len: usize = 0,
+};
+
 const ActionQueue = struct {
-    items: [16][]const u8 = undefined,
+    items: [16]ActionSlot = @splat(.{}),
     head: usize = 0,
     tail: usize = 0,
     count: usize = 0,
 
     fn push(self: *ActionQueue, action: []const u8) void {
-        if (self.count >= 16) return; // Queue full
-        self.items[self.tail] = action;
+        if (self.count >= 16 or action.len == 0 or action.len > 128) return;
+        @memcpy(self.items[self.tail].buf[0..action.len], action);
+        self.items[self.tail].len = action.len;
         self.tail = (self.tail + 1) % 16;
         self.count += 1;
     }
 
-    fn pop(self: *ActionQueue) ?[]const u8 {
+    fn popInto(self: *ActionQueue, out: *[128]u8) ?[]const u8 {
         if (self.count == 0) return null;
-        const item = self.items[self.head];
+        const slot = self.items[self.head];
         self.head = (self.head + 1) % 16;
         self.count -= 1;
-        return item;
+        @memcpy(out[0..slot.len], slot.buf[0..slot.len]);
+        return out[0..slot.len];
     }
 };
 
 var action_queue = ActionQueue{};
+var last_popped_action: [128]u8 = undefined;
+var portable_click_pending: bool = false;
+
+pub fn enqueuePendingAction(action: []const u8) void {
+    action_queue.push(action);
+}
+
+pub fn markPendingClick() void {
+    portable_click_pending = true;
+}
+
+pub fn takePendingClick() bool {
+    if (!portable_click_pending) return false;
+    portable_click_pending = false;
+    return true;
+}
 
 pub fn hasPendingAction() bool {
     return action_queue.count > 0;
 }
 
 pub fn pollPendingActions(allocator: std.mem.Allocator) ![]const u8 {
-    if (action_queue.pop()) |action| {
+    if (getPendingAction()) |action| {
         log.debug("Polled action: {s}", .{action});
         return try allocator.dupe(u8, action);
     }
@@ -349,7 +411,7 @@ pub fn pollPendingActions(allocator: std.mem.Allocator) ![]const u8 {
 }
 
 pub fn getPendingAction() ?[]const u8 {
-    return action_queue.pop();
+    return action_queue.popInto(&last_popped_action);
 }
 
 /// `__craftDeliverAction('<action>')`, with the action escaped so a `'`, `\`
@@ -399,6 +461,36 @@ test "a menu action cannot break out of the delivery script" {
     var buf: [256]u8 = undefined;
     const js = deliverActionScript(&buf, "a'b\\c\n</script>").?;
     try std.testing.expectEqualStrings("if(window.__craftDeliverAction)window.__craftDeliverAction('a\\'b\\\\c\\n\\x3c/script>');", js);
+}
+
+test "parseMenuJSON parses nested submenus and frees without leaking" {
+    const alloc = std.testing.allocator;
+    const json =
+        \\[{"label":"Next post","action":"next"},{"type":"separator"},{"label":"More","submenu":[{"label":"Pause","type":"checkbox","checked":true,"action":"pause"}]},{"label":"Quit","action":"quit"}]
+    ;
+    const items = try parseMenuJSON(alloc, json);
+    defer freeMenuItems(alloc, items);
+    try std.testing.expectEqual(@as(usize, 4), items.len);
+    try std.testing.expectEqualStrings("next", items[0].action.?);
+    try std.testing.expectEqualStrings("separator", items[1].type);
+    try std.testing.expectEqual(@as(usize, 1), items[2].submenu.?.len);
+    try std.testing.expect(items[2].submenu.?[0].checked);
+    try std.testing.expectEqualStrings("pause", items[2].submenu.?[0].action.?);
+}
+
+test "pending tray actions and clicks copy safely across queue operations" {
+    const alloc = std.testing.allocator;
+    const tmp = try alloc.dupe(u8, "pause-queue");
+    enqueuePendingAction(tmp);
+    alloc.free(tmp);
+    try std.testing.expect(hasPendingAction());
+    try std.testing.expectEqualStrings("pause-queue", getPendingAction().?);
+    try std.testing.expect(!hasPendingAction());
+
+    try std.testing.expect(!takePendingClick());
+    markPendingClick();
+    try std.testing.expect(takePendingClick());
+    try std.testing.expect(!takePendingClick());
 }
 
 /// Create menu action target
