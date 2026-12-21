@@ -655,6 +655,54 @@ final class CraftMacRuntime {
         // A split with no flex grows to its tallest pane, as the flex container it replaced did.
         renderer.render(node("root", "View", ["flexGrow": 1], [node("natural", "SplitView", [:], [node("n1", "View", ["height": 80]), node("n2", "View", ["height": 50])])])); layout()
         require(renderer.boxes["natural"]!.frame.height == 80 && (renderer.boxes["natural"]!.control as! CraftMacSplit).currentSizes()[0] == (400 - 1) / 2, "A natural split did not size to its panes: \(renderer.boxes["natural"]!.frame)")
+
+        // #673: A SplitView root receiving Sidebar sections, selected, initialSize/minSize/maxSize
+        // via incremental `updateNode` mutations populates the outline, selects the bound row,
+        // and updates pane sizing without hiding the detail pane.
+        let rootSplitInitial = node("rootSplit", "SplitView", ["display": "flex", "flex": 1, "flexDirection": "row"], [
+            node("sb", "Sidebar", [:], props: ["testID": "studio-sidebar"]),
+            node("det", "View", ["flex": 1], [node("detText", "Text", [:], props: ["text": "Ready"])]),
+        ])
+        renderer.render(rootSplitInitial); layout()
+        let rootSplit = renderer.boxes["rootSplit"]!.control as! CraftMacSplit
+        let rootSidebar = renderer.boxes["sb"]!.control as! CraftMacSidebar
+        require(rootSplit.panes.count == 2 && rootSidebar.outline.numberOfRows == 0, "Root SplitView initial state was wrong")
+
+        let sidebarUpdated = node("sb", "Sidebar", [:], props: [
+            "testID": "studio-sidebar",
+            "initialSize": 220,
+            "minSize": 180,
+            "maxSize": 320,
+            "selected": "Overview",
+            "sections": [[
+                "id": "studio",
+                "header": "MapsHQ",
+                "items": [
+                    ["id": "Overview", "label": "Overview", "icon": "chart.bar.xaxis"],
+                    ["id": "Maps", "label": "Maps", "icon": "map"],
+                ],
+            ]],
+        ], events: ["onValueChange": "pick"])
+        let updated = renderer.update(["sb"], parentOf: { $0 == "sb" ? "rootSplit" : nil }, node: { $0 == "sb" ? sidebarUpdated : nil })
+        layout()
+        require(updated, "Incremental updateNode on Sidebar inside SplitView should succeed in place")
+        require(rootSidebar.outline.numberOfRows == 3, "Sidebar rows did not populate from updateNode: \(rootSidebar.outline.numberOfRows)")
+        require((rootSidebar.outline.item(atRow: rootSidebar.outline.selectedRow) as? CraftMacSidebar.Item)?.id == "Overview", "Sidebar selected row did not apply from updateNode")
+        require(rootSplit.currentSizes() == [220, 400 - 220 - rootSplit.dividerThickness], "Sidebar initialSize arriving via updateNode did not resize panes: \(rootSplit.currentSizes())")
+        require(renderer.boxes["det"]!.frame.width == 400 - 220 - rootSplit.dividerThickness && renderer.boxes["det"]!.frame.height == 400, "Detail pane frame did not match its split pane: \(renderer.boxes["det"]!.frame)")
+        require(abs((rootSidebar.outline.tableColumns.first?.width ?? 0) - rootSidebar.contentSize.width) < 1, "Sidebar outline column width did not track content width")
+
+        // #673: CSS string `flex: "1 1 0%"` / `flex: "1"` inside a root View fills full height instead of collapsing to 100pt.
+        let flexStringWrapped = node("wrapRoot", "View", ["flex": "1 1 0%"], [
+            node("wrapSplit", "SplitView", ["display": "flex", "flex": "1 1 0%", "flexDirection": "row"], [
+                node("wrapSide", "Sidebar", [:], props: ["initialSize": 180, "sections": [["id": "a", "label": "A"]]]),
+                node("wrapDetail", "View", ["flex": "1"], [node("wrapText", "Text", [:], props: ["text": "Body"])]),
+            ]),
+        ])
+        renderer.render(flexStringWrapped); layout()
+        let wrapSplit = renderer.boxes["wrapSplit"]!.control as! CraftMacSplit
+        require(renderer.boxes["wrapSplit"]!.frame.size == CGSize(width: 400, height: 400), "Wrapped SplitView with string flex shorthand did not fill root: \(renderer.boxes["wrapSplit"]!.frame)")
+        require(wrapSplit.currentSizes() == [180, 400 - 180 - wrapSplit.dividerThickness], "Wrapped SplitView panes did not lay out: \(wrapSplit.currentSizes())")
     }
     // MARK: Suggestions under a text field (#623)
 

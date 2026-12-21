@@ -487,12 +487,25 @@ final class CraftMacRuntime {
     /// A script error, kept for the test driver's snapshot, which reads it on the main thread.
     private func report(_ message: String) { DispatchQueue.main.async { self.errors.append(message) } }
 
+    /// Detaches this runtime from its scene synchronously on the main thread
+    /// before another screen takes over, so queued `held` work or late main-queue
+    /// deliveries from this screen cannot mutate the replacement renderer (#673).
+    func detachScene() {
+        self.scene?.renderer.finishActiveAnimation()
+        self.scene = nil
+        self.held.removeAll()
+        self.drawn.removeAll()
+    }
+
     /// The screen's window exists: what the screen drew before it is drawn now, into its views.
     func attach(_ scene: CraftMacScene) {
-        guard !isDisposed else { held.removeAll(); return }
+        guard !isDisposed, scene.runtime === self else { held.removeAll(); return }
         self.scene = scene
         let waiting = held; held.removeAll()
-        waiting.forEach { $0() }
+        for work in waiting {
+            guard !isDisposed, self.scene === scene, scene.runtime === self else { break }
+            work()
+        }
     }
     /// On the main thread: `work` once the screen's first tree is drawn (now, if it is).
     func whenDrawn(_ work: @escaping () -> Void) {
@@ -502,7 +515,13 @@ final class CraftMacRuntime {
     /// On the main thread: `work` now if the window exists (or this runtime is headless), else when it attaches.
     private func whenAttached(_ work: @escaping () -> Void) {
         guard !isDisposed else { return }
-        if headless || scene != nil { work() } else { held.append(work) }
+        if headless { work(); return }
+        if let scene {
+            guard scene.runtime === self else { return }
+            work()
+        } else {
+            held.append(work)
+        }
     }
 
     /// `CRAFT_JS_PROFILE=<file>`: sample this screen's JavaScript from the moment its bundle loads,
@@ -546,9 +565,7 @@ final class CraftMacRuntime {
             #if CRAFT_WEBKIT
             CraftMacWebTabs.shared.closeAll(owner: self)
             #endif
-            self.scene?.renderer.finishActiveAnimation()
-            self.held.removeAll()
-            self.drawn.removeAll()
+            self.detachScene()
         }
         if Thread.isMainThread { tearDownMain() } else { DispatchQueue.main.async(execute: tearDownMain) }
         network.cancelStreams(owner: self)
@@ -634,8 +651,8 @@ final class CraftMacRuntime {
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.whenAttached { [weak self] in
-                    guard let self else { return }
-                    CraftMacApplication.shared.handleNavigationMessage(messageType, payload: payload, scene: self.scene)
+                    guard let self, !self.isDisposed, let activeScene = self.scene, activeScene.runtime === self else { return }
+                    CraftMacApplication.shared.handleNavigationMessage(messageType, payload: payload, scene: activeScene)
                 }
             }
         case "API_REQUEST":
@@ -669,6 +686,7 @@ final class CraftMacRuntime {
 
     /// A tree or a batch, on the main thread.
     private func handle(_ message: [String: Any]) {
+        guard !isDisposed, scene?.runtime === self else { return }
         let payload = message["payload"] as? [String: Any] ?? [:]
         switch message["type"] as? String {
         case "ANIMATE_NEXT":

@@ -199,8 +199,13 @@ final class CraftMacScene: NSObject, NSWindowDelegate {
     func swapScreen(_ entry: CraftMacNavigationEntry) {
         guard let application else { return }
         let oldRuntime = runtime
-        let size = window.contentLayoutRect.size
-        let viewport = size.width > 0 && size.height > 0 ? size : startedViewport
+        // Detach the outgoing runtime immediately so queued `held` work during an
+        // initial-attach `NAVIGATE_REPLACE` cannot render into `nextRenderer` (#673).
+        oldRuntime.detachScene()
+        let layoutRect = window.contentLayoutRect
+        let hasLayoutSize = layoutRect.size.width > 0 && layoutRect.size.height > 0
+        let viewport = hasLayoutSize ? layoutRect.size : startedViewport
+        let contentFrame = hasLayoutSize ? layoutRect : CGRect(origin: .zero, size: viewport)
         let nextRuntime = application.startScreen(
             route: entry.screen,
             options: ["params": entry.params, "routeURL": entry.path],
@@ -220,10 +225,13 @@ final class CraftMacScene: NSObject, NSWindowDelegate {
             nextRenderer.root.frame = material.bounds
             material.addSubview(nextRenderer.root)
         } else {
-            nextRenderer.root.frame = window.contentLayoutRect
+            nextRenderer.root.frame = contentFrame
             window.contentView = nextRenderer.root
         }
         nextRuntime.attach(self)
+        if !shown {
+            if nextRuntime.hasDrawn { show() } else { nextRuntime.whenDrawn { [weak self] in self?.show() } }
+        }
         nextRuntime.send("SCREEN_FOCUS", ["focused": true])
         placeTrafficLights()
         oldRuntime.dispose()

@@ -211,15 +211,13 @@ final class CraftMacFlow: NSView {
         let items = visible.enumerated().map { index, box -> CraftMacFlex.Item in
             let main = horizontal ? sizes[index].width : sizes[index].height
             let layout = box.layoutStyle
-            let grow = number(layout["flexGrow"]) ?? number(layout["flex"]) ?? 0
-            let basis = dimension(layout["flexBasis"], base: horizontal ? inner.width : inner.height) ?? (number(layout["flex"]) != nil ? 0 : main)
-            let shrink = number(layout["flexShrink"]) ?? (grow > 0 ? 1 : 0)
+            let flex = flexMetrics(layout, base: horizontal ? inner.width : inner.height, natural: main)
             let minimum = dimension(layout[horizontal ? "minWidth" : "minHeight"], base: horizontal ? inner.width : inner.height)
             let maximum = dimension(layout[horizontal ? "maxWidth" : "maxHeight"], base: horizontal ? inner.width : inner.height)
             let margin = number(layout["margin"]) ?? 0
             let start = number(layout[horizontal ? "marginLeft" : "marginTop"]) ?? number(layout[horizontal ? "marginHorizontal" : "marginVertical"]) ?? margin
             let end = number(layout[horizontal ? "marginRight" : "marginBottom"]) ?? number(layout[horizontal ? "marginHorizontal" : "marginVertical"]) ?? margin
-            return .init(basis: Float(basis), grow: Float(grow), shrink: Float(shrink), min: minimum.map(Float.init) ?? .nan, max: maximum.map(Float.init) ?? .nan, start: Float(start), end: Float(end))
+            return .init(basis: Float(flex.basis), grow: Float(flex.grow), shrink: Float(flex.shrink), min: minimum.map(Float.init) ?? .nan, max: maximum.map(Float.init) ?? .nan, start: Float(start), end: Float(end))
         }
         let frames = CraftMacFlex.layout(items, available: horizontal ? inner.width : inner.height, gap: gap, justify: style["justifyContent"] as? String ?? "flex-start")
         for (index, box) in visible.enumerated() {
@@ -258,9 +256,8 @@ final class CraftMacFlow: NSView {
         if style["flexDirection"] as? String == "row" {
             let items = visible.enumerated().map { index, box -> CraftMacFlex.Item in
                 let layout = box.layoutStyle
-                let grow = number(layout["flexGrow"]) ?? number(layout["flex"]) ?? 0
-                let basis = dimension(layout["flexBasis"], base: available) ?? (number(layout["flex"]) != nil ? 0 : sizes[index].width)
-                return .init(basis: Float(basis), grow: Float(grow), shrink: Float(number(layout["flexShrink"]) ?? (grow > 0 ? 1 : 0)), min: dimension(layout["minWidth"], base: available).map(Float.init) ?? .nan, max: dimension(layout["maxWidth"], base: available).map(Float.init) ?? .nan, start: 0, end: 0)
+                let flex = flexMetrics(layout, base: available, natural: sizes[index].width)
+                return .init(basis: Float(flex.basis), grow: Float(flex.grow), shrink: Float(flex.shrink), min: dimension(layout["minWidth"], base: available).map(Float.init) ?? .nan, max: dimension(layout["maxWidth"], base: available).map(Float.init) ?? .nan, start: 0, end: 0)
             }
             let frames = CraftMacFlex.layout(items, available: available, gap: number(style["gap"]) ?? 0, justify: "flex-start")
             sizes = visible.enumerated().map { index, box in box.measure(width: frames[index].0, stretch: stretchChildren) }
@@ -405,6 +402,72 @@ struct CraftMacTransformOrigin: Equatable {
 }
 
 func number(_ value: Any?) -> CGFloat? { (value as? NSNumber).map { CGFloat(truncating: $0) } }
+func numericValue(_ value: Any?) -> CGFloat? {
+    if let n = value as? NSNumber, !(value is Bool) {
+        let v = CGFloat(truncating: n)
+        return v.isFinite ? v : nil
+    }
+    if let text = value as? String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let v = Double(trimmed), v.isFinite { return CGFloat(v) }
+    }
+    return nil
+}
+/// Parses CSS/STX `flex` shorthand (`1`, `"1"`, `"1 1 0%"`, `"auto"`, `"none"`)
+/// alongside explicit `flexGrow`, `flexShrink`, and `flexBasis` (#673).
+func flexMetrics(_ layout: [String: Any], base: CGFloat, natural: CGFloat) -> (grow: CGFloat, shrink: CGFloat, basis: CGFloat) {
+    func basisLength(_ value: Any?) -> CGFloat? {
+        if let d = dimension(value, base: base) { return d }
+        if let n = numericValue(value) { return max(0, n) }
+        if let raw = value as? String {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if trimmed.hasSuffix("px"), let v = Double(trimmed.dropLast(2)), v.isFinite { return max(0, CGFloat(v)) }
+        }
+        return nil
+    }
+    var shortGrow: CGFloat?
+    var shortShrink: CGFloat?
+    var shortBasis: CGFloat?
+    if let n = numericValue(layout["flex"]) {
+        shortGrow = max(0, n)
+        shortShrink = n > 0 ? 1 : 0
+        shortBasis = 0
+    } else if let raw = layout["flex"] as? String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if trimmed == "auto" {
+            shortGrow = 1; shortShrink = 1; shortBasis = natural
+        } else if trimmed == "none" {
+            shortGrow = 0; shortShrink = 0; shortBasis = natural
+        } else if trimmed == "initial" {
+            shortGrow = 0; shortShrink = 1; shortBasis = natural
+        } else {
+            let parts = trimmed.split(whereSeparator: \.isWhitespace).map(String.init)
+            if parts.count >= 1, let g = Double(parts[0]), g.isFinite {
+                shortGrow = max(0, CGFloat(g))
+                shortShrink = g > 0 ? 1 : 0
+                shortBasis = 0
+                if parts.count >= 2, let s = Double(parts[1]), s.isFinite { shortShrink = max(0, CGFloat(s)) }
+                if parts.count >= 3 {
+                    if parts[2] == "auto" { shortBasis = natural }
+                    else if let b = basisLength(parts[2]) { shortBasis = b }
+                }
+            }
+        }
+    }
+    let grow = numericValue(layout["flexGrow"]).map { max(0, $0) } ?? shortGrow ?? 0
+    let basis: CGFloat
+    if let explicitBasis = layout["flexBasis"] {
+        if (explicitBasis as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "auto" {
+            basis = natural
+        } else {
+            basis = basisLength(explicitBasis) ?? shortBasis ?? natural
+        }
+    } else {
+        basis = shortBasis ?? natural
+    }
+    let shrink = numericValue(layout["flexShrink"]).map { max(0, $0) } ?? shortShrink ?? (grow > 0 ? 1 : 0)
+    return (grow, shrink, basis)
+}
 func dimension(_ value: Any?, base: CGFloat) -> CGFloat? {
     if let number = number(value), number.isFinite { return max(0, number) }
     if let text = value as? String, text.hasSuffix("%"), let percent = Double(text.dropLast()), percent.isFinite { return max(0, base * CGFloat(percent) / 100) }
@@ -2433,7 +2496,7 @@ final class CraftMacSidebar: NSScrollView, NSOutlineViewDataSource, NSOutlineVie
     }
     required init?(coder: NSCoder) { fatalError("Native sidebar is created from STX") }
     func configure(_ props: [String: Any]) {
-        let raw = props["sections"] as? [[String: Any]] ?? []
+        let raw = (props["sections"] as? [Any])?.compactMap { $0 as? [String: Any] } ?? []
         let data = (try? JSONSerialization.data(withJSONObject: raw, options: .sortedKeys)) ?? Data()
         // Written as attributes (`rowHeight="24"`) they arrive as text.
         func size(_ key: String) -> CGFloat? { number(props[key]) ?? (props[key] as? String).flatMap(Double.init).map { CGFloat($0) } }
@@ -2444,7 +2507,17 @@ final class CraftMacSidebar: NSScrollView, NSOutlineViewDataSource, NSOutlineVie
         selectionInset = size("selectionInset") ?? 4
         contentInset = size("contentInset") ?? 20
         let next = String(decoding: data, as: UTF8.self) + "|\(rowHeight)|\(labelSize)|\(labelWeight.rawValue)|\(selectionInset)|\(contentInset)"
-        if next != fingerprint { fingerprint = next; sections = raw.map(Item.init); outline.reloadData(); outline.expandItem(nil, expandChildren: true) }
+        if next != fingerprint {
+            fingerprint = next
+            sections = raw.map(Item.init)
+            outline.reloadData()
+            outline.expandItem(nil, expandChildren: true)
+            if contentSize.width > 0 {
+                outline.tableColumns.first?.width = contentSize.width
+                outline.frame.size.width = contentSize.width
+            }
+            needsLayout = true
+        }
         if let selected = props["selected"] as? String { for index in 0..<outline.numberOfRows { if (outline.item(atRow: index) as? Item)?.id == selected { outline.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false); break } } }
     }
     func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int { (item as? Item)?.children.count ?? sections.count }
@@ -2480,7 +2553,13 @@ final class CraftMacSidebar: NSScrollView, NSOutlineViewDataSource, NSOutlineVie
         guard let item = outline.item(atRow: outline.selectedRow) as? Item, item.children.isEmpty, item.id != box?.props["selected"] as? String else { return }
         box?.fire("onValueChange", ["value": item.id, "nativeEvent": ["value": item.id]])
     }
-    override func layout() { super.layout(); outline.frame.size.width = contentSize.width }
+    override func layout() {
+        super.layout()
+        if contentSize.width > 0 {
+            outline.tableColumns.first?.width = contentSize.width
+            outline.frame.size.width = contentSize.width
+        }
+    }
 }
 
 /// One pane of a split: the box it shows fills it. A pane rather than the box itself, because the split
@@ -2514,6 +2593,8 @@ final class CraftMacSplit: NSSplitView, NSSplitViewDelegate {
     private var expanded: [String: CGFloat] = [:]
     /// The `collapsed` prop last applied to each pane: a prop that has not changed does not undo a person's drag.
     private var appliedCollapse: [String: Bool] = [:]
+    /// Last applied sizing rule signature per pane id so bound pane props arriving via `updateNode` take effect (#673).
+    private var appliedRuleKeys: [String: String] = [:]
     private var reportedCollapse: [String: Bool] = [:]
     private var reportedSizes: [CGFloat]?
     private var reportPending = false
@@ -2557,6 +2638,44 @@ final class CraftMacSplit: NSSplitView, NSSplitViewDelegate {
         return rule
     }
 
+    private func ruleKey(for rule: Rule) -> String {
+        let initialKey = rule.initial.map { String(describing: $0) } ?? ""
+        return "\(rule.min)|\(rule.max)|\(initialKey)"
+    }
+
+    /// Re-reads pane sizing/collapse rules after a child pane receives `updateNode`
+    /// mutations (e.g. bound `:initialSize`, `:minSize`, `:maxSize`, `:collapsed`) (#673).
+    func syncPaneRules() {
+        rules = boxes.map(rule(for:))
+        if !placed {
+            placeFirst()
+            needsLayout = true
+            return
+        }
+        var initialChanged = false
+        var limitsChanged = false
+        for (index, box) in boxes.enumerated() {
+            let key = ruleKey(for: rules[index])
+            let previous = appliedRuleKeys[box.id]
+            if previous != key {
+                limitsChanged = true
+                let oldInitial = previous?.split(separator: "|", maxSplits: 2, omittingEmptySubsequences: false).last.map(String.init) ?? ""
+                let newInitial = rules[index].initial.map { String(describing: $0) } ?? ""
+                if oldInitial != newInitial { initialChanged = true }
+                appliedRuleKeys[box.id] = key
+            }
+        }
+        if initialChanged, available > 0 {
+            let fresh = initialSizes()
+            let sizes = fit(panes.indices.map { index in panes[index].isHidden ? 0 : fresh[index] }, keeping: nil)
+            place(sizes)
+        } else if limitsChanged, available > 0 {
+            place(fit(currentSizes(), keeping: nil))
+        }
+        applyCollapseProps()
+        needsLayout = true
+    }
+
     /// The split's children, in order, made its panes. Called on every render of the split.
     func setPanes(_ children: [CraftMacBox]) {
         let shown = children.filter { $0.kind != "Modal" }
@@ -2575,14 +2694,20 @@ final class CraftMacSplit: NSSplitView, NSSplitViewDelegate {
         }
         rules = boxes.map(rule(for:))
         if changed && placed {
+            for (index, box) in boxes.enumerated() { appliedRuleKeys[box.id] = ruleKey(for: rules[index]) }
             // Panes that stay keep their sizes; a new pane takes its initial size.
             let fresh = initialSizes()
             var sizes = panes.indices.map { index in panes[index].isHidden ? 0 : (previous[boxes[index].id].flatMap { $0 } ?? fresh[index]) }
             sizes = fit(sizes, keeping: nil)
             place(sizes)
+            applyCollapseProps()
+            needsLayout = true
+        } else if !changed && placed {
+            syncPaneRules()
+        } else {
+            applyCollapseProps()
+            needsLayout = true
         }
-        applyCollapseProps()
-        needsLayout = true
     }
 
     private func applyCollapseProps() {
@@ -2640,6 +2765,8 @@ final class CraftMacSplit: NSSplitView, NSSplitViewDelegate {
             // A collapsed pane is no length at its place: AppKit finds the dividers from the panes' frames.
             let length = pane.isHidden ? 0 : size
             pane.frame = isVertical ? CGRect(x: offset, y: 0, width: length, height: cross) : CGRect(x: 0, y: offset, width: cross, height: length)
+            pane.needsLayout = true
+            pane.box.needsLayout = true
             offset += length + dividerThickness
         }
     }
@@ -2677,12 +2804,20 @@ final class CraftMacSplit: NSSplitView, NSSplitViewDelegate {
                 reportedCollapse[boxes[index].id] = collapsed
             }
         }
-        for (index, box) in boxes.enumerated() { if let wanted = rules[index].collapsed { appliedCollapse[box.id] = wanted } }
+        for (index, box) in boxes.enumerated() {
+            if let wanted = rules[index].collapsed { appliedCollapse[box.id] = wanted }
+            appliedRuleKeys[box.id] = ruleKey(for: rules[index])
+        }
         let initial = initialSizes()
         for (index, box) in boxes.enumerated() where expanded[box.id] == nil { expanded[box.id] = initial[index] }
         placed = true
         place(fit(restored ?? initial, keeping: nil))
         reportedSizes = currentSizes()
+    }
+
+    override func layout() {
+        if !placed { placeFirst() }
+        super.layout()
     }
 
     /// Collapses or expands pane `index` and reports it; the other panes take up or give the space.
@@ -4287,6 +4422,8 @@ final class CraftMacRenderer {
         }
         CATransaction.begin(); CATransaction.setDisableActions(true)
         var modals: [CraftMacBox] = []
+        var touchedSplits: [CraftMacSplit] = []
+        var seenSplits = Set<ObjectIdentifier>()
         for target in chosen {
             guard let box = boxes[target], box.window === window, sheets[target] == nil, box.kind != "Modal",
                   let node = nodeFor(target), (node["type"] as? String ?? "View") == box.kind else {
@@ -4306,6 +4443,10 @@ final class CraftMacRenderer {
                 drawn.forgetMeasurements(); drawn.needsLayout = true
                 if drawn.kind == "Modal" { modals.append(drawn) }
             }
+            if let pane = box.superview as? CraftMacSplitPane, let split = pane.superview as? CraftMacSplit,
+               seenSplits.insert(ObjectIdentifier(split)).inserted {
+                touchedSplits.append(split)
+            }
             var above: NSView? = box.superview
             while let view = above {
                 (view as? CraftMacBox)?.forgetMeasurements()
@@ -4313,6 +4454,7 @@ final class CraftMacRenderer {
                 above = view.superview
             }
         }
+        for split in touchedSplits { split.syncPaneRules() }
         root.needsLayout = true
         root.layoutSubtreeIfNeeded()
         synchronizeSheets(modals)
