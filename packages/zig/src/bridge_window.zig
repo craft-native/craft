@@ -248,6 +248,10 @@ pub const WindowBridge = struct {
             try self.setToolbar(data);
         } else if (std.mem.eql(u8, action, "setToolbarSelectedItem")) {
             try self.setToolbarSelectedItem(data);
+        } else if (std.mem.eql(u8, action, "showPopover")) {
+            try self.showPopover(data);
+        } else if (std.mem.eql(u8, action, "closePopover")) {
+            try self.closePopover(data);
         } else if (std.mem.eql(u8, action, "open") or std.mem.eql(u8, action, "create")) {
             // `create` is what the TypeScript SDK's `windows.create()` has
             // always sent, to a host that had no handler for it. Same action.
@@ -761,12 +765,18 @@ pub const WindowBridge = struct {
         // keeps parsing scoped to the named field.
         const width = json_utils.getInt(u32, json_data, "width") orelse 800;
         const height = json_utils.getInt(u32, json_data, "height") orelse 600;
+        const animate = json_utils.getBool(json_data, "animate") orelse false;
+        const macos_popover = @import("macos_popover.zig");
+        const anchor: macos_popover.WindowAnchor = if (json_utils.getString(json_data, "anchor")) |raw|
+            macos_popover.WindowAnchor.parse(raw) orelse return BridgeError.InvalidParameter
+        else
+            .top_left;
 
-        log.debug("setSize: {}x{}", .{ width, height });
+        log.debug("setSize: {}x{} animate={} anchor={s}", .{ width, height, animate, @tagName(anchor) });
 
         if (builtin.os.tag == .macos) {
             const macos = @import("macos.zig");
-            macos.setWindowSize(handle, width, height);
+            macos.setWindowSizeAnchored(handle, width, height, animate, anchor);
         }
     }
 
@@ -818,11 +828,8 @@ pub const WindowBridge = struct {
                 frame.size.height = height;
             }
 
-            const msg = @as(
-                *const fn (@TypeOf(handle), macos.objc.SEL, macos.NSRect, bool) callconv(.c) void,
-                @ptrCast(&macos.objc.objc_msgSend),
-            );
-            msg(handle, macos.sel("setFrame:display:"), frame, true);
+            const animate = json_utils.getBool(json_data, "animate") orelse false;
+            macos.setWindowFrame(handle, frame, animate);
         }
     }
 
@@ -877,6 +884,48 @@ pub const WindowBridge = struct {
             self.allocator,
             "setToolbarSelectedItem",
             if (selected) "{\"selected\":true}" else "{\"selected\":false}",
+        );
+    }
+
+    fn showPopover(self: *Self, data: ?[]const u8) !void {
+        const handle = try self.requireWindowHandle(data);
+        const json_data = data orelse return BridgeError.MissingData;
+        if (comptime builtin.os.tag != .macos) return BridgeError.PlatformNotSupported;
+        const macos = @import("macos.zig");
+        const result_json = macos.showWindowPopover(handle, self.allocator, json_data) catch |err| switch (err) {
+            error.InvalidJSON => return BridgeError.InvalidJSON,
+            error.InvalidParameter => return BridgeError.InvalidParameter,
+            error.UrlSchemeNotAllowed => return BridgeError.UrlSchemeNotAllowed,
+            error.PermissionDenied => return BridgeError.PermissionDenied,
+            else => return BridgeError.NativeCallFailed,
+        };
+        defer self.allocator.free(result_json);
+        bridge_error.sendResultToJS(self.allocator, "showPopover", result_json);
+    }
+
+    fn closePopover(self: *Self, data: ?[]const u8) !void {
+        const handle = try self.requireWindowHandle(data);
+        if (comptime builtin.os.tag != .macos) return BridgeError.PlatformNotSupported;
+        const Payload = struct {
+            id: ?[]const u8 = null,
+        };
+        var popover_id: ?[]const u8 = null;
+        var parsed_opt: ?std.json.Parsed(Payload) = null;
+        defer if (parsed_opt) |p| p.deinit();
+        if (data) |json_data| {
+            const parsed = std.json.parseFromSlice(Payload, self.allocator, json_data, .{
+                .ignore_unknown_fields = true,
+                .allocate = .alloc_always,
+            }) catch return BridgeError.InvalidJSON;
+            parsed_opt = parsed;
+            popover_id = parsed.value.id;
+        }
+        const macos = @import("macos.zig");
+        const closed = macos.closeWindowPopover(handle, popover_id);
+        bridge_error.sendResultToJS(
+            self.allocator,
+            "closePopover",
+            if (closed) "{\"closed\":true}" else "{\"closed\":false}",
         );
     }
 

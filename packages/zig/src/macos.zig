@@ -4270,6 +4270,7 @@ pub fn destroyWindow(window_handle: anytype) void {
     forgetScrollGesture(window);
     forgetWindowChrome(window);
     @import("macos_toolbar.zig").forgetWindow(window);
+    @import("macos_popover.zig").forgetWindow(window);
     forgetWebMaterial(window);
     if (webview) |view| {
         if (global_webview == view) global_webview = null;
@@ -4314,6 +4315,14 @@ pub fn applyWindowToolbarConfig(window: objc.id, allocator: std.mem.Allocator, c
 
 pub fn setWindowToolbarSelectedItem(window: objc.id, item_id: ?[]const u8) bool {
     return @import("macos_toolbar.zig").setSelectedItem(window, item_id);
+}
+
+pub fn showWindowPopover(window: objc.id, allocator: std.mem.Allocator, json_data: []const u8) ![]u8 {
+    return @import("macos_popover.zig").showForWindow(allocator, window, json_data);
+}
+
+pub fn closeWindowPopover(window: objc.id, popover_id: ?[]const u8) bool {
+    return @import("macos_popover.zig").closeForWindow(window, popover_id);
 }
 
 pub fn hideWindow(window_handle: anytype) void {
@@ -4387,11 +4396,45 @@ pub fn startWindowDrag(window: objc.id) void {
     _ = msgSend1(window, "performWindowDragWithEvent:", event);
 }
 
+pub fn shouldReduceMotion() bool {
+    const workspace = msgSend0(getClass("NSWorkspace"), "sharedWorkspace");
+    if (workspace == null) return false;
+    if (!msgSendBool1Sel(workspace, "respondsToSelector:", sel("accessibilityDisplayShouldReduceMotion"))) return false;
+    return msgSendBool(workspace, "accessibilityDisplayShouldReduceMotion");
+}
+
+pub fn setWindowFrame(window: objc.id, frame: NSRect, animate: bool) void {
+    const effective_animate = animate and !shouldReduceMotion();
+    const msg = @as(
+        *const fn (objc.id, objc.SEL, NSRect, bool, bool) callconv(.c) void,
+        @ptrCast(&objc.objc_msgSend),
+    );
+    msg(window, sel("setFrame:display:animate:"), frame, true, effective_animate);
+}
+
 pub fn setWindowSize(window: objc.id, width: u32, height: u32) void {
-    var frame = msgSendRect(window, "frame");
-    frame.size.width = @as(f64, @floatFromInt(width));
-    frame.size.height = @as(f64, @floatFromInt(height));
-    msgSendVoid2(window, "setFrame:display:", frame, true);
+    setWindowSizeAnchored(window, width, height, false, .top_left);
+}
+
+pub fn setWindowSizeAnchored(
+    window: objc.id,
+    width: u32,
+    height: u32,
+    animate: bool,
+    anchor: @import("macos_popover.zig").WindowAnchor,
+) void {
+    const current = msgSendRect(window, "frame");
+    const popover = @import("macos_popover.zig");
+    const next = popover.computeAnchoredFrame(
+        .{ .x = current.origin.x, .y = current.origin.y, .width = current.size.width, .height = current.size.height },
+        @floatFromInt(width),
+        @floatFromInt(height),
+        anchor,
+    );
+    setWindowFrame(window, .{
+        .origin = .{ .x = next.x, .y = next.y },
+        .size = .{ .width = next.width, .height = next.height },
+    }, animate);
 }
 
 // Notification support
@@ -4930,6 +4973,7 @@ fn windowChromeChanged(_: *const anyopaque, note: objc.id) callconv(.c) void {
     if (name != null and msgSendBool1Id(name, "isEqualToString:", createNSString(window_closed_notification))) {
         forgetWindowChrome(window);
         @import("macos_toolbar.zig").forgetWindow(window);
+        @import("macos_popover.zig").forgetWindow(window);
         return;
     }
 
