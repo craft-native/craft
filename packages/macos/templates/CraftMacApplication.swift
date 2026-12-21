@@ -267,6 +267,206 @@ final class CraftMacToolbarController: NSObject, NSToolbarDelegate, NSSearchFiel
     }
 }
 
+/// Computes top-anchored / centered macOS window frames and respects Reduce Motion (#677).
+enum CraftMacWindowResize {
+    static func anchoredFrame(current: CGRect, width: CGFloat, height: CGFloat, anchor: String?) -> CGRect {
+        let targetWidth = max(1, width)
+        let targetHeight = max(1, height)
+        let origin: CGPoint
+        switch anchor ?? "top-left" {
+        case "top-center":
+            origin = CGPoint(
+                x: current.origin.x + (current.size.width - targetWidth) / 2.0,
+                y: current.origin.y + (current.size.height - targetHeight)
+            )
+        case "center":
+            origin = CGPoint(
+                x: current.origin.x + (current.size.width - targetWidth) / 2.0,
+                y: current.origin.y + (current.size.height - targetHeight) / 2.0
+            )
+        case "bottom-left":
+            origin = current.origin
+        default: // "top-left"
+            origin = CGPoint(
+                x: current.origin.x,
+                y: current.origin.y + (current.size.height - targetHeight)
+            )
+        }
+        return CGRect(origin: origin, size: CGSize(width: targetWidth, height: targetHeight))
+    }
+
+    static func shouldAnimate(_ requested: Bool, reduceMotion: Bool = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) -> Bool {
+        requested && !reduceMotion
+    }
+
+    @discardableResult
+    static func resizeWindow(
+        _ window: NSWindow,
+        width: CGFloat,
+        height: CGFloat,
+        animate: Bool = false,
+        anchor: String? = "top-left",
+        reduceMotion: Bool = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    ) -> CGRect {
+        let target = anchoredFrame(current: window.frame, width: width, height: height, anchor: anchor)
+        window.setFrame(target, display: true, animate: shouldAnimate(animate, reduceMotion: reduceMotion))
+        return target
+    }
+}
+
+/// Manages native view/rect-anchored `NSPopover` instances for a window (#677).
+final class CraftMacPopoverController: NSObject, NSPopoverDelegate {
+    private var popovers: [String: NSPopover] = [:]
+    private var popoverIds: [ObjectIdentifier: String] = [:]
+    private var cleanupHandlers: [String: () -> Void] = [:]
+
+    var onOpen: ((String) -> Void)?
+    var onClose: ((String) -> Void)?
+
+    static func parseBehavior(_ raw: String?) -> NSPopover.Behavior {
+        switch raw {
+        case "semitransient": return .semitransient
+        case "applicationDefined": return .applicationDefined
+        default: return .transient
+        }
+    }
+
+    static func resolveEdge(_ raw: String?, isFlipped: Bool) -> NSRectEdge {
+        switch raw {
+        case "minX", "left": return .minX
+        case "maxX", "right": return .maxX
+        case "minY": return .minY
+        case "maxY": return .maxY
+        case "top": return isFlipped ? .minY : .maxY
+        default: return isFlipped ? .maxY : .minY // "bottom"
+        }
+    }
+
+    static func resolvePositioningRect(_ rectDict: [String: Any]?, in view: NSView) -> CGRect {
+        guard let rectDict else { return view.bounds }
+        let x = CGFloat((rectDict["x"] as? NSNumber)?.doubleValue ?? 0)
+        let y = CGFloat((rectDict["y"] as? NSNumber)?.doubleValue ?? 0)
+        let width = max(1, CGFloat((rectDict["width"] as? NSNumber)?.doubleValue ?? 1))
+        let height = max(1, CGFloat((rectDict["height"] as? NSNumber)?.doubleValue ?? 1))
+        if view.isFlipped {
+            return CGRect(x: x, y: y, width: width, height: height)
+        }
+        return CGRect(x: x, y: view.bounds.height - y - height, width: width, height: height)
+    }
+
+    static func makeContentViewController(options: [String: Any], size: CGSize) -> NSViewController {
+        let controller = NSViewController()
+        let root = NSView(frame: CGRect(origin: .zero, size: size))
+        let titleText = options["title"] as? String ?? ""
+        let messageText = (options["message"] as? String) ?? (options["text"] as? String) ?? ""
+        let padding: CGFloat = 14
+        let contentWidth = max(40, size.width - padding * 2)
+
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 6
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        if !titleText.isEmpty {
+            let titleLabel = NSTextField(wrappingLabelWithString: titleText)
+            titleLabel.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+            titleLabel.textColor = .labelColor
+            titleLabel.preferredMaxLayoutWidth = contentWidth
+            stack.addArrangedSubview(titleLabel)
+        }
+        if !messageText.isEmpty {
+            let bodyLabel = NSTextField(wrappingLabelWithString: messageText)
+            bodyLabel.font = NSFont.systemFont(ofSize: 12)
+            bodyLabel.textColor = .secondaryLabelColor
+            bodyLabel.preferredMaxLayoutWidth = contentWidth
+            stack.addArrangedSubview(bodyLabel)
+        }
+        root.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: padding),
+            stack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -padding),
+            stack.topAnchor.constraint(equalTo: root.topAnchor, constant: padding),
+            stack.bottomAnchor.constraint(lessThanOrEqualTo: root.bottomAnchor, constant: -padding),
+        ])
+        controller.view = root
+        return controller
+    }
+
+    @discardableResult
+    func show(
+        id: String,
+        relativeTo rect: CGRect,
+        of positioningView: NSView,
+        options: [String: Any],
+        contentViewController: NSViewController? = nil,
+        onCleanup: (() -> Void)? = nil,
+        reduceMotion: Bool = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    ) -> NSPopover {
+        _ = close(id: id)
+
+        let width = max(80, CGFloat((options["width"] as? NSNumber)?.doubleValue ?? 300))
+        let height = max(48, CGFloat((options["height"] as? NSNumber)?.doubleValue ?? 180))
+        let size = CGSize(width: width, height: height)
+
+        let popover = NSPopover()
+        popover.behavior = Self.parseBehavior(options["behavior"] as? String)
+        popover.animates = CraftMacWindowResize.shouldAnimate((options["animates"] as? Bool) ?? true, reduceMotion: reduceMotion)
+        popover.contentSize = size
+        popover.contentViewController = contentViewController ?? Self.makeContentViewController(options: options, size: size)
+        popover.delegate = self
+
+        popovers[id] = popover
+        popoverIds[ObjectIdentifier(popover)] = id
+        if let onCleanup { cleanupHandlers[id] = onCleanup }
+
+        let edge = Self.resolveEdge(options["preferredEdge"] as? String, isFlipped: positioningView.isFlipped)
+        popover.show(relativeTo: rect, of: positioningView, preferredEdge: edge)
+        return popover
+    }
+
+    @discardableResult
+    func close(id: String? = nil) -> Bool {
+        if let id {
+            guard let popover = popovers[id] else { return false }
+            popover.performClose(nil)
+            if popovers[id] != nil {
+                popover.close()
+                if popovers[id] != nil { finishClose(id: id, popover: popover) }
+            }
+            return true
+        }
+        let ids = Array(popovers.keys)
+        guard !ids.isEmpty else { return false }
+        for key in ids { _ = close(id: key) }
+        return true
+    }
+
+    func closeAll() {
+        _ = close(id: nil)
+    }
+
+    func isShown(id: String) -> Bool {
+        popovers[id]?.isShown == true
+    }
+
+    private func finishClose(id: String, popover: NSPopover) {
+        popovers.removeValue(forKey: id)
+        popoverIds.removeValue(forKey: ObjectIdentifier(popover))
+        cleanupHandlers.removeValue(forKey: id)?()
+        onClose?(id)
+    }
+
+    func popoverDidShow(_ notification: Notification) {
+        guard let popover = notification.object as? NSPopover, let id = popoverIds[ObjectIdentifier(popover)] else { return }
+        onOpen?(id)
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        guard let popover = notification.object as? NSPopover, let id = popoverIds[ObjectIdentifier(popover)] else { return }
+        finishClose(id: id, popover: popover)
+    }
+}
+
 final class CraftMacScene: NSObject, NSWindowDelegate {
     let name: String
     let window: NSWindow
@@ -287,6 +487,21 @@ final class CraftMacScene: NSObject, NSWindowDelegate {
     let isPanel: Bool
     weak var statusItem: CraftMacStatusItem?
     var toolbarController: CraftMacToolbarController?
+    private lazy var popoverController: CraftMacPopoverController = {
+        let controller = CraftMacPopoverController()
+        controller.onOpen = { [weak self] id in
+            guard let self else { return }
+            let detail: [String: Any] = ["window": self.name, "id": id]
+            self.runtime.send("CRAFT_EVENT", ["event": "craft:popover:open", "detail": detail])
+        }
+        controller.onClose = { [weak self] id in
+            guard let self else { return }
+            let detail: [String: Any] = ["window": self.name, "id": id]
+            self.runtime.send("CRAFT_EVENT", ["event": "craft:popover:close", "detail": detail])
+            self.runtime.send("CRAFT_EVENT", ["event": "craftDesktopCommand", "detail": ["window": self.name, "popoverId": id, "closed": true]])
+        }
+        return controller
+    }()
     /// The split whose sidebar the View menu's sidebar item collapses when focus is outside every split:
     /// the outermost one with a collapsible sidebar pane. A split holding the focus answers first itself.
     var sidebarSplit: CraftMacSplit? {
@@ -389,6 +604,67 @@ final class CraftMacScene: NSObject, NSWindowDelegate {
     @discardableResult
     func setToolbarSelectedItem(_ itemId: String?) -> Bool {
         toolbarController?.selectItem(itemId) ?? false
+    }
+
+    /// Resizes this scene's window while preserving its anchor edge and respecting Reduce Motion (#677).
+    @discardableResult
+    func resize(width: CGFloat, height: CGFloat, animate: Bool, anchor: String?) -> CGRect {
+        CraftMacWindowResize.resizeWindow(window, width: width, height: height, animate: animate, anchor: anchor)
+    }
+
+    /// Presents a native `NSPopover` anchored to a rendered node (`anchorId`) or viewport rect (#677).
+    func showPopover(_ options: [String: Any]) -> [String: Any] {
+        let id = (options["id"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "default"
+        let anchorId = (options["anchorId"] as? String) ?? (options["targetId"] as? String)
+        let positioningView: NSView
+        let rect: CGRect
+        if let anchorId,
+           let box = renderer.boxes.values.first(where: { ($0.props["testID"] as? String ?? $0.props["testId"] as? String ?? $0.id) == anchorId }) {
+            positioningView = box
+            rect = options["rect"] is [String: Any]
+                ? CraftMacPopoverController.resolvePositioningRect(options["rect"] as? [String: Any], in: box)
+                : box.bounds
+        } else {
+            positioningView = renderer.root
+            rect = CraftMacPopoverController.resolvePositioningRect(options["rect"] as? [String: Any], in: renderer.root)
+        }
+
+        let width = max(80, CGFloat((options["width"] as? NSNumber)?.doubleValue ?? 300))
+        let height = max(48, CGFloat((options["height"] as? NSNumber)?.doubleValue ?? 180))
+        var customController: NSViewController?
+        var cleanup: (() -> Void)?
+        if let route = options["route"] as? String, !route.isEmpty, let app = application {
+            let childRuntime = CraftMacRuntime(
+                route: route,
+                params: options["params"] as? [String: Any] ?? [:],
+                bundle: app.bundle,
+                viewport: CGSize(width: width, height: height),
+                network: app.network
+            )
+            let childRenderer = CraftMacRenderer(runtime: childRuntime)
+            childRenderer.root.frame = CGRect(x: 0, y: 0, width: width, height: height)
+            childRenderer.window = window
+            let vc = NSViewController()
+            vc.view = childRenderer.root
+            childRuntime.start()
+            customController = vc
+            cleanup = { childRuntime.dispose() }
+        }
+
+        _ = popoverController.show(
+            id: id,
+            relativeTo: rect,
+            of: positioningView,
+            options: options,
+            contentViewController: customController,
+            onCleanup: cleanup
+        )
+        return ["id": id, "shown": true]
+    }
+
+    @discardableResult
+    func closePopover(id: String?) -> Bool {
+        popoverController.close(id: id)
     }
 
     /// Orders the window front the first time. The window is made deferred, so the window server's side
@@ -536,6 +812,7 @@ final class CraftMacScene: NSObject, NSWindowDelegate {
         return true
     }
     func windowWillClose(_ notification: Notification) {
+        popoverController.closeAll()
         runtime.dispose()
         CraftMacApplication.shared.scenes.removeValue(forKey: name)
         // The app's other windows learn it is gone (its tabs closed with it), so none waits on it.
@@ -1195,6 +1472,21 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
         case "setToolbarSelectedItem":
             let itemId = (args.first as? String) ?? (options["itemId"] as? String) ?? (options["id"] as? String)
             reply(scene?.setToolbarSelectedItem(itemId) ?? false)
+        case "setSize":
+            let width = CGFloat((options["width"] as? NSNumber)?.doubleValue ?? (args.first as? NSNumber)?.doubleValue ?? Double(scene?.window.frame.size.width ?? 800))
+            let height = CGFloat((options["height"] as? NSNumber)?.doubleValue ?? (args.count > 1 ? (args[1] as? NSNumber)?.doubleValue : nil) ?? Double(scene?.window.frame.size.height ?? 600))
+            let animate = (options["animate"] as? Bool) ?? (args.count > 2 ? (args[2] as? Bool) : nil) ?? false
+            let anchor = (options["anchor"] as? String) ?? (args.count > 3 ? (args[3] as? String) : nil)
+            if let frame = scene?.resize(width: width, height: height, animate: animate, anchor: anchor) {
+                reply(["x": Double(frame.origin.x), "y": Double(frame.origin.y), "width": Double(frame.size.width), "height": Double(frame.size.height)])
+            } else {
+                reply(false)
+            }
+        case "showPopover", "openPopover":
+            reply(scene?.showPopover(options) ?? ["shown": false])
+        case "closePopover", "hidePopover":
+            let popoverId = (args.first as? String) ?? (options["id"] as? String)
+            reply(scene?.closePopover(id: popoverId) ?? false)
         case "holdQuit": scene?.holdsQuit = args.first as? Bool != false; reply(true)
         case "quitReady": if let scene { quitReady(scene: scene.name, token: args.first as? String) }; reply(true)
         default: reply(["error": "Unsupported desktop operation: \(method)"])

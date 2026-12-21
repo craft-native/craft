@@ -238,6 +238,28 @@ final class CraftMacRuntime {
         renderButton(color: "#ffffff", background: "#171717", iconOnly: true)
         require(button.attributedTitle.string.isEmpty && button.image != nil, "An icon-only button gained a visual title")
         require(button.accessibilityLabel() == "Explore all nearby places", "The icon-only button lost its accessible name")
+
+        // Native macOS circular `?` Help button (#677)
+        renderer.render(node("root", "View", ["flexGrow": 1, "flexDirection": "row"], [
+            node("help-variant", "Button", ["width": 24, "height": 24], props: ["variant": "help"]),
+            node("help-bezel", "Button", ["width": 24, "height": 24], props: ["bezelStyle": "help", "accessibilityLabel": "Accounts Help"]),
+        ]))
+        let helpVariant = renderer.boxes["help-variant"]!.control as! NSButton
+        require(helpVariant.bezelStyle == .helpButton, "variant: 'help' did not configure NSButton.BezelStyle.helpButton")
+        require(helpVariant.isBordered, "Help button must stay bordered for native circular chrome")
+        require(helpVariant.title.isEmpty, "Help button must not render visible title text beside the ? glyph")
+        require(helpVariant.accessibilityLabel() == "Help", "Help button did not default its accessible label to Help")
+
+        let helpBezel = renderer.boxes["help-bezel"]!.control as! NSButton
+        require(helpBezel.bezelStyle == .helpButton, "bezelStyle: 'help' did not configure NSButton.BezelStyle.helpButton")
+        require(helpBezel.accessibilityLabel() == "Accounts Help", "Help button did not preserve custom accessibilityLabel")
+
+        // Switching a reused button back from help restores standard rounded bezel and visible title
+        renderer.render(node("root", "View", ["flexGrow": 1], [
+            node("help-variant", "Button", ["width": 120, "height": 32], props: ["title": "Done"]),
+        ]))
+        let reverted = renderer.boxes["help-variant"]!.control as! NSButton
+        require(reverted.bezelStyle == .rounded && reverted.title == "Done", "Reused Help button did not revert to rounded bezel")
     }
 
     // MARK: Svg (#618)

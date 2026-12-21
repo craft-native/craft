@@ -943,9 +943,14 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             if let label { toggle.setAccessibilityLabel(label) }
         }
         if let button = control as? NSButton {
+            let variant = props["variant"] as? String ?? ""
+            let bezelProp = props["bezelStyle"] as? String ?? ""
+            let isHelpButton = (kind == "Button" || kind == "Link")
+                && (variant == "help" || bezelProp == "help" || bezelProp == "helpButton")
             let title = props["title"] as? String ?? nativeText(node)
-            button.title = props["iconOnly"] as? Bool == true ? "" : title
-            let buttonLabel = accessibilityHidden || isHidden ? nil : (label ?? title)
+            button.title = (isHelpButton || props["iconOnly"] as? Bool == true) ? "" : title
+            let fallbackLabel = isHelpButton && title.isEmpty ? "Help" : title
+            let buttonLabel = accessibilityHidden || isHidden ? nil : (label ?? fallbackLabel)
             button.setAccessibilityLabel(buttonLabel)
             button.cell?.setAccessibilityLabel(buttonLabel)
             button.cell?.setAccessibilityIdentifier(identifier)
@@ -953,8 +958,13 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             button.alignment = style["textAlign"] as? String == "left" ? .left : style["textAlign"] as? String == "right" ? .right : .center
             button.isEnabled = props["disabled"] as? Bool != true
             if kind == "Switch" || kind == "Checkbox" { button.state = (props["value"] as? Bool ?? props["checked"] as? Bool ?? false) ? .on : .off }
-            button.bezelStyle = props["variant"] as? String == "toolbar" ? .texturedRounded : .rounded
-            button.isBordered = !["toolbar", "ghost"].contains(props["variant"] as? String ?? "")
+            if isHelpButton {
+                button.bezelStyle = .helpButton
+                button.isBordered = true
+            } else {
+                button.bezelStyle = variant == "toolbar" ? .texturedRounded : .rounded
+                button.isBordered = !["toolbar", "ghost"].contains(variant)
+            }
             button.contentTintColor = CraftMacColor.parse(style["color"], fallback: .controlAccentColor)
             if (kind == "Button" || kind == "Link"), !button.title.isEmpty, let color = style["color"] {
                 // AppKit uses contentTintColor for the symbol; the title needs its own foreground.
@@ -965,10 +975,15 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
                     .font: font, .foregroundColor: CraftMacColor.parse(color), .paragraphStyle: paragraph,
                 ])
             }
-            if let symbol = props["symbol"] as? String { button.image = CraftMacSymbols.image(symbol, description: button.title); button.imagePosition = button.title.isEmpty ? .imageOnly : .imageLeading }
+            if let symbol = props["symbol"] as? String {
+                button.image = CraftMacSymbols.image(symbol, description: button.title)
+                button.imagePosition = button.title.isEmpty ? .imageOnly : .imageLeading
+            } else if isHelpButton {
+                button.image = nil
+            }
             if button.image != nil { button.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: number(style["fontSize"]) ?? 16, weight: .regular) }
-            if props["variant"] as? String == "primary" { button.bezelColor = .controlAccentColor }
-            if props["variant"] as? String == "danger" { button.contentTintColor = .systemRed }
+            button.bezelColor = variant == "primary" ? .controlAccentColor : nil
+            if variant == "danger" { button.contentTintColor = .systemRed }
         }
         if kind == "TextInput" {
             configureInput(font: font)

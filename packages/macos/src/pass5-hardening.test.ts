@@ -567,4 +567,131 @@ print("PASS CraftMacToolbarController")
       rmSync(dir, { recursive: true, force: true })
     }
   }, 60_000)
+
+  it.skipIf(process.platform !== 'darwin')('compiles and runs CraftMacWindowResize and CraftMacPopoverController (#677)', () => {
+    expect(application).toContain('enum CraftMacWindowResize')
+    expect(application).toContain('final class CraftMacPopoverController: NSObject, NSPopoverDelegate')
+    expect(application).toContain('accessibilityDisplayShouldReduceMotion')
+    expect(application).toContain('case "setSize":')
+    expect(application).toContain('case "showPopover", "openPopover":')
+    expect(application).toContain('case "closePopover", "hidePopover":')
+    expect(runtime).toContain('"popover"')
+
+    const start = application.indexOf('/// Computes top-anchored / centered macOS window frames')
+    const end = application.indexOf('\nfinal class CraftMacScene: NSObject, NSWindowDelegate {', start)
+    expect(start).toBeGreaterThan(0)
+    expect(end).toBeGreaterThan(start)
+    const resizeAndPopoverSource = application.slice(start, end)
+
+    const dir = mkdtempSync(join(tmpdir(), 'craft-macos-resize-popover-'))
+    try {
+      const swiftFile = join(dir, 'check.swift')
+      const bin = join(dir, 'check')
+      writeFileSync(swiftFile, `
+import AppKit
+
+${resizeAndPopoverSource}
+
+_ = NSApplication.shared
+
+// 1. Anchored frame geometry assertions
+let initial = CGRect(x: 200, y: 300, width: 520, height: 400) // top edge = 700, midX = 460, midY = 500
+let tallerTopLeft = CraftMacWindowResize.anchoredFrame(current: initial, width: 520, height: 560, anchor: "top-left")
+precondition(abs(tallerTopLeft.maxY - initial.maxY) < 0.001, "top-left must preserve top edge")
+precondition(abs(tallerTopLeft.minX - initial.minX) < 0.001, "top-left must preserve left edge")
+precondition(abs(tallerTopLeft.origin.y - 140) < 0.001)
+
+let shorterTopCenter = CraftMacWindowResize.anchoredFrame(current: initial, width: 600, height: 300, anchor: "top-center")
+precondition(abs(shorterTopCenter.maxY - initial.maxY) < 0.001, "top-center must preserve top edge")
+precondition(abs(shorterTopCenter.midX - initial.midX) < 0.001, "top-center must preserve horizontal center")
+
+let centered = CraftMacWindowResize.anchoredFrame(current: initial, width: 400, height: 300, anchor: "center")
+precondition(abs(centered.midX - initial.midX) < 0.001 && abs(centered.midY - initial.midY) < 0.001)
+
+let bottomLeft = CraftMacWindowResize.anchoredFrame(current: initial, width: 600, height: 500, anchor: "bottom-left")
+precondition(abs(bottomLeft.origin.x - initial.origin.x) < 0.001 && abs(bottomLeft.origin.y - initial.origin.y) < 0.001)
+
+// Reduce Motion guard
+precondition(CraftMacWindowResize.shouldAnimate(true, reduceMotion: false))
+precondition(!CraftMacWindowResize.shouldAnimate(true, reduceMotion: true))
+precondition(!CraftMacWindowResize.shouldAnimate(false, reduceMotion: false))
+
+// 2. Real NSWindow top-anchored resize
+let window = NSWindow(contentRect: CGRect(x: 200, y: 300, width: 520, height: 380), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+window.isReleasedWhenClosed = false
+let topBefore = window.frame.maxY
+let leftBefore = window.frame.minX
+let expanded = CraftMacWindowResize.resizeWindow(window, width: 520, height: 520, animate: true, anchor: "top-left", reduceMotion: true)
+precondition(abs(expanded.maxY - topBefore) < 0.001)
+precondition(abs(window.frame.maxY - topBefore) < 0.001, "NSWindow top edge shifted on taller resize")
+precondition(abs(window.frame.minX - leftBefore) < 0.001, "NSWindow left edge shifted on top-left resize")
+_ = CraftMacWindowResize.resizeWindow(window, width: 520, height: 320, animate: true, anchor: "top-left", reduceMotion: true)
+precondition(abs(window.frame.maxY - topBefore) < 0.001, "NSWindow top edge shifted on shorter resize")
+
+// 3. View-anchored NSPopover lifecycle & coordinate conversion
+precondition(CraftMacPopoverController.parseBehavior("transient") == .transient)
+precondition(CraftMacPopoverController.parseBehavior("semitransient") == .semitransient)
+precondition(CraftMacPopoverController.parseBehavior("applicationDefined") == .applicationDefined)
+precondition(CraftMacPopoverController.resolveEdge("bottom", isFlipped: true) == .maxY)
+precondition(CraftMacPopoverController.resolveEdge("bottom", isFlipped: false) == .minY)
+precondition(CraftMacPopoverController.resolveEdge("top", isFlipped: true) == .minY)
+precondition(CraftMacPopoverController.resolveEdge("top", isFlipped: false) == .maxY)
+
+let contentView = NSView(frame: CGRect(x: 0, y: 0, width: 520, height: 320))
+let anchorButton = NSButton(frame: CGRect(x: 460, y: 20, width: 24, height: 24))
+anchorButton.bezelStyle = .helpButton
+contentView.addSubview(anchorButton)
+window.contentView = contentView
+window.orderBack(nil)
+
+let converted = CraftMacPopoverController.resolvePositioningRect(["x": 10, "y": 20, "width": 40, "height": 30], in: contentView)
+precondition(abs(converted.origin.x - 10) < 0.001 && abs(converted.origin.y - (contentView.bounds.height - 20 - 30)) < 0.001, "Expected flipped viewport Y conversion")
+
+let popoverController = CraftMacPopoverController()
+var closedIds: [String] = []
+var cleanedUp = false
+popoverController.onClose = { id in closedIds.append(id) }
+
+let popover = popoverController.show(
+    id: "help-tip",
+    relativeTo: anchorButton.bounds,
+    of: anchorButton,
+    options: [
+        "title": "Accounts Help",
+        "message": "Configure IMAP and SMTP settings for this account.",
+        "behavior": "transient",
+        "preferredEdge": "top",
+        "width": 260,
+        "height": 110,
+        "animates": true,
+    ],
+    onCleanup: { cleanedUp = true },
+    reduceMotion: true
+)
+precondition(popover.behavior == .transient, "Expected transient behavior")
+precondition(!popover.animates, "Popover must honor Reduce Motion")
+precondition(abs(popover.contentSize.width - 260) < 0.001 && abs(popover.contentSize.height - 110) < 0.001, "Expected contentSize 260x110")
+precondition(popover.isShown, "Expected popover.isShown == true")
+precondition(popoverController.isShown(id: "help-tip"), "Expected controller.isShown == true")
+
+precondition(popoverController.close(id: "help-tip"), "Expected close to return true")
+precondition(!popover.isShown, "Expected popover.isShown == false after close")
+precondition(!popoverController.isShown(id: "help-tip"), "Expected controller.isShown == false after close")
+precondition(cleanedUp, "Popover close must invoke cleanup callback")
+precondition(closedIds == ["help-tip"], "Popover close must emit close event")
+precondition(!popoverController.close(id: "help-tip"), "Second close on already-closed popover returns false")
+window.orderOut(nil)
+
+print("PASS CraftMacWindowResize+Popover")
+`)
+      const compiled = Bun.spawnSync(['swiftc', '-swift-version', '5', '-framework', 'Cocoa', swiftFile, '-o', bin], { stdout: 'pipe', stderr: 'pipe', timeout: 60_000 })
+      expect(compiled.exitCode, compiled.stderr.toString()).toBe(0)
+      const ran = Bun.spawnSync([bin], { stdout: 'pipe', stderr: 'pipe', timeout: 10_000 })
+      expect(ran.exitCode, ran.stderr.toString()).toBe(0)
+      expect(ran.stdout.toString().trim()).toBe('PASS CraftMacWindowResize+Popover')
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }, 60_000)
 })
