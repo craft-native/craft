@@ -56,11 +56,41 @@ final class CraftMacRuntime {
             try! data.write(to: URL(fileURLWithPath: path))
         }
     }
+    static func checkBoxShadows(_ renderer: CraftMacRenderer) {
+        let outer: [String: Any] = ["offsetX": 1, "offsetY": 3, "blurRadius": 10, "spreadDistance": 1, "color": "#000000"]
+        let inner: [String: Any] = ["offsetX": 0, "offsetY": -4, "blurRadius": 6, "spreadDistance": -4, "inset": true, "color": "color(display-p3 1 1 1 / 0.25)"]
+        func render(_ shadows: [[String: Any]], _ width: CGFloat) -> [CALayer] {
+            renderer.render(node("root", "View", ["flexGrow": 1], [
+                node("card", "View", ["width": width, "height": 40, "overflow": "hidden", "borderRadius": 10, "boxShadow": shadows])
+            ]))
+            let box = renderer.boxes["card"]!
+            box.layout()
+            require(box.bounds.width == width && box.bounds.height == 40, "Shadows changed layout")
+            require(box.control!.clipsToBounds, "The shadow unclipped the contents")
+            return (box.layer?.sublayers ?? []).filter { $0.name == "boxShadow" }
+        }
+        let layers = render([outer, inner], 120)
+        require(layers.count == 2 && layers.last?.shadowRadius == 5, "Incorrect shadow paint order or blur")
+        let inside = layers[0], outside = layers[1]
+        let center = CGPoint(x: inside.bounds.midX, y: inside.bounds.midY)
+        require(inside.shadowPath?.contains(center) == false, "Inset filled the center")
+        require(inside.shadowPath?.contains(CGPoint(x: 1, y: 1)) == true, "Missing inverse caster")
+        require(abs((inside.shadowColor?.alpha ?? 0) - 0.25) < 0.001, "Shadow lost P3 opacity")
+        let mask = outside.mask as! CAShapeLayer
+        require(mask.fillRule == .evenOdd && mask.path?.contains(CGPoint(x: outside.bounds.midX, y: outside.bounds.midY), using: .evenOdd) == false, "Outer shadow darkened a translucent interior")
+        require(outside.shadowPath?.boundingBox.width == 122, "Lost spread")
+        require(render([outer], 170).first?.shadowPath?.boundingBox.width == 172, "Stale shadow on resize")
+        let crisp = render([["offsetX": 0, "offsetY": 0, "spreadDistance": 0.5]], 170).first as! CAShapeLayer
+        require(crisp.path?.boundingBox.width == 171 && crisp.shadowPath == nil, "Zero blur must keep a sharp half-point spread")
+        require(render([], 170).isEmpty, "Clearing shadows left stale layers")
+    }
+
     static func main() {
         _ = NSApplication.shared
         let runtime = CraftMacRuntime()
         let renderer = CraftMacRenderer(runtime: runtime)
         renderer.root.frame = CGRect(x: 0, y: 0, width: 320, height: 300)
+        checkBoxShadows(renderer)
         let scoped = node("scope", "View", [:], [node("fill", "ScrollView", ["flexGrow": 1])], props: ["data-stx-component-wrapper": true])
         renderer.render(node("root", "View", ["flexGrow": 1], [node("header", "View", ["height": 40]), scoped, node("footer", "View", ["height": 30])]))
         require(abs(renderer.boxes["scope"]!.frame.height - 230) < 1, "A component scope lost its root's flex space")

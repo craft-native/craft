@@ -536,6 +536,70 @@ final class CraftMacTextView: NSTextView {
     }
 }
 
+/// Core Animation normally casts a solid shadow behind translucent fills. CSS box shadows
+/// instead stop at the box edge, and an inset shadow casts from the inverse of the box.
+private final class CraftBoxShadow {
+    let layer = CAShapeLayer()
+    private let clip = CAShapeLayer()
+    private var inset = false
+    private var spread: CGFloat = 0
+
+    init() {
+        layer.name = "boxShadow"
+        layer.mask = clip
+        clip.fillRule = .evenOdd
+        layer.fillRule = .evenOdd
+    }
+
+    func configure(_ spec: [String: Any]) {
+        inset = spec["inset"] as? Bool == true
+        spread = number(spec["spreadDistance"]) ?? 0
+        layer.shadowColor = CraftMacColor.parse(spec["color"], fallback: .black).cgColor
+        layer.shadowRadius = max(0, number(spec["blurRadius"]) ?? 0) / 2
+        layer.shadowOffset = CGSize(width: number(spec["offsetX"]) ?? 0, height: number(spec["offsetY"]) ?? 0)
+    }
+
+    func layout(in bounds: CGRect, radius: CGFloat, scale: CGFloat) {
+        let offset = layer.shadowOffset
+        let pad = ceil(3 * layer.shadowRadius + abs(spread) + max(abs(offset.width), abs(offset.height))) + 1
+        layer.contentsScale = scale
+        layer.frame = bounds.insetBy(dx: -pad, dy: -pad)
+        let box = layer.bounds.insetBy(dx: pad, dy: pad)
+        clip.frame = layer.bounds
+        clip.contentsScale = scale
+        let mask = CGMutablePath()
+        if !inset { mask.addRect(layer.bounds) }
+        mask.addRoundedRect(in: box, cornerWidth: radius, cornerHeight: radius)
+        clip.path = mask
+
+        let delta = inset ? spread : -spread
+        let caster = box.insetBy(dx: delta, dy: delta)
+        let path = CGMutablePath()
+        if inset {
+            // shadowPath uses nonzero winding. Reflect the outer contour to cut out the hole.
+            path.addRoundedRect(in: layer.bounds, cornerWidth: 0, cornerHeight: 0,
+                                transform: CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: layer.bounds.height))
+        }
+        if !caster.isEmpty {
+            let r = radius > 0 ? max(0, min(radius - delta, min(caster.width, caster.height) / 2)) : 0
+            path.addRoundedRect(in: caster, cornerWidth: r, cornerHeight: r)
+        }
+        // A zero-radius CA shadow still filters the edge. Draw a hard spread
+        // as a vector fill at the backing resolution, using the same clip.
+        if layer.shadowRadius == 0 {
+            var translate = CGAffineTransform(translationX: offset.width, y: offset.height)
+            layer.shadowOpacity = 0
+            layer.shadowPath = nil
+            layer.path = path.copy(using: &translate)
+            layer.fillColor = layer.shadowColor
+        } else {
+            layer.path = nil
+            layer.shadowOpacity = 1
+            layer.shadowPath = path
+        }
+    }
+}
+
 final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDraggingSource {
     let id: String
     let kind: String
@@ -558,6 +622,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
     var hovering = false, pressing = false
     var hoverArea: NSTrackingArea?
     var hoverTracksMove = false
+    private var boxShadows: [CraftBoxShadow] = []
     var gradient: CAGradientLayer?
     var configuredOnce = false
     /// Drag and drop: where a press started (a drag begins 3pt away), and the last position reported to a drop target.
@@ -729,21 +794,25 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         clipsToBounds = style["overflow"] as? String != "visible"
         if let container = control as? CraftMacFlow { container.clipsToBounds = clipsToBounds }
         layer?.masksToBounds = clipsToBounds || (number(style["borderRadius"]) ?? 0) > 0
-        // `shadow-*` classes: a box with a shadow cannot clip its own layer, or the shadow is cut off.
-        if let opacity = number(style["shadowOpacity"]), opacity > 0 {
-            let offset = style["shadowOffset"] as? [String: Any] ?? [:]
-            // The shadow needs the box's own layer unclipped, so a rounded box that also clips
-            // (`rounded-xl overflow-hidden shadow-lg`, a card holding a web page) clips one level in.
-            let clipsContent = style["overflow"] as? String != "visible" && (number(style["borderRadius"]) ?? 0) > 0
+        let legacyShadow = style["boxShadow"] == nil ? (number(style["shadowOpacity"]) ?? 0) : 0
+        let hasStack = [style, style["hoverStyle"] as? [String: Any], style["pressStyle"] as? [String: Any]].contains {
+            ($0?["boxShadow"] as? [[String: Any]])?.isEmpty == false
+        }
+        if legacyShadow > 0 || hasStack {
+            // Keep the content clipped independently of the outer shadows.
             layer?.masksToBounds = false; clipsToBounds = false
-            if let inner = control, clipsContent {
-                inner.wantsLayer = true; inner.layer?.masksToBounds = true; inner.layer?.cornerCurve = .continuous
+            if let inner = control, style["overflow"] as? String != "visible", (number(style["borderRadius"]) ?? 0) > 0 {
+                inner.wantsLayer = true; inner.layer?.masksToBounds = true
                 inner.layer?.cornerRadius = number(style["borderRadius"]) ?? 0
             }
-            layer?.shadowOpacity = Float(opacity); layer?.shadowRadius = number(style["shadowRadius"]) ?? 3
+        }
+        if legacyShadow == 0 && !hasStack { control?.layer?.cornerRadius = 0 }
+        if legacyShadow > 0 {
+            let offset = style["shadowOffset"] as? [String: Any] ?? [:]
+            layer?.shadowOpacity = Float(legacyShadow); layer?.shadowRadius = number(style["shadowRadius"]) ?? 3
             layer?.shadowOffset = CGSize(width: number(offset["width"]) ?? 0, height: -(number(offset["height"]) ?? 1))
             layer?.shadowColor = CraftMacColor.parse(style["shadowColor"], fallback: .black).cgColor
-        } else { layer?.shadowOpacity = 0; layer?.shadowPath = nil; control?.layer?.cornerRadius = 0 }
+        } else { layer?.shadowOpacity = 0; layer?.shadowPath = nil }
         layer?.cornerCurve = .continuous
         for edge in ["Top", "Right", "Bottom", "Left"] {
             let hidden = (number(style["border\(edge)Width"]) ?? 0) <= 0
@@ -1212,6 +1281,17 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             ease("backgroundColor", to: CraftMacColor.parse(look["backgroundColor"], fallback: .clear).cgColor, duration)
             ease("borderColor", to: CraftMacColor.parse(look["borderColor"], fallback: .separatorColor).cgColor, duration)
             applyGradient(look, duration)
+            let shadows = look["boxShadow"] as? [[String: Any]] ?? []
+            if !shadows.isEmpty || !boxShadows.isEmpty {
+                while boxShadows.count > shadows.count { boxShadows.removeLast().layer.removeFromSuperlayer() }
+                while boxShadows.count < shadows.count {
+                    let shadow = CraftBoxShadow()
+                    layer?.insertSublayer(shadow.layer, at: UInt32(boxShadows.count + (gradient == nil ? 0 : 1)))
+                    boxShadows.append(shadow)
+                }
+                for (shadow, spec) in zip(boxShadows, shadows.reversed()) { shadow.configure(spec) }
+                needsLayout = true
+            }
             if kind == "Text", let text = control as? NSTextField, style["hoverStyle"] != nil || style["pressStyle"] != nil {
                 text.textColor = CraftMacColor.parse(look["color"])
             }
@@ -1559,8 +1639,13 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         gradient?.cornerCurve = curve
         suggestions?.followField()
         // An explicit path spares Core Animation an offscreen pass to find the shadow's shape, every frame.
+        for shadow in boxShadows {
+            shadow.layout(in: bounds, radius: radius, scale: window?.backingScaleFactor ?? 2)
+        }
         if let layer, layer.shadowOpacity > 0 {
             layer.shadowPath = CGPath(roundedRect: bounds, cornerWidth: radius, cornerHeight: radius, transform: nil)
+        }
+        if (layer?.shadowOpacity ?? 0) > 0 || !boxShadows.isEmpty {
             if let inner = control?.layer, inner.masksToBounds {
                 inner.cornerRadius = radius
                 inner.cornerCurve = curve
