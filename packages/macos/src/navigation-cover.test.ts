@@ -28,6 +28,15 @@ describe('macOS native host navigation, browser/share capabilities, and image co
     expect(app).toContain('application.routes = packaged["routes"] as? [String: String] ?? [:]')
   })
 
+  test('a screen replaced in its window draws nothing more there (#673)', () => {
+    const runtime = readFileSync(join(templatesDir, 'CraftMacRuntime.swift'), 'utf8')
+    // Work held until the window attaches is dropped once a replace earlier in the same attach disposed the screen.
+    expect(runtime).toContain('held.append { [weak self] in\n                guard let self, !self.disposed else { return }\n                work()')
+    // Trees, batches and map calls reach the window only while this runtime is the scene's current one.
+    expect(runtime).toContain('private var drawingScene: CraftMacScene? { scene.flatMap { $0.runtime === self ? $0 : nil } }')
+    expect(runtime).not.toContain('scene?.renderer')
+  })
+
   test('CraftMacRenderer applies resizeAspectFill layer clipping for objectFit/resizeMode cover', () => {
     const renderer = readFileSync(join(templatesDir, 'CraftMacRenderer.swift'), 'utf8')
     expect(renderer).toContain('private func applyImageContent(_ image: NSImageView, decoded: NSImage?)')
