@@ -420,4 +420,36 @@ print("PASS CraftMacApplication.saveExportedFile")
     expect(renderer).toContain('deinit { close() }')
     expect(runtime).toContain('extension CraftMacNetwork: CraftMacImageTransport {}')
   })
+
+  it('exposes explicit unsupported cardScanner capability contract on macOS AppKit (#662)', async () => {
+    expect(runtime).toContain('craft.cardScanner = {')
+    expect(runtime).toContain('case "CardScanner":')
+    expect(runtime).toContain('"reason": "UNSUPPORTED_PLATFORM"')
+    expect(runtime).toContain('fail(id, "UNAVAILABLE", "Native camera card scanning is not supported on macOS")')
+    expect(runtime).toContain('fail(id, "UNKNOWN_ACTION", "Unsupported CardScanner method")')
+
+    // Execute the exact injected JS facade to verify promise shapes and error codes.
+    const start = runtime.indexOf('craft.cardScanner = {')
+    const end = runtime.indexOf('globalThis.console = {};', start)
+    expect(start).toBeGreaterThan(0)
+    expect(end).toBeGreaterThan(start)
+    const craftObj: { cardScanner?: { isSupported: () => Promise<unknown>, scan: (opts?: Record<string, unknown>) => Promise<unknown> } } = {}
+    const initFacade = new Function('craft', runtime.slice(start, end)) as (craft: typeof craftObj) => void
+    initFacade(craftObj)
+    expect(craftObj.cardScanner).toBeDefined()
+
+    const support = await craftObj.cardScanner!.isSupported()
+    expect(support).toEqual({
+      supported: false,
+      fields: [],
+      supportsBackSideCvc: false,
+      reason: 'UNSUPPORTED_PLATFORM',
+    })
+
+    await expect(craftObj.cardScanner!.scan()).rejects.toMatchObject({ code: 'UNAVAILABLE' })
+    await expect(craftObj.cardScanner!.scan({ captureCvc: 'yes' })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' })
+    const controller = new AbortController()
+    controller.abort()
+    await expect(craftObj.cardScanner!.scan({ signal: controller.signal })).rejects.toMatchObject({ code: 'CANCELLED' })
+  })
 })

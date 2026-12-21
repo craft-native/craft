@@ -1943,6 +1943,41 @@
   window.craft.onFileDrop = _evt('craft:fileDrop')
 
   // -------------------------------------------------------------------------
+  // cardScanner — explicit unsupported fallback on desktop WebView hosts (#662)
+  // -------------------------------------------------------------------------
+  window.craft.cardScanner = {
+    isSupported: function () {
+      return Promise.resolve({
+        supported: false,
+        fields: [],
+        supportsBackSideCvc: false,
+        reason: 'UNSUPPORTED_PLATFORM',
+      })
+    },
+    scan: function (options) {
+      const opts = options && typeof options === 'object' ? options : {}
+      if (opts.captureCvc !== undefined && typeof opts.captureCvc !== 'boolean') {
+        const argErr = new Error('captureCvc must be a boolean')
+        argErr.code = 'INVALID_ARGUMENT'
+        return Promise.reject(argErr)
+      }
+      if (opts.allowManualFallback !== undefined && typeof opts.allowManualFallback !== 'boolean') {
+        const argErr2 = new Error('allowManualFallback must be a boolean')
+        argErr2.code = 'INVALID_ARGUMENT'
+        return Promise.reject(argErr2)
+      }
+      if (opts.signal && opts.signal.aborted) {
+        const cancelErr = new Error('Card scan cancelled')
+        cancelErr.code = 'CANCELLED'
+        return Promise.reject(cancelErr)
+      }
+      const err = new Error('Native camera card scanning is not supported on this platform')
+      err.code = 'UNAVAILABLE'
+      return Promise.reject(err)
+    },
+  }
+
+  // -------------------------------------------------------------------------
   // Ready event + opt-in tray polling.
   // -------------------------------------------------------------------------
   function fireReady() {

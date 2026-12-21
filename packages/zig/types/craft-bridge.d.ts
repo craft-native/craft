@@ -728,8 +728,42 @@ export interface TimersBridge {
   sleep(delayMs: number, options?: { signal?: AbortSignal }): Promise<void>;
 }
 
+export type CardScannerField = 'number' | 'expiry' | 'cvc';
+
+export interface CardScannerSupport {
+  supported: boolean;
+  fields: CardScannerField[];
+  supportsBackSideCvc: boolean;
+  reason?: string;
+}
+
+export interface CardScanOptions {
+  captureCvc?: boolean;
+  allowManualFallback?: boolean;
+  title?: string;
+  backSidePrompt?: string;
+  signal?: AbortSignal;
+}
+
+export interface CardScanResult {
+  cancelled: boolean;
+  number?: string;
+  expiryMonth?: number;
+  expiryYear?: number;
+  cvc?: string;
+  capturedFields: CardScannerField[];
+  partial: boolean;
+  manualFallback?: boolean;
+}
+
+export interface CardScannerBridge {
+  isSupported(): Promise<CardScannerSupport>;
+  scan(options?: CardScanOptions): Promise<CardScanResult>;
+}
+
 export interface CraftBridge {
   timers: TimersBridge;
+  cardScanner: CardScannerBridge;
   window: WindowBridge;
   dialog: DialogBridge;
   clipboard: ClipboardBridge;

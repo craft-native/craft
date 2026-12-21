@@ -444,6 +444,26 @@ final class CraftMacRuntime {
                 }
             };
         })();
+        craft.cardScanner = {
+            isSupported: function() {
+                return Promise.resolve({ supported: false, fields: [], supportsBackSideCvc: false, reason: 'UNSUPPORTED_PLATFORM' });
+            },
+            scan: function(options) {
+                var opts = options && typeof options === 'object' ? options : {};
+                if (opts.captureCvc !== undefined && typeof opts.captureCvc !== 'boolean') {
+                    var argErr = new Error('captureCvc must be a boolean'); argErr.code = 'INVALID_ARGUMENT'; return Promise.reject(argErr);
+                }
+                if (opts.allowManualFallback !== undefined && typeof opts.allowManualFallback !== 'boolean') {
+                    var argErr2 = new Error('allowManualFallback must be a boolean'); argErr2.code = 'INVALID_ARGUMENT'; return Promise.reject(argErr2);
+                }
+                if (opts.signal && opts.signal.aborted) {
+                    var cancelErr = new Error('Card scan cancelled'); cancelErr.code = 'CANCELLED'; return Promise.reject(cancelErr);
+                }
+                var err = new Error('Native camera card scanning is not supported on macOS');
+                err.code = 'UNAVAILABLE';
+                return Promise.reject(err);
+            }
+        };
         globalThis.console = {};
         ['log','info','warn','error','debug'].forEach(function(level) {
             console[level] = function() { craftNativeLog(level, Array.from(arguments).map(String).join(' ')); };
@@ -965,6 +985,20 @@ final class CraftMacRuntime {
                 if let failure { self?.fail(id, "UPDATER_ERROR", failure) } else { self?.answer(id, status) }
             }
         case "Notifications": CraftMacApplication.shared.notification(method, options: options, reply: { [weak self] value in self?.answer(id, value) })
+        case "CardScanner":
+            switch method {
+            case "isSupported":
+                answer(id, [
+                    "supported": false,
+                    "fields": [String](),
+                    "supportsBackSideCvc": false,
+                    "reason": "UNSUPPORTED_PLATFORM",
+                ])
+            case "scan":
+                fail(id, "UNAVAILABLE", "Native camera card scanning is not supported on macOS")
+            default:
+                fail(id, "UNKNOWN_ACTION", "Unsupported CardScanner method")
+            }
         default: fail(id, "CAPABILITY_DISABLED", "Unsupported native capability \(module).\(method)")
         }
     }

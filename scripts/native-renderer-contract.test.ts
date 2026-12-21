@@ -5703,6 +5703,18 @@ describe('native camera payment card scanner parity across SDK, iOS, and Android
     expect(iosActions).toContain('A card scan is already in progress')
     expect(iosActions).toContain('A QR scan is already in progress')
     expect(androidCapabilities).toContain('A card scan is already in progress')
+
+    // Explicit unsupported fallback on macOS AppKit and desktop WebView hosts (#662)
+    const macRuntime = readFileSync(join(root, 'packages/macos/templates/CraftMacRuntime.swift'), 'utf8')
+    const desktopBridge = readFileSync(join(root, 'packages/zig/src/js/craft-bridge.js'), 'utf8')
+    const desktopTypes = readFileSync(join(root, 'packages/zig/types/craft-bridge.d.ts'), 'utf8')
+    expect(macRuntime).toContain('craft.cardScanner = {')
+    expect(macRuntime).toContain('case "CardScanner":')
+    expect(macRuntime).toContain('"reason": "UNSUPPORTED_PLATFORM"')
+    expect(desktopBridge).toContain('window.craft.cardScanner = {')
+    expect(desktopBridge).toContain("reason: 'UNSUPPORTED_PLATFORM'")
+    expect(desktopTypes).toContain('export interface CardScannerBridge')
+    expect(desktopTypes).toContain('cardScanner: CardScannerBridge;')
   })
 })
 
