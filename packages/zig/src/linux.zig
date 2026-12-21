@@ -1,7 +1,9 @@
 const std = @import("std");
 const builtin = @import("builtin");
+const bridge_autolaunch = @import("bridge_autolaunch.zig");
 const bridge_error = @import("bridge_error.zig");
 const bridge_origin = @import("bridge_origin.zig");
+const bridge_timers = @import("bridge_timers.zig");
 const desktop_capabilities = @import("desktop_capabilities.zig");
 const desktop_bridge_envelope = @import("desktop_bridge_envelope.zig");
 const desktop_window_controls = @import("desktop_window_controls.zig");
@@ -373,6 +375,7 @@ fn onEvaluationFinished(webview: *anyopaque, async_result: *anyopaque, user_data
 fn onWindowNavigation(webview: *anyopaque, load_event: c_int, _: ?*anyopaque) callconv(.c) void {
     if (load_event != 0) return; // WEBKIT_LOAD_STARTED
     const entry = desktop_windows.byWebview(@intFromPtr(webview)) orelse return;
+    bridge_timers.forgetWebView(entry.webview);
     drag_regions.forget(entry.webview);
     invalidateEvaluations(entry.id);
 }
@@ -423,6 +426,7 @@ fn onWindowDestroyed(widget: *anyopaque, _: ?*anyopaque) callconv(.c) void {
         deliverWindowEvent(entry, "close", "");
     }
     const entry = desktop_windows.forgetWindow(@intFromPtr(widget)) orelse return;
+    bridge_timers.forgetWebView(entry.webview);
     drag_regions.forget(entry.webview);
     forgetTrustedOrigin(entry.webview);
     linux_desktop.windowDestroyed(entry.id);
@@ -750,6 +754,17 @@ fn handleDesktopAction(entry: desktop_window_registry.Entry, kind: []const u8, a
     }
     if (eql(u8, kind, "nativeUI") and eql(u8, action, "showContextMenu"))
         return linux_desktop.showContextMenu(data, entry.id);
+    if (eql(u8, kind, "timers")) {
+        bridge_timers.handleMessage(std.heap.c_allocator, action, data orelse "{}");
+        return;
+    }
+    if (eql(u8, kind, "autoLaunch")) {
+        if (comptime bridgeCompiled(.auto_launch)) {
+            var autolaunch = bridge_autolaunch.AutoLaunchBridge.init(std.heap.c_allocator);
+            return autolaunch.handleMessage(action, data orelse "");
+        }
+        return error.CapabilityDisabled;
+    }
     if (eql(u8, kind, "app")) {
         if (eql(u8, action, "quit")) {
             App.quit();
@@ -1326,6 +1341,9 @@ test "Linux tray lifecycle policy and headless/data_store style wiring (#588, #5
     _ = &initForTray;
     _ = &onWindowDeleteEvent;
     _ = &App.quit;
+    _ = &bridge_timers.handleMessage;
+    _ = &bridge_timers.forgetWebView;
+    _ = &bridge_autolaunch.AutoLaunchBridge.handleMessage;
 }
 
 // Application state

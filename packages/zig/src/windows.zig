@@ -1,7 +1,9 @@
 const std = @import("std");
 const builtin = @import("builtin");
+const bridge_autolaunch = @import("bridge_autolaunch.zig");
 const bridge_error = @import("bridge_error.zig");
 const bridge_origin = @import("bridge_origin.zig");
+const bridge_timers = @import("bridge_timers.zig");
 const desktop_capabilities = @import("desktop_capabilities.zig");
 const desktop_bridge_envelope = @import("desktop_bridge_envelope.zig");
 const desktop_bridge_text = @import("desktop_bridge_text.zig");
@@ -137,6 +139,7 @@ pub const WM_ACTIVATE: UINT = 0x0006;
 pub const WM_CLOSE: UINT = 0x0010;
 pub const WM_GETMINMAXINFO: UINT = 0x0024;
 pub const WM_QUIT: UINT = 0x0012;
+pub const WM_TIMER: UINT = 0x0113;
 const WM_COPYDATA: UINT = 0x004A;
 const WM_NCLBUTTONDOWN: UINT = 0x00A1;
 const WM_COMMAND: UINT = 0x0111;
@@ -1209,6 +1212,17 @@ fn handleDesktopAction(entry: desktop_window_registry.Entry, kind: []const u8, a
     }
     if (eql(u8, kind, "nativeUI") and eql(u8, action, "showContextMenu"))
         return windows_desktop.queueContextMenu(data, entry.id);
+    if (eql(u8, kind, "timers")) {
+        bridge_timers.handleMessage(std.heap.c_allocator, action, data orelse "{}");
+        return;
+    }
+    if (eql(u8, kind, "autoLaunch")) {
+        if (comptime bridgeCompiled(.auto_launch)) {
+            var autolaunch = bridge_autolaunch.AutoLaunchBridge.init(std.heap.c_allocator);
+            return autolaunch.handleMessage(action, data orelse "");
+        }
+        return error.CapabilityDisabled;
+    }
     if (eql(u8, kind, "app")) {
         if (eql(u8, action, "quit")) return closeAllWindows();
         if (eql(u8, action, "relaunch")) {
@@ -1466,6 +1480,7 @@ const NavigationStartingHandler = extern struct {
                     if (!allow) {
                         _ = nav_args.lpVtbl.put_Cancel(nav_args, 1);
                     } else if (desktop_windows.byId(self.window_id)) |entry| {
+                        bridge_timers.forgetWebView(entry.webview);
                         drag_regions.forget(entry.webview);
                     }
                 } else |_| {
@@ -2536,6 +2551,10 @@ test "Windows tray lifecycle policy and headless/data_store style wiring (#588, 
     try std.testing.expectEqualStrings("x-session", style.data_store.?);
     _ = &closeAllWindows;
     _ = &WindowProc;
+    _ = &bridge_timers.handleMessage;
+    _ = &bridge_timers.handleWindowsTimer;
+    _ = &bridge_timers.forgetWebView;
+    _ = &bridge_autolaunch.AutoLaunchBridge.handleMessage;
 }
 
 pub const WindowStyle = struct {
@@ -3035,6 +3054,9 @@ fn WindowProc(hwnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.c
             }
             return 0;
         },
+        WM_TIMER => {
+            if (bridge_timers.handleWindowsTimer(@intFromPtr(hwnd), wParam)) return 0;
+        },
         windows_desktop.WM_CRAFT_DESKTOP => {
             windows_desktop.processPending();
             return 0;
@@ -3096,6 +3118,7 @@ fn WindowProc(hwnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.c
                 deliverWindowEvent(entry, "close", "");
             }
             if (desktop_windows.forgetWindow(@intFromPtr(hwnd))) |entry| {
+                bridge_timers.forgetWebView(entry.webview);
                 drag_regions.forget(entry.webview);
                 forgetTrustedOrigin(entry.id);
                 const relationship: window_registry.Relationship = window_registry.relationshipOf(entry.window) orelse .{};
