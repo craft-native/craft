@@ -4325,6 +4325,20 @@ pub fn closeWindowPopover(window: objc.id, popover_id: ?[]const u8) bool {
     return @import("macos_popover.zig").closeForWindow(window, popover_id);
 }
 
+pub fn showPopupMenu(allocator: std.mem.Allocator, json_data: []const u8) ![]u8 {
+    return @import("macos_popup_menu.zig").show(allocator, json_data);
+}
+
+pub fn getKeyWindow() ?objc.id {
+    const app = msgSend0(getClass("NSApplication"), "sharedApplication");
+    if (app != null) {
+        if (msgSend0(app, "keyWindow")) |win| return win;
+        if (msgSend0(app, "mainWindow")) |win| return win;
+    }
+    if (global_webview) |wv| return msgSend0(wv, "window");
+    return null;
+}
+
 pub fn hideWindow(window_handle: anytype) void {
     const window: objc.id = if (@TypeOf(window_handle) == objc.id) window_handle else @ptrFromInt(@intFromPtr(window_handle));
     if (window_registry.relationshipOf(@intFromPtr(window))) |relationship| {

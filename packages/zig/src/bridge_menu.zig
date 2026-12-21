@@ -143,6 +143,8 @@ pub const MenuBridge = struct {
             try self.setMenuItemLabel(data);
         } else if (std.mem.eql(u8, action, "clearDockMenu")) {
             try self.clearDockMenu();
+        } else if (std.mem.eql(u8, action, "popup")) {
+            try self.popup(data);
         } else {
             return BridgeError.UnknownAction;
         }
@@ -152,9 +154,26 @@ pub const MenuBridge = struct {
         const bridge_err: BridgeError = switch (err) {
             BridgeError.MissingData => BridgeError.MissingData,
             BridgeError.InvalidJSON => BridgeError.InvalidJSON,
+            BridgeError.InvalidParameter => BridgeError.InvalidParameter,
+            BridgeError.PlatformNotSupported => BridgeError.PlatformNotSupported,
+            BridgeError.UnknownAction => BridgeError.UnknownAction,
             else => BridgeError.NativeCallFailed,
         };
         bridge_error.sendErrorToJS(self.allocator, action, bridge_err);
+    }
+
+    /// Display a native popup / context menu (`craft.menu.popup`) at viewport
+    /// coordinates and resolve with `{"id":"..."}` or `{"id":null}` (#679).
+    fn popup(self: *Self, data: []const u8) !void {
+        if (comptime builtin.os.tag != .macos) return BridgeError.PlatformNotSupported;
+        const macos = @import("macos.zig");
+        const result_json = macos.showPopupMenu(self.allocator, data) catch |err| switch (err) {
+            error.InvalidJSON => return BridgeError.InvalidJSON,
+            error.InvalidParameter => return BridgeError.InvalidParameter,
+            else => return BridgeError.NativeCallFailed,
+        };
+        defer self.allocator.free(result_json);
+        bridge_error.sendResultToJS(self.allocator, "popup", result_json);
     }
 
     /// Set the application menu bar
