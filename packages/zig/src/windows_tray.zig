@@ -1,5 +1,6 @@
 const std = @import("std");
 const builtin = @import("builtin");
+const io_context = @import("io_context.zig");
 const tray_menu = @import("tray_menu.zig");
 
 pub const ActionCallback = *const fn ([]const u8) void;
@@ -30,6 +31,41 @@ fn indexFromCommandId(cmd: u32) ?usize {
     return @intCast(idx);
 }
 
+/// Copy UTF-8 into a fixed-size null-terminated UTF-16LE buffer without ever
+/// overflowing or splitting a UTF-16 surrogate pair.
+fn copyUtf8ToUtf16Z(dst: []u16, src: []const u8) void {
+    if (dst.len == 0) return;
+    var pos: usize = 0;
+    const limit = dst.len - 1;
+    var i: usize = 0;
+    while (i < src.len and pos < limit) {
+        const seq_len = std.unicode.utf8ByteSequenceLength(src[i]) catch {
+            i += 1;
+            continue;
+        };
+        if (i + seq_len > src.len) break;
+        const cp = std.unicode.utf8Decode(src[i .. i + seq_len]) catch {
+            i += 1;
+            continue;
+        };
+        i += seq_len;
+
+        if (cp < 0x10000) {
+            dst[pos] = std.mem.nativeToLittle(u16, @intCast(cp));
+            pos += 1;
+        } else {
+            if (pos + 2 > limit) break;
+            const adjusted = cp - 0x10000;
+            const high: u16 = @intCast(0xD800 + (adjusted >> 10));
+            const low: u16 = @intCast(0xDC00 + (adjusted & 0x3FF));
+            dst[pos] = std.mem.nativeToLittle(u16, high);
+            dst[pos + 1] = std.mem.nativeToLittle(u16, low);
+            pos += 2;
+        }
+    }
+    dst[pos] = 0;
+}
+
 // Only compile on Windows
 pub const WindowsTray = if (builtin.os.tag == .windows) WindowsTrayImpl else struct {
     pub fn init(_: std.mem.Allocator, _: ?*anyopaque, _: []const u8) !WindowsTray {
@@ -38,6 +74,8 @@ pub const WindowsTray = if (builtin.os.tag == .windows) WindowsTrayImpl else str
     pub fn deinit(_: *WindowsTray) void {}
     pub fn setTooltip(_: *WindowsTray, _: []const u8) !void {}
     pub fn setTitle(_: *WindowsTray, _: []const u8) !void {}
+    pub fn setIcon(_: *WindowsTray, _: []const u8) !void {}
+    pub fn setIconData(_: *WindowsTray, _: tray_menu.TrayIconFormat, _: []const u8) !void {}
     pub fn setMenu(_: *WindowsTray, _: []const tray_menu.MenuItemConfig) !void {}
     pub fn hide(_: *WindowsTray) void {}
     pub fn show(_: *WindowsTray) void {}
@@ -99,6 +137,10 @@ const WindowsTrayImpl = if (builtin.os.tag == .windows) struct {
     const TPM_RIGHTBUTTON: UINT = 0x0002;
     const TPM_NONOTIFY: UINT = 0x0080;
     const TPM_RETURNCMD: UINT = 0x0100;
+    const IMAGE_ICON: UINT = 1;
+    const LR_LOADFROMFILE: UINT = 0x0010;
+    const LR_DEFAULTSIZE: UINT = 0x0040;
+    const ICON_RESOURCE_VERSION: DWORD = 0x00030000;
     const HWND_MESSAGE: HWND = @ptrFromInt(@as(usize, @bitCast(@as(isize, -3))));
     const WS_OVERLAPPED: DWORD = 0x00000000;
 
@@ -122,6 +164,16 @@ const WindowsTrayImpl = if (builtin.os.tag == .windows) struct {
 
     extern "shell32" fn Shell_NotifyIconW(dwMessage: DWORD, lpData: *NOTIFYICONDATA) callconv(.c) BOOL;
     extern "user32" fn LoadIconW(hInstance: ?HINSTANCE, lpIconName: LPCWSTR) callconv(.c) ?HICON;
+    extern "user32" fn LoadImageW(hInst: ?HINSTANCE, name: LPCWSTR, type_: UINT, cx: c_int, cy: c_int, fuLoad: UINT) callconv(.c) ?HICON;
+    extern "user32" fn CreateIconFromResourceEx(
+        presbits: [*]const u8,
+        dwResSize: DWORD,
+        fIcon: BOOL,
+        dwVer: DWORD,
+        cxDesired: c_int,
+        cyDesired: c_int,
+        Flags: UINT,
+    ) callconv(.c) ?HICON;
     extern "user32" fn DestroyIcon(hIcon: HICON) callconv(.c) BOOL;
     extern "user32" fn DestroyWindow(hWnd: HWND) callconv(.c) BOOL;
     extern "user32" fn DefWindowProcW(hWnd: HWND, Msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.c) LRESULT;
@@ -169,6 +221,7 @@ const WindowsTrayImpl = if (builtin.os.tag == .windows) struct {
     notify_data: NOTIFYICONDATA,
     allocator: std.mem.Allocator,
     owns_window: bool,
+    owns_icon: bool = false,
     menu: ?HMENU = null,
     menu_actions: std.ArrayListUnmanaged([]u8) = .empty,
     title_copy: ?[]u8 = null,
@@ -365,23 +418,81 @@ const WindowsTrayImpl = if (builtin.os.tag == .windows) struct {
         self.clearMenu();
         if (self.title_copy) |s| self.allocator.free(s);
         if (self.tooltip_copy) |s| self.allocator.free(s);
-        if (self.notify_data.hIcon) |icon| {
-            _ = DestroyIcon(icon);
+        if (self.owns_icon) {
+            if (self.notify_data.hIcon) |icon| {
+                _ = DestroyIcon(icon);
+            }
+            self.owns_icon = false;
         }
         if (self.owns_window) {
             _ = DestroyWindow(self.hwnd);
         }
     }
 
+    fn replaceIcon(self: *WindowsTrayImpl, new_icon: HICON) void {
+        const old_icon = self.notify_data.hIcon;
+        const was_owned = self.owns_icon;
+        self.notify_data.hIcon = new_icon;
+        self.notify_data.uFlags |= NIF_ICON;
+        self.owns_icon = true;
+        if (self.visible and @intFromPtr(self.notify_data.hWnd) != 0) {
+            _ = Shell_NotifyIconW(NIM_MODIFY, &self.notify_data);
+        }
+        if (was_owned) {
+            if (old_icon) |prev| _ = DestroyIcon(prev);
+        }
+    }
+
+    pub fn setIcon(self: *WindowsTrayImpl, icon_path: []const u8) !void {
+        if (icon_path.len == 0) return error.InvalidIconPath;
+        if (std.ascii.endsWithIgnoreCase(icon_path, ".png")) {
+            const bytes = try std.Io.Dir.cwd().readFileAlloc(
+                io_context.get(),
+                icon_path,
+                self.allocator,
+                .limited(tray_menu.max_icon_bytes),
+            );
+            defer self.allocator.free(bytes);
+            if (!tray_menu.hasPngMagic(bytes)) return error.InvalidIconData;
+            return self.setIconData(.png, bytes);
+        }
+        const path_w = try std.unicode.utf8ToUtf16LeAllocZ(self.allocator, icon_path);
+        defer self.allocator.free(path_w);
+        const hicon = LoadImageW(
+            null,
+            path_w.ptr,
+            IMAGE_ICON,
+            0,
+            0,
+            LR_LOADFROMFILE | LR_DEFAULTSIZE,
+        ) orelse return error.InvalidIconPath;
+        self.replaceIcon(hicon);
+    }
+
+    pub fn setIconData(self: *WindowsTrayImpl, format: tray_menu.TrayIconFormat, bytes: []const u8) !void {
+        const payload: []const u8 = switch (format) {
+            .png => bytes,
+            .ico => tray_menu.selectBestIcoEntry(bytes) orelse return error.InvalidIconData,
+            .svg => return error.UnsupportedIconFormat,
+        };
+        if (payload.len == 0 or payload.len > tray_menu.max_icon_bytes) return error.InvalidIconData;
+        const hicon = CreateIconFromResourceEx(
+            payload.ptr,
+            @intCast(payload.len),
+            1,
+            ICON_RESOURCE_VERSION,
+            0,
+            0,
+            LR_DEFAULTSIZE,
+        ) orelse return error.FailedToLoadIcon;
+        self.replaceIcon(hicon);
+    }
+
     pub fn setTooltip(self: *WindowsTrayImpl, tooltip: []const u8) !void {
         const copy = try self.allocator.dupe(u8, tooltip);
         errdefer self.allocator.free(copy);
 
-        var utf16_buffer: [128]u16 = undefined;
-        const utf16_len = try std.unicode.utf8ToUtf16Le(&utf16_buffer, tooltip);
-        const copy_len = @min(utf16_len, self.notify_data.szTip.len - 1);
-        @memcpy(self.notify_data.szTip[0..copy_len], utf16_buffer[0..copy_len]);
-        self.notify_data.szTip[copy_len] = 0;
+        copyUtf8ToUtf16Z(&self.notify_data.szTip, tooltip);
 
         if (self.tooltip_copy) |old| self.allocator.free(old);
         self.tooltip_copy = copy;
@@ -426,17 +537,8 @@ const WindowsTrayImpl = if (builtin.os.tag == .windows) struct {
         title: []const u8,
         message: []const u8,
     ) !void {
-        var title_utf16: [64]u16 = undefined;
-        const title_len = try std.unicode.utf8ToUtf16Le(&title_utf16, title);
-        const title_copy_len = @min(title_len, self.notify_data.szInfoTitle.len - 1);
-        @memcpy(self.notify_data.szInfoTitle[0..title_copy_len], title_utf16[0..title_copy_len]);
-        self.notify_data.szInfoTitle[title_copy_len] = 0;
-
-        var msg_utf16: [256]u16 = undefined;
-        const msg_len = try std.unicode.utf8ToUtf16Le(&msg_utf16, message);
-        const msg_copy_len = @min(msg_len, self.notify_data.szInfo.len - 1);
-        @memcpy(self.notify_data.szInfo[0..msg_copy_len], msg_utf16[0..msg_copy_len]);
-        self.notify_data.szInfo[msg_copy_len] = 0;
+        copyUtf8ToUtf16Z(&self.notify_data.szInfoTitle, title);
+        copyUtf8ToUtf16Z(&self.notify_data.szInfo, message);
 
         self.notify_data.uFlags |= NIF_INFO;
         self.notify_data.dwInfoFlags = 1; // NIIF_INFO
@@ -478,4 +580,29 @@ test "Windows tray command IDs round-trip within bounded range" {
     try std.testing.expectEqual(@as(?usize, null), indexFromCommandId(0));
     try std.testing.expectEqual(@as(?usize, null), indexFromCommandId(999));
     try std.testing.expectEqual(@as(?usize, null), indexFromCommandId(6000));
+}
+
+test "copyUtf8ToUtf16Z truncates long tooltips cleanly without splitting surrogate pairs (#588)" {
+    var small: [4]u16 = .{ 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF };
+    copyUtf8ToUtf16Z(&small, "Postline status");
+    try std.testing.expectEqual(@as(u16, 'P'), small[0]);
+    try std.testing.expectEqual(@as(u16, 'o'), small[1]);
+    try std.testing.expectEqual(@as(u16, 's'), small[2]);
+    try std.testing.expectEqual(@as(u16, 0), small[3]);
+
+    // 4-slot buffer has room for 3 UTF-16 code units: "ab" + 2-unit emoji must stop before emoji
+    var emoji_tight: [4]u16 = .{ 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF };
+    copyUtf8ToUtf16Z(&emoji_tight, "ab🍅");
+    try std.testing.expectEqual(@as(u16, 'a'), emoji_tight[0]);
+    try std.testing.expectEqual(@as(u16, 'b'), emoji_tight[1]);
+    try std.testing.expectEqual(@as(u16, 0), emoji_tight[2]);
+
+    // 5-slot buffer fits "ab" + high/low surrogate + null terminator
+    var emoji_fit: [5]u16 = .{ 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF };
+    copyUtf8ToUtf16Z(&emoji_fit, "ab🍅");
+    try std.testing.expectEqual(@as(u16, 'a'), emoji_fit[0]);
+    try std.testing.expectEqual(@as(u16, 'b'), emoji_fit[1]);
+    try std.testing.expectEqual(@as(u16, 0xD83C), emoji_fit[2]);
+    try std.testing.expectEqual(@as(u16, 0xDF45), emoji_fit[3]);
+    try std.testing.expectEqual(@as(u16, 0), emoji_fit[4]);
 }

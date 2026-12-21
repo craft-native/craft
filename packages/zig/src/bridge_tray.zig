@@ -549,8 +549,13 @@ pub const TrayBridge = struct {
                 log.debug("SF Symbol not found: {s}", .{resolved_name});
             }
         } else if (comptime builtin.os.tag == .linux) {
+            const tray = @import("tray.zig");
             if (std.mem.startsWith(u8, resolved_name, "data:")) {
-                log.debug("setIcon: data URIs are not yet supported on Linux tray", .{});
+                var decoded = tray_menu.decodeIconDataUri(self.allocator, resolved_name) catch {
+                    return BridgeError.InvalidJSON;
+                };
+                defer decoded.deinit(self.allocator);
+                try tray.linuxSetIconData(handle, decoded.format, decoded.bytes);
                 return;
             }
             if (std.mem.indexOfScalar(u8, resolved_name, '/') != null) {
@@ -559,8 +564,22 @@ pub const TrayBridge = struct {
                     return BridgeError.PermissionDenied;
                 };
             }
-            const tray = @import("tray.zig");
             try tray.linuxSetIcon(handle, resolved_name);
+        } else if (comptime builtin.os.tag == .windows) {
+            const tray = @import("tray.zig");
+            if (std.mem.startsWith(u8, resolved_name, "data:")) {
+                var decoded = tray_menu.decodeIconDataUri(self.allocator, resolved_name) catch {
+                    return BridgeError.InvalidJSON;
+                };
+                defer decoded.deinit(self.allocator);
+                try tray.windowsSetIconData(handle, decoded.format, decoded.bytes);
+                return;
+            }
+            const desktop_capabilities = @import("desktop_capabilities.zig");
+            desktop_capabilities.checkFsPathAllowed(self.allocator, resolved_name) catch {
+                return BridgeError.PermissionDenied;
+            };
+            try tray.windowsSetIcon(handle, resolved_name);
         }
     }
 

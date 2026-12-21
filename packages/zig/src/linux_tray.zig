@@ -1,5 +1,6 @@
 const std = @import("std");
 const builtin = @import("builtin");
+const io_context = @import("io_context.zig");
 const tray_menu = @import("tray_menu.zig");
 
 // dlopen/dlsym/dlclose wrappers. Gated to Linux because (a) this file's
@@ -36,6 +37,26 @@ pub fn setActionCallback(cb: ?ActionCallback) void {
     global_action_callback = cb;
 }
 
+fn formatTempIconPath(
+    allocator: std.mem.Allocator,
+    runtime_dir: ?[]const u8,
+    pid: u32,
+    seq: u64,
+    ext: []const u8,
+) ![]u8 {
+    const base: []const u8 = if (runtime_dir) |dir| blk: {
+        if (dir.len == 0) break :blk "/tmp";
+        for (dir) |ch| {
+            if (ch < 0x20 or ch == 0x7f) break :blk "/tmp";
+        }
+        break :blk std.mem.trimEnd(u8, dir, "/");
+    } else "/tmp";
+    const safe_base = if (base.len > 0) base else "/tmp";
+    return std.fmt.allocPrint(allocator, "{s}/craft-tray-{d}-{d}.{s}", .{ safe_base, pid, seq, ext });
+}
+
+var temp_icon_seq: std.atomic.Value(u64) = .init(0);
+
 // Only compile on Linux
 pub const LinuxTray = if (builtin.os.tag == .linux) LinuxTrayImpl else struct {
     pub fn init(_: std.mem.Allocator, _: []const u8) !LinuxTray {
@@ -45,6 +66,7 @@ pub const LinuxTray = if (builtin.os.tag == .linux) LinuxTrayImpl else struct {
     pub fn setLabel(_: *LinuxTray, _: []const u8) !void {}
     pub fn setTooltip(_: *LinuxTray, _: []const u8) !void {}
     pub fn setIcon(_: *LinuxTray, _: []const u8) !void {}
+    pub fn setIconData(_: *LinuxTray, _: tray_menu.TrayIconFormat, _: []const u8) !void {}
     pub fn setMenu(_: *LinuxTray, _: []const tray_menu.MenuItemConfig) !void {}
     pub fn hide(_: *LinuxTray) void {}
     pub fn show(_: *LinuxTray) void {}
@@ -135,6 +157,7 @@ const LinuxTrayImpl = if (builtin.os.tag == .linux) struct {
     action_strings: std.ArrayListUnmanaged([:0]u8) = .empty,
     title_copy: ?[]u8 = null,
     tooltip_copy: ?[]u8 = null,
+    temp_icon_path: ?[]u8 = null,
     visible: bool = true,
     has_icon: bool = true,
 
@@ -299,10 +322,19 @@ const LinuxTrayImpl = if (builtin.os.tag == .linux) struct {
         self.action_strings = next_actions;
     }
 
+    fn removeTempIcon(self: *LinuxTrayImpl) void {
+        if (self.temp_icon_path) |path| {
+            std.Io.Dir.cwd().deleteFile(io_context.get(), path) catch {};
+            self.allocator.free(path);
+            self.temp_icon_path = null;
+        }
+    }
+
     pub fn deinit(self: *LinuxTrayImpl) void {
         app_indicator_set_status.?(self.indicator, .passive);
         gtk_widget_destroy.?(@ptrCast(self.menu));
         self.clearActionStrings();
+        self.removeTempIcon();
         if (self.title_copy) |s| self.allocator.free(s);
         if (self.tooltip_copy) |s| self.allocator.free(s);
     }
@@ -334,7 +366,52 @@ const LinuxTrayImpl = if (builtin.os.tag == .linux) struct {
         defer self.allocator.free(icon_z);
 
         app_indicator_set_icon.?(self.indicator, icon_z.ptr);
+        self.removeTempIcon();
         self.has_icon = icon_path.len > 0;
+    }
+
+    pub fn setIconData(self: *LinuxTrayImpl, format: tray_menu.TrayIconFormat, bytes: []const u8) !void {
+        if (bytes.len == 0 or bytes.len > tray_menu.max_icon_bytes) return error.InvalidIconData;
+        const runtime_dir: ?[]const u8 = if (std.c.getenv("XDG_RUNTIME_DIR")) |raw| std.mem.span(raw) else null;
+        const pid: u32 = @intCast(std.os.linux.getpid());
+        const io = io_context.get();
+        const cwd = std.Io.Dir.cwd();
+
+        var attempt: usize = 0;
+        const path = while (attempt < 8) : (attempt += 1) {
+            const seq = temp_icon_seq.fetchAdd(1, .monotonic);
+            const candidate = try formatTempIconPath(self.allocator, runtime_dir, pid, seq, format.extension());
+            errdefer self.allocator.free(candidate);
+
+            const file = cwd.createFile(io, candidate, .{
+                .exclusive = true,
+                .permissions = .fromMode(0o600),
+            }) catch |err| switch (err) {
+                error.PathAlreadyExists => {
+                    self.allocator.free(candidate);
+                    continue;
+                },
+                else => return err,
+            };
+            errdefer cwd.deleteFile(io, candidate) catch {};
+            {
+                defer file.close(io);
+                try file.writeStreamingAll(io, bytes);
+            }
+            break candidate;
+        } else return error.PathAlreadyExists;
+        errdefer {
+            cwd.deleteFile(io, path) catch {};
+            self.allocator.free(path);
+        }
+
+        const path_z = try @import("memory.zig").dupeZ(self.allocator, u8, path);
+        defer self.allocator.free(path_z);
+
+        app_indicator_set_icon.?(self.indicator, path_z.ptr);
+        self.removeTempIcon();
+        self.temp_icon_path = path;
+        self.has_icon = true;
     }
 
     pub fn hide(self: *LinuxTrayImpl) void {
@@ -372,3 +449,18 @@ const LinuxTrayImpl = if (builtin.os.tag == .linux) struct {
         initialized = false;
     }
 } else struct {};
+
+test "formatTempIconPath prefers XDG_RUNTIME_DIR and sanitizes fallback (#588)" {
+    const allocator = std.testing.allocator;
+    const with_xdg = try formatTempIconPath(allocator, "/run/user/1000/", 42, 7, "png");
+    defer allocator.free(with_xdg);
+    try std.testing.expectEqualStrings("/run/user/1000/craft-tray-42-7.png", with_xdg);
+
+    const fallback = try formatTempIconPath(allocator, null, 42, 8, "svg");
+    defer allocator.free(fallback);
+    try std.testing.expectEqualStrings("/tmp/craft-tray-42-8.svg", fallback);
+
+    const control = try formatTempIconPath(allocator, "/run/bad\ndir", 42, 9, "ico");
+    defer allocator.free(control);
+    try std.testing.expectEqualStrings("/tmp/craft-tray-42-9.ico", control);
+}

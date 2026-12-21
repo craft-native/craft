@@ -603,3 +603,201 @@ pub fn destroyNSMenu(menu: *anyopaque) void {
     const ns_menu: objc.id = @ptrFromInt(@intFromPtr(menu));
     _ = msgSend0(ns_menu, "release");
 }
+
+/// Upper bound on decoded tray icon payloads (1 MiB) so malformed data URIs or
+/// oversized icon files cannot exhaust host memory.
+pub const max_icon_bytes: usize = 1024 * 1024;
+
+pub const TrayIconFormat = enum {
+    png,
+    ico,
+    svg,
+
+    pub fn extension(self: TrayIconFormat) []const u8 {
+        return switch (self) {
+            .png => "png",
+            .ico => "ico",
+            .svg => "svg",
+        };
+    }
+};
+
+pub const DecodedTrayIcon = struct {
+    format: TrayIconFormat,
+    bytes: []u8,
+
+    pub fn deinit(self: *DecodedTrayIcon, allocator: std.mem.Allocator) void {
+        allocator.free(self.bytes);
+        self.bytes = &.{};
+    }
+};
+
+pub fn hasPngMagic(bytes: []const u8) bool {
+    const png_magic = [_]u8{ 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n' };
+    return bytes.len >= png_magic.len and std.mem.eql(u8, bytes[0..png_magic.len], &png_magic);
+}
+
+fn hasIcoHeader(bytes: []const u8) bool {
+    if (bytes.len < 6) return false;
+    const reserved = std.mem.readInt(u16, bytes[0..2], .little);
+    const kind = std.mem.readInt(u16, bytes[2..4], .little);
+    const count = std.mem.readInt(u16, bytes[4..6], .little);
+    return reserved == 0 and kind == 1 and count >= 1;
+}
+
+fn hasSvgHeader(bytes: []const u8) bool {
+    const trimmed = std.mem.trim(u8, bytes, " \t\r\n");
+    if (trimmed.len < 4) return false;
+    return std.ascii.startsWithIgnoreCase(trimmed, "<svg") or
+        (std.ascii.startsWithIgnoreCase(trimmed, "<?xml") and std.mem.indexOf(u8, trimmed, "<svg") != null);
+}
+
+/// Decode and validate a `data:image/<mime>;base64,...` tray icon URI.
+pub fn decodeIconDataUri(allocator: std.mem.Allocator, uri: []const u8) !DecodedTrayIcon {
+    if (!std.mem.startsWith(u8, uri, "data:")) return error.InvalidIconData;
+    const comma = std.mem.indexOfScalar(u8, uri, ',') orelse return error.InvalidIconData;
+    const header = uri["data:".len..comma];
+    if (!std.ascii.endsWithIgnoreCase(header, ";base64")) return error.InvalidIconData;
+    const mime_part = header[0 .. header.len - ";base64".len];
+    const mime_end = std.mem.indexOfScalar(u8, mime_part, ';') orelse mime_part.len;
+    const mime = std.mem.trim(u8, mime_part[0..mime_end], " \t");
+
+    const format: TrayIconFormat = if (std.ascii.eqlIgnoreCase(mime, "image/png"))
+        .png
+    else if (std.ascii.eqlIgnoreCase(mime, "image/x-icon") or std.ascii.eqlIgnoreCase(mime, "image/vnd.microsoft.icon"))
+        .ico
+    else if (std.ascii.eqlIgnoreCase(mime, "image/svg+xml"))
+        .svg
+    else
+        return error.UnsupportedIconFormat;
+
+    const raw_payload = uri[comma + 1 ..];
+    // Reject obvious oversized inputs before stripping whitespace or allocating.
+    const max_encoded = ((max_icon_bytes + 2) / 3) * 4;
+    var compact: std.ArrayListUnmanaged(u8) = .empty;
+    defer compact.deinit(allocator);
+    for (raw_payload) |ch| {
+        if (ch == ' ' or ch == '\t' or ch == '\r' or ch == '\n') continue;
+        if (compact.items.len >= max_encoded) return error.IconTooLarge;
+        try compact.append(allocator, ch);
+    }
+    if (compact.items.len == 0) return error.InvalidIconData;
+
+    const decoded_len = std.base64.standard.Decoder.calcSizeForSlice(compact.items) catch return error.InvalidIconData;
+    if (decoded_len == 0) return error.InvalidIconData;
+    if (decoded_len > max_icon_bytes) return error.IconTooLarge;
+
+    const bytes = try allocator.alloc(u8, decoded_len);
+    errdefer allocator.free(bytes);
+    std.base64.standard.Decoder.decode(bytes, compact.items) catch return error.InvalidIconData;
+
+    const valid = switch (format) {
+        .png => hasPngMagic(bytes),
+        .ico => hasIcoHeader(bytes) and selectBestIcoEntry(bytes) != null,
+        .svg => hasSvgHeader(bytes),
+    };
+    if (!valid) return error.InvalidIconData;
+
+    return .{ .format = format, .bytes = bytes };
+}
+
+/// Select the highest-resolution valid image resource entry inside a Windows
+/// `.ico` container so Win32 `CreateIconFromResourceEx` can construct an HICON.
+pub fn selectBestIcoEntry(ico_bytes: []const u8) ?[]const u8 {
+    if (!hasIcoHeader(ico_bytes)) return null;
+    const count: usize = @min(std.mem.readInt(u16, ico_bytes[4..6], .little), 64);
+    const dir_end = std.math.add(usize, 6, count * 16) catch return null;
+    if (dir_end > ico_bytes.len) return null;
+
+    var best_slice: ?[]const u8 = null;
+    var best_area: u32 = 0;
+    var best_bpp: u16 = 0;
+
+    for (0..count) |idx| {
+        const entry = ico_bytes[6 + idx * 16 .. 6 + (idx + 1) * 16];
+        const width: u32 = if (entry[0] == 0) 256 else entry[0];
+        const height: u32 = if (entry[1] == 0) 256 else entry[1];
+        const bpp = std.mem.readInt(u16, entry[6..8], .little);
+        const res_size: usize = std.mem.readInt(u32, entry[8..12], .little);
+        const res_offset: usize = std.mem.readInt(u32, entry[12..16], .little);
+        if (res_size == 0 or res_offset < dir_end) continue;
+        const end = std.math.add(usize, res_offset, res_size) catch continue;
+        if (end > ico_bytes.len) continue;
+
+        const area = width * height;
+        if (best_slice == null or area > best_area or (area == best_area and bpp > best_bpp)) {
+            best_slice = ico_bytes[res_offset..end];
+            best_area = area;
+            best_bpp = bpp;
+        }
+    }
+    return best_slice;
+}
+
+test "decodeIconDataUri decodes valid PNG, ICO, and SVG icons and rejects malformed input (#588)" {
+    const allocator = std.testing.allocator;
+
+    // 1. Valid PNG header with embedded whitespace in base64
+    const png_bytes = [_]u8{ 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 13 };
+    var png_b64_buf: [64]u8 = undefined;
+    const png_b64 = std.base64.standard.Encoder.encode(&png_b64_buf, &png_bytes);
+    const png_uri = try std.fmt.allocPrint(allocator, "data:image/png;base64, {s}\n", .{png_b64});
+    defer allocator.free(png_uri);
+
+    var decoded_png = try decodeIconDataUri(allocator, png_uri);
+    defer decoded_png.deinit(allocator);
+    try std.testing.expectEqual(TrayIconFormat.png, decoded_png.format);
+    try std.testing.expectEqualSlices(u8, &png_bytes, decoded_png.bytes);
+
+    // 2. Wrong magic bytes for PNG are rejected
+    try std.testing.expectError(error.InvalidIconData, decodeIconDataUri(allocator, "data:image/png;base64,bm90LXBuZw=="));
+    // 3. Unsupported MIME type is rejected
+    try std.testing.expectError(error.UnsupportedIconFormat, decodeIconDataUri(allocator, "data:text/plain;base64,aGVsbG8="));
+    // 4. Non-base64 data URI is rejected
+    try std.testing.expectError(error.InvalidIconData, decodeIconDataUri(allocator, "data:image/png,raw"));
+
+    // 5. Valid SVG
+    const svg_raw = "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>";
+    var svg_b64_buf: [128]u8 = undefined;
+    const svg_b64 = std.base64.standard.Encoder.encode(&svg_b64_buf, svg_raw);
+    const svg_uri = try std.fmt.allocPrint(allocator, "data:image/svg+xml;charset=utf-8;base64,{s}", .{svg_b64});
+    defer allocator.free(svg_uri);
+
+    var decoded_svg = try decodeIconDataUri(allocator, svg_uri);
+    defer decoded_svg.deinit(allocator);
+    try std.testing.expectEqual(TrayIconFormat.svg, decoded_svg.format);
+    try std.testing.expectEqualSlices(u8, svg_raw, decoded_svg.bytes);
+
+    // 6. Multi-entry ICO selects 256x256 (0x0 byte encoding) over 16x16
+    var ico = std.mem.zeroes([6 + 32 + 12]u8);
+    std.mem.writeInt(u16, ico[0..2], 0, .little);
+    std.mem.writeInt(u16, ico[2..4], 1, .little);
+    std.mem.writeInt(u16, ico[4..6], 2, .little);
+    // Entry 0: 16x16, 4 bytes at offset 38
+    ico[6] = 16;
+    ico[7] = 16;
+    std.mem.writeInt(u16, ico[12..14], 32, .little);
+    std.mem.writeInt(u32, ico[14..18], 4, .little);
+    std.mem.writeInt(u32, ico[18..22], 38, .little);
+    // Entry 1: 256x256 (encoded as 0,0), 8 bytes at offset 42
+    ico[22] = 0;
+    ico[23] = 0;
+    std.mem.writeInt(u16, ico[28..30], 32, .little);
+    std.mem.writeInt(u32, ico[30..34], 8, .little);
+    std.mem.writeInt(u32, ico[34..38], 42, .little);
+    @memcpy(ico[38..42], "16px");
+    @memcpy(ico[42..50], "256pixel");
+
+    const best = selectBestIcoEntry(&ico).?;
+    try std.testing.expectEqualStrings("256pixel", best);
+
+    var ico_b64_buf: [128]u8 = undefined;
+    const ico_b64 = std.base64.standard.Encoder.encode(&ico_b64_buf, &ico);
+    const ico_uri = try std.fmt.allocPrint(allocator, "data:image/x-icon;base64,{s}", .{ico_b64});
+    defer allocator.free(ico_uri);
+
+    var decoded_ico = try decodeIconDataUri(allocator, ico_uri);
+    defer decoded_ico.deinit(allocator);
+    try std.testing.expectEqual(TrayIconFormat.ico, decoded_ico.format);
+    try std.testing.expectEqualStrings("256pixel", selectBestIcoEntry(decoded_ico.bytes).?);
+}

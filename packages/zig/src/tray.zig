@@ -140,6 +140,7 @@ pub const SystemTray = struct {
         const handle = self.platform_handle orelse return;
         switch (builtin.target.os.tag) {
             .macos => try macosSetIcon(handle, icon_path),
+            .windows => try windowsSetIcon(handle, icon_path),
             .linux => try linuxSetIcon(handle, icon_path),
             else => {},
         }
@@ -633,6 +634,20 @@ pub fn windowsSetMenu(handle: *anyopaque, items: []const tray_menu.MenuItemConfi
     try tray.setMenu(items);
 }
 
+pub fn windowsSetIcon(handle: *anyopaque, icon_path: []const u8) !void {
+    if (builtin.target.os.tag != .windows) return;
+
+    const tray = @as(*windows_tray.WindowsTray, @ptrCast(@alignCast(handle)));
+    try tray.setIcon(icon_path);
+}
+
+pub fn windowsSetIconData(handle: *anyopaque, format: tray_menu.TrayIconFormat, bytes: []const u8) !void {
+    if (builtin.target.os.tag != .windows) return;
+
+    const tray = @as(*windows_tray.WindowsTray, @ptrCast(@alignCast(handle)));
+    try tray.setIconData(format, bytes);
+}
+
 pub fn windowsHide(handle: *anyopaque) void {
     if (builtin.target.os.tag != .windows) return;
 
@@ -711,6 +726,13 @@ pub fn linuxSetIcon(handle: *anyopaque, icon_path: []const u8) !void {
 
     const tray = @as(*linux_tray.LinuxTray, @ptrCast(@alignCast(handle)));
     try tray.setIcon(icon_path);
+}
+
+pub fn linuxSetIconData(handle: *anyopaque, format: tray_menu.TrayIconFormat, bytes: []const u8) !void {
+    if (builtin.target.os.tag != .linux) return;
+
+    const tray = @as(*linux_tray.LinuxTray, @ptrCast(@alignCast(handle)));
+    try tray.setIconData(format, bytes);
 }
 
 pub fn linuxHide(handle: *anyopaque) void {
