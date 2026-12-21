@@ -353,4 +353,65 @@ describe('typed window-handle routing', () => {
     expect(settingsFocus).toHaveBeenCalledWith({ windowId: 'settings' })
     expect(currentFocus).not.toHaveBeenCalled()
   })
+
+  it('forwards native NSToolbar creation options, runtime mutations, and scoped selection events (#676)', async () => {
+    const id = fixtureId('prefs')
+    const toolbar = {
+      identifier: 'app.settings.toolbar',
+      displayMode: 'iconAndLabel' as const,
+      selectedItem: 'general',
+      items: [
+        { id: 'general', label: 'General', symbol: 'gearshape', selectable: true },
+        { id: 'accounts', label: 'Accounts', symbol: 'at', selectable: true },
+      ],
+    }
+
+    const prefs = await windowManager.create({
+      id,
+      title: 'General',
+      html: '<main>Settings</main>',
+      toolbarStyle: 'preference',
+      toolbar,
+    })
+
+    expect(open).toHaveBeenCalledWith({
+      id,
+      title: 'General',
+      html: '<main>Settings</main>',
+      toolbarStyle: 'preference',
+      toolbar,
+    })
+
+    await prefs.setToolbar({ toolbarStyle: 'unified', toolbar: { items: [{ id: 'find', kind: 'search', label: 'Search' }] } })
+    await prefs.setToolbar('preference')
+    await prefs.setToolbar(null)
+    callResult = { selected: true }
+    expect(await prefs.setToolbarSelectedItem('accounts')).toBe(true)
+
+    expect(call.mock.calls).toEqual([
+      ['setToolbar', { toolbarStyle: 'unified', toolbar: { items: [{ id: 'find', kind: 'search', label: 'Search' }] } }, id],
+      ['setToolbar', { toolbarStyle: 'preference' }, id],
+      ['setToolbar', { toolbar: null }, id],
+      ['setToolbarSelectedItem', { itemId: 'accounts' }, id],
+    ])
+
+    const mainSelected = mock(() => {})
+    const prefsSelected = mock(() => {})
+    const offMain = windowManager.onToolbarSelect(mainSelected)
+    const offPrefs = prefs.onToolbarSelect(prefsSelected)
+
+    const prefsEvent = { detail: { window: id, itemId: 'accounts', kind: 'tab' } } as CustomEvent
+    for (const listener of listeners.get('craft:toolbar:select') ?? []) listener(prefsEvent)
+    expect(mainSelected).not.toHaveBeenCalled()
+    expect(prefsSelected).toHaveBeenCalledWith({ window: id, itemId: 'accounts', kind: 'tab' })
+
+    const mainEvent = { detail: { window: 'main', itemId: 'find', kind: 'search', query: 'proxy' } } as CustomEvent
+    for (const listener of listeners.get('craft:toolbar:select') ?? []) listener(mainEvent)
+    expect(mainSelected).toHaveBeenCalledWith({ window: 'main', itemId: 'find', kind: 'search', query: 'proxy' })
+    expect(prefsSelected).toHaveBeenCalledTimes(1)
+
+    offMain()
+    offPrefs()
+    expect(listeners.get('craft:toolbar:select')?.size ?? 0).toBe(0)
+  })
 })

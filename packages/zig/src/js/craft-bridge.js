@@ -510,7 +510,8 @@
         getOpacity: 1,
         getState: 1,
         getFocused: 1,
-        executeJavaScript: 1
+        executeJavaScript: 1,
+        setToolbarSelectedItem: 1
       }
       return reads[name]
         ? _req('window', name, _stringify(payload))
@@ -552,6 +553,16 @@
     setAppearance: function (mode)   { return _send('window', 'setAppearance', _stringify({ appearance: mode })) },
     setVibrancy:  function (mat)      { return _send('window', 'setVibrancy', _stringify({ material: String(mat || '') })) },
     setWebSidebarCollapsed: function (on) { return _send('window', 'setWebSidebarCollapsed', _stringify({ collapsed: !!on })) },
+    setToolbar:   function (opts)     {
+      const payload = opts === null
+        ? { toolbar: null }
+        : (opts && typeof opts === 'object' ? opts : { toolbarStyle: String(opts || 'automatic') })
+      return _send('window', 'setToolbar', _stringify(payload))
+    },
+    setToolbarSelectedItem: function (itemId) {
+      const id = itemId == null ? null : String(itemId)
+      return _req('window', 'setToolbarSelectedItem', _stringify({ itemId: id }))
+    },
 
     // Open a second window, or bring forward the one already open under this
     // name. `_req`, not `_send`: what a caller does next — focus it, close it,
@@ -644,6 +655,7 @@
   window.craft.window.onEnterFullscreen = _evt('craft:window:enter-fullscreen')
   window.craft.window.onLeaveFullscreen = _evt('craft:window:leave-fullscreen')
   window.craft.window.onReopen          = _evt('craft:window:reopen')
+  window.craft.window.onToolbarSelect   = _evt('craft:toolbar:select')
 
   // -------------------------------------------------------------------------
   // dialog — file pickers + alerts

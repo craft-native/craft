@@ -34,6 +34,92 @@ export interface WindowBridge {
   setAspectRatio(options: AspectRatioOptions): Promise<void>;
   flashFrame(options: { flash: boolean }): Promise<void>;
   setProgressBar(options: { progress: number }): Promise<void>;
+  open?(options: WindowOpenOptions): Promise<{ name: string }>;
+  setToolbar(options: SetToolbarOptions): Promise<void>;
+  setToolbarSelectedItem(itemId: string | null): Promise<{ selected: boolean }>;
+  onToolbarSelect(callback: (detail: ToolbarSelectEvent) => void): () => void;
+}
+
+export type ToolbarStyle =
+  | 'automatic'
+  | 'expanded'
+  | 'preference'
+  | 'unified'
+  | 'unifiedCompact';
+
+export type ToolbarDisplayMode =
+  | 'default'
+  | 'iconAndLabel'
+  | 'iconOnly'
+  | 'labelOnly';
+
+export type ToolbarItemKind =
+  | 'tab'
+  | 'button'
+  | 'segmented'
+  | 'search'
+  | 'flexibleSpace'
+  | 'space'
+  | 'sidebarTrackingSeparator';
+
+export type ToolbarSegmentConfig =
+  | string
+  | { label: string; symbol?: string };
+
+export interface ToolbarItemConfig {
+  id?: string;
+  kind?: ToolbarItemKind;
+  label?: string;
+  paletteLabel?: string;
+  tooltip?: string;
+  symbol?: string;
+  selectable?: boolean;
+  isNavigational?: boolean;
+  bordered?: boolean;
+  disabled?: boolean;
+  segments?: ToolbarSegmentConfig[];
+  selectedSegment?: number;
+  placeholder?: string;
+  value?: string;
+}
+
+export interface ToolbarConfig {
+  identifier?: string;
+  style?: ToolbarStyle;
+  displayMode?: ToolbarDisplayMode;
+  selectedItem?: string;
+  allowsUserCustomization?: boolean;
+  showsBaselineSeparator?: boolean;
+  items?: ToolbarItemConfig[];
+}
+
+export type SetToolbarOptions =
+  | ToolbarStyle
+  | null
+  | ({
+      toolbarStyle?: ToolbarStyle;
+      toolbar?: ToolbarConfig | null;
+    } & Partial<ToolbarConfig>);
+
+export interface ToolbarSelectEvent {
+  window: string;
+  itemId: string;
+  kind: ToolbarItemKind | string;
+  segmentIndex?: number;
+  query?: string;
+}
+
+export interface WindowOpenOptions {
+  name?: string;
+  id?: string;
+  title?: string;
+  url?: string;
+  html?: string;
+  width?: number;
+  height?: number;
+  toolbarStyle?: ToolbarStyle;
+  toolbar?: ToolbarConfig;
+  [key: string]: unknown;
 }
 
 export type VibrancyType =

@@ -73,6 +73,84 @@ export interface WindowState {
 }
 
 /**
+ * Native macOS `NSWindow.toolbarStyle` values.
+ */
+export type WindowToolbarStyle =
+  | 'automatic'
+  | 'expanded'
+  | 'preference'
+  | 'unified'
+  | 'unifiedCompact'
+
+/**
+ * Native macOS `NSToolbar.displayMode` values.
+ */
+export type WindowToolbarDisplayMode =
+  | 'default'
+  | 'iconAndLabel'
+  | 'iconOnly'
+  | 'labelOnly'
+
+/**
+ * Supported native macOS toolbar item kinds.
+ */
+export type WindowToolbarItemKind =
+  | 'tab'
+  | 'button'
+  | 'segmented'
+  | 'search'
+  | 'flexibleSpace'
+  | 'space'
+  | 'sidebarTrackingSeparator'
+
+export type WindowToolbarSegment =
+  | string
+  | { label: string, symbol?: string }
+
+export interface WindowToolbarItem {
+  id?: string
+  kind?: WindowToolbarItemKind
+  label?: string
+  paletteLabel?: string
+  tooltip?: string
+  symbol?: string
+  selectable?: boolean
+  isNavigational?: boolean
+  bordered?: boolean
+  disabled?: boolean
+  segments?: WindowToolbarSegment[]
+  selectedSegment?: number
+  placeholder?: string
+  value?: string
+}
+
+export interface WindowToolbarConfig {
+  identifier?: string
+  style?: WindowToolbarStyle
+  displayMode?: WindowToolbarDisplayMode
+  selectedItem?: string
+  allowsUserCustomization?: boolean
+  showsBaselineSeparator?: boolean
+  items?: WindowToolbarItem[]
+}
+
+export type WindowToolbarOptions =
+  | WindowToolbarStyle
+  | null
+  | ({
+    toolbarStyle?: WindowToolbarStyle
+    toolbar?: WindowToolbarConfig | null
+  } & Partial<WindowToolbarConfig>)
+
+export interface WindowToolbarSelectEvent {
+  window: string
+  itemId: string
+  kind: WindowToolbarItemKind | string
+  segmentIndex?: number
+  query?: string
+}
+
+/**
  * Window creation options
  */
 export interface WindowCreateOptions {
@@ -193,6 +271,10 @@ export interface WindowCreateOptions {
   headless?: boolean
   /** Titlebar style (macOS) */
   titlebarStyle?: 'default' | 'hidden' | 'hiddenInset' | 'customButtonsOnHover'
+  /** Native toolbar style (macOS `NSWindow.toolbarStyle`) */
+  toolbarStyle?: WindowToolbarStyle
+  /** Native toolbar definition (macOS `NSToolbar`) */
+  toolbar?: WindowToolbarConfig
   /** Vibrancy effect (macOS) */
   vibrancy?: 'appearance-based' | 'light' | 'dark' | 'titlebar' | 'selection' | 'menu' | 'popover' | 'sidebar' | 'header' | 'sheet' | 'window' | 'hud' | 'fullscreen-ui' | 'tooltip' | 'content' | 'under-window' | 'under-page'
   /** Background material (Windows 11) */
@@ -267,6 +349,7 @@ export class Window {
   private _listeners: Map<string, Set<Function>> = new Map()
   private _closed: boolean = false
   private _domListeners: Map<WindowEventType, EventListener> = new Map()
+  private _toolbarListeners: Set<EventListener> = new Set()
 
   constructor(id: string) {
     this._id = id
@@ -346,6 +429,10 @@ export class Window {
         globalThis.window.removeEventListener(`craft:window:${type}`, handler)
       }
       this._domListeners.clear()
+      for (const handler of this._toolbarListeners) {
+        globalThis.window.removeEventListener('craft:toolbar:select', handler)
+      }
+      this._toolbarListeners.clear()
     }
   }
 
@@ -771,6 +858,53 @@ export class Window {
     await this._call('setHasShadow', { hasShadow })
   }
 
+  /**
+   * Configure or remove the native `NSToolbar` and `NSWindow.toolbarStyle` (macOS).
+   */
+  async setToolbar(options: WindowToolbarOptions): Promise<void> {
+    const payload = options === null
+      ? { toolbar: null }
+      : typeof options === 'string'
+        ? { toolbarStyle: options }
+        : options
+    await this._call('setToolbar', payload as Record<string, unknown>)
+  }
+
+  /**
+   * Programmatically select a selectable toolbar item by id, or clear selection with `null` (macOS).
+   */
+  async setToolbarSelectedItem(itemId: string | null): Promise<boolean> {
+    const result = await this._call<{ selected?: boolean } | boolean>('setToolbarSelectedItem', { itemId })
+    return typeof result === 'boolean' ? result : Boolean(result?.selected)
+  }
+
+  /**
+   * Subscribe to native `NSToolbar` item selections for this window (macOS).
+   */
+  onToolbarSelect(handler: (_event: WindowToolbarSelectEvent) => void): () => void {
+    if (
+      typeof globalThis.window === 'undefined'
+      || typeof globalThis.window.addEventListener !== 'function'
+    ) {
+      return () => {}
+    }
+    const domHandler = ((event: CustomEvent<WindowToolbarSelectEvent>) => {
+      const detail = event.detail
+      if (!detail) return
+      if (!detail.window || detail.window === this._id) {
+        handler(detail)
+      }
+    }) as EventListener
+    this._toolbarListeners.add(domHandler)
+    globalThis.window.addEventListener('craft:toolbar:select', domHandler)
+    return () => {
+      this._toolbarListeners.delete(domHandler)
+      if (typeof globalThis.window !== 'undefined' && typeof globalThis.window.removeEventListener === 'function') {
+        globalThis.window.removeEventListener('craft:toolbar:select', domHandler)
+      }
+    }
+  }
+
   // ==========================================================================
   // Windows Specific
   // ==========================================================================
@@ -1021,6 +1155,15 @@ class WindowManager {
 
   /** Pin the current window to light or dark, or follow the OS (macOS) */
   setAppearance = (appearance: 'light' | 'dark' | 'system'): Promise<void> => this.current.setAppearance(appearance)
+
+  /** Configure or remove the current window's native `NSToolbar` (macOS) */
+  setToolbar = (options: WindowToolbarOptions): Promise<void> => this.current.setToolbar(options)
+
+  /** Select a toolbar item on the current window (macOS) */
+  setToolbarSelectedItem = (itemId: string | null): Promise<boolean> => this.current.setToolbarSelectedItem(itemId)
+
+  /** Subscribe to native toolbar item selections on the current window (macOS) */
+  onToolbarSelect = (handler: (_event: WindowToolbarSelectEvent) => void): (() => void) => this.current.onToolbarSelect(handler)
 
   /** Set current window resizable */
   setResizable = (resizable: boolean): Promise<void> => this.current.setResizable(resizable)
