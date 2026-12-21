@@ -275,7 +275,7 @@ export async function popupMenu(options: PopupMenuOptions): Promise<string | nul
   if (native?.popup) {
     return native.popup(options)
   }
-  const result = await getBridge().request<{ id?: string | null }>('nativeUI.showContextMenu', {
+  const result = await getBridge().request<Record<string, unknown>, { id?: string | null }>('nativeUI.showContextMenu', {
     targetId: options.targetId ?? '',
     targetType: options.targetType ?? (options.positioning ?? 'context'),
     x: options.x,
