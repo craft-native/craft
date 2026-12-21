@@ -55,6 +55,7 @@ final class CraftMacRuntime {
         svgChecks(renderer, runtime)
         buttonTitleChecks(renderer, window)
         pressableChecks(renderer, runtime, window)
+        liveRegionChecks(renderer, window)
         formChecks(renderer, runtime)
         tableChecks(renderer, runtime, window)
         splitChecks(renderer, runtime, window)
@@ -867,5 +868,85 @@ final class CraftMacRuntime {
         require(relField.suggestions == nil && !relList.isShowing && relList.panel.parent == nil, "release() did not close suggestions")
         require(relImg.imageTask == nil && runtime.network.cleanedTaskIds.contains(pendingImgTaskId!), "release() did not cancel imageTask and clean redirect state")
         renderer.render(node("root", "View", ["flexGrow": 1], []))
+    }
+
+    static func liveRegionChecks(_ renderer: CraftMacRenderer, _ window: NSWindow) {
+        var announcements: [(text: String, priority: NSAccessibilityPriorityLevel)] = []
+        renderer.liveRegionAnnouncer = { text, priority in
+            announcements.append((text, priority))
+        }
+        defer { renderer.liveRegionAnnouncer = nil }
+
+        func screen(
+            statusText: String,
+            statusMode: String? = "polite",
+            statusHidden: Bool = false,
+            bannerText: String = "",
+            bannerHidden: Bool = true,
+            inputValue: String = "secret-card-4242"
+        ) -> [String: Any] {
+            var statusProps: [String: Any] = ["text": statusText]
+            if let statusMode { statusProps["accessibilityLiveRegion"] = statusMode }
+            var statusStyle: [String: Any] = ["height": 24]
+            if statusHidden { statusStyle["display"] = "none" }
+
+            var bannerStyle: [String: Any] = ["flexDirection": "column"]
+            if bannerHidden { bannerStyle["display"] = "none" }
+            let bannerChildren: [Any] = [
+                node("lr-banner-text", "Text", ["height": 20], props: ["text": bannerText]),
+                node("lr-banner-input", "TextInput", ["width": 200, "height": 28], props: ["value": inputValue]),
+            ]
+            return node("lr-root", "View", ["flexGrow": 1, "flexDirection": "column"], [
+                node("lr-status", "Text", statusStyle, props: statusProps),
+                node("lr-banner", "View", bannerStyle, bannerChildren, props: ["accessibilityLiveRegion": "assertive"]),
+            ])
+        }
+
+        // 1. Initial mount records baseline and makes zero announcements.
+        renderer.render(screen(statusText: "Subtotal $10.00"))
+        require(announcements.isEmpty, "Initial mount must not announce live regions: \(announcements)")
+
+        // 2. Targeted updateNode change announces polite (.medium) once.
+        let patchedStatus = node("lr-status", "Text", ["height": 24], props: [
+            "text": "Subtotal $12.50",
+            "accessibilityLiveRegion": "polite",
+        ])
+        let updated = renderer.update(["lr-status"], parentOf: { $0 == "lr-status" ? "lr-root" : nil }, node: { id in
+            id == "lr-status" ? patchedStatus : nil
+        })
+        require(updated, "Targeted live-region update fell back to full render")
+        require(announcements.count == 1 && announcements[0].text == "Subtotal $12.50" && announcements[0].priority == .medium,
+                "Targeted polite live-region update failed: \(announcements)")
+
+        // 3. Duplicate full render with identical text makes no duplicate announcement.
+        renderer.render(screen(statusText: "Subtotal $12.50"))
+        require(announcements.count == 1, "Duplicate live-region render must not re-announce: \(announcements)")
+
+        // 4. Full render revealing an initially hidden assertive container announces its Text, never its TextInput value.
+        renderer.render(screen(statusText: "Subtotal $12.50", bannerText: "Payment requires review", bannerHidden: false, inputValue: "secret-card-4242"))
+        require(announcements.count == 2 && announcements[1].text == "Payment requires review" && announcements[1].priority == .high,
+                "Assertive live-region container failed or leaked input text: \(announcements)")
+
+        // 5. Changing only TextInput value inside the assertive live region emits zero announcements.
+        renderer.render(screen(statusText: "Subtotal $12.50", bannerText: "Payment requires review", bannerHidden: false, inputValue: "secret-card-9999"))
+        require(announcements.count == 2, "TextInput edits inside live region must never announce: \(announcements)")
+
+        // 6. Hiding a live region suppresses announcements while hidden.
+        renderer.render(screen(statusText: "Hidden status change", statusHidden: true, bannerText: "Payment requires review", bannerHidden: false))
+        require(announcements.count == 2, "Hidden live region must not announce: \(announcements)")
+
+        // 7. Disabling accessibilityLiveRegion ("none") stops announcements and clears stale state.
+        renderer.render(screen(statusText: "Back visible without live region", statusMode: "none", statusHidden: false, bannerText: "Payment requires review", bannerHidden: false))
+        require(announcements.count == 2, "Live region set to none must not announce: \(announcements)")
+
+        // 8. Re-enabling after removal treats the new text as initial baseline (no stale replay).
+        renderer.render(screen(statusText: "Fresh baseline", statusMode: "polite", statusHidden: false, bannerText: "Payment requires review", bannerHidden: false))
+        require(announcements.count == 2, "Re-enabled live region must not announce initial baseline: \(announcements)")
+        renderer.render(screen(statusText: "Updated after re-enable", statusMode: "polite", statusHidden: false, bannerText: "Payment requires review", bannerHidden: false))
+        require(announcements.count == 3 && announcements[2].text == "Updated after re-enable" && announcements[2].priority == .medium,
+                "Updated live region after re-enable did not announce: \(announcements)")
+
+        renderer.render(node("root", "View", ["flexGrow": 1], []))
+        _ = window
     }
 }

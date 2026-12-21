@@ -6281,3 +6281,18 @@ describe('iOS templates avoid Swift WebKit overlay linkage on iOS < 18.4 (#674)'
     }
   })
 })
+
+describe('macOS AppKit accessibilityLiveRegion announcements (#669)', () => {
+  it('announces changed visible non-input live regions for targeted updates and full renders while skipping initial, duplicate, hidden, and input text (#669)', () => {
+    const macRenderer = readFileSync(join(root, 'packages/macos/templates/CraftMacRenderer.swift'), 'utf8')
+    const macControlChecks = readFileSync(join(root, 'packages/macos/fixtures/ControlChecks.swift'), 'utf8')
+
+    expect(macRenderer).toContain('box.props["accessibilityLiveRegion"]')
+    expect(macRenderer).toContain('private static func isInputControlBox(_ box: CraftMacBox) -> Bool')
+    expect(macRenderer).toContain('private func processLiveRegions()')
+    expect(macRenderer).toContain('notification: .announcementRequested')
+    expect(macRenderer).toContain('liveRegionSnapshots.removeValue(forKey: box.id)')
+    expect(macControlChecks).toContain('static func liveRegionChecks(_ renderer: CraftMacRenderer, _ window: NSWindow)')
+    expect(macControlChecks).toContain('TextInput edits inside live region must never announce')
+  })
+})

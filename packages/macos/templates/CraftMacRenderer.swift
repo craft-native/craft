@@ -3876,6 +3876,11 @@ final class CraftMacRenderer {
     var animationTransaction: CraftMacAnimationTransaction?
     var runningAnimation: CraftMacRunningAnimation?
     var hasPendingAnimationTransaction: Bool { animationTransaction != nil }
+    /// Last observed visible text per live-region node id so VoiceOver announces
+    /// only genuine visible changes and never initial, duplicate, hidden, or stale text (#669).
+    private var liveRegionSnapshots: [String: String] = [:]
+    /// Optional observer used by tests to capture announcements without requiring VoiceOver.
+    var liveRegionAnnouncer: ((String, NSAccessibilityPriorityLevel) -> Void)?
     /// Boxes whose nodes went away: hidden at once, and taken out of the window once the batch is drawn.
     /// Leaving a window walks a view's whole subtree, every control in it hearing so, and a batch that
     /// replaced a list's rows spent most of its time on the rows it dropped, before any new row showed.
@@ -3899,6 +3904,7 @@ final class CraftMacRenderer {
             transaction.removedSnapshots[ObjectIdentifier(box)] = image
         }
         box.teardown()
+        liveRegionSnapshots.removeValue(forKey: box.id)
         guard box.superview != nil else { return }
         box.isHidden = true
         if leaving.isEmpty { DispatchQueue.main.async { [weak self] in self?.sweep() } }
@@ -4458,6 +4464,7 @@ final class CraftMacRenderer {
         root.needsLayout = true
         root.layoutSubtreeIfNeeded()
         synchronizeSheets(modals)
+        processLiveRegions()
         if let window { NSAccessibility.post(element: window, notification: .layoutChanged) }
         CATransaction.commit()
         if animationTransaction != nil { commitAnimatedChange() }
@@ -4470,6 +4477,7 @@ final class CraftMacRenderer {
         var ids = Set<String>()
         collectIds(box, into: &ids)
         for id in ids {
+            liveRegionSnapshots.removeValue(forKey: id)
             guard let gone = boxes.removeValue(forKey: id) else { continue }
             gone.teardown()
             dismissSheet(id)
@@ -4552,9 +4560,144 @@ final class CraftMacRenderer {
             scroll.contentView.scroll(to: CGPoint(x: origin.x, y: y)); scroll.reflectScrolledClipView(scroll.contentView)
         }
         root.needsLayout = true
+        processLiveRegions()
         if let window { NSAccessibility.post(element: window, notification: .layoutChanged) }
         CATransaction.commit()
         if animationTransaction != nil { commitAnimatedChange() }
+    }
+
+    private enum LiveRegionPriority {
+        case polite
+        case assertive
+
+        var accessibilityLevel: NSAccessibilityPriorityLevel {
+            switch self {
+            case .polite: return .medium
+            case .assertive: return .high
+            }
+        }
+    }
+
+    private static func liveRegionPriority(for box: CraftMacBox) -> LiveRegionPriority? {
+        guard !isInputControlBox(box) else { return nil }
+        let raw = (box.props["accessibilityLiveRegion"] as? String ?? box.props["aria-live"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        switch raw {
+        case "polite": return .polite
+        case "assertive": return .assertive
+        default: return nil
+        }
+    }
+
+    private static func isInputControlBox(_ box: CraftMacBox) -> Bool {
+        if ["TextInput", "SecureTextInput", "SearchBar"].contains(box.kind) { return true }
+        guard let control = box.control else { return false }
+        if control is NSSecureTextField || control is NSTextView || control is NSSearchField { return true }
+        if let field = control as? NSTextField, field.isEditable { return true }
+        if let scroll = control as? NSScrollView, scroll.documentView is NSTextView { return true }
+        return false
+    }
+
+    private static func isBoxVisibleForLiveRegion(_ box: CraftMacBox) -> Bool {
+        guard box.superview != nil, !box.isHiddenOrHasHiddenAncestor,
+              box.alphaValue > 0.001, box.bounds.width > 0, box.bounds.height > 0 else {
+            return false
+        }
+        var cursor: NSView? = box
+        while let view = cursor {
+            if view.isHidden || view.alphaValue <= 0.001 { return false }
+            if let ancestor = view as? CraftMacBox {
+                if ancestor.props["accessibilityHidden"] as? Bool == true
+                    || ancestor.props["hidden"] as? Bool == true {
+                    return false
+                }
+            }
+            cursor = view.superview
+        }
+        return true
+    }
+
+    private static func normalizedAnnouncementText(_ text: String) -> String {
+        text.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).joined(separator: " ")
+    }
+
+    private static func liveRegionText(of box: CraftMacBox) -> String {
+        guard isBoxVisibleForLiveRegion(box), !isInputControlBox(box) else { return "" }
+        if let explicit = (box.props["accessibilityLabel"] as? String ?? box.props["aria-label"] as? String) {
+            let trimmed = normalizedAnnouncementText(explicit)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        if box.kind == "Text" {
+            let raw = (box.control as? NSTextField)?.stringValue ?? (box.props["text"] as? String ?? "")
+            return normalizedAnnouncementText(raw)
+        }
+        if let button = box.control as? NSButton {
+            return normalizedAnnouncementText(button.title)
+        }
+        var parts: [String] = []
+        let children = box.flow?.boxes ?? (box.control as? CraftMacSplit)?.boxes ?? []
+        for child in children {
+            let part = liveRegionText(of: child)
+            if !part.isEmpty { parts.append(part) }
+        }
+        return normalizedAnnouncementText(parts.joined(separator: " "))
+    }
+
+    private func collectLiveRegions(from box: CraftMacBox, into list: inout [(CraftMacBox, LiveRegionPriority)]) {
+        if let mode = Self.liveRegionPriority(for: box) {
+            list.append((box, mode))
+        }
+        let children = box.flow?.boxes ?? (box.control as? CraftMacSplit)?.boxes ?? []
+        for child in children {
+            collectLiveRegions(from: child, into: &list)
+        }
+    }
+
+    private func postLiveRegionAnnouncement(_ text: String, priority: NSAccessibilityPriorityLevel) {
+        if let liveRegionAnnouncer {
+            liveRegionAnnouncer(text, priority)
+            return
+        }
+        let target: Any = window ?? root
+        NSAccessibility.post(
+            element: target,
+            notification: .announcementRequested,
+            userInfo: [.announcement: text, .priority: priority.rawValue]
+        )
+    }
+
+    /// Evaluates visible `accessibilityLiveRegion` nodes after both full renders
+    /// and targeted updates, announcing only changed visible non-input text (#669).
+    private func processLiveRegions() {
+        var ordered: [(CraftMacBox, LiveRegionPriority)] = []
+        for top in root.boxes {
+            collectLiveRegions(from: top, into: &ordered)
+        }
+        for id in sheets.keys.sorted() {
+            if let modal = boxes[id] {
+                collectLiveRegions(from: modal, into: &ordered)
+            }
+        }
+
+        let activeIds = Set(ordered.map { $0.0.id })
+        for staleId in liveRegionSnapshots.keys where !activeIds.contains(staleId) {
+            liveRegionSnapshots.removeValue(forKey: staleId)
+        }
+
+        for (box, mode) in ordered {
+            let current = Self.liveRegionText(of: box)
+            guard let previous = liveRegionSnapshots[box.id] else {
+                // Record baseline on first sight so initial mount never chatters.
+                liveRegionSnapshots[box.id] = current
+                continue
+            }
+            guard current != previous else { continue }
+            liveRegionSnapshots[box.id] = current
+            if !current.isEmpty {
+                postLiveRegionAnnouncement(current, priority: mode.accessibilityLevel)
+            }
+        }
     }
 }
 
