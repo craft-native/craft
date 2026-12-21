@@ -719,9 +719,25 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         props["disabled"] as? Bool == true || (props["accessibilityState"] as? [String: Any])?["disabled"] as? Bool == true
     }
     override var acceptsFirstResponder: Bool { isPressable && isAccessibilityElement() && !isPressDisabled }
+    // Pointer focus must survive a render without turning selection into keyboard focus.
+    private var pointerFocus = false
+    private func updatePressFocus(pointer: Bool) {
+        pointerFocus = pointer
+        let ring: NSFocusRingType = acceptsFirstResponder && !pointer ? .exterior : .none
+        if focusRingType != ring {
+            focusRingType = ring
+            noteFocusRingMaskChanged()
+        }
+    }
+    override func becomeFirstResponder() -> Bool {
+        if isPressable { updatePressFocus(pointer: NSApp.currentEvent?.type == .leftMouseDown) }
+        return super.becomeFirstResponder()
+    }
     override var focusRingMaskBounds: NSRect { isPressable ? bounds : super.focusRingMaskBounds }
     override func drawFocusRingMask() {
-        if isPressable { bounds.fill() } else { super.drawFocusRingMask() }
+        guard isPressable else { return super.drawFocusRingMask() }
+        let radius = layer?.cornerRadius ?? 0
+        NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
     }
     override func accessibilityPerformPress() -> Bool {
         guard acceptsFirstResponder else { return false }
@@ -734,6 +750,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
               event.modifierFlags.intersection([.command, .control, .option]).isEmpty else {
             return super.keyDown(with: event)
         }
+        updatePressFocus(pointer: false)
         if !event.isARepeat { pressed() }
     }
 
@@ -916,7 +933,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             setAccessibilityRole(namedAction ? (props["accessibilityRole"] as? String == "link" ? .link : .button) : nil)
             setAccessibilityLabel(namedAction ? label : nil)
             setAccessibilityEnabled(!isPressDisabled)
-            focusRingType = namedAction ? .exterior : .none
+            updatePressFocus(pointer: pointerFocus)
             control?.setAccessibilityIdentifier(namedAction ? nil : identifier)
         } else { control?.setAccessibilityIdentifier(identifier) }
         if let label { control?.setAccessibilityLabel(label) }
@@ -1961,6 +1978,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
     }
     override func mouseDown(with event: NSEvent) {
         if isPressable && isPressDisabled { return }
+        if isPressable { updatePressFocus(pointer: true) }
         downPoint = event.locationInWindow
         if style["pressStyle"] is [String: Any] { pressing = true; applyAppearance(animated: false) }
         if events["onPress"] != nil {

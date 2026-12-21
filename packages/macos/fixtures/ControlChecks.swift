@@ -58,7 +58,7 @@ final class CraftMacRuntime {
     static func pressableChecks(_ renderer: CraftMacRenderer, _ runtime: CraftMacRuntime, _ window: NSWindow) {
         func renderOptions(disabled: Bool = false) {
             let caption = node("options-caption", "Text", props: ["text": "Options"])
-            let options = node("options", "Pressable", ["width": 100, "height": 40], [caption], props: [
+            let options = node("options", "Pressable", ["width": 100, "height": 40, "borderRadius": 20], [caption], props: [
                 "testID": "menu-item-options", "accessibilityLabel": "Options for Diner Coffee", "disabled": disabled,
             ], events: ["onPress": "open-options"])
             renderer.render(node("root", "View", ["flexGrow": 1], [options]))
@@ -69,11 +69,27 @@ final class CraftMacRuntime {
         require(options.isAccessibilityElement() && options.accessibilityRole() == .button, "A labelled Pressable is missing its accessible button")
         require(options.accessibilityIdentifier() == "menu-item-options" && options.accessibilityLabel() == "Options for Diner Coffee", "The Pressable lost its name or identifier")
         require(window.makeFirstResponder(options), "The Pressable could not take keyboard focus")
+        require(options.focusRingType == .exterior, "Keyboard navigation lost the focus indicator")
+        let click = NSEvent.mouseEvent(with: .leftMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        options.mouseDown(with: click)
+        renderOptions()
+        require(options.focusRingType == .none, "Pointer selection acquired a keyboard ring after rendering")
         let before = runtime.events.count
         require(options.accessibilityPerformPress(), "The accessible Press action failed")
         let space = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
             windowNumber: window.windowNumber, context: nil, characters: " ", charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49)!
         options.keyDown(with: space)
+        require(options.focusRingType == .exterior, "Keyboard activation did not restore the focus ring")
+        let mask = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 100, pixelsHigh: 40, bitsPerSample: 8,
+            samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: mask)
+        NSColor.black.setFill()
+        options.drawFocusRingMask()
+        NSGraphicsContext.restoreGraphicsState()
+        require(mask.colorAt(x: 0, y: 0)!.alphaComponent == 0 && mask.colorAt(x: 50, y: 20)!.alphaComponent == 1,
+                "The focus mask must follow the rounded press target")
         require(runtime.events.dropFirst(before).map(\.0) == ["open-options", "open-options"], "Accessibility and keyboard activation must each dispatch one press")
 
         renderOptions(disabled: true)
