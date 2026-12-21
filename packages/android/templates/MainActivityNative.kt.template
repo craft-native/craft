@@ -6435,6 +6435,7 @@ class MainActivity : AppCompatActivity() {
             pendingNotificationTap = notificationTap(intent)
         }
         setContentView(R.layout.activity_main)
+        CraftLaunchIntro.install(this, restoring = savedInstanceState != null)
         root = findViewById(R.id.native_root)
         root.foreground = navigationBarProtection
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->

@@ -1423,6 +1423,12 @@ internal class CraftNativeMapView(context: Context) : FrameLayout(context) {
     join(output, 'app/src/main/java', packagePath, 'CraftSystemBars.kt'),
     readFileSync(join(TEMPLATES_DIR, 'CraftSystemBars.kt.template'), 'utf8').replace(/\{\{PACKAGE_NAME\}\}/g, finalPackageName),
   )
+  writeFileSync(
+    join(output, 'app/src/main/java', packagePath, 'CraftLaunchIntro.kt'),
+    readFileSync(join(TEMPLATES_DIR, 'CraftLaunchIntro.kt.template'), 'utf8')
+      .replace(/\{\{PACKAGE_NAME\}\}/g, finalPackageName)
+      .replace('{{SPLASH_LOGO}}', splash.some(file => file.name === 'splash_logo.png') ? 'R.drawable.splash_logo' : '0'),
+  )
   const browserEnabled = config.renderer === 'native' || Boolean(config.appLinks?.length || config.enableBrowser)
   let appLinksSource = readFileSync(join(TEMPLATES_DIR, 'CraftAppLinks.kt.template'), 'utf8').replace(/\{\{PACKAGE_NAME\}\}/g, finalPackageName)
   if (!browserEnabled) {

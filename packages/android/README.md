@@ -14,6 +14,10 @@ The `?` and `?*` wildcards require Craft 0.0.204 or later.
 
 - **WebView or native STX** - Choose the browser renderer or Android views driven by a compiled STX bundle
 - **Dark Mode** - Native dark/light theme support
+- **Launch intro** - Native and web apps pulse the system splash icon on
+  Android 12+ or the centered `splash_logo.png` from `splashResources` on
+  older versions, then fade into the app. The animation takes about 600 ms
+  and skips activity recreation, warm returns and disabled system animations.
 
 ### Input & Feedback
 

@@ -1187,6 +1187,28 @@ writeFileSync(join(dir, 'ios-permissions.json'), JSON.stringify({ version: 1, ma
     expect(existsSync(join(output, 'Assets.xcassets', 'LaunchLogo.imageset'))).toBe(false)
   })
 
+  it('shares one cold launch intro across standalone, routed, hybrid and web shells', async () => {
+    const dir = createTempDir('craft-ios-intro-')
+    const logo = join(dir, 'logo.svg')
+    writeFileSync(logo, '<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48"/>')
+    const output = join(dir, 'app')
+    for (const config of [
+      { renderer: 'native' as const },
+      { renderer: 'native' as const, nativeScreens: { '/': 'Home' } },
+      { nativeScreens: { '/': 'Home' } },
+      {},
+    ]) {
+      await init({ runtimeDir: null, name: 'Intro', output, config: { ...config, splashImagePath: logo } })
+      const app = readFileSync(join(output, 'Sources/IntroApp.swift'), 'utf8')
+      expect(app.match(/CraftSplashView\(/g)).toHaveLength(1)
+      expect(app).toContain('CraftHybrid.shared.isEnabled || appState.config.renderer != "native"')
+      expect(app).toContain('intro && phase == .active && !reduceMotion')
+      expect(app).toContain('Self.hasPresented = true')
+      expect(app).toContain('observesPage && chrome.splashVisible')
+      expect(app).toContain('CATransaction.setCompletionBlock(finished)')
+    }
+  })
+
   it('takes a bitmap splash with its @2x and @3x files, light and dark', async () => {
     const dir = createTempDir('craft-ios-splash-scales-')
     const png = (name: string) => {
@@ -2003,7 +2025,7 @@ writeFileSync(join(dir, 'ios-permissions.json'), JSON.stringify({ version: 1, ma
     expect(policy).toContain('installUserScripts(into: webView.configuration.userContentController)')
 
     // The coordinator has its web view from creation, not from didFinish.
-    const make = swift.slice(swift.indexOf('func makeUIView(context: Context) -> WKWebView {'), swift.indexOf('func updateUIView('))
+    const make = swift.slice(swift.indexOf('func makeUIView(context: Context) -> WKWebView {'), swift.indexOf('func updateUIView(_ webView: WKWebView'))
     expect(make.indexOf('coordinator.attach(webView)')).toBeGreaterThan(-1)
     expect(make.indexOf('coordinator.attach(webView)')).toBeLessThan(make.indexOf('webView.load('))
     const finish = swift.slice(swift.indexOf('func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {'), swift.indexOf('func webView(_ webView: WKWebView, decidePolicyFor'))
