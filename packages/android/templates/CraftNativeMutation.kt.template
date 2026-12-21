@@ -432,7 +432,7 @@ class CraftNativeMutationDocument {
         val CONTAINER_TYPES = setOf(
             "View", "SafeAreaView", "ScrollView", "KeyboardAvoidingView", "Modal", "Pressable",
             "TouchableOpacity", "TouchableHighlight", "ImageBackground", "FlatList", "SectionList",
-            "Fragment", "Svg", "G", "Map",
+            "SplitView", "Fragment", "Svg", "G", "Map",
             // A shape holds its `Animate`: SMIL keyframes.
             "Path", "Line", "Rect", "Circle", "Ellipse", "Polyline", "Polygon",
         )

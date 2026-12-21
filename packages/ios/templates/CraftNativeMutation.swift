@@ -502,7 +502,7 @@ final class CraftNativeMutationDocument {
     static let containerTypes: Set<String> = [
         "View", "SafeAreaView", "ScrollView", "KeyboardAvoidingView", "Modal", "Pressable",
         "TouchableOpacity", "TouchableHighlight", "ImageBackground", "FlatList", "SectionList",
-        "Fragment", "Svg", "G", "Map",
+        "SplitView", "Fragment", "Svg", "G", "Map",
         "Path", "Line", "Rect", "Circle", "Ellipse", "Polyline", "Polygon",
     ]
     private static let containerTypeKeys = Set(containerTypes.map { $0.lowercased() })

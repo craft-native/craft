@@ -6233,3 +6233,32 @@ describe('high-craft transition, transform, gesture, and hold-to-confirm documen
     expect(macosReadme).toContain('advertises `"animation"` in `craft.capabilities`')
   })
 })
+
+describe('macOS SplitView/Sidebar updateNode, CSS flex shorthand, and attach-time swapScreen isolation (#673)', () => {
+  it('accepts SplitView child mutations across Swift/Kotlin, syncs pane rules on updateNode, parses string flex shorthands, and isolates outgoing runtimes on swapScreen (#673)', () => {
+    const iosMutation = readFileSync(join(root, 'packages/ios/templates/CraftNativeMutation.swift'), 'utf8')
+    const androidMutation = readFileSync(join(root, 'packages/android/templates/CraftNativeMutation.kt.template'), 'utf8')
+    const macRenderer = readFileSync(join(root, 'packages/macos/templates/CraftMacRenderer.swift'), 'utf8')
+    const macRuntime = readFileSync(join(root, 'packages/macos/templates/CraftMacRuntime.swift'), 'utf8')
+    const macApp = readFileSync(join(root, 'packages/macos/templates/CraftMacApplication.swift'), 'utf8')
+    const macControlChecks = readFileSync(join(root, 'packages/macos/fixtures/ControlChecks.swift'), 'utf8')
+
+    expect(iosMutation).toContain('"SplitView"')
+    expect(androidMutation).toContain('"SplitView"')
+
+    expect(macRenderer).toContain('func flexMetrics(_ layout: [String: Any], base: CGFloat, natural: CGFloat)')
+    expect(macRenderer).toContain('func syncPaneRules()')
+    expect(macRenderer).toContain('for split in touchedSplits { split.syncPaneRules() }')
+    expect(macRenderer).toContain('override func layout() {\n        if !placed { placeFirst() }\n        super.layout()\n    }')
+    expect(macRenderer).toContain('outline.tableColumns.first?.width = contentSize.width')
+
+    expect(macRuntime).toContain('func detachScene()')
+    expect(macRuntime).toContain('guard !isDisposed, self.scene === scene, scene.runtime === self else { break }')
+    expect(macRuntime).toContain('guard !isDisposed, scene?.runtime === self else { return }')
+    expect(macApp).toContain('oldRuntime.detachScene()')
+    expect(macApp).toContain('let contentFrame = hasLayoutSize ? layoutRect : CGRect(origin: .zero, size: viewport)')
+
+    expect(macControlChecks).toContain('Sidebar rows did not populate from updateNode')
+    expect(macControlChecks).toContain('Wrapped SplitView with string flex shorthand did not fill root')
+  })
+})
