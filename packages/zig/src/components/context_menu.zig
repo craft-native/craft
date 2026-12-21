@@ -80,6 +80,13 @@ pub const MenuCallbackData = struct {
         return self.getItemId(index);
     }
 
+    pub fn findTagById(self: *const MenuCallbackData, target_id: []const u8) ?usize {
+        for (self.item_ids.items, 0..) |id, idx| {
+            if (std.mem.eql(u8, id, target_id)) return idx;
+        }
+        return null;
+    }
+
     pub fn getItemId(self: *MenuCallbackData, index: usize) ?[]const u8 {
         if (index < self.item_ids.items.len) {
             return self.item_ids.items[index];
@@ -522,15 +529,19 @@ fn parseShortcut(shortcut: []const u8) ParsedShortcut {
     };
 }
 
-/// Show context menu at the given point in a view
+/// Show context menu at the given point in a view.
 pub fn showContextMenu(menu: objc.id, view: objc.id, point: macos.NSPoint) void {
-    // Convert point to a location for popup
+    showPopupMenu(menu, view, point, @as(objc.id, null));
+}
+
+/// Show a native NSMenu at the given point in a view, optionally positioning
+/// `positioning_item` directly over `point` (standard NSPopUpButton behavior).
+pub fn showPopupMenu(menu: objc.id, view: objc.id, point: macos.NSPoint, positioning_item: objc.id) void {
     const location = macos.NSPoint{
         .x = point.x,
         .y = point.y,
     };
 
-    // popUpContextMenu:withEvent:forView: needs an event, so use popUpMenuPositioningItem:atLocation:inView:
     const popUp = @as(
         *const fn (objc.id, objc.SEL, objc.id, macos.NSPoint, objc.id) callconv(.c) bool,
         @ptrCast(&objc.objc_msgSend),
@@ -538,12 +549,23 @@ pub fn showContextMenu(menu: objc.id, view: objc.id, point: macos.NSPoint) void 
     _ = popUp(
         menu,
         macos.sel("popUpMenuPositioningItem:atLocation:inView:"),
-        @as(objc.id, null), // nil = position based on location
+        positioning_item,
         location,
         view,
     );
 
     std.debug.print("[ContextMenu] Showing menu at ({d}, {d})\n", .{ point.x, point.y });
+}
+
+/// Find the NSMenuItem in `menu` whose callback ID matches `selected_id`.
+/// Returns null when not found so popUpMenuPositioningItem falls back cleanly.
+pub fn findMenuItemById(menu: objc.id, delegate: *const ContextMenuDelegate, selected_id: []const u8) objc.id {
+    const tag = delegate.callback_data.findTagById(selected_id) orelse return @as(objc.id, null);
+    const itemWithTag = @as(
+        *const fn (objc.id, objc.SEL, c_long) callconv(.c) objc.id,
+        @ptrCast(&objc.objc_msgSend),
+    );
+    return itemWithTag(menu, macos.sel("itemWithTag:"), @intCast(tag));
 }
 
 /// Create and show a context menu for a sidebar item
@@ -591,6 +613,8 @@ test "callback IDs use compact stable menu tags" {
     try std.testing.expectEqualStrings("open", data.getItemId(0).?);
     try std.testing.expectEqualStrings("rename", data.getItemId(1).?);
     try std.testing.expect(data.getItemId(2) == null);
+    try std.testing.expectEqual(@as(?usize, 1), data.findTagById("rename"));
+    try std.testing.expectEqual(@as(?usize, null), data.findTagById("missing"));
 }
 
 /// Default sidebar context menu items

@@ -421,6 +421,52 @@ test "an empty menu bar is a parse, not a failure" {
     try testing.expect(parsed.value.menus == null);
 }
 
+test "craft.menu.popup posts positioning, selectedId and normalized items and resolves the chosen id" {
+    var fx = try Fixture.init();
+    defer fx.deinit();
+    const ctx = fx.ctx;
+
+    _ = try ctx.evaluate(WEBVIEW_HOST);
+    _ = try ctx.evaluate(BRIDGE);
+    _ = try ctx.evaluate(
+        \\var chosen = 'pending';
+        \\window.craft.menu.popup({
+        \\  positioning: 'popup',
+        \\  x: 120,
+        \\  y: 44,
+        \\  selectedId: 'oxblood-library',
+        \\  items: [
+        \\    { id: 'merino-dark', label: 'Merino Dark' },
+        \\    { separator: true },
+        \\    { id: 'oxblood-library', label: 'Oxblood Library', icon: 'paintpalette' },
+        \\  ],
+        \\}).then(function (id) { chosen = String(id); });
+    );
+
+    try testing.expectEqualStrings("1", try fx.text("String(posted.length)"));
+    try testing.expectEqualStrings("nativeUI", try fx.text("posted[0].t"));
+    try testing.expectEqualStrings("showContextMenu", try fx.text("posted[0].a"));
+
+    const payload = try fx.text("posted[0].d");
+    const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, payload, .{});
+    defer parsed.deinit();
+    const obj = parsed.value.object;
+    try testing.expectEqualStrings("popup", obj.get("positioning").?.string);
+    try testing.expectEqualStrings("oxblood-library", obj.get("selectedId").?.string);
+    try testing.expectEqual(@as(i64, 120), obj.get("x").?.integer);
+    try testing.expectEqual(@as(i64, 44), obj.get("y").?.integer);
+    const items = obj.get("items").?.array.items;
+    try testing.expectEqual(@as(usize, 3), items.len);
+    try testing.expectEqualStrings("Merino Dark", items[0].object.get("title").?.string);
+    try testing.expectEqual(false, items[0].object.get("checked").?.bool);
+    try testing.expectEqualStrings("separator", items[1].object.get("type").?.string);
+    try testing.expectEqual(true, items[2].object.get("checked").?.bool);
+    try testing.expectEqualStrings("paintpalette", items[2].object.get("icon").?.string);
+
+    _ = try ctx.evaluate("window.__craftBridgeResult('showContextMenu', { id: 'merino-dark', targetId: '', targetType: 'popup' });");
+    try testing.expectEqualStrings("merino-dark", try fx.text("chosen"));
+}
+
 // =============================================================================
 // Global shortcuts (#47)
 // =============================================================================

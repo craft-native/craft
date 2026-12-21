@@ -1001,8 +1001,11 @@ pub const NativeUIBridge = struct {
         defer parsed.deinit();
 
         const root = try objectValue(parsed.value);
-        const target_id = try requiredString(root, "targetId");
-        const target_type = try requiredString(root, "targetType");
+        const target_id = try optionalString(root, "targetId") orelse "";
+        const target_type = try optionalString(root, "targetType") orelse "general";
+        const selected_id = try optionalString(root, "selectedId");
+        const positioning = try optionalString(root, "positioning") orelse "context";
+        const is_popup_positioning = std.mem.eql(u8, positioning, "popup");
 
         // Get position
         const x = try requiredNumber(root, "x");
@@ -1043,12 +1046,15 @@ pub const NativeUIBridge = struct {
                         else
                             .standard;
 
+                        const sub_id = try optionalString(sub_obj, "id") orelse "";
+                        const sub_title = try optionalString(sub_obj, "title") orelse try optionalString(sub_obj, "label") orelse "";
+                        const sub_enabled = try optionalBool(sub_obj, "enabled") orelse if (try optionalBool(sub_obj, "disabled")) |d| !d else true;
                         try submenu_list.append(self.allocator, .{
-                            .id = try optionalString(sub_obj, "id") orelse "",
-                            .title = try optionalString(sub_obj, "title") orelse "",
+                            .id = sub_id,
+                            .title = sub_title,
                             .icon = try optionalString(sub_obj, "icon"),
                             .shortcut = try optionalString(sub_obj, "shortcut"),
-                            .enabled = try optionalBool(sub_obj, "enabled") orelse true,
+                            .enabled = sub_enabled,
                             .checked = try optionalBool(sub_obj, "checked") orelse false,
                             .item_type = sub_type,
                             .submenu_items = null, // Only one level deep
@@ -1063,13 +1069,25 @@ pub const NativeUIBridge = struct {
                 }
             }
 
+            const item_id = if (item_type == .separator)
+                (try optionalString(item_obj, "id") orelse "")
+            else
+                try requiredString(item_obj, "id");
+            const item_title = if (item_type == .separator)
+                (try optionalString(item_obj, "title") orelse try optionalString(item_obj, "label") orelse "")
+            else
+                (try optionalString(item_obj, "title") orelse try optionalString(item_obj, "label") orelse return error.MissingRequiredField);
+            const item_enabled = try optionalBool(item_obj, "enabled") orelse if (try optionalBool(item_obj, "disabled")) |d| !d else true;
+            const explicit_checked = try optionalBool(item_obj, "checked");
+            const item_checked = explicit_checked orelse (is_popup_positioning and selected_id != null and std.mem.eql(u8, item_id, selected_id.?));
+
             try items.append(self.allocator, .{
-                .id = try requiredString(item_obj, "id"),
-                .title = try requiredString(item_obj, "title"),
+                .id = item_id,
+                .title = item_title,
                 .icon = try optionalString(item_obj, "icon"),
                 .shortcut = try optionalString(item_obj, "shortcut"),
-                .enabled = try optionalBool(item_obj, "enabled") orelse true,
-                .checked = try optionalBool(item_obj, "checked") orelse false,
+                .enabled = item_enabled,
+                .checked = item_checked,
                 .item_type = item_type,
                 .submenu_items = submenu_items,
             });
@@ -1127,9 +1145,13 @@ pub const NativeUIBridge = struct {
         // the menu mirrored about the middle of the window.
         const point = pagePointInView(view, from_page, x, y);
 
-        // Show the menu. This returns once the menu has closed, by which time
-        // the delegate knows which item was chosen, if any.
-        context_menu.showContextMenu(menu, view, point);
+        // Show the menu. For popup positioning (NSPopUpButton behavior), align
+        // the currently selected item directly over the anchor point.
+        const positioning_item: macos.objc.id = if (is_popup_positioning)
+            if (selected_id) |sid| context_menu.findMenuItemById(menu, delegate, sid) else @as(macos.objc.id, null)
+        else
+            @as(macos.objc.id, null);
+        context_menu.showPopupMenu(menu, view, point, positioning_item);
         if (comptime std.ascii.eqlIgnoreCase(@tagName(builtin.mode), "debug"))
             std.debug.print("[NativeUI] Showed context menu for {s} '{s}' at ({d}, {d})\n", .{ target_type, target_id, x, y });
 
