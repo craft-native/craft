@@ -1,5 +1,15 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.598...v0.0.599)
+
+## 🐛 Bug Fixes
+
+- **macos**: separate pointer selection from keyboard focus on rounded pressables ([204a2bc](https://github.com/craft-native/craft/commit/204a2bc)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.597...v0.0.598)
 
 ## 🚀 Features

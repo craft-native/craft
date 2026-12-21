@@ -1,6 +1,6 @@
 {
   "name": "@craft-native/tvos",
-  "version": "0.0.598",
+  "version": "0.0.599",
   "type": "module",
   "description": "Native Apple TV (tvOS) UIKit/TVUIKit host & XcodeGen builder for Craft and STX (zero WebKit)",
   "author": "Chris Breuer <chris@stacksjs.org>",
