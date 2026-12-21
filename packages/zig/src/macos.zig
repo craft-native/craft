@@ -4269,6 +4269,7 @@ pub fn destroyWindow(window_handle: anytype) void {
     forgetLegacySidebar(window);
     forgetScrollGesture(window);
     forgetWindowChrome(window);
+    @import("macos_toolbar.zig").forgetWindow(window);
     forgetWebMaterial(window);
     if (webview) |view| {
         if (global_webview == view) global_webview = null;
@@ -4301,6 +4302,18 @@ pub fn destroyWindow(window_handle: anytype) void {
     msgSendVoid1(window, "setDelegate:", @as(objc.id, null));
     msgSendVoid1(window, "setReleasedWhenClosed:", true);
     msgSendVoid0(window, "close");
+}
+
+pub fn setWindowToolbar(window: objc.id, allocator: std.mem.Allocator, json_data: []const u8) !void {
+    try @import("macos_toolbar.zig").applyToWindow(allocator, window, json_data);
+}
+
+pub fn applyWindowToolbarConfig(window: objc.id, allocator: std.mem.Allocator, config: @import("macos_toolbar.zig").ToolbarConfig) !void {
+    try @import("macos_toolbar.zig").applyConfigToWindow(allocator, window, config);
+}
+
+pub fn setWindowToolbarSelectedItem(window: objc.id, item_id: ?[]const u8) bool {
+    return @import("macos_toolbar.zig").setSelectedItem(window, item_id);
 }
 
 pub fn hideWindow(window_handle: anytype) void {
@@ -4916,6 +4929,7 @@ fn windowChromeChanged(_: *const anyopaque, note: objc.id) callconv(.c) void {
     const name = msgSend0(note, "name");
     if (name != null and msgSendBool1Id(name, "isEqualToString:", createNSString(window_closed_notification))) {
         forgetWindowChrome(window);
+        @import("macos_toolbar.zig").forgetWindow(window);
         return;
     }
 

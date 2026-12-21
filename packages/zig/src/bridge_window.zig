@@ -244,6 +244,10 @@ pub const WindowBridge = struct {
             try self.flashFrame(data);
         } else if (std.mem.eql(u8, action, "setProgressBar")) {
             try self.setProgressBar(data);
+        } else if (std.mem.eql(u8, action, "setToolbar")) {
+            try self.setToolbar(data);
+        } else if (std.mem.eql(u8, action, "setToolbarSelectedItem")) {
+            try self.setToolbarSelectedItem(data);
         } else if (std.mem.eql(u8, action, "open") or std.mem.eql(u8, action, "create")) {
             // `create` is what the TypeScript SDK's `windows.create()` has
             // always sent, to a host that had no handler for it. Same action.
@@ -432,6 +436,17 @@ pub const WindowBridge = struct {
         else
             null;
 
+        const macos_toolbar = @import("macos_toolbar.zig");
+        var toolbar_cfg: ?macos_toolbar.ToolbarConfig = if (std.mem.indexOf(u8, json_data, "\"toolbarStyle\"") != null or std.mem.indexOf(u8, json_data, "\"toolbar\"") != null)
+            macos_toolbar.parseToolbarPayload(self.allocator, json_data) catch |err| switch (err) {
+                error.InvalidJSON => return BridgeError.InvalidJSON,
+                error.InvalidParameter => return BridgeError.InvalidParameter,
+                else => return BridgeError.NativeCallFailed,
+            }
+        else
+            null;
+        defer if (toolbar_cfg) |*cfg| cfg.deinit(self.allocator);
+
         // Allocate the success payload before AppKit creates anything. If this
         // fails after `openNamedWindow`, the Promise rejects while a live named
         // window remains behind and a retry unexpectedly resolves that orphan.
@@ -540,6 +555,14 @@ pub const WindowBridge = struct {
             );
             const color = make_color(NSColor, macos.sel("colorWithRed:green:blue:alpha:"), rgba.r, rgba.g, rgba.b, rgba.a);
             _ = macos.msgSend1(window, "setBackgroundColor:", color);
+        }
+
+        if (toolbar_cfg) |cfg| {
+            toolbar_cfg = null;
+            macos.applyWindowToolbarConfig(window, self.allocator, cfg) catch {
+                macos.destroyWindow(window);
+                return BridgeError.NativeCallFailed;
+            };
         }
 
         // Answer with the name rather than nothing: `open` is the one window
@@ -816,6 +839,45 @@ pub const WindowBridge = struct {
             const ns_title = macos.createNSString(title);
             _ = macos.msgSend1(handle, "setTitle:", ns_title);
         }
+    }
+
+    fn setToolbar(self: *Self, data: ?[]const u8) !void {
+        const handle = try self.requireWindowHandle(data);
+        const json_data = data orelse return BridgeError.MissingData;
+        if (comptime builtin.os.tag != .macos) return BridgeError.PlatformNotSupported;
+        // References fields sent by craft-bridge.js (`toolbarStyle`, `toolbar`, `items`).
+        _ = json_utils.getString(json_data, "toolbarStyle");
+        const macos = @import("macos.zig");
+        macos.setWindowToolbar(handle, self.allocator, json_data) catch |err| switch (err) {
+            error.InvalidJSON => return BridgeError.InvalidJSON,
+            error.InvalidParameter => return BridgeError.InvalidParameter,
+            else => return BridgeError.NativeCallFailed,
+        };
+    }
+
+    fn setToolbarSelectedItem(self: *Self, data: ?[]const u8) !void {
+        const handle = try self.requireWindowHandle(data);
+        const json_data = data orelse return BridgeError.MissingData;
+        if (comptime builtin.os.tag != .macos) return BridgeError.PlatformNotSupported;
+
+        const Payload = struct {
+            itemId: ?[]const u8 = null,
+            id: ?[]const u8 = null,
+        };
+        const parsed = std.json.parseFromSlice(Payload, self.allocator, json_data, .{
+            .ignore_unknown_fields = true,
+            .allocate = .alloc_always,
+        }) catch return BridgeError.InvalidJSON;
+        defer parsed.deinit();
+
+        const item_id = parsed.value.itemId orelse parsed.value.id;
+        const macos = @import("macos.zig");
+        const selected = macos.setWindowToolbarSelectedItem(handle, item_id);
+        bridge_error.sendResultToJS(
+            self.allocator,
+            "setToolbarSelectedItem",
+            if (selected) "{\"selected\":true}" else "{\"selected\":false}",
+        );
     }
 
     fn sendStringResult(self: *Self, action: []const u8, value: []const u8) !void {
