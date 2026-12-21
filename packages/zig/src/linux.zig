@@ -4,6 +4,7 @@ const bridge_autolaunch = @import("bridge_autolaunch.zig");
 const bridge_error = @import("bridge_error.zig");
 const bridge_log = @import("bridge_log.zig");
 const bridge_origin = @import("bridge_origin.zig");
+const bridge_prefs = @import("bridge_prefs.zig");
 const bridge_timers = @import("bridge_timers.zig");
 const bridge_tray = @import("bridge_tray.zig");
 const desktop_capabilities = @import("desktop_capabilities.zig");
@@ -775,6 +776,13 @@ fn handleDesktopAction(entry: desktop_window_registry.Entry, kind: []const u8, a
         try log_bridge.handleMessage(action, data orelse "");
         return;
     }
+    if (eql(u8, kind, "prefs")) {
+        if (global_prefs_bridge == null) {
+            global_prefs_bridge = bridge_prefs.PrefsBridge.init(std.heap.c_allocator);
+        }
+        try global_prefs_bridge.?.handleMessage(action, data orelse "");
+        return;
+    }
     if (eql(u8, kind, "fs")) {
         if (comptime bridgeCompiled(.fs)) {
             if (eql(u8, action, "watch") or eql(u8, action, "unwatch")) {
@@ -1405,6 +1413,7 @@ test "Linux tray lifecycle policy and headless/data_store style wiring (#588, #5
     try std.testing.expectError(error.MissingData, handleDesktopAction(dummy_entry, "fs", "readFile", ""));
     try std.testing.expectError(error.UrlSchemeNotAllowed, handleDesktopAction(dummy_entry, "shell", "openUrl", "{\"url\":\"javascript:alert(1)\"}"));
     try std.testing.expectError(error.UnsafeCommand, handleDesktopAction(dummy_entry, "shell", "exec", "{\"command\":\"ls; rm -rf /\"}"));
+    _ = &bridge_prefs.PrefsBridge.handleMessage;
     teardownOptionalBridges();
 }
 
@@ -1485,12 +1494,17 @@ var app_quitting: bool = false;
 var app_held: bool = false;
 var global_tray_handle: ?*anyopaque = null;
 var global_tray_bridge: ?bridge_tray.TrayBridge = null;
+var global_prefs_bridge: ?bridge_prefs.PrefsBridge = null;
 var global_fs_bridge: if (bridgeCompiled(.fs)) ?@import("bridge_fs.zig").FSBridge else void =
     if (bridgeCompiled(.fs)) null else {};
 var global_shell_bridge: if (bridgeCompiled(.shell)) ?@import("bridge_shell.zig").ShellBridge else void =
     if (bridgeCompiled(.shell)) null else {};
 
 fn teardownOptionalBridges() void {
+    if (global_prefs_bridge) |*prefs_bridge| {
+        prefs_bridge.deinit();
+        global_prefs_bridge = null;
+    }
     if (comptime bridgeCompiled(.fs)) {
         if (global_fs_bridge) |*fs_bridge| {
             fs_bridge.deinit();

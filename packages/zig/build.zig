@@ -1372,6 +1372,17 @@ pub fn build(b: *std.Build) void {
         prefs_macos_tests.root_module.link_libc = true;
     }
 
+    // The atomic JSON-file backend used by Linux and Windows. Runs against
+    // isolated temp directories on every host.
+    const prefs_file_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/prefs_file.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
+    prefs_file_tests.root_module.link_libc = true;
+
     // The capability registry: what native declares it serves, and which event
     // channels have a live emitter. Pure data plus a JSON renderer.
     const capabilities_tests = b.addTest(.{
@@ -2231,6 +2242,7 @@ pub fn build(b: *std.Build) void {
     const run_menubar_layout_tests = b.addRunArtifact(menubar_layout_tests);
     const run_prefs_tests = b.addRunArtifact(prefs_tests);
     const run_prefs_macos_tests = b.addRunArtifact(prefs_macos_tests);
+    const run_prefs_file_tests = b.addRunArtifact(prefs_file_tests);
     const run_key_codes_tests = b.addRunArtifact(key_codes_tests);
     const run_accelerator_tests = b.addRunArtifact(accelerator_tests);
     const run_macos_hotkey_tests = b.addRunArtifact(macos_hotkey_tests);
@@ -2525,6 +2537,7 @@ pub fn build(b: *std.Build) void {
     if (target_os == .macos) test_step.dependOn(&run_capability_conformance.step);
     test_step.dependOn(&run_prefs_tests.step);
     test_step.dependOn(&run_prefs_macos_tests.step);
+    test_step.dependOn(&run_prefs_file_tests.step);
     test_step.dependOn(&run_key_codes_tests.step);
     test_step.dependOn(&run_accelerator_tests.step);
     test_step.dependOn(&run_macos_hotkey_tests.step);
@@ -2645,6 +2658,7 @@ pub fn build(b: *std.Build) void {
     const test_prefs_step = b.step("test:prefs", "Run preference store tests");
     test_prefs_step.dependOn(&run_prefs_tests.step);
     test_prefs_step.dependOn(&run_prefs_macos_tests.step);
+    test_prefs_step.dependOn(&run_prefs_file_tests.step);
 
     const test_key_codes_step = b.step("test:key-codes", "Run key code table tests");
     test_key_codes_step.dependOn(&run_key_codes_tests.step);

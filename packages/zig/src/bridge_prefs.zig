@@ -31,6 +31,14 @@ const bridge_error = @import("bridge_error.zig");
 const logging = @import("logging.zig");
 const prefs = @import("prefs.zig");
 const prefs_macos = @import("prefs_macos.zig");
+const prefs_file = @import("prefs_file.zig");
+
+const PlatformBackend = if (builtin.os.tag == .macos)
+    prefs_macos.Backend
+else
+    prefs_file.Backend;
+
+const is_supported_os = builtin.os.tag == .macos or builtin.os.tag == .linux or builtin.os.tag == .windows;
 
 const log = logging.prefs;
 const BridgeError = bridge_error.BridgeError;
@@ -56,14 +64,17 @@ pub const action_unknown = actions.unknown;
 
 pub const PrefsBridge = struct {
     allocator: std.mem.Allocator,
-    native: prefs_macos.Backend,
+    native: PlatformBackend,
 
     const Self = @This();
 
     pub fn init(allocator: std.mem.Allocator) Self {
         return .{
             .allocator = allocator,
-            .native = prefs_macos.Backend.init(.current_application),
+            .native = if (comptime builtin.os.tag == .macos)
+                prefs_macos.Backend.init(.current_application)
+            else
+                prefs_file.Backend.init(allocator),
         };
     }
 
@@ -76,7 +87,7 @@ pub const PrefsBridge = struct {
     }
 
     pub fn handleMessage(self: *Self, action: []const u8, data: []const u8) !void {
-        if (comptime builtin.os.tag != .macos) {
+        if (comptime !is_supported_os) {
             bridge_error.sendErrorToJS(self.allocator, known(action), BridgeError.PlatformNotSupported);
             return;
         }
@@ -166,7 +177,10 @@ pub const PrefsBridge = struct {
     /// preferences set in development appear to vanish when the app is
     /// packaged. This is what turns that into a question with an answer.
     fn handleInfo(self: *Self) !void {
-        const domain = try prefs_macos.domainName(self.allocator);
+        const domain = if (comptime builtin.os.tag == .macos)
+            try prefs_macos.domainName(self.allocator)
+        else
+            try self.native.domainName(self.allocator);
         defer self.allocator.free(domain);
 
         const listed = try self.store().keys(self.allocator);
@@ -175,12 +189,18 @@ pub const PrefsBridge = struct {
             self.allocator.free(listed);
         }
 
+        const read_prefix = switch (comptime builtin.os.tag) {
+            .macos => "defaults read ",
+            .windows => "type ",
+            else => "cat ",
+        };
+
         var out: std.ArrayListUnmanaged(u8) = .empty;
         defer out.deinit(self.allocator);
         try out.appendSlice(self.allocator, "{\"domain\":\"");
         try bridge_error.appendJsonEscaped(self.allocator, &out, domain);
         try out.appendSlice(self.allocator, "\",\"prefix\":\"" ++ prefs.prefix ++ "\",\"count\":");
-        const tail = try std.fmt.allocPrint(self.allocator, "{d},\"readCommand\":\"defaults read ", .{listed.len});
+        const tail = try std.fmt.allocPrint(self.allocator, "{d},\"readCommand\":\"{s}", .{ listed.len, read_prefix });
         defer self.allocator.free(tail);
         try out.appendSlice(self.allocator, tail);
         try bridge_error.appendJsonEscaped(self.allocator, &out, domain);
