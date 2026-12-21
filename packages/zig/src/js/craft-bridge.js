@@ -918,6 +918,18 @@
         { detail: { source: String(source || 'app') } }))
       return Promise.resolve()
     },
+    openNative: function (options) {
+      return _req('window', 'openNativeSettings', _stringify(options || {}))
+    },
+    updateNative: function (options) {
+      return _req('window', 'updateNativeSettings', _stringify(options || {}))
+    },
+    closeNative: function (name) {
+      const winName = name == null ? null : String(name)
+      return _req('window', 'closeNativeSettings', _stringify({ name: winName }))
+    },
+    onChange: _evt('craft:settings:change'),
+    onClose: _evt('craft:settings:close'),
   }
 
   // -------------------------------------------------------------------------
@@ -1250,6 +1262,7 @@
     uncheckItem:          function (itemId)            { return _send('menu', 'uncheckMenuItem', _stringify({ itemId: String(itemId) })) },
     setItemLabel:         function (itemId, label)     { return _send('menu', 'setMenuItemLabel', _stringify({ itemId: String(itemId), label: String(label) })) },
     clearDock:            function ()                  { return _send('menu', 'clearDockMenu') },
+    popup:                function (options)           { return _req('menu', 'popup', _stringify(options || {})).then(function (r) { return r && r.id != null ? r.id : null }) },
     onAction:             _evt('craft:menu:action'),
   }
 

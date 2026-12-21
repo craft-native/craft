@@ -363,10 +363,41 @@ export interface MenuBridge {
   setItemLabel(itemId: string, label: string): Promise<void>;
   clearDock(): Promise<void>;
   /**
+   * Display a native macOS `NSMenu` at viewport coordinates (`popUpMenuPositioningItem:atLocation:inView:`).
+   * Resolves with the chosen item id, or `null` if dismissed (#679).
+   */
+  popup(options: PopupMenuOptions): Promise<string | null>;
+  /**
    * Menu clicks arrive here — without it there is no way to respond to a menu
    * at all. Returns an unsubscribe function.
    */
   onAction(handler: (event: { id: string }) => void): () => void;
+}
+
+export type PopupMenuPositioning = 'popup' | 'context';
+
+export interface PopupMenuItem {
+  id?: string;
+  label?: string;
+  separator?: boolean;
+  type?: 'normal' | 'separator';
+  checked?: boolean;
+  selected?: boolean;
+  enabled?: boolean;
+  disabled?: boolean;
+  icon?: string;
+  symbol?: string;
+  shortcut?: string;
+  submenu?: PopupMenuItem[];
+}
+
+export interface PopupMenuOptions {
+  items: PopupMenuItem[];
+  x?: number;
+  y?: number;
+  selectedId?: string;
+  positioning?: PopupMenuPositioning;
+  minWidth?: number;
 }
 
 export interface MenuDefinition {
@@ -907,9 +938,90 @@ export interface CardScannerBridge {
   scan(options?: CardScanOptions): Promise<CardScanResult>;
 }
 
+export type NativeSettingsStyle = 'preference' | 'sidebar';
+
+export type NativeSettingsControlKind =
+  | 'switch'
+  | 'checkbox'
+  | 'popup'
+  | 'select'
+  | 'text'
+  | 'textField'
+  | 'segmented'
+  | 'slider'
+  | 'color'
+  | 'colorWell'
+  | 'button'
+  | 'help'
+  | 'helpButton'
+  | 'separator'
+  | 'section'
+  | 'label';
+
+export type NativeSettingsOption =
+  | string
+  | { value: string; label: string };
+
+export interface NativeSettingsField {
+  key?: string;
+  id?: string;
+  kind: NativeSettingsControlKind;
+  label?: string;
+  description?: string;
+  placeholder?: string;
+  value?: string | number | boolean;
+  min?: number;
+  max?: number;
+  options?: NativeSettingsOption[];
+  disabled?: boolean;
+  prefKey?: string;
+}
+
+export interface NativeSettingsPane {
+  id: string;
+  title: string;
+  symbol?: string;
+  width?: number;
+  height?: number;
+  fields: NativeSettingsField[];
+}
+
+export interface NativeSettingsOptions {
+  name?: string;
+  title?: string;
+  style?: NativeSettingsStyle;
+  width?: number;
+  height?: number;
+  selectedPane?: string;
+  panes: NativeSettingsPane[];
+}
+
+export interface NativeSettingsChangeEvent {
+  window: string;
+  pane: string;
+  key: string;
+  prefKey?: string;
+  value: string | number | boolean;
+}
+
+export interface NativeSettingsCloseEvent {
+  window: string;
+}
+
+export interface SettingsBridge {
+  onOpen(handler: (detail: { source: string }) => void): () => void;
+  open(source?: string): Promise<void>;
+  openNative(options: NativeSettingsOptions): Promise<{ name: string; pane: string; opened: boolean }>;
+  updateNative(options: { name?: string; selectedPane?: string }): Promise<{ updated: boolean }>;
+  closeNative(name?: string | null): Promise<{ closed: boolean }>;
+  onChange(handler: (detail: NativeSettingsChangeEvent) => void): () => void;
+  onClose(handler: (detail: NativeSettingsCloseEvent) => void): () => void;
+}
+
 export interface CraftBridge {
   timers: TimersBridge;
   cardScanner: CardScannerBridge;
+  settings: SettingsBridge;
   window: WindowBridge;
   dialog: DialogBridge;
   clipboard: ClipboardBridge;

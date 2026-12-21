@@ -569,3 +569,71 @@ it('rejects shell.openExternal when native refuses or cannot open the URL', asyn
   await expect(unopenable).rejects.toMatchObject({ code: 'NATIVE_CALL_FAILED' })
   expect(h.errors).toHaveLength(0)
 })
+
+it('correlates craft.menu.popup selections/dismissals and craft.settings.openNative lifecycle (#679)', async () => {
+  const h = loadBridge()
+
+  const chosen = h.craft.menu.popup({
+    x: 120,
+    y: 44,
+    selectedId: 'dark',
+    positioning: 'popup',
+    items: [
+      { id: 'light', label: 'Light' },
+      { id: 'dark', label: 'Dark', checked: true },
+    ],
+  })
+  expect(h.sent[0]).toMatchObject({ t: 'menu', a: 'popup' })
+  h.reply('popup', { id: 'dark' }, h.sent[0].i!)
+  expect(await chosen).toBe('dark')
+
+  const dismissed = h.craft.menu.popup({ items: [{ id: 'only', label: 'Only' }] })
+  h.reply('popup', { id: null }, h.sent[1].i!)
+  expect(await dismissed).toBeNull()
+
+  const opened = h.craft.settings.openNative({
+    name: 'prefs',
+    style: 'preference',
+    panes: [{ id: 'general', title: 'General', symbol: 'gearshape', fields: [] }],
+  })
+  expect(h.sent[2]).toMatchObject({ t: 'window', a: 'openNativeSettings' })
+  h.reply('openNativeSettings', { name: 'prefs', pane: 'general', opened: true }, h.sent[2].i!)
+  expect(await opened).toEqual({ name: 'prefs', pane: 'general', opened: true })
+
+  const updated = h.craft.settings.updateNative({ name: 'prefs', selectedPane: 'general' })
+  expect(h.sent[3]).toMatchObject({ t: 'window', a: 'updateNativeSettings' })
+  h.reply('updateNativeSettings', { updated: true }, h.sent[3].i!)
+  expect(await updated).toEqual({ updated: true })
+
+  const closed = h.craft.settings.closeNative('prefs')
+  expect(h.sent[4]).toMatchObject({ t: 'window', a: 'closeNativeSettings' })
+  h.reply('closeNativeSettings', { closed: true }, h.sent[4].i!)
+  expect(await closed).toEqual({ closed: true })
+
+  const evtListeners = new Map<string, Set<(e: { detail: unknown }) => void>>()
+  h.win.addEventListener = (name: string, fn: (e: { detail: unknown }) => void) => {
+    const bucket = evtListeners.get(name) ?? new Set()
+    bucket.add(fn)
+    evtListeners.set(name, bucket)
+  }
+  h.win.removeEventListener = (name: string, fn: (e: { detail: unknown }) => void) => {
+    evtListeners.get(name)?.delete(fn)
+  }
+  const emit = (name: string, detail: unknown) => {
+    for (const fn of evtListeners.get(name) ?? []) fn({ detail })
+  }
+
+  const changes: unknown[] = []
+  const closes: unknown[] = []
+  const offChange = h.craft.settings.onChange((d: unknown) => changes.push(d))
+  const offClose = h.craft.settings.onClose((d: unknown) => closes.push(d))
+  emit('craft:settings:change', { window: 'prefs', pane: 'general', key: 'launchAtLogin', value: true })
+  emit('craft:settings:close', { window: 'prefs' })
+  expect(changes).toEqual([{ window: 'prefs', pane: 'general', key: 'launchAtLogin', value: true }])
+  expect(closes).toEqual([{ window: 'prefs' }])
+  offChange()
+  offClose()
+  emit('craft:settings:change', { window: 'prefs', pane: 'general', key: 'launchAtLogin', value: false })
+  expect(changes).toHaveLength(1)
+  expect(h.errors).toHaveLength(0)
+})
