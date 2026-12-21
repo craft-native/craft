@@ -24,6 +24,7 @@ pub const startup_timing = @import("startup_timing.zig");
 pub const desktop_capabilities = @import("desktop_capabilities.zig");
 pub const desktop_deep_link = @import("desktop_deep_link.zig");
 pub const desktop_instance = @import("desktop_instance.zig");
+pub const lifecycle_policy = @import("lifecycle_policy.zig");
 pub const desktop_linux = if (builtin.os.tag == .linux) @import("linux.zig") else struct {};
 pub const desktop_windows = if (builtin.os.tag == .windows) @import("windows.zig") else struct {};
 pub const js_runtime = @import("js_runtime.zig");
@@ -156,9 +157,9 @@ pub const PortableWindowStyle = struct {
     /// WebKit2GTK and WebView2 each have their own way of saying where a page's
     /// storage lives, and neither is wired up here yet.
     persistent_storage: bool = false,
-    /// Same as `persistent_storage`: a named store is
-    /// `WKWebsiteDataStore dataStoreForIdentifier:` (#589), and WebKit2GTK and
-    /// WebView2 profiles are not wired up here yet.
+    /// Named persistent storage profile (#589): WKWebsiteDataStore on macOS,
+    /// WebKitWebsiteDataManager on Linux, and isolated WebView2 userDataFolder
+    /// on Windows.
     data_store: ?[]const u8 = null,
     /// The secondary-window bridge for named WebKit profiles is macOS-only.
     untrusted_content: bool = false,
@@ -168,8 +169,7 @@ pub const PortableWindowStyle = struct {
     /// and ignored: remembering a window frame is `setFrameAutosaveName:`, an
     /// AppKit facility with no counterpart wired up on GTK or Win32 yet.
     frame_autosave: ?[]const u8 = null,
-    /// Same: not showing a window is a macOS-side decision about ordering and
-    /// activation, and GTK and Win32 have their own.
+    /// Create the window hidden and keep it off-screen until explicitly shown (#589).
     headless: bool = false,
 };
 
@@ -292,6 +292,11 @@ pub const App = struct {
                     macos.initAppForTray();
                 }
             },
+            .linux => {
+                if (builtin.os.tag == .linux) {
+                    desktop_linux.initForTray();
+                }
+            },
             else => {},
         }
     }
@@ -375,6 +380,8 @@ pub const App = struct {
                 .y = style.y,
                 .dark_mode = style.dark_mode,
                 .dev_tools = style.dev_tools,
+                .headless = style.headless,
+                .data_store = style.data_store,
             };
             const native = if (is_url)
                 try linux.createWindowWithURL(title, width, height, content, native_style)
@@ -394,6 +401,8 @@ pub const App = struct {
                 .y = style.y,
                 .dark_mode = style.dark_mode,
                 .dev_tools = style.dev_tools,
+                .headless = style.headless,
+                .data_store = style.data_store,
             };
             const native = if (is_url)
                 try windows.createWindowWithURL(title, width, height, content, native_style)
@@ -475,8 +484,10 @@ pub const App = struct {
                 // Windows will be shown in runMacOS() after platform is ready
             },
             else => {
-                for (self.windows.items) |window| {
-                    try window.show();
+                if (!self.headless) {
+                    for (self.windows.items) |window| {
+                        try window.show();
+                    }
                 }
             },
         }

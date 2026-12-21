@@ -14,6 +14,7 @@ const json_utils = @import("json_utils.zig");
 const io_context = @import("io_context.zig");
 const desktop_deep_link = @import("desktop_deep_link.zig");
 const desktop_instance = @import("desktop_instance.zig");
+const lifecycle_policy = @import("lifecycle_policy.zig");
 const linux_desktop = @import("linux_desktop.zig");
 const request_context = @import("request_context.zig");
 const window_context = @import("window_context.zig");
@@ -58,6 +59,7 @@ pub extern "c" fn gtk_window_unmaximize(window: *anyopaque) void;
 pub extern "c" fn gtk_window_iconify(window: *anyopaque) void;
 pub extern "c" fn gtk_widget_hide(widget: *anyopaque) void;
 pub extern "c" fn gtk_widget_show(widget: *anyopaque) void;
+pub extern "c" fn gtk_widget_destroy(widget: *anyopaque) void;
 pub extern "c" fn gtk_widget_get_visible(widget: *anyopaque) c_int;
 pub extern "c" fn gtk_window_move(window: *anyopaque, x: c_int, y: c_int) void;
 pub extern "c" fn gtk_window_begin_move_drag(window: *anyopaque, button: c_int, root_x: c_int, root_y: c_int, timestamp: u32) void;
@@ -189,6 +191,8 @@ extern "c" fn gtk_box_new(orientation: c_int, spacing: c_int) *anyopaque;
 extern "c" fn gtk_box_pack_start(box: *anyopaque, child: *anyopaque, expand: c_int, fill: c_int, padding: c_uint) void;
 extern "c" fn gtk_widget_grab_focus(widget: *anyopaque) void;
 extern "c" fn g_application_activate(app: *anyopaque) void;
+extern "c" fn g_application_hold(app: *anyopaque) void;
+extern "c" fn g_application_release(app: *anyopaque) void;
 extern "c" fn g_application_quit(app: *anyopaque) void;
 extern "c" fn g_simple_action_new(name: [*:0]const u8, parameter_type: ?*const anyopaque) *anyopaque;
 extern "c" fn g_action_map_add_action(map: *anyopaque, action: *anyopaque) void;
@@ -389,6 +393,25 @@ fn desktopTarget(id: u32) ?linux_desktop.Target {
 
 fn registerWindow(gtk_window: *anyopaque, webview: *anyopaque) ?u32 {
     return desktop_windows.remember(@intFromPtr(gtk_window), @intFromPtr(webview));
+}
+
+/// GTK emits delete-event before destroying a window on titlebar close or
+/// `gtk_window_close`. Tray and `keepRunning` apps hide their primary window
+/// instead so its WebKitWebView, DOM, and tray handlers stay alive (#588).
+fn onWindowDeleteEvent(widget: *anyopaque, _: *anyopaque, _: ?*anyopaque) callconv(.c) c_int {
+    const handle = @intFromPtr(widget);
+    if (lifecycle_policy.shouldHideInsteadOfDestroy(
+        quit_on_last_window_closed,
+        window_registry.nameOf(handle) != null,
+        app_quitting,
+    )) {
+        gtk_widget_hide(widget);
+        if (desktop_windows.byWindow(handle)) |entry| {
+            deliverWindowEvent(entry, "close", "");
+        }
+        return 1;
+    }
+    return 0;
 }
 
 /// GTK emits destroy for titlebar closes as well as programmatic closes.
@@ -729,12 +752,12 @@ fn handleDesktopAction(entry: desktop_window_registry.Entry, kind: []const u8, a
         return linux_desktop.showContextMenu(data, entry.id);
     if (eql(u8, kind, "app")) {
         if (eql(u8, action, "quit")) {
-            if (app_instance) |app| g_application_quit(app);
+            App.quit();
             return;
         }
         if (eql(u8, action, "relaunch")) {
             try desktop_instance.spawnRelaunch(std.heap.c_allocator);
-            if (app_instance) |app| g_application_quit(app);
+            App.quit();
             return;
         }
     }
@@ -1121,8 +1144,10 @@ fn handleWindowAction(action: []const u8, data: ?[]const u8) !void {
         if (gtk_widget_get_visible(window) != 0) gtk_widget_hide(window) else gtk_window_present(window);
         if (window_registry.relationshipOf(entry.window)) |relationship|
             if (relationship.parent) |parent| updateModalParent(parent);
-    } else if (std.mem.eql(u8, action, "close") or std.mem.eql(u8, action, "destroy")) {
+    } else if (std.mem.eql(u8, action, "close")) {
         gtk_window_close(window);
+    } else if (std.mem.eql(u8, action, "destroy")) {
+        gtk_widget_destroy(window);
     } else if (std.mem.eql(u8, action, "minimize")) {
         gtk_window_iconify(window);
     } else if (std.mem.eql(u8, action, "maximize")) {
@@ -1289,6 +1314,20 @@ test "Linux named data stores resolve isolated per-name paths and enforce live-w
     try std.testing.expectError(error.Busy, handleWindowAction("removeDataStore", "{\"dataStore\":\"x-session\"}"));
 }
 
+test "Linux tray lifecycle policy and headless/data_store style wiring (#588, #589)" {
+    setQuitOnLastWindowClosed(false);
+    defer setQuitOnLastWindowClosed(true);
+    try std.testing.expect(!quit_on_last_window_closed);
+    try std.testing.expect(lifecycle_policy.shouldHideInsteadOfDestroy(quit_on_last_window_closed, false, false));
+    try std.testing.expect(!lifecycle_policy.shouldHideInsteadOfDestroy(quit_on_last_window_closed, true, false));
+    const style: WindowStyle = .{ .headless = true, .data_store = "x-session" };
+    try std.testing.expect(style.headless);
+    try std.testing.expectEqualStrings("x-session", style.data_store.?);
+    _ = &initForTray;
+    _ = &onWindowDeleteEvent;
+    _ = &App.quit;
+}
+
 // Application state
 var app_instance: ?*anyopaque = null;
 
@@ -1357,7 +1396,46 @@ fn registerApplication() !?*anyopaque {
     if (g_application_register(app, null, null) == 0) return error.ApplicationRegistrationFailed;
     if (g_application_get_is_remote(app) != 0) return app;
     app_instance = app;
+    syncApplicationHold();
     return null;
+}
+
+var quit_on_last_window_closed: bool = true;
+var app_quitting: bool = false;
+var app_held: bool = false;
+
+pub fn setQuitOnLastWindowClosed(value: bool) void {
+    quit_on_last_window_closed = value;
+    syncApplicationHold();
+}
+
+pub fn initForTray() void {
+    if (app_instance != null) {
+        syncApplicationHold();
+        return;
+    }
+    if (registerApplication() catch null) |remote| {
+        g_object_unref(remote);
+    }
+}
+
+fn syncApplicationHold() void {
+    const app = app_instance orelse return;
+    const want_hold = !quit_on_last_window_closed and !app_quitting;
+    if (want_hold and !app_held) {
+        g_application_hold(app);
+        app_held = true;
+    } else if (!want_hold and app_held) {
+        g_application_release(app);
+        app_held = false;
+    }
+}
+
+fn releaseApplicationHold() void {
+    if (app_held) {
+        if (app_instance) |app| g_application_release(app);
+        app_held = false;
+    }
 }
 
 pub fn forwardDeepLinkIfRunning(url: []const u8) !bool {
@@ -1432,6 +1510,8 @@ pub const WindowStyle = struct {
     dark_mode: ?bool = null,
     enable_hot_reload: bool = false,
     dev_tools: bool = (builtin.mode == .debug),
+    headless: bool = false,
+    data_store: ?[]const u8 = null,
     // Permission policy fields
     allow_camera: bool = false,
     allow_microphone: bool = false,
@@ -1582,7 +1662,8 @@ pub const Window = struct {
             .width = options.width,
             .height = options.height,
         });
-        if (g_signal_connect_data(window, "destroy", @ptrCast(&onWindowDestroyed), null, null, 0) == 0 or
+        if (g_signal_connect_data(window, "delete-event", @ptrCast(&onWindowDeleteEvent), null, null, 0) == 0 or
+            g_signal_connect_data(window, "destroy", @ptrCast(&onWindowDestroyed), null, null, 0) == 0 or
             g_signal_connect_data(webview, "load-changed", @ptrCast(&onWindowNavigation), null, null, 0) == 0 or
             g_signal_connect_data(webview, "button-press-event", @ptrCast(&onWebViewButtonPress), null, null, 0) == 0)
         {
@@ -1711,13 +1792,24 @@ pub const Window = struct {
 
 pub const App = struct {
     pub fn run() !void {
+        app_quitting = false;
+        if (app_instance == null) {
+            if (try registerApplication()) |remote| {
+                g_object_unref(remote);
+                return;
+            }
+        }
+        syncApplicationHold();
+        defer releaseApplicationHold();
         if (app_instance) |app| {
             _ = g_application_run(app, 0, null);
         }
     }
 
     pub fn quit() void {
-        // GTK will handle quit via signal
+        app_quitting = true;
+        releaseApplicationHold();
+        if (app_instance) |app| g_application_quit(app);
     }
 };
 
@@ -1768,6 +1860,8 @@ fn createStyledWindow(title: []const u8, width: u32, height: u32, content: []con
         .fullscreen = style.fullscreen,
         .dark_mode = style.dark_mode,
         .dev_tools = style.dev_tools,
+        .headless = style.headless,
+        .data_store = style.data_store,
         .allow_camera = style.allow_camera,
         .allow_microphone = style.allow_microphone,
         .allow_geolocation = style.allow_geolocation,
@@ -1776,7 +1870,7 @@ fn createStyledWindow(title: []const u8, width: u32, height: u32, content: []con
     });
     errdefer window.close();
     if (is_url) try window.loadURL(content) else try window.loadHTML(content);
-    window.show();
+    if (!style.headless) window.show();
     return window.gtk_window;
 }
 

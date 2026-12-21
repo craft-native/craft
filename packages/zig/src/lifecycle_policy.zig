@@ -37,6 +37,31 @@ pub fn quitOnLastWindowClosed(shape: Shape) bool {
     return !(shape.has_tray or shape.menubar_only);
 }
 
+/// True when closing a window should hide it instead of destroying its WebView.
+///
+/// Tray and `keepRunning` apps keep their primary window's DOM, JS context, and
+/// tray handlers alive across user closes (matching macOS `NSWindow` hide
+/// semantics) so `craft.window.show()` and tray actions keep working (#588).
+/// Secondary named child windows and explicit app shutdowns still destroy.
+pub fn shouldHideInsteadOfDestroy(
+    quit_on_last_window_closed: bool,
+    is_named_child: bool,
+    shutting_down: bool,
+) bool {
+    if (shutting_down or is_named_child) return false;
+    return !quit_on_last_window_closed;
+}
+
+/// True when destroying a window should exit the native event loop.
+pub fn shouldQuitWhenLastWindowDestroyed(
+    quit_on_last_window_closed: bool,
+    remaining_windows: usize,
+    shutting_down: bool,
+) bool {
+    if (remaining_windows != 0) return false;
+    return shutting_down or quit_on_last_window_closed;
+}
+
 const testing = std.testing;
 
 test "an ordinary windowed app quits with its window" {
@@ -90,4 +115,22 @@ test "every shape has an answer" {
             }
         }
     }
+}
+
+test "tray and keepRunning apps hide primary window on close instead of destroying" {
+    try testing.expect(shouldHideInsteadOfDestroy(false, false, false));
+    // Plain windowed apps destroy on close.
+    try testing.expect(!shouldHideInsteadOfDestroy(true, false, false));
+    // Secondary named child windows always destroy even in tray mode.
+    try testing.expect(!shouldHideInsteadOfDestroy(false, true, false));
+    // Explicit app shutdown always destroys so the process exits cleanly.
+    try testing.expect(!shouldHideInsteadOfDestroy(false, false, true));
+}
+
+test "event loop exits on last destroyed window only when policy or shutdown allows" {
+    try testing.expect(shouldQuitWhenLastWindowDestroyed(true, 0, false));
+    try testing.expect(!shouldQuitWhenLastWindowDestroyed(true, 1, false));
+    try testing.expect(!shouldQuitWhenLastWindowDestroyed(false, 0, false));
+    try testing.expect(shouldQuitWhenLastWindowDestroyed(false, 0, true));
+    try testing.expect(!shouldQuitWhenLastWindowDestroyed(false, 2, true));
 }

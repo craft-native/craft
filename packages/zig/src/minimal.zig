@@ -2,7 +2,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const craft = @import("craft");
 const cli = @import("cli.zig");
-const lifecycle_policy = @import("lifecycle_policy.zig");
+const lifecycle_policy = craft.lifecycle_policy;
 const io_context = craft.io_context;
 // Reached through the craft module: a file cannot belong to both `root` and
 // `craft`, and macos.zig already owns it there.
@@ -187,13 +187,18 @@ pub fn main(init: std.process.Init) !void {
     // Whether closing the last window ends the process. Decided here, before
     // either startup path, because both need the same answer and only this
     // scope knows the shape of the app. See `lifecycle_policy.zig` for the
-    // rule; the delegate that reads it is installed a moment later.
+    // rule; each desktop host applies it to window close and event-loop exit (#588).
+    const quit_on_last_window = lifecycle_policy.quitOnLastWindowClosed(.{
+        .has_tray = options.system_tray,
+        .menubar_only = options.menubar_only,
+        .explicit_keep_running = options.keep_running,
+    });
     if (builtin.os.tag == .macos) {
-        craft.macos.setQuitOnLastWindowClosed(lifecycle_policy.quitOnLastWindowClosed(.{
-            .has_tray = options.system_tray,
-            .menubar_only = options.menubar_only,
-            .explicit_keep_running = options.keep_running,
-        }));
+        craft.macos.setQuitOnLastWindowClosed(quit_on_last_window);
+    } else if (builtin.os.tag == .linux) {
+        craft.desktop_linux.setQuitOnLastWindowClosed(quit_on_last_window);
+    } else if (builtin.os.tag == .windows) {
+        craft.desktop_windows.setQuitOnLastWindowClosed(quit_on_last_window);
     }
 
     // Apply desktop capability policy and filesystem roots before any window

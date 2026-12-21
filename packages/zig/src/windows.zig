@@ -16,6 +16,7 @@ const json_utils = @import("json_utils.zig");
 const io_context = @import("io_context.zig");
 const desktop_deep_link = @import("desktop_deep_link.zig");
 const desktop_instance = @import("desktop_instance.zig");
+const lifecycle_policy = @import("lifecycle_policy.zig");
 const windows_desktop = @import("windows_desktop.zig");
 const request_context = @import("request_context.zig");
 const window_context = @import("window_context.zig");
@@ -1218,10 +1219,16 @@ fn handleDesktopAction(entry: desktop_window_registry.Entry, kind: []const u8, a
     return error.PlatformNotSupported;
 }
 
-/// Ask every window to close. The last one to go ends the message loop.
+/// Ask every window to close for explicit app shutdown/relaunch (#588).
 fn closeAllWindows() void {
+    app_quitting = true;
     var handles: [desktop_window_registry.capacity]usize = undefined;
-    for (desktop_windows.liveWebviews(&handles)) |webview| {
+    const live = desktop_windows.liveWebviews(&handles);
+    if (live.len == 0) {
+        App.quit();
+        return;
+    }
+    for (live) |webview| {
         const entry = desktop_windows.byWebview(webview) orelse continue;
         _ = PostMessageW(@ptrFromInt(entry.window), WM_CLOSE, 0, 0);
     }
@@ -1663,7 +1670,13 @@ fn succeeded(hr: HRESULT) bool {
 // ============================================================================
 
 var app_running = false;
+var quit_on_last_window_closed: bool = true;
+var app_quitting: bool = false;
 var window_class_registered = false;
+
+pub fn setQuitOnLastWindowClosed(value: bool) void {
+    quit_on_last_window_closed = value;
+}
 const CLASS_NAME: [:0]const u16 = &[_:0]u16{ 'Z', 'y', 't', 'e', 'W', 'i', 'n', 'd', 'o', 'w' };
 const DEEP_LINK_PROP: [:0]const u16 = &[_:0]u16{ 'C', 'r', 'a', 'f', 't', 'D', 'e', 'e', 'p', 'L', 'i', 'n', 'k', 'I', 'd' };
 const DEEP_LINK_COPY_TAG: usize = 0x43524C4B; // "CRLK"
@@ -2331,7 +2344,18 @@ fn handleWindowAction(action: []const u8, data: ?[]const u8) !void {
         }
         if (window_registry.relationshipOf(entry.window)) |relationship|
             if (relationship.parent) |parent| updateModalParent(parent);
-    } else if (std.mem.eql(u8, action, "close") or std.mem.eql(u8, action, "destroy")) {
+    } else if (std.mem.eql(u8, action, "close")) {
+        if (lifecycle_policy.shouldHideInsteadOfDestroy(
+            quit_on_last_window_closed,
+            window_registry.nameOf(entry.window) != null,
+            app_quitting,
+        )) {
+            _ = ShowWindow(hwnd, SW_HIDE);
+            deliverWindowEvent(entry, "close", "");
+        } else if (DestroyWindow(hwnd) == 0) {
+            return error.NativeCallFailed;
+        }
+    } else if (std.mem.eql(u8, action, "destroy")) {
         if (DestroyWindow(hwnd) == 0) return error.NativeCallFailed;
     } else if (std.mem.eql(u8, action, "minimize")) {
         _ = ShowWindow(hwnd, SW_MINIMIZE);
@@ -2499,6 +2523,21 @@ test "Windows named data stores isolate userDataFolder paths and enforce live-wi
     try std.testing.expectError(error.Busy, handleWindowAction("removeDataStore", "{\"dataStore\":\"x-session\"}"));
 }
 
+test "Windows tray lifecycle policy and headless/data_store style wiring (#588, #589)" {
+    setQuitOnLastWindowClosed(false);
+    defer setQuitOnLastWindowClosed(true);
+    try std.testing.expect(!quit_on_last_window_closed);
+    try std.testing.expect(lifecycle_policy.shouldHideInsteadOfDestroy(quit_on_last_window_closed, false, false));
+    try std.testing.expect(!lifecycle_policy.shouldHideInsteadOfDestroy(quit_on_last_window_closed, true, false));
+    try std.testing.expect(!lifecycle_policy.shouldQuitWhenLastWindowDestroyed(quit_on_last_window_closed, 0, false));
+    try std.testing.expect(lifecycle_policy.shouldQuitWhenLastWindowDestroyed(quit_on_last_window_closed, 0, true));
+    const style: WindowStyle = .{ .headless = true, .data_store = "x-session" };
+    try std.testing.expect(style.headless);
+    try std.testing.expectEqualStrings("x-session", style.data_store.?);
+    _ = &closeAllWindows;
+    _ = &WindowProc;
+}
+
 pub const WindowStyle = struct {
     frameless: bool = false,
     transparent: bool = false,
@@ -2512,6 +2551,8 @@ pub const WindowStyle = struct {
     dark_mode: ?bool = null,
     enable_hot_reload: bool = false,
     dev_tools: bool = (builtin.mode == .debug),
+    headless: bool = false,
+    data_store: ?[]const u8 = null,
     native_owner: ?HWND = null,
 };
 
@@ -3034,6 +3075,18 @@ fn WindowProc(hwnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.c
                 deliverWindowEvent(entry, if ((wParam & 0xffff) == 0) "blur" else "focus", "");
         },
         WM_CLOSE => {
+            const handle = @intFromPtr(hwnd);
+            if (lifecycle_policy.shouldHideInsteadOfDestroy(
+                quit_on_last_window_closed,
+                window_registry.nameOf(handle) != null,
+                app_quitting,
+            )) {
+                _ = ShowWindow(hwnd, SW_HIDE);
+                if (desktop_windows.byWindow(handle)) |entry| {
+                    deliverWindowEvent(entry, "close", "");
+                }
+                return 0;
+            }
             _ = DestroyWindow(hwnd);
             return 0;
         },
@@ -3062,9 +3115,14 @@ fn WindowProc(hwnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.c
                 _ = controller.lpVtbl.Close(controller);
                 _ = webview.lpVtbl.Release(webview);
                 _ = controller.lpVtbl.Release(controller);
-                // Closing a child window must not end every window's event loop.
+                // Closing a child window or keeping a tray app alive must not
+                // end the message loop prematurely (#588).
                 startupTrace("window_destroy window={d} remaining={d}", .{ entry.id, desktop_windows.count() });
-                if (app_running and desktop_windows.count() == 0) PostQuitMessage(0);
+                if (app_running and lifecycle_policy.shouldQuitWhenLastWindowDestroyed(
+                    quit_on_last_window_closed,
+                    desktop_windows.count(),
+                    app_quitting,
+                )) PostQuitMessage(0);
             }
             return 0;
         },
@@ -3075,6 +3133,7 @@ fn WindowProc(hwnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.c
 
 pub const App = struct {
     pub fn run() !void {
+        app_quitting = false;
         app_running = true;
         defer app_running = false;
         startupTrace("app_run_start windows={d}", .{desktop_windows.count()});
@@ -3089,6 +3148,7 @@ pub const App = struct {
     }
 
     pub fn quit() void {
+        app_quitting = true;
         app_running = false;
         PostQuitMessage(0);
     }
@@ -3173,11 +3233,13 @@ fn createStyledWindow(title: []const u8, width: u32, height: u32, content: []con
         .fullscreen = style.fullscreen,
         .dark_mode = style.dark_mode,
         .dev_tools = style.dev_tools,
+        .headless = style.headless,
+        .data_store = style.data_store,
         .native_owner = style.native_owner,
     });
     errdefer window.close();
     if (is_url) try window.loadURL(content) else try window.loadHTML(content);
-    window.show();
+    if (!style.headless) window.show();
     return window.hwnd;
 }
 
