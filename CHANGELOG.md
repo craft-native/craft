@@ -1,5 +1,20 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.599...v0.0.600)
+
+## 🚀 Features
+
+- **mobile**: animate branded splash once on cold launch across iOS and Android ([d6e3f48](https://github.com/craft-native/craft/commit/d6e3f48)) _(by glennmichael123)_
+
+## 🐛 Bug Fixes
+
+- **ios**: start scroll gestures inside the target scroll view ([314a09f](https://github.com/craft-native/craft/commit/314a09f)) _(by Chris)_ ([#630](https://github.com/craft-native/craft/issues/630), [stacksjs/tipami#289](https://github.com/stacksjs/tipami/issues/289))
+
+## Contributors
+
+- _Chris_
+- _glennmichael123_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.598...v0.0.599)
 
 ## 🐛 Bug Fixes
