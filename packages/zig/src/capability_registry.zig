@@ -96,7 +96,97 @@ pub const registry = [_]capabilities.NamespaceDecl{
     .{ .name = "window", .status = .undeclared },
 };
 
+/// Actions served by `app` on Linux and Windows (`handleDesktopAction`).
+const desktop_app_actions = [_]capabilities.ActionDecl{
+    .{ .name = bridge_app.A.quit, .reply = .none },
+    .{ .name = bridge_app.A.relaunch, .reply = .none },
+};
+
+/// Actions served by `clipboard` on Linux and Windows (`handleDesktopText`).
+const desktop_clipboard_actions = [_]capabilities.ActionDecl{
+    .{ .name = bridge_clipboard.A.write_text, .reply = .none },
+    .{ .name = bridge_clipboard.A.read_text, .reply = .result },
+};
+
+/// Actions served by `tray` on Linux and Windows (`bridge_tray.zig`).
+/// Dock tile badges are macOS-only, so `setBadge` is reported unavailable
+/// rather than overclaimed on Linux/Windows.
+const desktop_tray_actions = [_]capabilities.ActionDecl{
+    .{ .name = bridge_tray.A.set_title, .reply = .none },
+    .{ .name = bridge_tray.A.get_state, .reply = .result },
+    .{ .name = bridge_tray.A.set_tooltip, .reply = .none },
+    .{ .name = bridge_tray.A.set_menu, .reply = .none },
+    .{ .name = bridge_tray.A.poll_actions, .reply = .none },
+    .{ .name = bridge_tray.A.hide, .reply = .none },
+    .{ .name = bridge_tray.A.show, .reply = .none },
+    .{ .name = bridge_tray.A.set_icon, .reply = .none },
+    .{
+        .name = bridge_tray.A.set_badge,
+        .reply = .none,
+        .status = .unavailable,
+        .reason = "dock badge is macOS-only",
+    },
+    .{
+        .name = "destroy",
+        .reply = .none,
+        .status = .unavailable,
+        .reason = "not implemented; call craft.tray.hide() instead",
+    },
+};
+
+/// Namespaces routed by `linux.zig` (`onScriptMessage` + `handleDesktopAction`).
+pub const linux_registry = [_]capabilities.NamespaceDecl{
+    .{ .name = "app", .status = .declared, .actions = &desktop_app_actions },
+    .{ .name = "autoLaunch", .status = .undeclared },
+    .{ .name = "capabilities", .status = .declared, .actions = &bridge_capabilities.capability_actions },
+    .{ .name = "clipboard", .status = .declared, .actions = &desktop_clipboard_actions },
+    .{ .name = "dialog", .status = .undeclared },
+    .{ .name = "fs", .status = .undeclared },
+    .{ .name = "log", .status = .undeclared },
+    .{ .name = "menu", .status = .undeclared },
+    .{ .name = "nativeUI", .status = .undeclared },
+    .{ .name = "notification", .status = .undeclared },
+    .{ .name = "prefs", .status = .declared, .actions = &bridge_prefs.capability_actions },
+    .{ .name = "shell", .status = .undeclared },
+    .{ .name = "timers", .status = .declared, .actions = &bridge_timers.capability_actions },
+    .{ .name = "tray", .status = .declared, .actions = &desktop_tray_actions },
+    .{ .name = "window", .status = .undeclared },
+};
+
+/// Namespaces routed by `windows.zig` (`WebMessageReceivedHandler.invoke` + `handleDesktopAction`).
+pub const windows_registry = [_]capabilities.NamespaceDecl{
+    .{ .name = "app", .status = .declared, .actions = &desktop_app_actions },
+    .{ .name = "autoLaunch", .status = .undeclared },
+    .{ .name = "capabilities", .status = .declared, .actions = &bridge_capabilities.capability_actions },
+    .{ .name = "clipboard", .status = .declared, .actions = &desktop_clipboard_actions },
+    .{ .name = "dialog", .status = .undeclared },
+    .{ .name = "fileDrop", .status = .undeclared },
+    .{ .name = "fs", .status = .undeclared },
+    .{ .name = "log", .status = .undeclared },
+    .{ .name = "menu", .status = .undeclared },
+    .{ .name = "nativeUI", .status = .undeclared },
+    .{ .name = "notification", .status = .undeclared },
+    .{ .name = "prefs", .status = .declared, .actions = &bridge_prefs.capability_actions },
+    .{ .name = "shell", .status = .undeclared },
+    .{ .name = "timers", .status = .declared, .actions = &bridge_timers.capability_actions },
+    .{ .name = "tray", .status = .declared, .actions = &desktop_tray_actions },
+    .{ .name = "window", .status = .undeclared },
+};
+
+pub fn registryFor(os: @import("std").Target.Os.Tag) []const capabilities.NamespaceDecl {
+    return switch (os) {
+        .linux => &linux_registry,
+        .windows => &windows_registry,
+        else => &registry,
+    };
+}
+
+/// Rendered for `craft.capabilities()` on a specific host OS. Caller frees.
+pub fn manifestJsonFor(gpa: @import("std").mem.Allocator, os: @import("std").Target.Os.Tag) ![]u8 {
+    return capabilities.buildManifest(gpa, registryFor(os));
+}
+
 /// Rendered for `craft.capabilities()`. Caller frees.
 pub fn manifestJson(gpa: @import("std").mem.Allocator) ![]u8 {
-    return capabilities.buildManifest(gpa, &registry);
+    return manifestJsonFor(gpa, @import("builtin").os.tag);
 }

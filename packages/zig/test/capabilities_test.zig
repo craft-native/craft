@@ -66,6 +66,8 @@ const declared_sources = [_]struct {
 };
 
 const dispatcher_source = @embedFile("src/macos.zig");
+const linux_dispatcher_source = @embedFile("src/linux.zig");
+const windows_dispatcher_source = @embedFile("src/windows.zig");
 
 /// How many namespaces may still answer `undeclared`.
 ///
@@ -701,4 +703,103 @@ test "every field the page sends is a name the handler actually looks for" {
     // that matched nothing would pass having compared nothing.
     try testing.expect(checked >= 30);
     try testing.expectEqual(@as(usize, 0), missing);
+}
+
+fn checkDesktopRegistryMatchesDispatcher(
+    os_name: []const u8,
+    source: []const u8,
+    start_marker: []const u8,
+    end_marker: []const u8,
+    reg: []const capabilities.NamespaceDecl,
+) !void {
+    const start = std.mem.indexOf(u8, source, start_marker) orelse return error.DispatcherNotFound;
+    const end = std.mem.indexOfPos(u8, source, start, end_marker) orelse return error.DispatcherNotFound;
+    const scope = source[start..end];
+
+    // Direction 1: every registry row is actually routed by this OS dispatcher.
+    for (reg, 0..) |ns, i| {
+        for (reg[i + 1 ..]) |other| {
+            if (std.mem.eql(u8, ns.name, other.name)) return error.DuplicateNamespace;
+        }
+        for (ns.actions, 0..) |a, j| {
+            if (a.status == .unavailable and (a.reason == null or a.reason.?.len == 0)) {
+                return error.UnavailableWithoutReason;
+            }
+            for (ns.actions[j + 1 ..]) |b| {
+                if (std.mem.eql(u8, a.name, b.name)) return error.DuplicateAction;
+            }
+        }
+        var buf1: [128]u8 = undefined;
+        var buf2: [128]u8 = undefined;
+        const n1 = try std.fmt.bufPrint(&buf1, "kind, \"{s}\"", .{ns.name});
+        const n2 = try std.fmt.bufPrint(&buf2, "envelope.kind, \"{s}\"", .{ns.name});
+        if (std.mem.indexOf(u8, scope, n1) == null and std.mem.indexOf(u8, scope, n2) == null) {
+            std.debug.print("{s}_registry lists '{s}' but {s}.zig does not route it\n", .{ os_name, ns.name, os_name });
+            return error.RegistryNamespaceNotRouted;
+        }
+    }
+
+    // Direction 2: every routed namespace in this OS dispatcher has a registry row.
+    for ([_][]const u8{ "envelope.kind, \"", "kind, \"" }) |needle| {
+        var search: usize = 0;
+        while (std.mem.indexOfPos(u8, scope, search, needle)) |at| {
+            const name_start = at + needle.len;
+            const name_end = std.mem.indexOfScalarPos(u8, scope, name_start, '"') orelse break;
+            const name = scope[name_start..name_end];
+            search = name_end;
+
+            var found = false;
+            for (reg) |ns| {
+                if (std.mem.eql(u8, ns.name, name)) found = true;
+            }
+            if (!found) {
+                std.debug.print("{s}.zig routes '{s}' but {s}_registry has no row for it\n", .{ os_name, name, os_name });
+                return error.RoutedNamespaceNotInRegistry;
+            }
+        }
+    }
+}
+
+test "Linux and Windows capability registries match their real dispatchers and omit macOS-only namespaces (#396)" {
+    try checkDesktopRegistryMatchesDispatcher(
+        "linux",
+        linux_dispatcher_source,
+        "fn onScriptMessage(",
+        "const DataStorePaths = struct {",
+        &registry_mod.linux_registry,
+    );
+    try checkDesktopRegistryMatchesDispatcher(
+        "windows",
+        windows_dispatcher_source,
+        "fn invoke(self: *WebMessageReceivedHandler,",
+        "/// Ask every window to close for explicit app shutdown/relaunch (#588).",
+        &registry_mod.windows_registry,
+    );
+
+    // Linux manifest renders truthfully and excludes macOS-only namespaces.
+    const linux_json = try registry_mod.manifestJsonFor(testing.allocator, .linux);
+    defer testing.allocator.free(linux_json);
+    const linux_parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, linux_json, .{});
+    defer linux_parsed.deinit();
+    const linux_ns = linux_parsed.value.object.get("namespaces").?.object;
+    try testing.expectEqual(registry_mod.linux_registry.len, linux_ns.count());
+    try testing.expectEqualStrings("declared", linux_ns.get("capabilities").?.object.get("status").?.string);
+    try testing.expectEqualStrings("declared", linux_ns.get("prefs").?.object.get("status").?.string);
+    try testing.expectEqualStrings("declared", linux_ns.get("tray").?.object.get("status").?.string);
+    try testing.expect(linux_ns.get("appleScript") == null);
+    try testing.expect(linux_ns.get("touchbar") == null);
+    try testing.expect(linux_ns.get("haptics") == null);
+
+    // Windows manifest renders truthfully, includes fileDrop, and excludes macOS-only namespaces.
+    const win_json = try registry_mod.manifestJsonFor(testing.allocator, .windows);
+    defer testing.allocator.free(win_json);
+    const win_parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, win_json, .{});
+    defer win_parsed.deinit();
+    const win_ns = win_parsed.value.object.get("namespaces").?.object;
+    try testing.expectEqual(registry_mod.windows_registry.len, win_ns.count());
+    try testing.expect(win_ns.get("fileDrop") != null);
+    try testing.expectEqualStrings("declared", win_ns.get("tray").?.object.get("status").?.string);
+    try testing.expect(win_ns.get("appleScript") == null);
+    try testing.expect(win_ns.get("touchbar") == null);
+    try testing.expect(win_ns.get("haptics") == null);
 }

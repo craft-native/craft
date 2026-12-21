@@ -1820,6 +1820,8 @@ pub fn build(b: *std.Build) void {
     // is then hermetic and looking at the same bytes the compiler saw.
     for ([_][]const u8{
         "src/macos.zig",
+        "src/linux.zig",
+        "src/windows.zig",
         "src/bridge_clipboard.zig",
         "src/bridge_clipboard_actions.zig",
         "src/bridge_tray.zig",

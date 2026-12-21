@@ -1,6 +1,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const bridge_autolaunch = @import("bridge_autolaunch.zig");
+const bridge_capabilities = @import("bridge_capabilities.zig");
 const bridge_error = @import("bridge_error.zig");
 const bridge_log = @import("bridge_log.zig");
 const bridge_origin = @import("bridge_origin.zig");
@@ -783,6 +784,11 @@ fn handleDesktopAction(entry: desktop_window_registry.Entry, kind: []const u8, a
         try global_prefs_bridge.?.handleMessage(action, data orelse "");
         return;
     }
+    if (eql(u8, kind, "capabilities")) {
+        var caps_bridge = bridge_capabilities.CapabilitiesBridge.init(std.heap.c_allocator);
+        try caps_bridge.handleMessage(action, data orelse "");
+        return;
+    }
     if (eql(u8, kind, "fs")) {
         if (comptime bridgeCompiled(.fs)) {
             if (eql(u8, action, "watch") or eql(u8, action, "unwatch")) {
@@ -1414,6 +1420,7 @@ test "Linux tray lifecycle policy and headless/data_store style wiring (#588, #5
     try std.testing.expectError(error.UrlSchemeNotAllowed, handleDesktopAction(dummy_entry, "shell", "openUrl", "{\"url\":\"javascript:alert(1)\"}"));
     try std.testing.expectError(error.UnsafeCommand, handleDesktopAction(dummy_entry, "shell", "exec", "{\"command\":\"ls; rm -rf /\"}"));
     _ = &bridge_prefs.PrefsBridge.handleMessage;
+    _ = &bridge_capabilities.CapabilitiesBridge.handleMessage;
     teardownOptionalBridges();
 }
 
