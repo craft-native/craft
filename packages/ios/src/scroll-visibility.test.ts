@@ -19,10 +19,11 @@ test.skipIf(process.platform !== 'darwin')('keeps Safari page gestures and contr
     const source = join(dir, 'main.swift')
     writeFileSync(source, `import Foundation
 import CoreGraphics
-enum Role { case keyboard, other }
+enum Role { case keyboard, scrollView, other }
 struct XCUIElementSnapshot {
     let elementType: Role
     let frame: CGRect
+    var identifier = ""
     var children: [XCUIElementSnapshot] = []
 }
 ${template.slice(contentStart, contentEnd)}
@@ -95,6 +96,27 @@ let short = scrollDrag(in: nativeContent, window: app, keyboard: nil)!
 precondition(abs(long.upper.dy - short.upper.dy) < 0.001)
 precondition(long.lower.dy - long.upper.dy > short.lower.dy - short.upper.dy)
 precondition(long.lower.dy * app.height < nativeBar.minY)
+// The restaurant ends above a fixed basket button. The window has no tab bar.
+let restaurant = CGRect(x: 0, y: 0, width: 402, height: 730)
+let guest = CGRect(x: 32, y: 1977.7, width: 338, height: 58)
+let row = XCUIElementSnapshot(elementType: .other, frame: guest, identifier: "guest")
+let menu = XCUIElementSnapshot(elementType: .scrollView, frame: restaurant, children: [row])
+let other = XCUIElementSnapshot(elementType: .other, frame: guest, identifier: "other")
+let sibling = XCUIElementSnapshot(elementType: .scrollView, frame: CGRect(x: 0, y: 100, width: 402, height: 80), children: [other])
+let page = XCUIElementSnapshot(elementType: .other, frame: app, children: [sibling, menu])
+let pageContent = CGRect(x: 0, y: 103, width: 402, height: 771)
+let region = scrollGestureFrame(in: page, viewport: pageContent, target: guest, identifier: "guest")
+precondition(region == pageContent.intersection(restaurant))
+precondition(scrollGestureFrame(in: page, viewport: pageContent, target: .null, identifier: "") == pageContent)
+precondition(scrollGestureFrame(in: page, viewport: pageContent, target: distant, identifier: "missing") == pageContent)
+let covered = XCUIElementSnapshot(elementType: .scrollView, frame: guest.insetBy(dx: -8, dy: -8), children: [row])
+let nested = XCUIElementSnapshot(elementType: .scrollView, frame: restaurant, children: [covered])
+precondition(scrollGestureFrame(in: nested, viewport: pageContent, target: guest, identifier: "guest") == region)
+for column: CGFloat in [0.5, 0.12, 0.88] {
+    let gesture = scrollDrag(in: region, window: app, keyboard: nil, column: column, target: guest)!
+    precondition(gesture.lower.dy * app.height < restaurant.maxY)
+    precondition(gesture.upper.dy * app.height > pageContent.minY)
+}
 let keyboard = CGRect(x: 0, y: 510, width: 402, height: 364)
 let aboveKeyboard = scrollDrag(in: nativeContent, window: app, keyboard: keyboard, target: distant)!
 precondition(aboveKeyboard.lower.dy * app.height <= keyboard.minY - 24)

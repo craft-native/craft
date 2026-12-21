@@ -293,6 +293,26 @@ final class DriverTests: XCTestCase {
         return visible
     }
 
+    /// Native pages can end above a fixed action bar. A drag must begin in
+    /// the scroll view containing the target, even when the row is off screen.
+    func scrollGestureFrame(in snapshot: XCUIElementSnapshot, viewport: CGRect, target: CGRect, identifier: String) -> CGRect {
+        guard !target.isEmpty, !target.isInfinite else { return viewport }
+        func find(_ node: XCUIElementSnapshot, within visible: CGRect) -> CGRect? {
+            if node.identifier == identifier && node.frame == target { return visible }
+            var region = visible
+            if node.elementType == .scrollView {
+                let clipped = visible.intersection(node.frame)
+                // An off-screen nested scroller must first be brought into view by its parent.
+                if !clipped.isEmpty { region = clipped }
+            }
+            for child in node.children {
+                if let match = find(child, within: region) { return match }
+            }
+            return nil
+        }
+        return find(snapshot, within: viewport) ?? viewport
+    }
+
     func scrollViewport(in snapshot: XCUIElementSnapshot) -> (window: CGRect, content: CGRect, keyboard: CGRect?)? {
         // A bar can disappear between an existence query and a frame query
         // during activation. Measure all chrome from the same accessibility tree.
@@ -997,7 +1017,7 @@ final class DriverTests: XCTestCase {
             let columns: [CGFloat] = [0.5, 0.12, 0.88]
             var columnIndex = 0
             var previousY: CGFloat?
-            func measure() -> (window: CGRect, viewport: CGRect, keyboard: CGRect?)? {
+            func measure() -> (window: CGRect, viewport: CGRect, keyboard: CGRect?, snapshot: XCUIElementSnapshot)? {
                 guard let snapshot = try? app.snapshot(),
                       let (windowFrame, content, localKeyboard) = scrollViewport(in: snapshot) else { return nil }
                 var keyboard = localKeyboard
@@ -1007,10 +1027,10 @@ final class DriverTests: XCTestCase {
                     keyboard = keyboardFrame(in: tree, window: windowFrame)
                 }
                 let viewport = unobscuredContent(content, keyboard: keyboard)
-                return (windowFrame, viewport, keyboard)
+                return (windowFrame, viewport, keyboard, snapshot)
             }
             for attempt in 0...12 {
-                guard let (windowFrame, viewport, keyboard) = measure() else {
+                guard let (windowFrame, viewport, keyboard, snapshot) = measure() else {
                     Thread.sleep(forTimeInterval: 0.25)
                     continue
                 }
@@ -1029,11 +1049,12 @@ final class DriverTests: XCTestCase {
                 if let previousY, !targetY.isFinite || abs(targetY - previousY) < 1 {
                     columnIndex = (columnIndex + 1) % columns.count
                 }
-                guard let drag = scrollDrag(in: viewport, window: windowFrame, keyboard: keyboard, column: columns[columnIndex], target: targetFrame) else {
+                let gestureFrame = scrollGestureFrame(in: snapshot, viewport: viewport, target: targetFrame, identifier: found?.identifier ?? "")
+                guard let drag = scrollDrag(in: gestureFrame, window: windowFrame, keyboard: keyboard, column: columns[columnIndex], target: targetFrame) else {
                     Thread.sleep(forTimeInterval: 0.25)
                     continue
                 }
-                let towardTop = !targetFrame.isEmpty && targetY < viewport.midY
+                let towardTop = !targetFrame.isEmpty && targetY < gestureFrame.midY
                 let window = app.windows.firstMatch
                 let upper = window.coordinate(withNormalizedOffset: drag.upper)
                 let lower = window.coordinate(withNormalizedOffset: drag.lower)
