@@ -606,8 +606,10 @@ fn windowsCreate(title: []const u8, _: ?[]const u8) !*anyopaque {
     // Pass null to let WindowsTray create its own message-only window
     tray.* = try windows_tray.WindowsTray.init(std.heap.c_allocator, null, title);
     windows_tray.setActiveTray(tray);
+    const handle: *anyopaque = @ptrCast(tray);
+    @import("windows.zig").setGlobalTrayHandle(handle);
 
-    return @ptrCast(tray);
+    return handle;
 }
 
 pub fn windowsSetTitle(handle: *anyopaque, title: []const u8) !void {
@@ -655,6 +657,7 @@ pub fn windowsGetState(handle: *anyopaque) tray_menu.TrayState {
 fn windowsDestroy(handle: *anyopaque) void {
     if (builtin.target.os.tag != .windows) return;
 
+    @import("windows.zig").setGlobalTrayHandle(null);
     const tray = @as(*windows_tray.WindowsTray, @ptrCast(@alignCast(handle)));
     tray.deinit();
     std.heap.c_allocator.destroy(tray);
@@ -676,8 +679,10 @@ fn linuxCreate(title: []const u8, icon_text: ?[]const u8) !*anyopaque {
 
     const display_title = if (icon_text) |text| text else title;
     tray.* = try linux_tray.LinuxTray.init(std.heap.c_allocator, display_title);
+    const handle: *anyopaque = @ptrCast(tray);
+    @import("linux.zig").setGlobalTrayHandle(handle);
 
-    return @ptrCast(tray);
+    return handle;
 }
 
 pub fn linuxSetTitle(handle: *anyopaque, title: []const u8) !void {
@@ -732,6 +737,7 @@ pub fn linuxGetState(handle: *anyopaque) tray_menu.TrayState {
 fn linuxDestroy(handle: *anyopaque) void {
     if (builtin.target.os.tag != .linux) return;
 
+    @import("linux.zig").setGlobalTrayHandle(null);
     const tray = @as(*linux_tray.LinuxTray, @ptrCast(@alignCast(handle)));
     tray.deinit();
     std.heap.c_allocator.destroy(tray);

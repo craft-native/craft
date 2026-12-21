@@ -4,6 +4,7 @@ const bridge_autolaunch = @import("bridge_autolaunch.zig");
 const bridge_error = @import("bridge_error.zig");
 const bridge_origin = @import("bridge_origin.zig");
 const bridge_timers = @import("bridge_timers.zig");
+const bridge_tray = @import("bridge_tray.zig");
 const desktop_capabilities = @import("desktop_capabilities.zig");
 const desktop_bridge_envelope = @import("desktop_bridge_envelope.zig");
 const desktop_bridge_text = @import("desktop_bridge_text.zig");
@@ -20,7 +21,9 @@ const desktop_deep_link = @import("desktop_deep_link.zig");
 const desktop_instance = @import("desktop_instance.zig");
 const lifecycle_policy = @import("lifecycle_policy.zig");
 const windows_desktop = @import("windows_desktop.zig");
+const windows_tray = @import("windows_tray.zig");
 const request_context = @import("request_context.zig");
+const tray_menu = @import("tray_menu.zig");
 const window_context = @import("window_context.zig");
 const window_registry = @import("window_registry.zig");
 const window_reply_target = @import("window_reply_target.zig");
@@ -1216,6 +1219,14 @@ fn handleDesktopAction(entry: desktop_window_registry.Entry, kind: []const u8, a
         bridge_timers.handleMessage(std.heap.c_allocator, action, data orelse "{}");
         return;
     }
+    if (eql(u8, kind, "tray")) {
+        if (global_tray_bridge == null) {
+            global_tray_bridge = bridge_tray.TrayBridge.init(std.heap.c_allocator);
+        }
+        global_tray_bridge.?.tray_handle = global_tray_handle;
+        try global_tray_bridge.?.handleMessageInternal(action, data orelse "");
+        return;
+    }
     if (eql(u8, kind, "autoLaunch")) {
         if (comptime bridgeCompiled(.auto_launch)) {
             var autolaunch = bridge_autolaunch.AutoLaunchBridge.init(std.heap.c_allocator);
@@ -1688,9 +1699,85 @@ var app_running = false;
 var quit_on_last_window_closed: bool = true;
 var app_quitting: bool = false;
 var window_class_registered = false;
+var global_tray_handle: ?*anyopaque = null;
+var global_tray_bridge: ?bridge_tray.TrayBridge = null;
 
 pub fn setQuitOnLastWindowClosed(value: bool) void {
     quit_on_last_window_closed = value;
+}
+
+pub fn setGlobalTrayHandle(handle: ?*anyopaque) void {
+    global_tray_handle = handle;
+    if (handle) |h| {
+        windows_tray.setActionCallback(&dispatchTrayAction);
+        windows_tray.setClickCallback(&dispatchTrayClick);
+        if (global_tray_bridge) |*bridge| bridge.setTrayHandle(h);
+    } else {
+        windows_tray.setActionCallback(null);
+        windows_tray.setClickCallback(null);
+        if (global_tray_bridge) |*bridge| bridge.tray_handle = null;
+    }
+}
+
+fn primaryWindowEntry() ?desktop_window_registry.Entry {
+    for (desktop_windows.entries) |slot| {
+        const entry = slot orelse continue;
+        if (window_registry.nameOf(entry.window) == null) return entry;
+    }
+    return desktop_windows.latest();
+}
+
+fn showWindowsEntry(entry: desktop_window_registry.Entry) void {
+    const hwnd: HWND = @ptrFromInt(entry.window);
+    if (IsIconic(hwnd) != 0) _ = ShowWindow(hwnd, 9); // SW_RESTORE
+    _ = ShowWindow(hwnd, SW_SHOW);
+    _ = UpdateWindow(hwnd);
+    _ = SetForegroundWindow(hwnd);
+}
+
+fn deliverTrayActionToJS(action: []const u8) void {
+    var buf: [256]u8 = undefined;
+    if (tray_menu.deliverActionScript(&buf, action)) |js| {
+        evalJS(js) catch {
+            tray_menu.enqueuePendingAction(action);
+        };
+        return;
+    }
+    tray_menu.enqueuePendingAction(action);
+}
+
+fn dispatchTrayClick(_: []const u8) void {
+    evalJS("if(window.__craftDeliverTrayClick)window.__craftDeliverTrayClick('left');") catch {
+        tray_menu.markPendingClick();
+    };
+}
+
+fn dispatchTrayAction(action: []const u8) void {
+    if (std.mem.eql(u8, action, "quit")) {
+        closeAllWindows();
+        return;
+    }
+    if (std.mem.eql(u8, action, "show")) {
+        if (primaryWindowEntry()) |entry| showWindowsEntry(entry);
+        return;
+    }
+    if (std.mem.eql(u8, action, "hide")) {
+        if (primaryWindowEntry()) |entry| _ = ShowWindow(@ptrFromInt(entry.window), SW_HIDE);
+        return;
+    }
+    if (std.mem.eql(u8, action, "toggle")) {
+        if (primaryWindowEntry()) |entry| {
+            const hwnd: HWND = @ptrFromInt(entry.window);
+            if (IsWindowVisible(hwnd) != 0) _ = ShowWindow(hwnd, SW_HIDE) else showWindowsEntry(entry);
+        }
+        return;
+    }
+    if (std.mem.eql(u8, action, "preferences") or std.mem.eql(u8, action, "about")) {
+        if (primaryWindowEntry()) |entry| showWindowsEntry(entry);
+        deliverTrayActionToJS(action);
+        return;
+    }
+    deliverTrayActionToJS(action);
 }
 const CLASS_NAME: [:0]const u16 = &[_:0]u16{ 'Z', 'y', 't', 'e', 'W', 'i', 'n', 'd', 'o', 'w' };
 const DEEP_LINK_PROP: [:0]const u16 = &[_:0]u16{ 'C', 'r', 'a', 'f', 't', 'D', 'e', 'e', 'p', 'L', 'i', 'n', 'k', 'I', 'd' };
@@ -2555,6 +2642,22 @@ test "Windows tray lifecycle policy and headless/data_store style wiring (#588, 
     _ = &bridge_timers.handleWindowsTimer;
     _ = &bridge_timers.forgetWebView;
     _ = &bridge_autolaunch.AutoLaunchBridge.handleMessage;
+    _ = &setGlobalTrayHandle;
+    _ = &dispatchTrayAction;
+    _ = &dispatchTrayClick;
+
+    // Tray dispatch without a live tray handle reports TrayHandleNotSet for
+    // handle-requiring actions, while startup pollActions succeeds quietly.
+    setGlobalTrayHandle(null);
+    const dummy_entry: desktop_window_registry.Entry = .{ .id = 1, .window = 0x1, .webview = 0x2 };
+    try std.testing.expectError(error.TrayHandleNotSet, handleDesktopAction(dummy_entry, "tray", "setTitle", "Postline"));
+    try handleDesktopAction(dummy_entry, "tray", "pollActions", "");
+
+    // Custom tray actions and left clicks queue safely when no webview is live yet.
+    dispatchTrayAction("pause-queue");
+    try std.testing.expectEqualStrings("pause-queue", tray_menu.getPendingAction().?);
+    dispatchTrayClick("left");
+    try std.testing.expect(tray_menu.takePendingClick());
 }
 
 pub const WindowStyle = struct {

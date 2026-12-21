@@ -158,7 +158,7 @@ pub const TrayBridge = struct {
         };
     }
 
-    fn handleMessageInternal(self: *Self, action: []const u8, data: []const u8) !void {
+    pub fn handleMessageInternal(self: *Self, action: []const u8, data: []const u8) !void {
         if (std.mem.eql(u8, action, A.set_title)) {
             try self.setTitle(data);
         } else if (std.mem.eql(u8, action, A.get_state)) {
@@ -184,13 +184,7 @@ pub const TrayBridge = struct {
 
     /// Report error to JavaScript and log
     fn reportError(self: *Self, action: []const u8, err: anyerror) void {
-        const bridge_err: BridgeError = switch (err) {
-            BridgeError.TrayHandleNotSet => BridgeError.TrayHandleNotSet,
-            BridgeError.MissingData => BridgeError.MissingData,
-            BridgeError.InvalidJSON => BridgeError.InvalidJSON,
-            else => BridgeError.NativeCallFailed,
-        };
-        bridge_error.sendErrorToJS(self.allocator, action, bridge_err);
+        bridge_error.sendErrorToJS(self.allocator, action, bridge_error.fromHandlerError(err));
     }
 
     /// Get tray handle or return error
@@ -204,7 +198,11 @@ pub const TrayBridge = struct {
         // A left click on the status item, which JavaScript turns into a
         // craft:tray:click event. Right clicks open the menu natively and never
         // reach here.
-        if (@import("tray_click.zig").takePendingClick()) {
+        const had_click = if (comptime builtin.os.tag == .macos)
+            @import("tray_click.zig").takePendingClick()
+        else
+            tray_menu.takePendingClick();
+        if (had_click) {
             const bridge = @import("bridge.zig");
             bridge.evalJS("if(window.__craftDeliverTrayClick)window.__craftDeliverTrayClick('left');") catch |err| {
                 log.debug("Failed to deliver tray click: {}", .{err});
@@ -232,20 +230,24 @@ pub const TrayBridge = struct {
         const handle = try self.requireTrayHandle();
         log.debug("setTitle: got handle = {*}", .{handle});
 
-        if (builtin.os.tag == .macos) {
-            // Decode Unicode escapes like \Ud83c\Udf45 to actual UTF-8
-            const decoded_title = try decodeUnicodeEscapes(self.allocator, title);
-            defer self.allocator.free(decoded_title);
+        // Decode Unicode escapes like \Ud83c\Udf45 to actual UTF-8
+        const decoded_title = try decodeUnicodeEscapes(self.allocator, title);
+        defer self.allocator.free(decoded_title);
 
-            log.debug("setTitle: decoded = {s}", .{decoded_title});
+        log.debug("setTitle: decoded = {s}", .{decoded_title});
 
-            const macos = @import("tray.zig");
-            try macos.macosSetTitle(handle, decoded_title);
+        const tray = @import("tray.zig");
+        if (comptime builtin.os.tag == .macos) {
+            try tray.macosSetTitle(handle, decoded_title);
             log.debug("setTitle: macosSetTitle completed", .{});
 
             // Clearing the title on an icon-only item, or adding one back beside
             // an icon, both change where the image belongs.
             syncImagePosition(@import("macos.zig").msgSend0(handle, "button"));
+        } else if (comptime builtin.os.tag == .linux) {
+            try tray.linuxSetTitle(handle, decoded_title);
+        } else if (comptime builtin.os.tag == .windows) {
+            try tray.windowsSetTitle(handle, decoded_title);
         }
     }
 
@@ -253,39 +255,67 @@ pub const TrayBridge = struct {
     /// This catches rejected image data and accidental object stringification.
     fn getState(self: *Self) !void {
         const handle = try self.requireTrayHandle();
-        if (builtin.os.tag != .macos) return BridgeError.PlatformNotSupported;
-        const macos = @import("macos.zig");
-        const button = macos.msgSend0(handle, "button");
-        if (button == null) return BridgeError.TrayHandleNotSet;
-        const image = macos.msgSend0(button, "image");
-        const get_size: *const fn (macos.objc.id, macos.objc.SEL) callconv(.c) macos.NSSize = @ptrCast(&macos.objc.objc_msgSend);
-        const size = if (image != null) get_size(image, macos.sel("size")) else macos.NSSize{ .width = 0, .height = 0 };
-        const json = try std.json.Stringify.valueAlloc(self.allocator, .{
-            .title = nativeText(macos.msgSend0(button, "title")),
-            .tooltip = nativeText(macos.msgSend0(button, "toolTip")),
-            .visible = macos.msgSendBool(handle, "isVisible"),
-            .hasIcon = image != null,
-            .template = image != null and macos.msgSendBool(image, "isTemplate"),
-            .imageWidth = size.width,
-            .imageHeight = size.height,
-            .imagePosition = macos.msgSend0Ulong(button, "imagePosition"),
-        }, .{});
-        defer self.allocator.free(json);
-        bridge_error.sendResultToJS(self.allocator, A.get_state, json);
+        if (comptime builtin.os.tag == .macos) {
+            const macos = @import("macos.zig");
+            const button = macos.msgSend0(handle, "button");
+            if (button == null) return BridgeError.TrayHandleNotSet;
+            const image = macos.msgSend0(button, "image");
+            const get_size: *const fn (macos.objc.id, macos.objc.SEL) callconv(.c) macos.NSSize = @ptrCast(&macos.objc.objc_msgSend);
+            const size = if (image != null) get_size(image, macos.sel("size")) else macos.NSSize{ .width = 0, .height = 0 };
+            const json = try std.json.Stringify.valueAlloc(self.allocator, .{
+                .title = nativeText(macos.msgSend0(button, "title")),
+                .tooltip = nativeText(macos.msgSend0(button, "toolTip")),
+                .visible = macos.msgSendBool(handle, "isVisible"),
+                .hasIcon = image != null,
+                .template = image != null and macos.msgSendBool(image, "isTemplate"),
+                .imageWidth = size.width,
+                .imageHeight = size.height,
+                .imagePosition = macos.msgSend0Ulong(button, "imagePosition"),
+            }, .{});
+            defer self.allocator.free(json);
+            bridge_error.sendResultToJS(self.allocator, A.get_state, json);
+            return;
+        }
+        if (comptime builtin.os.tag == .linux or builtin.os.tag == .windows) {
+            const tray = @import("tray.zig");
+            const state = if (comptime builtin.os.tag == .linux)
+                tray.linuxGetState(handle)
+            else
+                tray.windowsGetState(handle);
+            const json = try std.json.Stringify.valueAlloc(self.allocator, .{
+                .title = state.title,
+                .tooltip = state.tooltip,
+                .visible = state.visible,
+                .hasIcon = state.has_icon,
+                .template = false,
+                .imageWidth = @as(f64, 0),
+                .imageHeight = @as(f64, 0),
+                .imagePosition = @as(usize, 0),
+            }, .{});
+            defer self.allocator.free(json);
+            bridge_error.sendResultToJS(self.allocator, A.get_state, json);
+            return;
+        }
+        return BridgeError.PlatformNotSupported;
     }
 
     fn nativeText(value: ?*anyopaque) []const u8 {
-        if (builtin.os.tag != .macos or value == null) return "";
+        if (comptime builtin.os.tag != .macos) return "";
+        if (value == null) return "";
         const utf8 = @import("macos.zig").msgSend0(value, "UTF8String") orelse return "";
         return std.mem.span(@as([*:0]const u8, @ptrCast(utf8)));
     }
 
     fn setTooltip(self: *Self, tooltip: []const u8) !void {
         const handle = try self.requireTrayHandle();
+        const tray = @import("tray.zig");
 
-        if (builtin.os.tag == .macos) {
-            const macos = @import("tray.zig");
-            try macos.macosSetTooltip(handle, tooltip);
+        if (comptime builtin.os.tag == .macos) {
+            try tray.macosSetTooltip(handle, tooltip);
+        } else if (comptime builtin.os.tag == .linux) {
+            try tray.linuxSetTooltip(handle, tooltip);
+        } else if (comptime builtin.os.tag == .windows) {
+            try tray.windowsSetTooltip(handle, tooltip);
         }
     }
 
@@ -298,11 +328,11 @@ pub const TrayBridge = struct {
         // Parse the menu JSON directly - the outer JSON parsing already unescaped it
         log.debug("setMenu: parsing JSON...", .{});
         const menu_items = try tray_menu.parseMenuJSON(self.allocator, menu_json);
-        defer self.allocator.free(menu_items);
+        defer tray_menu.freeMenuItems(self.allocator, menu_items);
         log.debug("setMenu: parsed {} items", .{menu_items.len});
 
-        // Create NSMenu (macOS)
-        if (builtin.os.tag == .macos) {
+        const tray = @import("tray.zig");
+        if (comptime builtin.os.tag == .macos) {
             // Clean up previous menu if exists
             if (self.current_menu) |old_menu| {
                 log.debug("setMenu: destroying old menu", .{});
@@ -316,10 +346,13 @@ pub const TrayBridge = struct {
             log.debug("setMenu: NSMenu created", .{});
 
             // Attach to tray
-            const macos = @import("tray.zig");
             log.debug("setMenu: attaching to tray...", .{});
-            try macos.macosSetMenu(handle, menu);
+            try tray.macosSetMenu(handle, menu);
             log.debug("setMenu: completed successfully", .{});
+        } else if (comptime builtin.os.tag == .linux) {
+            try tray.linuxSetMenu(handle, menu_items);
+        } else if (comptime builtin.os.tag == .windows) {
+            try tray.windowsSetMenu(handle, menu_items);
         }
     }
 
@@ -328,9 +361,13 @@ pub const TrayBridge = struct {
 
         log.debug("hide", .{});
 
-        if (builtin.os.tag == .macos) {
-            const tray = @import("tray.zig");
+        const tray = @import("tray.zig");
+        if (comptime builtin.os.tag == .macos) {
             tray.macosHide(handle);
+        } else if (comptime builtin.os.tag == .linux) {
+            tray.linuxHide(handle);
+        } else if (comptime builtin.os.tag == .windows) {
+            tray.windowsHide(handle);
         }
     }
 
@@ -339,9 +376,13 @@ pub const TrayBridge = struct {
 
         log.debug("show", .{});
 
-        if (builtin.os.tag == .macos) {
-            const tray = @import("tray.zig");
+        const tray = @import("tray.zig");
+        if (comptime builtin.os.tag == .macos) {
             tray.macosShow(handle);
+        } else if (comptime builtin.os.tag == .linux) {
+            tray.linuxShow(handle);
+        } else if (comptime builtin.os.tag == .windows) {
+            tray.windowsShow(handle);
         }
     }
 
@@ -352,7 +393,7 @@ pub const TrayBridge = struct {
     /// app sets later. Deriving it from the button's current contents keeps both
     /// setIcon and setTitle correct regardless of the order they are called in.
     fn syncImagePosition(button: ?*anyopaque) void {
-        if (builtin.os.tag != .macos) return;
+        if (comptime builtin.os.tag != .macos) return;
 
         const macos = @import("macos.zig");
         if (macos.msgSend0(button, "image") == null) return;
@@ -411,13 +452,13 @@ pub const TrayBridge = struct {
         // First try to resolve icon through cross-platform icons module
         const resolved_name = if (icons.getIconByName(icon_name)) |icon| blk: {
             const platform_icon = icons.getPlatformIcon(icon);
-            if (platform_icon.kind == .sf_symbol and platform_icon.value.len > 0) {
+            if ((platform_icon.kind == .sf_symbol or platform_icon.kind == .freedesktop) and platform_icon.value.len > 0) {
                 break :blk platform_icon.value;
             }
             break :blk icon_name;
         } else icon_name;
 
-        if (builtin.os.tag == .macos) {
+        if (comptime builtin.os.tag == .macos) {
             const macos = @import("macos.zig");
 
             // Get NSStatusItem button
@@ -507,6 +548,19 @@ pub const TrayBridge = struct {
             } else {
                 log.debug("SF Symbol not found: {s}", .{resolved_name});
             }
+        } else if (comptime builtin.os.tag == .linux) {
+            if (std.mem.startsWith(u8, resolved_name, "data:")) {
+                log.debug("setIcon: data URIs are not yet supported on Linux tray", .{});
+                return;
+            }
+            if (std.mem.indexOfScalar(u8, resolved_name, '/') != null) {
+                const desktop_capabilities = @import("desktop_capabilities.zig");
+                desktop_capabilities.checkFsPathAllowed(self.allocator, resolved_name) catch {
+                    return BridgeError.PermissionDenied;
+                };
+            }
+            const tray = @import("tray.zig");
+            try tray.linuxSetIcon(handle, resolved_name);
         }
     }
 
@@ -517,7 +571,7 @@ pub const TrayBridge = struct {
 
         log.debug("setBadge: {s}", .{badge_text});
 
-        if (builtin.os.tag == .macos) {
+        if (comptime builtin.os.tag == .macos) {
             const macos = @import("macos.zig");
 
             // Get NSApplication dock tile
@@ -534,8 +588,10 @@ pub const TrayBridge = struct {
     }
 
     pub fn deinit(self: *Self) void {
-        if (self.current_menu) |menu| {
-            tray_menu.destroyNSMenu(menu);
+        if (comptime builtin.os.tag == .macos) {
+            if (self.current_menu) |menu| {
+                tray_menu.destroyNSMenu(menu);
+            }
         }
     }
 };
