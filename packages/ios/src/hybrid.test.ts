@@ -279,6 +279,11 @@ describe('hybrid page script', () => {
     expect(page.posts.some((post: any) => post.type === 'navigateNative')).toBe(false)
   })
 
+  it('invokes WKWebView Objective-C __callAsyncJavaScript directly to avoid libswiftWebKit.dylib linkage on iOS < 18.4 (#674)', () => {
+    expect(swift).toContain('webView.__callAsyncJavaScript(')
+    expect(swift).not.toMatch(/\bwebView\.callAsyncJavaScript\s*\(/)
+  })
+
   it('answers the shell once the page has drawn the path, or when it went nowhere', async () => {
     const page = loadPage()
     let drawn = false

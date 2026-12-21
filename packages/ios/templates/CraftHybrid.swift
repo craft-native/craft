@@ -1165,13 +1165,18 @@ final class CraftHybrid: NSObject {
             return
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + within) { answer(nil) }
-        webView.callAsyncJavaScript(
+        // Call the Objective-C WKWebView selector directly rather than the
+        // Swift WebKit overlay wrapper: when deploying to iOS < 18.4, Xcode's
+        // WebKit.tbd `$ld$previous$` directive binds the Swift overlay symbol
+        // to a required `LC_LOAD_DYLIB /usr/lib/swift/libswiftWebKit.dylib`,
+        // which aborts at launch on iOS 18.5 runtimes before app code runs (#674).
+        webView.__callAsyncJavaScript(
             "if (!window.__craftHybrid) return null; var r = await window.__craftHybrid.navigate(path); return r ? r.depth : null;",
             arguments: ["path": path],
-            in: nil,
+            inFrame: nil,
             in: .page
-        ) { result in
-            if case .success(let value) = result, let depth = value as? NSNumber { answer(depth.intValue) } else { answer(nil) }
+        ) { value, error in
+            if error == nil, let depth = value as? NSNumber { answer(depth.intValue) } else { answer(nil) }
         }
     }
 

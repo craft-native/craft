@@ -347,4 +347,35 @@ describe('iOS minimalism', () => {
       expect(check.exitCode, `${label} failed swiftc -typecheck:\n${check.stderr.toString()}`).toBe(0)
     }
   }, 240_000)
+
+  it.skipIf(process.platform !== 'darwin')('links native and hybrid iOS 16.0 builds without loading /usr/lib/swift/libswiftWebKit.dylib (#674)', async () => {
+    const sdkProbe = Bun.spawnSync(['xcrun', '--sdk', 'iphonesimulator', '--show-sdk-path'], { stdout: 'pipe', stderr: 'pipe', timeout: 30_000 })
+    if (sdkProbe.exitCode !== 0) return
+    const sdk = sdkProbe.stdout.toString().trim()
+
+    for (const [label, config] of [
+      ['native-ios16', { renderer: 'native' as const, iosVersion: '16.0' }],
+      ['hybrid-ios16', { renderer: 'web' as const, iosVersion: '16.0', nativeScreens: { '/home': 'home' } }],
+    ] as const) {
+      const dir = makeTempDir(`craft-ios-link-${label}-`)
+      await init({ runtimeDir: null, name: 'LinkCheck', bundleId: 'com.craft.linkcheck', output: dir, config })
+      const sources = readdirSync(join(dir, 'Sources'))
+        .filter(file => file.endsWith('.swift'))
+        .map(file => join(dir, 'Sources', file))
+      const binary = join(dir, `lib${label}.dylib`)
+      const link = Bun.spawnSync(
+        ['xcrun', '--sdk', 'iphonesimulator', 'swiftc', '-emit-library', '-suppress-warnings', '-sdk', sdk, '-target', 'arm64-apple-ios16.0-simulator', '-parse-as-library', ...sources, '-o', binary],
+        { stdout: 'pipe', stderr: 'pipe', timeout: 180_000 },
+      )
+      expect(link.exitCode, `${label} failed swiftc -emit-library:\n${link.stderr.toString()}`).toBe(0)
+
+      const otool = Bun.spawnSync(['otool', '-l', binary], { stdout: 'pipe', stderr: 'pipe', timeout: 30_000 })
+      expect(otool.exitCode).toBe(0)
+      expect(otool.stdout.toString()).not.toContain('libswiftWebKit.dylib')
+
+      const nm = Bun.spawnSync(['nm', '-u', binary], { stdout: 'pipe', stderr: 'pipe', timeout: 30_000 })
+      expect(nm.exitCode).toBe(0)
+      expect(nm.stdout.toString()).not.toMatch(/6WebKitE|swiftWebKit/)
+    }
+  }, 240_000)
 })

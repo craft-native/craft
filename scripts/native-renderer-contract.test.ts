@@ -6262,3 +6262,22 @@ describe('macOS SplitView/Sidebar updateNode, CSS flex shorthand, and attach-tim
     expect(macControlChecks).toContain('Wrapped SplitView with string flex shorthand did not fill root')
   })
 })
+
+describe('iOS templates avoid Swift WebKit overlay linkage on iOS < 18.4 (#674)', () => {
+  it('calls Objective-C WKWebView selectors directly instead of libswiftWebKit overlay wrappers (#674)', () => {
+    const hybrid = readFileSync(join(root, 'packages/ios/templates/CraftHybrid.swift'), 'utf8')
+    expect(hybrid).toContain('webView.__callAsyncJavaScript(')
+    expect(hybrid).not.toMatch(/\.callAsyncJavaScript\s*\(/)
+
+    const templatesDir = join(root, 'packages/ios/templates')
+    for (const file of ['CraftApp.swift', 'CraftHybrid.swift', 'CraftNativeUI.swift', 'CraftRemoteSiteChooser.swift']) {
+      const source = readFileSync(join(templatesDir, file), 'utf8')
+      expect(source, `${file} must not reference Swift WebKit overlay callAsyncJavaScript`).not.toMatch(/\.callAsyncJavaScript\s*\(/)
+      expect(source, `${file} must not reference Swift WebKit overlay createWebArchiveData`).not.toMatch(/\.createWebArchiveData\s*\(/)
+      expect(source, `${file} must not reference Swift WebKit overlay createPDF`).not.toMatch(/\.createPDF\s*\(/)
+      expect(source, `${file} must not reference Swift WebKit overlay pdf(configuration:)`).not.toMatch(/\.pdf\s*\(\s*configuration\s*:/)
+      expect(source, `${file} must not reference Swift WebKit overlay find(_:configuration:)`).not.toMatch(/\.find\s*\([^)]*configuration\s*:/)
+      expect(source, `${file} must not reference Swift WebKit overlay evaluateJavaScript(_:in:contentWorld:)`).not.toMatch(/\.evaluateJavaScript\s*\([^)]*contentWorld\s*:/)
+    }
+  })
+})
