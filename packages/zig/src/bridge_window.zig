@@ -252,6 +252,12 @@ pub const WindowBridge = struct {
             try self.showPopover(data);
         } else if (std.mem.eql(u8, action, "closePopover")) {
             try self.closePopover(data);
+        } else if (std.mem.eql(u8, action, "openNativeSettings")) {
+            try self.openNativeSettings(data);
+        } else if (std.mem.eql(u8, action, "updateNativeSettings")) {
+            try self.updateNativeSettings(data);
+        } else if (std.mem.eql(u8, action, "closeNativeSettings")) {
+            try self.closeNativeSettings(data);
         } else if (std.mem.eql(u8, action, "open") or std.mem.eql(u8, action, "create")) {
             // `create` is what the TypeScript SDK's `windows.create()` has
             // always sent, to a host that had no handler for it. Same action.
@@ -925,6 +931,59 @@ pub const WindowBridge = struct {
         bridge_error.sendResultToJS(
             self.allocator,
             "closePopover",
+            if (closed) "{\"closed\":true}" else "{\"closed\":false}",
+        );
+    }
+
+    fn openNativeSettings(self: *Self, data: ?[]const u8) !void {
+        const json_data = data orelse return BridgeError.MissingData;
+        if (comptime builtin.os.tag != .macos) return BridgeError.PlatformNotSupported;
+        const macos = @import("macos.zig");
+        const result_json = macos.openNativeSettingsWindow(self.allocator, json_data) catch |err| switch (err) {
+            error.InvalidJSON => return BridgeError.InvalidJSON,
+            error.InvalidParameter => return BridgeError.InvalidParameter,
+            else => return BridgeError.NativeCallFailed,
+        };
+        defer self.allocator.free(result_json);
+        bridge_error.sendResultToJS(self.allocator, "openNativeSettings", result_json);
+    }
+
+    fn updateNativeSettings(self: *Self, data: ?[]const u8) !void {
+        const json_data = data orelse return BridgeError.MissingData;
+        if (comptime builtin.os.tag != .macos) return BridgeError.PlatformNotSupported;
+        const macos = @import("macos.zig");
+        const updated = macos.updateNativeSettingsWindow(self.allocator, json_data) catch |err| switch (err) {
+            error.InvalidJSON => return BridgeError.InvalidJSON,
+            error.InvalidParameter => return BridgeError.InvalidParameter,
+        };
+        bridge_error.sendResultToJS(
+            self.allocator,
+            "updateNativeSettings",
+            if (updated) "{\"updated\":true}" else "{\"updated\":false}",
+        );
+    }
+
+    fn closeNativeSettings(self: *Self, data: ?[]const u8) !void {
+        if (comptime builtin.os.tag != .macos) return BridgeError.PlatformNotSupported;
+        const Payload = struct {
+            name: ?[]const u8 = null,
+        };
+        var target_name: ?[]const u8 = null;
+        var parsed_opt: ?std.json.Parsed(Payload) = null;
+        defer if (parsed_opt) |p| p.deinit();
+        if (data) |json_data| {
+            const parsed = std.json.parseFromSlice(Payload, self.allocator, json_data, .{
+                .ignore_unknown_fields = true,
+                .allocate = .alloc_always,
+            }) catch return BridgeError.InvalidJSON;
+            parsed_opt = parsed;
+            target_name = parsed.value.name;
+        }
+        const macos = @import("macos.zig");
+        const closed = macos.closeNativeSettingsWindow(target_name);
+        bridge_error.sendResultToJS(
+            self.allocator,
+            "closeNativeSettings",
             if (closed) "{\"closed\":true}" else "{\"closed\":false}",
         );
     }

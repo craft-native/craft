@@ -4329,6 +4329,18 @@ pub fn showPopupMenu(allocator: std.mem.Allocator, json_data: []const u8) ![]u8 
     return @import("macos_popup_menu.zig").show(allocator, json_data);
 }
 
+pub fn openNativeSettingsWindow(allocator: std.mem.Allocator, json_data: []const u8) ![]u8 {
+    return @import("macos_native_settings.zig").open(allocator, json_data);
+}
+
+pub fn updateNativeSettingsWindow(allocator: std.mem.Allocator, json_data: []const u8) !bool {
+    return @import("macos_native_settings.zig").update(allocator, json_data);
+}
+
+pub fn closeNativeSettingsWindow(name: ?[]const u8) bool {
+    return @import("macos_native_settings.zig").close(name);
+}
+
 pub fn getKeyWindow() ?objc.id {
     const app = msgSend0(getClass("NSApplication"), "sharedApplication");
     if (app != null) {
