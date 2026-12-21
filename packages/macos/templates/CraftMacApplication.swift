@@ -203,9 +203,12 @@ final class CraftMacScene: NSObject, NSWindowDelegate {
         let size = close.frame.size
         let height = size.height + inset.y * 2
         titlebar.frame = CGRect(x: titlebar.frame.minX, y: window.frame.height - height, width: titlebar.frame.width, height: height)
-        // The standard spacing: each button 6pt after the last.
-        for (index, type) in buttons.enumerated() {
-            window.standardWindowButton(type)?.setFrameOrigin(CGPoint(x: inset.x + CGFloat(index) * (size.width + 6), y: (height - size.height) / 2))
+        // AppKit owns the spacing, which varies by macOS version. Move the
+        // group by the same delta, even when layout runs again during resize.
+        let dx = inset.x - close.frame.minX
+        for type in buttons {
+            guard let button = window.standardWindowButton(type) else { continue }
+            button.setFrameOrigin(CGPoint(x: button.frame.minX + dx, y: (height - button.frame.height) / 2))
         }
     }
     /// Swaps the active native screen inside this window while preserving frame, title bar and chrome.
