@@ -30,6 +30,243 @@ struct CraftMacNavigationEntry {
     let path: String
 }
 
+/// Native AppKit `NSToolbar` controller supporting `.preference` (Settings tab bar)
+/// and `.unified` / `.unifiedCompact` / `.expanded` / `.automatic` window toolbars (#676).
+final class CraftMacToolbarController: NSObject, NSToolbarDelegate, NSSearchFieldDelegate {
+    struct ItemSpec {
+        let id: String
+        let kind: String
+        let label: String
+        let paletteLabel: String
+        let tooltip: String?
+        let symbol: String?
+        let selectable: Bool
+        let isNavigational: Bool
+        let bordered: Bool?
+        let disabled: Bool
+        let segments: [String]
+        let segmentSymbols: [String]
+        let selectedSegment: Int
+        let placeholder: String?
+        let value: String?
+
+        var toolbarIdentifier: NSToolbarItem.Identifier {
+            switch kind {
+            case "flexibleSpace": return .flexibleSpace
+            case "space": return .space
+            case "sidebarTrackingSeparator": return .sidebarTrackingSeparator
+            default: return NSToolbarItem.Identifier(id)
+            }
+        }
+
+        static func parse(_ raw: [String: Any], index: Int) -> ItemSpec? {
+            let kind = (raw["kind"] as? String ?? raw["type"] as? String ?? (raw["selectable"] as? Bool == true ? "tab" : "button"))
+            let id = raw["id"] as? String ?? (["flexibleSpace", "space", "sidebarTrackingSeparator"].contains(kind) ? "\(kind)-\(index)" : nil)
+            guard let id, !id.isEmpty else { return nil }
+            let label = raw["label"] as? String ?? raw["title"] as? String ?? ""
+            let paletteLabel = raw["paletteLabel"] as? String ?? (label.isEmpty ? id : label)
+            let selectable = raw["selectable"] as? Bool ?? (kind == "tab" || kind == "selectable")
+            let segments = (raw["segments"] as? [Any] ?? []).compactMap { entry -> String? in
+                if let s = entry as? String { return s }
+                if let dict = entry as? [String: Any] { return dict["label"] as? String ?? dict["title"] as? String }
+                return nil
+            }
+            let segmentSymbols = (raw["segments"] as? [Any] ?? []).map { entry -> String in
+                (entry as? [String: Any])?["symbol"] as? String ?? ""
+            }
+            let selectedSegment = (raw["selectedSegment"] as? NSNumber)?.intValue ?? 0
+            return ItemSpec(
+                id: id,
+                kind: kind,
+                label: label,
+                paletteLabel: paletteLabel,
+                tooltip: raw["tooltip"] as? String ?? raw["toolTip"] as? String,
+                symbol: raw["symbol"] as? String ?? raw["icon"] as? String,
+                selectable: selectable,
+                isNavigational: raw["isNavigational"] as? Bool ?? false,
+                bordered: raw["bordered"] as? Bool,
+                disabled: raw["disabled"] as? Bool ?? false,
+                segments: segments,
+                segmentSymbols: segmentSymbols,
+                selectedSegment: selectedSegment,
+                placeholder: raw["placeholder"] as? String,
+                value: raw["value"] as? String
+            )
+        }
+    }
+
+    private(set) var toolbar: NSToolbar?
+    private(set) var items: [ItemSpec] = []
+    private var itemsById: [String: ItemSpec] = [:]
+    private var toolbarStyleMode: NSWindow.ToolbarStyle = .automatic
+    private var searchItemIds: [ObjectIdentifier: String] = [:]
+    private var segmentedItemIds: [ObjectIdentifier: String] = [:]
+    var onSelect: ((String, [String: Any]) -> Void)?
+
+    static func parseToolbarStyle(_ raw: String?) -> NSWindow.ToolbarStyle? {
+        switch raw {
+        case "preference": return .preference
+        case "unified": return .unified
+        case "unifiedCompact": return .unifiedCompact
+        case "expanded": return .expanded
+        case "automatic": return .automatic
+        default: return nil
+        }
+    }
+
+    static func parseDisplayMode(_ raw: String?, for style: NSWindow.ToolbarStyle) -> NSToolbar.DisplayMode {
+        switch raw {
+        case "iconOnly": return .iconOnly
+        case "labelOnly": return .labelOnly
+        case "iconAndLabel": return .iconAndLabel
+        default: return style == .preference ? .iconAndLabel : .iconOnly
+        }
+    }
+
+    func configure(window: NSWindow, toolbarStyle rawStyle: String?, config: [String: Any]?) {
+        let style = Self.parseToolbarStyle(rawStyle ?? (config?["style"] as? String))
+        if let style {
+            toolbarStyleMode = style
+            window.toolbarStyle = style
+        }
+        guard let config else { return }
+        if toolbarStyleMode == .preference {
+            window.titleVisibility = .visible
+            window.titlebarAppearsTransparent = false
+        }
+
+        let rawItems = config["items"] as? [[String: Any]] ?? []
+        items = rawItems.enumerated().compactMap { ItemSpec.parse($0.element, index: $0.offset) }
+        itemsById = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+        searchItemIds.removeAll()
+        segmentedItemIds.removeAll()
+
+        let identifier = config["identifier"] as? String ?? config["id"] as? String ?? "craft.toolbar.\(window.title)"
+        let next = NSToolbar(identifier: NSToolbar.Identifier(identifier))
+        next.delegate = self
+        next.displayMode = Self.parseDisplayMode(config["displayMode"] as? String, for: toolbarStyleMode)
+        next.allowsUserCustomization = config["allowsUserCustomization"] as? Bool ?? false
+        next.autosavesConfiguration = config["autosavesConfiguration"] as? Bool ?? false
+        next.showsBaselineSeparator = config["showsBaselineSeparator"] as? Bool ?? true
+
+        toolbar = next
+        window.toolbar = next
+
+        let explicitSelected = config["selectedItem"] as? String ?? config["selectedItemId"] as? String
+        if let explicitSelected, itemsById[explicitSelected]?.selectable == true {
+            next.selectedItemIdentifier = NSToolbarItem.Identifier(explicitSelected)
+        } else if let firstSelectable = items.first(where: { $0.selectable }) {
+            next.selectedItemIdentifier = firstSelectable.toolbarIdentifier
+        }
+    }
+
+    @discardableResult
+    func selectItem(_ id: String?) -> Bool {
+        guard let toolbar else { return false }
+        guard let id, !id.isEmpty else {
+            toolbar.selectedItemIdentifier = nil
+            return true
+        }
+        guard itemsById[id]?.selectable == true else { return false }
+        toolbar.selectedItemIdentifier = NSToolbarItem.Identifier(id)
+        return true
+    }
+
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        items.map(\.toolbarIdentifier)
+    }
+
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        items.map(\.toolbarIdentifier)
+    }
+
+    func toolbarSelectableItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        items.filter(\.selectable).map(\.toolbarIdentifier)
+    }
+
+    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier itemIdentifier: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        guard let spec = itemsById[itemIdentifier.rawValue] else { return nil }
+        if spec.kind == "search" {
+            let searchItem = NSSearchToolbarItem(itemIdentifier: itemIdentifier)
+            searchItem.label = spec.label
+            searchItem.paletteLabel = spec.paletteLabel
+            searchItem.toolTip = spec.tooltip
+            searchItem.isEnabled = !spec.disabled
+            if let placeholder = spec.placeholder { searchItem.searchField.placeholderString = placeholder }
+            if let value = spec.value { searchItem.searchField.stringValue = value }
+            searchItem.searchField.delegate = self
+            searchItem.searchField.target = self
+            searchItem.searchField.action = #selector(searchSubmitted(_:))
+            searchItemIds[ObjectIdentifier(searchItem.searchField)] = spec.id
+            return searchItem
+        }
+
+        let item = NSToolbarItem(itemIdentifier: itemIdentifier)
+        item.label = spec.label
+        item.paletteLabel = spec.paletteLabel
+        item.toolTip = spec.tooltip
+        item.isNavigational = spec.isNavigational
+        item.isEnabled = !spec.disabled
+
+        if spec.kind == "segmented", !spec.segments.isEmpty {
+            let segmented = NSSegmentedControl(labels: spec.segments, trackingMode: .selectOne, target: self, action: #selector(segmentedChanged(_:)))
+            for (index, symbol) in spec.segmentSymbols.enumerated() where !symbol.isEmpty && index < segmented.segmentCount {
+                if let img = NSImage(systemSymbolName: symbol, accessibilityDescription: spec.segments[index]) {
+                    segmented.setImage(img, forSegment: index)
+                }
+            }
+            if spec.selectedSegment >= 0 && spec.selectedSegment < segmented.segmentCount {
+                segmented.selectedSegment = spec.selectedSegment
+            }
+            segmented.isEnabled = !spec.disabled
+            segmentedItemIds[ObjectIdentifier(segmented)] = spec.id
+            item.view = segmented
+            return item
+        }
+
+        if let symbol = spec.symbol, !symbol.isEmpty,
+           let baseImage = NSImage(systemSymbolName: symbol, accessibilityDescription: spec.label.isEmpty ? spec.id : spec.label) {
+            let config = NSImage.SymbolConfiguration(pointSize: 16, weight: .regular)
+            let image = baseImage.withSymbolConfiguration(config) ?? baseImage
+            image.isTemplate = true
+            item.image = image
+        }
+        if let bordered = spec.bordered {
+            item.isBordered = bordered
+        } else {
+            item.isBordered = !(spec.selectable && toolbarStyleMode == .preference)
+        }
+        item.target = self
+        item.action = #selector(itemClicked(_:))
+        return item
+    }
+
+    @objc func itemClicked(_ sender: NSToolbarItem) {
+        let id = sender.itemIdentifier.rawValue
+        if itemsById[id]?.selectable == true {
+            toolbar?.selectedItemIdentifier = sender.itemIdentifier
+        }
+        onSelect?(id, ["kind": itemsById[id]?.kind ?? "button"])
+    }
+
+    @objc func segmentedChanged(_ sender: NSSegmentedControl) {
+        guard let id = segmentedItemIds[ObjectIdentifier(sender)] else { return }
+        let idx = sender.selectedSegment
+        let label = (idx >= 0 && idx < sender.segmentCount) ? (sender.label(forSegment: idx) ?? "") : ""
+        onSelect?(id, ["kind": "segmented", "segmentIndex": idx, "segmentLabel": label])
+    }
+
+    @objc func searchSubmitted(_ sender: NSSearchField) {
+        guard let id = searchItemIds[ObjectIdentifier(sender)] else { return }
+        onSelect?(id, ["kind": "search", "query": sender.stringValue, "submitted": true])
+    }
+
+    func controlTextDidChange(_ obj: Notification) {
+        guard let field = obj.object as? NSSearchField, let id = searchItemIds[ObjectIdentifier(field)] else { return }
+        onSelect?(id, ["kind": "search", "query": field.stringValue, "submitted": false])
+    }
+}
+
 final class CraftMacScene: NSObject, NSWindowDelegate {
     let name: String
     let window: NSWindow
@@ -49,6 +286,7 @@ final class CraftMacScene: NSObject, NSWindowDelegate {
     /// A status item's popover (`options.panel`): a borderless panel under the item, shown by the item.
     let isPanel: Bool
     weak var statusItem: CraftMacStatusItem?
+    var toolbarController: CraftMacToolbarController?
     /// The split whose sidebar the View menu's sidebar item collapses when focus is outside every split:
     /// the outermost one with a collapsible sidebar pane. A split holding the focus answers first itself.
     var sidebarSplit: CraftMacSplit? {
@@ -120,6 +358,9 @@ final class CraftMacScene: NSObject, NSWindowDelegate {
             window.contentView = renderer.root
         }
         window.delegate = self; if !isPanel { window.center() }
+        if !isPanel, (options["toolbarStyle"] != nil || options["toolbar"] != nil) {
+            applyToolbar(style: options["toolbarStyle"] as? String, config: options["toolbar"] as? [String: Any])
+        }
         if let autosave = Self.autosaveName(name: name, application: application) { window.setFrameAutosaveName(autosave) }
         // Whatever the screen drew while the window was made is in it before it shows. A screen that has not
         // drawn yet gets a moment to, so the window opens with its content rather than blank.
@@ -128,6 +369,26 @@ final class CraftMacScene: NSObject, NSWindowDelegate {
             runtime.whenDrawn { [weak self] in self?.show() }
             DispatchQueue.main.asyncAfter(deadline: .now() + Self.firstTreeGrace) { [weak self] in self?.show() }
         }
+    }
+
+    /// Attaches or updates a native `NSToolbar` and `NSWindow.ToolbarStyle` on this scene (#676).
+    func applyToolbar(style: String?, config: [String: Any]?) {
+        guard !isPanel else { return }
+        let controller = toolbarController ?? CraftMacToolbarController()
+        controller.onSelect = { [weak self] itemId, extra in
+            guard let self else { return }
+            var detail: [String: Any] = ["window": self.name, "itemId": itemId]
+            for (k, v) in extra { detail[k] = v }
+            self.runtime.send("CRAFT_EVENT", ["event": "craft:toolbar:select", "detail": detail])
+            self.runtime.send("CRAFT_EVENT", ["event": "craftDesktopCommand", "detail": detail])
+        }
+        toolbarController = controller
+        controller.configure(window: window, toolbarStyle: style, config: config)
+    }
+
+    @discardableResult
+    func setToolbarSelectedItem(_ itemId: String?) -> Bool {
+        toolbarController?.selectItem(itemId) ?? false
     }
 
     /// Orders the window front the first time. The window is made deferred, so the window server's side
@@ -922,6 +1183,18 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
                 }
             }
         case "setBadge": let count = (args.first as? NSNumber)?.intValue ?? 0; NSApp.dockTile.badgeLabel = count > 0 ? String(count) : nil; reply(true)
+        case "setTitle":
+            let title = (args.first as? String) ?? (options["title"] as? String) ?? ""
+            scene?.window.title = title
+            reply(true)
+        case "setToolbar":
+            let style = options["toolbarStyle"] as? String ?? options["style"] as? String
+            let config: [String: Any]? = (options["toolbar"] as? [String: Any]) ?? (options["items"] != nil ? options : nil)
+            scene?.applyToolbar(style: style, config: config)
+            reply(true)
+        case "setToolbarSelectedItem":
+            let itemId = (args.first as? String) ?? (options["itemId"] as? String) ?? (options["id"] as? String)
+            reply(scene?.setToolbarSelectedItem(itemId) ?? false)
         case "holdQuit": scene?.holdsQuit = args.first as? Bool != false; reply(true)
         case "quitReady": if let scene { quitReady(scene: scene.name, token: args.first as? String) }; reply(true)
         default: reply(["error": "Unsupported desktop operation: \(method)"])

@@ -236,7 +236,7 @@ final class CraftMacScriptThread: Thread {
 final class CraftMacRuntime {
     /// What this host offers a screen. `web` (tabs in a `<WebView>`) only in a build made with `webkit: true`.
     static var capabilities: [String] {
-        var list = ["desktop", "statusItem", "globalShortcuts", "navigation", "browser", "share", "fetch", "eventStream", "storage", "secureStorage", "secureStorageSetIfAbsent", "snapshots", "crypto", "clipboard", "dialog", "linking", "haptics", "animation"]
+        var list = ["desktop", "toolbar", "statusItem", "globalShortcuts", "navigation", "browser", "share", "fetch", "eventStream", "storage", "secureStorage", "secureStorageSetIfAbsent", "snapshots", "crypto", "clipboard", "dialog", "linking", "haptics", "animation"]
         #if CRAFT_NOTIFICATIONS
         list.append("notifications")
         #endif

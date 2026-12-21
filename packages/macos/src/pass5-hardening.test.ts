@@ -452,4 +452,119 @@ print("PASS CraftMacApplication.saveExportedFile")
     controller.abort()
     await expect(craftObj.cardScanner!.scan({ signal: controller.signal })).rejects.toMatchObject({ code: 'CANCELLED' })
   })
+
+  it.skipIf(process.platform !== 'darwin')('compiles and runs CraftMacToolbarController for .preference and .unified NSToolbar (#676)', () => {
+    expect(application).toContain('final class CraftMacToolbarController: NSObject, NSToolbarDelegate, NSSearchFieldDelegate')
+    expect(application).toContain('case "setToolbar":')
+    expect(application).toContain('case "setToolbarSelectedItem":')
+    expect(application).toContain('case "setTitle":')
+    expect(runtime).toContain('"toolbar"')
+
+    const start = application.indexOf('final class CraftMacToolbarController: NSObject, NSToolbarDelegate, NSSearchFieldDelegate {')
+    const end = application.indexOf('\nfinal class CraftMacScene: NSObject, NSWindowDelegate {', start)
+    expect(start).toBeGreaterThan(0)
+    expect(end).toBeGreaterThan(start)
+    const toolbarSource = application.slice(start, end)
+
+    const dir = mkdtempSync(join(tmpdir(), 'craft-macos-toolbar-'))
+    try {
+      const swiftFile = join(dir, 'check.swift')
+      const bin = join(dir, 'check')
+      writeFileSync(swiftFile, `
+import AppKit
+
+${toolbarSource}
+
+_ = NSApplication.shared
+
+// 1. Preference-style toolbar with selectable SF Symbol tabs
+let prefWindow = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 560, height: 400), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+prefWindow.isReleasedWhenClosed = false
+prefWindow.title = "General"
+let prefController = CraftMacToolbarController()
+var selectedEvents: [(String, [String: Any])] = []
+prefController.onSelect = { id, extra in selectedEvents.append((id, extra)) }
+prefController.configure(window: prefWindow, toolbarStyle: "preference", config: [
+    "identifier": "test.pref.toolbar",
+    "selectedItem": "general",
+    "items": [
+        ["id": "general", "label": "General", "symbol": "gearshape", "selectable": true],
+        ["id": "accounts", "label": "Accounts", "symbol": "at", "selectable": true],
+    ],
+])
+precondition(prefWindow.toolbarStyle == .preference)
+precondition(prefWindow.titleVisibility == .visible)
+precondition(!prefWindow.titlebarAppearsTransparent)
+let prefToolbar = prefWindow.toolbar!
+precondition(prefToolbar.displayMode == .iconAndLabel)
+precondition(prefToolbar.selectedItemIdentifier?.rawValue == "general")
+precondition(prefController.toolbarSelectableItemIdentifiers(prefToolbar).map(\\.rawValue) == ["general", "accounts"])
+
+let accountsItem = prefController.toolbar(prefToolbar, itemForItemIdentifier: NSToolbarItem.Identifier("accounts"), willBeInsertedIntoToolbar: true)!
+precondition(accountsItem.label == "Accounts")
+precondition(accountsItem.image != nil && accountsItem.image!.isTemplate)
+precondition(!accountsItem.isBordered)
+
+// Clicking Accounts selects it and fires callback
+prefController.itemClicked(accountsItem)
+precondition(prefToolbar.selectedItemIdentifier?.rawValue == "accounts")
+precondition(selectedEvents.count == 1 && selectedEvents[0].0 == "accounts")
+
+// Programmatic selection switches back and rejects unknown items
+precondition(prefController.selectItem("general"))
+precondition(prefToolbar.selectedItemIdentifier?.rawValue == "general")
+precondition(!prefController.selectItem("does-not-exist"))
+prefWindow.title = "Accounts"
+precondition(prefWindow.title == "Accounts")
+
+// 2. Unified toolbar with button, segmented control, search field, and system spacers
+let mainWindow = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 800, height: 500), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+mainWindow.isReleasedWhenClosed = false
+let unifiedController = CraftMacToolbarController()
+var unifiedEvents: [(String, [String: Any])] = []
+unifiedController.onSelect = { id, extra in unifiedEvents.append((id, extra)) }
+unifiedController.configure(window: mainWindow, toolbarStyle: "unified", config: [
+    "identifier": "test.unified.toolbar",
+    "items": [
+        ["id": "sidebar-sep", "kind": "sidebarTrackingSeparator"],
+        ["id": "compose", "kind": "button", "label": "Compose", "symbol": "square.and.pencil"],
+        ["id": "view-mode", "kind": "segmented", "label": "View", "segments": ["List", "Grid"], "selectedSegment": 1],
+        ["id": "flex", "kind": "flexibleSpace"],
+        ["id": "find", "kind": "search", "label": "Search", "placeholder": "Filter posts"],
+    ],
+])
+precondition(mainWindow.toolbarStyle == .unified)
+let mainToolbar = mainWindow.toolbar!
+precondition(mainToolbar.displayMode == .iconOnly)
+let defaultIds = unifiedController.toolbarDefaultItemIdentifiers(mainToolbar)
+precondition(defaultIds.contains(.sidebarTrackingSeparator))
+precondition(defaultIds.contains(.flexibleSpace))
+
+let composeItem = unifiedController.toolbar(mainToolbar, itemForItemIdentifier: NSToolbarItem.Identifier("compose"), willBeInsertedIntoToolbar: true)!
+precondition(composeItem.isBordered)
+let segItem = unifiedController.toolbar(mainToolbar, itemForItemIdentifier: NSToolbarItem.Identifier("view-mode"), willBeInsertedIntoToolbar: true)!
+let segControl = segItem.view as! NSSegmentedControl
+precondition(segControl.segmentCount == 2 && segControl.selectedSegment == 1)
+segControl.selectedSegment = 0
+unifiedController.segmentedChanged(segControl)
+precondition(unifiedEvents.last?.0 == "view-mode" && (unifiedEvents.last?.1["segmentIndex"] as? Int) == 0)
+
+let searchItem = unifiedController.toolbar(mainToolbar, itemForItemIdentifier: NSToolbarItem.Identifier("find"), willBeInsertedIntoToolbar: true) as! NSSearchToolbarItem
+precondition(searchItem.searchField.placeholderString == "Filter posts")
+searchItem.searchField.stringValue = "craft"
+unifiedController.searchSubmitted(searchItem.searchField)
+precondition(unifiedEvents.last?.0 == "find" && (unifiedEvents.last?.1["query"] as? String) == "craft")
+
+print("PASS CraftMacToolbarController")
+`)
+      const compiled = Bun.spawnSync(['swiftc', '-swift-version', '5', '-framework', 'Cocoa', swiftFile, '-o', bin], { stdout: 'pipe', stderr: 'pipe', timeout: 60_000 })
+      expect(compiled.exitCode, compiled.stderr.toString()).toBe(0)
+      const ran = Bun.spawnSync([bin], { stdout: 'pipe', stderr: 'pipe', timeout: 10_000 })
+      expect(ran.exitCode, ran.stderr.toString()).toBe(0)
+      expect(ran.stdout.toString().trim()).toBe('PASS CraftMacToolbarController')
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }, 60_000)
 })

@@ -6308,3 +6308,22 @@ describe('macOS AppKit accessibilityLiveRegion announcements (#669)', () => {
     expect(macControlChecks).toContain('TextInput edits inside live region must never announce')
   })
 })
+
+describe('macOS native NSToolbar support in AppKit host (#676)', () => {
+  it('supports .preference and .unified NSToolbar, selectable SF Symbol tabs, search/segmented/spacer items, and runtime selection/title updates (#676)', () => {
+    const macApp = readFileSync(join(root, 'packages/macos/templates/CraftMacApplication.swift'), 'utf8')
+    const macRuntime = readFileSync(join(root, 'packages/macos/templates/CraftMacRuntime.swift'), 'utf8')
+
+    expect(macRuntime).toContain('"toolbar"')
+    expect(macApp).toContain('final class CraftMacToolbarController: NSObject, NSToolbarDelegate, NSSearchFieldDelegate')
+    expect(macApp).toContain('case "preference": return .preference')
+    expect(macApp).toContain('case "unified": return .unified')
+    expect(macApp).toContain('case "unifiedCompact": return .unifiedCompact')
+    expect(macApp).toContain('func toolbarSelectableItemIdentifiers(_ toolbar: NSToolbar)')
+    expect(macApp).toContain('NSSearchToolbarItem(itemIdentifier: itemIdentifier)')
+    expect(macApp).toContain('case "setToolbar":')
+    expect(macApp).toContain('case "setToolbarSelectedItem":')
+    expect(macApp).toContain('case "setTitle":')
+    expect(macApp).toContain('"event": "craft:toolbar:select"')
+  })
+})
