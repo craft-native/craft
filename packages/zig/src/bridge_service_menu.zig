@@ -1,8 +1,29 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const bridge_error = @import("bridge_error.zig");
+const capabilities = @import("capabilities.zig");
 
 const BridgeError = bridge_error.BridgeError;
+
+/// Every action `ServiceMenuBridge.handleMessage` dispatches on.
+pub const A = struct {
+    pub const register = "register";
+    pub const unregister = "unregister";
+};
+
+/// Capability table for `serviceMenu` on macOS (`ServiceMenuBridge`).
+/// `register` tracks handler names JS-side while `NSApplication.servicesProvider`
+/// wiring is pending, so report it unavailable rather than overclaiming live
+/// macOS Services menu invocation.
+pub const capability_actions = [_]capabilities.ActionDecl{
+    .{
+        .name = A.register,
+        .reply = .result,
+        .status = .unavailable,
+        .reason = "servicesProvider wiring pending",
+    },
+    .{ .name = A.unregister, .reply = .result },
+};
 
 /// macOS Services menu integration.
 ///
@@ -44,7 +65,7 @@ pub const ServiceMenuBridge = struct {
     }
 
     pub fn handleMessage(self: *Self, action: []const u8, data: []const u8) !void {
-        if (std.mem.eql(u8, action, "register")) try self.register(data) else if (std.mem.eql(u8, action, "unregister")) try self.unregister(data) else return BridgeError.UnknownAction;
+        if (std.mem.eql(u8, action, A.register)) try self.register(data) else if (std.mem.eql(u8, action, A.unregister)) try self.unregister(data) else return BridgeError.UnknownAction;
     }
 
     fn register(self: *Self, data: []const u8) !void {

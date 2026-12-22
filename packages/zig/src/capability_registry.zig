@@ -43,8 +43,10 @@ const bridge_prefs = @import("bridge_prefs_actions.zig");
 const bridge_printing = @import("bridge_printing.zig");
 const bridge_screen = @import("bridge_screen_actions.zig");
 const bridge_serial = @import("bridge_serial.zig");
+const bridge_service_menu = @import("bridge_service_menu.zig");
 const bridge_shell = @import("bridge_shell.zig");
 const bridge_shortcuts = @import("bridge_shortcuts.zig");
+const bridge_speech_recognition = @import("bridge_speech_recognition.zig");
 const bridge_system = @import("bridge_system.zig");
 const bridge_timers = @import("bridge_timers.zig");
 const bridge_tray = @import("bridge_tray.zig");
@@ -103,11 +105,11 @@ pub const registry = [_]capabilities.NamespaceDecl{
     .{ .name = "screenCapture", .status = .undeclared },
     .{ .name = "screenSharing", .status = .undeclared },
     .{ .name = "serial", .status = .declared, .actions = &bridge_serial.capability_actions },
-    .{ .name = "serviceMenu", .status = .undeclared },
+    .{ .name = "serviceMenu", .status = .declared, .actions = &bridge_service_menu.capability_actions },
     .{ .name = "shell", .status = .declared, .actions = &bridge_shell.capability_actions },
     .{ .name = "shortcuts", .status = .declared, .actions = &bridge_shortcuts.capability_actions },
     .{ .name = "speech", .status = .undeclared },
-    .{ .name = "speechRecognition", .status = .undeclared },
+    .{ .name = "speechRecognition", .status = .declared, .actions = &bridge_speech_recognition.capability_actions },
     .{ .name = "spotlight", .status = .undeclared },
     .{ .name = "system", .status = .declared, .actions = &bridge_system.capability_actions },
     .{ .name = "tags", .status = .undeclared },
