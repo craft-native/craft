@@ -52,6 +52,8 @@ const declared_sources = [_]struct {
     .{ .namespace = "log", .path = "src/bridge_log.zig", .source = @embedFile("src/bridge_log.zig") },
     .{ .namespace = "autoLaunch", .path = "src/bridge_autolaunch.zig", .source = @embedFile("src/bridge_autolaunch.zig") },
     .{ .namespace = "bluetooth", .path = "src/bridge_bluetooth.zig", .source = @embedFile("src/bridge_bluetooth.zig") },
+    .{ .namespace = "bonjour", .path = "src/bridge_bonjour.zig", .source = @embedFile("src/bridge_bonjour.zig") },
+    .{ .namespace = "coreml", .path = "src/bridge_coreml.zig", .source = @embedFile("src/bridge_coreml.zig") },
     .{ .namespace = "crashReporter", .path = "src/bridge_crash_reporter.zig", .source = @embedFile("src/bridge_crash_reporter.zig") },
     .{ .namespace = "dialog", .path = "src/bridge_dialog.zig", .source = @embedFile("src/bridge_dialog.zig") },
     .{ .namespace = "fs", .path = "src/bridge_fs.zig", .source = @embedFile("src/bridge_fs.zig") },
@@ -98,7 +100,7 @@ const windows_dispatcher_source = @embedFile("src/windows.zig");
 /// A ratchet, not a target. It exists so `undeclared` cannot quietly become
 /// where surfaces go to avoid being audited — the number may only ever be
 /// lowered, and lowering it is what "declaring a namespace" costs.
-const max_undeclared: usize = 25;
+const max_undeclared: usize = 23;
 
 /// The injected bridge script, so the channel list can be checked against the
 /// events the page actually subscribes to.

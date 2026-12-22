@@ -21,8 +21,10 @@ pub const capabilities = @import("capabilities.zig");
 const bridge_app = @import("bridge_app.zig");
 const bridge_autolaunch = @import("bridge_autolaunch.zig");
 const bridge_bluetooth = @import("bridge_bluetooth.zig");
+const bridge_bonjour = @import("bridge_bonjour.zig");
 const bridge_capabilities = @import("bridge_capabilities.zig");
 const bridge_clipboard = @import("bridge_clipboard_actions.zig");
+const bridge_coreml = @import("bridge_coreml.zig");
 const bridge_crash_reporter = @import("bridge_crash_reporter.zig");
 const bridge_dialog = @import("bridge_dialog.zig");
 const bridge_fs = @import("bridge_fs.zig");
@@ -62,13 +64,13 @@ pub const registry = [_]capabilities.NamespaceDecl{
     .{ .name = "autoLaunch", .status = .declared, .actions = &bridge_autolaunch.capability_actions },
     .{ .name = "biometric", .status = .undeclared },
     .{ .name = "bluetooth", .status = .declared, .actions = &bridge_bluetooth.capability_actions },
-    .{ .name = "bonjour", .status = .undeclared },
+    .{ .name = "bonjour", .status = .declared, .actions = &bridge_bonjour.capability_actions },
     // The introspection namespace itself, so a page can tell "craft is too old
     // to have capabilities" from "capabilities says this is missing".
     .{ .name = "capabilities", .status = .declared, .actions = &bridge_capabilities.capability_actions },
     .{ .name = "clipboard", .status = .declared, .actions = &bridge_clipboard.capability_actions },
     .{ .name = "continuityCamera", .status = .undeclared },
-    .{ .name = "coreml", .status = .undeclared },
+    .{ .name = "coreml", .status = .declared, .actions = &bridge_coreml.capability_actions },
     .{ .name = "crashReporter", .status = .declared, .actions = &bridge_crash_reporter.capability_actions },
     .{ .name = "dialog", .status = .declared, .actions = &bridge_dialog.capability_actions },
     .{ .name = "dragOut", .status = .undeclared },

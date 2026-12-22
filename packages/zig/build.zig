@@ -1832,6 +1832,8 @@ pub fn build(b: *std.Build) void {
         "src/bridge_keychain.zig",
         "src/bridge_log.zig",
         "src/bridge_autolaunch.zig",
+        "src/bridge_bonjour.zig",
+        "src/bridge_coreml.zig",
         "src/bridge_crash_reporter.zig",
         "src/bridge_dialog.zig",
         "src/bridge_menu.zig",

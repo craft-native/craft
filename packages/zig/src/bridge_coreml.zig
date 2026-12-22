@@ -1,8 +1,31 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const bridge_error = @import("bridge_error.zig");
+const capabilities = @import("capabilities.zig");
 
 const BridgeError = bridge_error.BridgeError;
+const ModelHandle = if (builtin.os.tag == .macos) @import("macos.zig").objc.id else *anyopaque;
+
+/// Every action `CoreMLBridge.handleMessage` dispatches on.
+pub const A = struct {
+    pub const load_model = "loadModel";
+    pub const unload_model = "unloadModel";
+    pub const predict = "predict";
+};
+
+/// Capability table for `coreml` on macOS (`CoreMLBridge`).
+/// `predict` currently returns `output: null` pending input marshalling, so
+/// report it unavailable rather than overclaiming live inference.
+pub const capability_actions = [_]capabilities.ActionDecl{
+    .{ .name = A.load_model, .reply = .result },
+    .{ .name = A.unload_model, .reply = .result },
+    .{
+        .name = A.predict,
+        .reply = .result,
+        .status = .unavailable,
+        .reason = "prediction marshalling pending",
+    },
+};
 
 /// Run CoreML models on-device (`.mlmodel` / `.mlmodelc` files).
 ///
@@ -22,7 +45,7 @@ const BridgeError = bridge_error.BridgeError;
 /// layers need the dedicated typed paths and aren't wired yet.
 pub const CoreMLBridge = struct {
     allocator: std.mem.Allocator,
-    models: std.StringHashMapUnmanaged(@import("macos.zig").objc.id) = .empty,
+    models: std.StringHashMapUnmanaged(ModelHandle) = .empty,
 
     const Self = @This();
 
@@ -42,7 +65,7 @@ pub const CoreMLBridge = struct {
     }
 
     pub fn handleMessage(self: *Self, action: []const u8, data: []const u8) !void {
-        if (std.mem.eql(u8, action, "loadModel")) try self.loadModel(data) else if (std.mem.eql(u8, action, "unloadModel")) try self.unloadModel(data) else if (std.mem.eql(u8, action, "predict")) try self.predict(data) else return BridgeError.UnknownAction;
+        if (std.mem.eql(u8, action, A.load_model)) try self.loadModel(data) else if (std.mem.eql(u8, action, A.unload_model)) try self.unloadModel(data) else if (std.mem.eql(u8, action, A.predict)) try self.predict(data) else return BridgeError.UnknownAction;
     }
 
     fn loadModel(self: *Self, data: []const u8) !void {
