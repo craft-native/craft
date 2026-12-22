@@ -3107,22 +3107,6 @@ internal object CraftNativePans {
         controllers[view]?.onTouch(event) == true
 }
 
-internal object CraftNativePinches {
-    private val detectors = WeakHashMap<View, android.view.ScaleGestureDetector>()
-
-    fun put(view: View, detector: android.view.ScaleGestureDetector) {
-        detectors[view] = detector
-    }
-
-    fun remove(view: View) {
-        detectors.remove(view)
-    }
-
-    fun onTouch(view: View, event: MotionEvent) {
-        detectors[view]?.onTouchEvent(event)
-    }
-}
-
 /**
  * Continuous hover (`View.OnHoverListener`) and passive touch pointer-move
  * tracker (`onHoverChange`, `onHoverMove`, `onPointerMove`) on Android (#666).
@@ -13883,8 +13867,8 @@ class MainActivity : AppCompatActivity() {
         if (visibleScreen === screen) visibleScreen = null
         screen.capabilityTimeouts.values.forEach(capabilityHandler::removeCallbacks)
         screen.capabilityTimeouts.clear()
-        screen.pendingCapabilities.forEach(capabilities::cancel)
         screen.pendingCapabilities.forEach(services::cancel)
+        screen.pendingCapabilities.forEach(capabilities::cancel)
         screen.pendingCapabilities.clear()
         capabilities.endScope(screen.capabilityScope)
         releaseViewState(screen, retainedViews(screen).toList())
@@ -13925,8 +13909,8 @@ class MainActivity : AppCompatActivity() {
         screen.close {
             screen.capabilityTimeouts.values.forEach(capabilityHandler::removeCallbacks)
             screen.capabilityTimeouts.clear()
-            screen.pendingCapabilities.forEach(capabilities::cancel)
             screen.pendingCapabilities.forEach(services::cancel)
+            screen.pendingCapabilities.forEach(capabilities::cancel)
             screen.pendingCapabilities.clear()
             // Again: a transaction can be begun while the isolate is closing.
             capabilities.endScope(screen.capabilityScope)
