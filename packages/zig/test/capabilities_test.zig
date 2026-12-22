@@ -61,6 +61,7 @@ const declared_sources = [_]struct {
     .{ .namespace = "dialog", .path = "src/bridge_dialog.zig", .source = @embedFile("src/bridge_dialog.zig") },
     .{ .namespace = "fileAssociations", .path = "src/bridge_file_associations.zig", .source = @embedFile("src/bridge_file_associations.zig") },
     .{ .namespace = "fs", .path = "src/bridge_fs.zig", .source = @embedFile("src/bridge_fs.zig") },
+    .{ .namespace = "handoff", .path = "src/bridge_handoff.zig", .source = @embedFile("src/bridge_handoff.zig") },
     .{ .namespace = "menu", .path = "src/bridge_menu.zig", .source = @embedFile("src/bridge_menu.zig") },
     .{ .namespace = "menubarCollapse", .path = "src/bridge_menubar.zig", .source = @embedFile("src/bridge_menubar.zig") },
     .{ .namespace = "midi", .path = "src/bridge_midi.zig", .source = @embedFile("src/bridge_midi.zig") },
@@ -80,6 +81,7 @@ const declared_sources = [_]struct {
     .{ .namespace = "serviceMenu", .path = "src/bridge_service_menu.zig", .source = @embedFile("src/bridge_service_menu.zig") },
     .{ .namespace = "shell", .path = "src/bridge_shell.zig", .source = @embedFile("src/bridge_shell.zig") },
     .{ .namespace = "shortcuts", .path = "src/bridge_shortcuts.zig", .source = @embedFile("src/bridge_shortcuts.zig") },
+    .{ .namespace = "speech", .path = "src/bridge_speech.zig", .source = @embedFile("src/bridge_speech.zig") },
     .{ .namespace = "speechRecognition", .path = "src/bridge_speech_recognition.zig", .source = @embedFile("src/bridge_speech_recognition.zig") },
     .{ .namespace = "spotlight", .path = "src/bridge_spotlight.zig", .source = @embedFile("src/bridge_spotlight.zig") },
     .{ .namespace = "system", .path = "src/bridge_system.zig", .source = @embedFile("src/bridge_system.zig") },
@@ -114,7 +116,7 @@ const windows_dispatcher_source = @embedFile("src/windows.zig");
 /// A ratchet, not a target. It exists so `undeclared` cannot quietly become
 /// where surfaces go to avoid being audited — the number may only ever be
 /// lowered, and lowering it is what "declaring a namespace" costs.
-const max_undeclared: usize = 9;
+const max_undeclared: usize = 7;
 
 /// The injected bridge script, so the channel list can be checked against the
 /// events the page actually subscribes to.

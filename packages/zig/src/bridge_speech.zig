@@ -1,8 +1,30 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const bridge_error = @import("bridge_error.zig");
+const capabilities = @import("capabilities.zig");
 
 const BridgeError = bridge_error.BridgeError;
+const ObjcId = if (builtin.os.tag == .macos) @import("macos.zig").objc.id else *anyopaque;
+
+/// Every action `SpeechBridge.handleMessage` dispatches on.
+pub const A = struct {
+    pub const speak = "speak";
+    pub const stop = "stop";
+    pub const pause = "pause";
+    pub const resume_speaking = "resume";
+    pub const is_speaking = "isSpeaking";
+    pub const get_voices = "getVoices";
+};
+
+/// Capability table for `speech` on macOS (`SpeechBridge`).
+pub const capability_actions = [_]capabilities.ActionDecl{
+    .{ .name = A.speak, .reply = .result },
+    .{ .name = A.stop, .reply = .result },
+    .{ .name = A.pause, .reply = .result },
+    .{ .name = A.resume_speaking, .reply = .result },
+    .{ .name = A.is_speaking, .reply = .result },
+    .{ .name = A.get_voices, .reply = .result },
+};
 
 /// Text-to-speech bridge.
 ///
@@ -16,7 +38,7 @@ const BridgeError = bridge_error.BridgeError;
 /// any in-flight utterance immediately.
 pub const SpeechBridge = struct {
     allocator: std.mem.Allocator,
-    synthesizer: ?@import("macos.zig").objc.id = null,
+    synthesizer: ?ObjcId = null,
 
     const Self = @This();
 
@@ -32,17 +54,17 @@ pub const SpeechBridge = struct {
     }
 
     pub fn handleMessage(self: *Self, action: []const u8, data: []const u8) !void {
-        if (std.mem.eql(u8, action, "speak")) {
+        if (std.mem.eql(u8, action, A.speak)) {
             try self.speak(data);
-        } else if (std.mem.eql(u8, action, "stop")) {
+        } else if (std.mem.eql(u8, action, A.stop)) {
             try self.stop();
-        } else if (std.mem.eql(u8, action, "pause")) {
+        } else if (std.mem.eql(u8, action, A.pause)) {
             try self.pause();
-        } else if (std.mem.eql(u8, action, "resume")) {
+        } else if (std.mem.eql(u8, action, A.resume_speaking)) {
             try self.resumeSpeaking();
-        } else if (std.mem.eql(u8, action, "isSpeaking")) {
+        } else if (std.mem.eql(u8, action, A.is_speaking)) {
             try self.isSpeaking();
-        } else if (std.mem.eql(u8, action, "getVoices")) {
+        } else if (std.mem.eql(u8, action, A.get_voices)) {
             try self.getVoices();
         } else {
             return BridgeError.UnknownAction;
@@ -205,7 +227,7 @@ pub const SpeechBridge = struct {
     }
 };
 
-fn appendVoice(allocator: std.mem.Allocator, buf: *std.ArrayListUnmanaged(u8), voice: @import("macos.zig").objc.id) !void {
+fn appendVoice(allocator: std.mem.Allocator, buf: *std.ArrayListUnmanaged(u8), voice: ObjcId) !void {
     const macos = @import("macos.zig");
     try buf.append(allocator, '{');
     try writeNSStringField(allocator, buf, "id", macos.msgSend0(voice, "identifier"), true);
@@ -224,7 +246,7 @@ fn writeNSStringField(
     allocator: std.mem.Allocator,
     buf: *std.ArrayListUnmanaged(u8),
     key: []const u8,
-    ns_string: @import("macos.zig").objc.id,
+    ns_string: ObjcId,
     first: bool,
 ) !void {
     if (!first) try buf.append(allocator, ',');

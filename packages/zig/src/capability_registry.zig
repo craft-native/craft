@@ -32,6 +32,7 @@ const bridge_crash_reporter = @import("bridge_crash_reporter.zig");
 const bridge_dialog = @import("bridge_dialog.zig");
 const bridge_file_associations = @import("bridge_file_associations.zig");
 const bridge_fs = @import("bridge_fs.zig");
+const bridge_handoff = @import("bridge_handoff.zig");
 const bridge_haptics = @import("bridge_haptics.zig");
 const bridge_keychain = @import("bridge_keychain.zig");
 const bridge_local_server = @import("bridge_local_server.zig");
@@ -52,6 +53,7 @@ const bridge_serial = @import("bridge_serial.zig");
 const bridge_service_menu = @import("bridge_service_menu.zig");
 const bridge_shell = @import("bridge_shell.zig");
 const bridge_shortcuts = @import("bridge_shortcuts.zig");
+const bridge_speech = @import("bridge_speech.zig");
 const bridge_speech_recognition = @import("bridge_speech_recognition.zig");
 const bridge_spotlight = @import("bridge_spotlight.zig");
 const bridge_system = @import("bridge_system.zig");
@@ -91,7 +93,7 @@ pub const registry = [_]capabilities.NamespaceDecl{
     .{ .name = "fileAssociations", .status = .declared, .actions = &bridge_file_associations.capability_actions },
     .{ .name = "focus", .status = .undeclared },
     .{ .name = "fs", .status = .declared, .actions = &bridge_fs.capability_actions },
-    .{ .name = "handoff", .status = .undeclared },
+    .{ .name = "handoff", .status = .declared, .actions = &bridge_handoff.capability_actions },
     // Declared from its first commit rather than retrofitted: the trackpad
     // half of the haptics API the phones already serve.
     .{ .name = "haptics", .status = .declared, .actions = &bridge_haptics.capability_actions },
@@ -118,7 +120,7 @@ pub const registry = [_]capabilities.NamespaceDecl{
     .{ .name = "serviceMenu", .status = .declared, .actions = &bridge_service_menu.capability_actions },
     .{ .name = "shell", .status = .declared, .actions = &bridge_shell.capability_actions },
     .{ .name = "shortcuts", .status = .declared, .actions = &bridge_shortcuts.capability_actions },
-    .{ .name = "speech", .status = .undeclared },
+    .{ .name = "speech", .status = .declared, .actions = &bridge_speech.capability_actions },
     .{ .name = "speechRecognition", .status = .declared, .actions = &bridge_speech_recognition.capability_actions },
     .{ .name = "spotlight", .status = .declared, .actions = &bridge_spotlight.capability_actions },
     .{ .name = "system", .status = .declared, .actions = &bridge_system.capability_actions },

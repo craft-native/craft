@@ -1,8 +1,26 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const bridge_error = @import("bridge_error.zig");
+const capabilities = @import("capabilities.zig");
 
 const BridgeError = bridge_error.BridgeError;
+const ObjcId = if (builtin.os.tag == .macos) @import("macos.zig").objc.id else *anyopaque;
+
+/// Every action `HandoffBridge.handleMessage` dispatches on.
+pub const A = struct {
+    pub const start_activity = "startActivity";
+    pub const update_activity = "updateActivity";
+    pub const stop_activity = "stopActivity";
+    pub const get_current_activity = "getCurrentActivity";
+};
+
+/// Capability table for `handoff` on macOS (`HandoffBridge`).
+pub const capability_actions = [_]capabilities.ActionDecl{
+    .{ .name = A.start_activity, .reply = .result },
+    .{ .name = A.update_activity, .reply = .result },
+    .{ .name = A.stop_activity, .reply = .result },
+    .{ .name = A.get_current_activity, .reply = .result },
+};
 
 /// Handoff / NSUserActivity bridge.
 ///
@@ -44,13 +62,13 @@ pub const HandoffBridge = struct {
     }
 
     pub fn handleMessage(self: *Self, action: []const u8, data: []const u8) !void {
-        if (std.mem.eql(u8, action, "startActivity")) {
+        if (std.mem.eql(u8, action, A.start_activity)) {
             try self.startActivity(data);
-        } else if (std.mem.eql(u8, action, "updateActivity")) {
+        } else if (std.mem.eql(u8, action, A.update_activity)) {
             try self.updateActivity(data);
-        } else if (std.mem.eql(u8, action, "stopActivity")) {
+        } else if (std.mem.eql(u8, action, A.stop_activity)) {
             try self.stopActivity();
-        } else if (std.mem.eql(u8, action, "getCurrentActivity")) {
+        } else if (std.mem.eql(u8, action, A.get_current_activity)) {
             try self.getCurrentActivity();
         } else {
             return BridgeError.UnknownAction;
@@ -229,13 +247,13 @@ pub const HandoffBridge = struct {
 // instances).
 // =============================================================================
 
-var current_activity: ?@import("macos.zig").objc.id = null;
+var current_activity: ?ObjcId = null;
 
 /// Convert an std.json.Value to an NSDictionary by round-tripping through
 /// NSJSONSerialization. `Value` may be an object, array, number, bool,
 /// or string — same set NSJSONSerialization understands. Returns null
 /// on conversion failure (caller falls through to "userInfo unset").
-fn jsonValueToNSDictionary(allocator: std.mem.Allocator, value: std.json.Value) ?@import("macos.zig").objc.id {
+fn jsonValueToNSDictionary(allocator: std.mem.Allocator, value: std.json.Value) ?ObjcId {
     if (builtin.os.tag != .macos) return null;
     const macos = @import("macos.zig");
 
@@ -315,7 +333,7 @@ fn serializeValue(allocator: std.mem.Allocator, buf: *std.ArrayListUnmanaged(u8)
     }
 }
 
-fn appendNSStringEscaped(allocator: std.mem.Allocator, buf: *std.ArrayListUnmanaged(u8), ns_string: @import("macos.zig").objc.id) void {
+fn appendNSStringEscaped(allocator: std.mem.Allocator, buf: *std.ArrayListUnmanaged(u8), ns_string: ObjcId) void {
     if (@intFromPtr(ns_string) == 0) return;
     const macos = @import("macos.zig");
     const utf8 = macos.msgSend0(ns_string, "UTF8String");
