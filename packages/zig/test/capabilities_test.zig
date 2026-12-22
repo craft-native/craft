@@ -59,6 +59,7 @@ const declared_sources = [_]struct {
     .{ .namespace = "fileAssociations", .path = "src/bridge_file_associations.zig", .source = @embedFile("src/bridge_file_associations.zig") },
     .{ .namespace = "fs", .path = "src/bridge_fs.zig", .source = @embedFile("src/bridge_fs.zig") },
     .{ .namespace = "menu", .path = "src/bridge_menu.zig", .source = @embedFile("src/bridge_menu.zig") },
+    .{ .namespace = "midi", .path = "src/bridge_midi.zig", .source = @embedFile("src/bridge_midi.zig") },
     .{
         .namespace = "nativeUI",
         .path = "src/bridge_native_ui.zig",
@@ -77,6 +78,7 @@ const declared_sources = [_]struct {
     .{ .namespace = "speechRecognition", .path = "src/bridge_speech_recognition.zig", .source = @embedFile("src/bridge_speech_recognition.zig") },
     .{ .namespace = "system", .path = "src/bridge_system.zig", .source = @embedFile("src/bridge_system.zig") },
     .{ .namespace = "timers", .path = "src/bridge_timers.zig", .source = @embedFile("src/bridge_timers.zig") },
+    .{ .namespace = "vision", .path = "src/bridge_vision.zig", .source = @embedFile("src/bridge_vision.zig") },
     .{ .namespace = "window", .path = "src/bridge_window.zig", .source = @embedFile("src/bridge_window.zig") },
     .{
         .namespace = "prefs",
@@ -104,7 +106,7 @@ const windows_dispatcher_source = @embedFile("src/windows.zig");
 /// A ratchet, not a target. It exists so `undeclared` cannot quietly become
 /// where surfaces go to avoid being audited — the number may only ever be
 /// lowered, and lowering it is what "declaring a namespace" costs.
-const max_undeclared: usize = 19;
+const max_undeclared: usize = 17;
 
 /// The injected bridge script, so the channel list can be checked against the
 /// events the page actually subscribes to.

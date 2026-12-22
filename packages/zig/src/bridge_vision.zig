@@ -1,8 +1,40 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const bridge_error = @import("bridge_error.zig");
+const capabilities = @import("capabilities.zig");
 
 const BridgeError = bridge_error.BridgeError;
+
+/// Every action `VisionBridge.handleMessage` dispatches on.
+pub const A = struct {
+    pub const recognize_text = "recognizeText";
+    pub const detect_faces = "detectFaces";
+    pub const detect_barcodes = "detectBarcodes";
+};
+
+/// Capability table for `vision` on macOS (`VisionBridge`).
+/// Every action currently returns an empty results array while VNRequest
+/// execution is pending, so report each action unavailable rather than live.
+pub const capability_actions = [_]capabilities.ActionDecl{
+    .{
+        .name = A.recognize_text,
+        .reply = .result,
+        .status = .unavailable,
+        .reason = "Vision wiring pending",
+    },
+    .{
+        .name = A.detect_faces,
+        .reply = .result,
+        .status = .unavailable,
+        .reason = "Vision wiring pending",
+    },
+    .{
+        .name = A.detect_barcodes,
+        .reply = .result,
+        .status = .unavailable,
+        .reason = "Vision wiring pending",
+    },
+};
 
 /// Vision framework bridge — OCR, face detection, barcode scanning.
 ///
@@ -28,9 +60,9 @@ pub const VisionBridge = struct {
     pub fn deinit(_: *Self) void {}
 
     pub fn handleMessage(self: *Self, action: []const u8, _: []const u8) !void {
-        if (std.mem.eql(u8, action, "recognizeText") or
-            std.mem.eql(u8, action, "detectFaces") or
-            std.mem.eql(u8, action, "detectBarcodes"))
+        if (std.mem.eql(u8, action, A.recognize_text) or
+            std.mem.eql(u8, action, A.detect_faces) or
+            std.mem.eql(u8, action, A.detect_barcodes))
         {
             bridge_error.sendResultToJS(self.allocator, action, "{\"results\":[],\"reason\":\"Vision wiring pending\"}");
         } else return BridgeError.UnknownAction;

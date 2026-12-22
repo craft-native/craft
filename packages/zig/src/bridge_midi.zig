@@ -1,8 +1,45 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const bridge_error = @import("bridge_error.zig");
+const capabilities = @import("capabilities.zig");
 
 const BridgeError = bridge_error.BridgeError;
+
+/// Every action `MIDIBridge.handleMessage` dispatches on.
+pub const A = struct {
+    pub const list_sources = "listSources";
+    pub const list_destinations = "listDestinations";
+    pub const send = "send";
+    pub const subscribe = "subscribe";
+    pub const unsubscribe = "unsubscribe";
+};
+
+/// Capability table for `midi` on macOS (`MIDIBridge`).
+/// Endpoint enumeration is live via CoreMIDI; `send`, `subscribe`, and
+/// `unsubscribe` return `ok: false` pending MIDIClient/MIDIPort wiring, so
+/// report them unavailable rather than overclaiming live I/O.
+pub const capability_actions = [_]capabilities.ActionDecl{
+    .{ .name = A.list_sources, .reply = .result },
+    .{ .name = A.list_destinations, .reply = .result },
+    .{
+        .name = A.send,
+        .reply = .result,
+        .status = .unavailable,
+        .reason = "CoreMIDI port wiring pending",
+    },
+    .{
+        .name = A.subscribe,
+        .reply = .result,
+        .status = .unavailable,
+        .reason = "CoreMIDI port wiring pending",
+    },
+    .{
+        .name = A.unsubscribe,
+        .reply = .result,
+        .status = .unavailable,
+        .reason = "CoreMIDI port wiring pending",
+    },
+};
 
 /// CoreMIDI bridge — list endpoints, send and receive messages.
 ///
@@ -31,13 +68,13 @@ pub const MIDIBridge = struct {
     pub fn deinit(_: *Self) void {}
 
     pub fn handleMessage(self: *Self, action: []const u8, _: []const u8) !void {
-        if (std.mem.eql(u8, action, "listSources")) {
+        if (std.mem.eql(u8, action, A.list_sources)) {
             try self.listEndpoints("listSources", true);
-        } else if (std.mem.eql(u8, action, "listDestinations")) {
+        } else if (std.mem.eql(u8, action, A.list_destinations)) {
             try self.listEndpoints("listDestinations", false);
-        } else if (std.mem.eql(u8, action, "send") or
-            std.mem.eql(u8, action, "subscribe") or
-            std.mem.eql(u8, action, "unsubscribe"))
+        } else if (std.mem.eql(u8, action, A.send) or
+            std.mem.eql(u8, action, A.subscribe) or
+            std.mem.eql(u8, action, A.unsubscribe))
         {
             // The send / subscribe paths need MIDIClient + MIDIPort
             // wiring + a lock-free queue for the read callback. Surface

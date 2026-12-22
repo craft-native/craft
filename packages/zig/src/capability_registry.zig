@@ -34,6 +34,7 @@ const bridge_keychain = @import("bridge_keychain.zig");
 const bridge_local_server = @import("bridge_local_server.zig");
 const bridge_log = @import("bridge_log.zig");
 const bridge_menu = @import("bridge_menu.zig");
+const bridge_midi = @import("bridge_midi.zig");
 const bridge_native_ui = @import("bridge_native_ui_actions.zig");
 const bridge_network = @import("bridge_network.zig");
 const bridge_notification = @import("bridge_notification.zig");
@@ -50,6 +51,7 @@ const bridge_speech_recognition = @import("bridge_speech_recognition.zig");
 const bridge_system = @import("bridge_system.zig");
 const bridge_timers = @import("bridge_timers.zig");
 const bridge_tray = @import("bridge_tray.zig");
+const bridge_vision = @import("bridge_vision.zig");
 const bridge_window = @import("bridge_window.zig");
 
 pub const registry = [_]capabilities.NamespaceDecl{
@@ -92,7 +94,7 @@ pub const registry = [_]capabilities.NamespaceDecl{
     .{ .name = "log", .status = .declared, .actions = &bridge_log.capability_actions },
     .{ .name = "menu", .status = .declared, .actions = &bridge_menu.capability_actions },
     .{ .name = "menubarCollapse", .status = .undeclared },
-    .{ .name = "midi", .status = .undeclared },
+    .{ .name = "midi", .status = .declared, .actions = &bridge_midi.capability_actions },
     .{ .name = "nativeUI", .status = .declared, .actions = &bridge_native_ui.capability_actions },
     .{ .name = "network", .status = .declared, .actions = &bridge_network.capability_actions },
     .{ .name = "notification", .status = .declared, .actions = &bridge_notification.capability_actions },
@@ -117,7 +119,7 @@ pub const registry = [_]capabilities.NamespaceDecl{
     .{ .name = "touchbar", .status = .undeclared },
     .{ .name = "tray", .status = .declared, .actions = &bridge_tray.capability_actions },
     .{ .name = "updater", .status = .unavailable, .reason = "the Sparkle framework is not linked into this build, so every updater call reaches a null SUUpdater" },
-    .{ .name = "vision", .status = .undeclared },
+    .{ .name = "vision", .status = .declared, .actions = &bridge_vision.capability_actions },
     .{ .name = "window", .status = .declared, .actions = &bridge_window.capability_actions },
 };
 
