@@ -1,8 +1,24 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const bridge_error = @import("bridge_error.zig");
+const capabilities = @import("capabilities.zig");
 
 const BridgeError = bridge_error.BridgeError;
+const ObjcId = if (builtin.os.tag == .macos) @import("macos.zig").objc.id else *anyopaque;
+
+/// Every action `TagsBridge.handleMessage` dispatches on.
+pub const A = struct {
+    pub const get = "get";
+    pub const set = "set";
+    pub const clear = "clear";
+};
+
+/// Capability table for `tags` on macOS (`TagsBridge`).
+pub const capability_actions = [_]capabilities.ActionDecl{
+    .{ .name = A.get, .reply = .result },
+    .{ .name = A.set, .reply = .result },
+    .{ .name = A.clear, .reply = .result },
+};
 
 extern "c" fn getxattr(path: [*:0]const u8, name: [*:0]const u8, value: ?[*]u8, size: usize, position: u32, options: c_int) isize;
 extern "c" fn setxattr(path: [*:0]const u8, name: [*:0]const u8, value: [*]const u8, size: usize, position: u32, options: c_int) c_int;
@@ -28,7 +44,7 @@ pub const TagsBridge = struct {
     pub fn deinit(_: *Self) void {}
 
     pub fn handleMessage(self: *Self, action: []const u8, data: []const u8) !void {
-        if (std.mem.eql(u8, action, "get")) try self.getTags(data) else if (std.mem.eql(u8, action, "set")) try self.setTags(data) else if (std.mem.eql(u8, action, "clear")) try self.clearTags(data) else return BridgeError.UnknownAction;
+        if (std.mem.eql(u8, action, A.get)) try self.getTags(data) else if (std.mem.eql(u8, action, A.set)) try self.setTags(data) else if (std.mem.eql(u8, action, A.clear)) try self.clearTags(data) else return BridgeError.UnknownAction;
     }
 
     fn getTags(self: *Self, data: []const u8) !void {
@@ -162,7 +178,7 @@ pub const TagsBridge = struct {
     }
 };
 
-fn appendNSStringEscaped(allocator: std.mem.Allocator, buf: *std.ArrayListUnmanaged(u8), ns_string: @import("macos.zig").objc.id) void {
+fn appendNSStringEscaped(allocator: std.mem.Allocator, buf: *std.ArrayListUnmanaged(u8), ns_string: ObjcId) void {
     if (@intFromPtr(ns_string) == 0) return;
     const macos = @import("macos.zig");
     const utf8 = macos.msgSend0(ns_string, "UTF8String");

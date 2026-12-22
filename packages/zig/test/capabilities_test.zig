@@ -55,6 +55,7 @@ const declared_sources = [_]struct {
     .{ .namespace = "autoLaunch", .path = "src/bridge_autolaunch.zig", .source = @embedFile("src/bridge_autolaunch.zig") },
     .{ .namespace = "bluetooth", .path = "src/bridge_bluetooth.zig", .source = @embedFile("src/bridge_bluetooth.zig") },
     .{ .namespace = "bonjour", .path = "src/bridge_bonjour.zig", .source = @embedFile("src/bridge_bonjour.zig") },
+    .{ .namespace = "continuityCamera", .path = "src/bridge_continuity_camera.zig", .source = @embedFile("src/bridge_continuity_camera.zig") },
     .{ .namespace = "coreml", .path = "src/bridge_coreml.zig", .source = @embedFile("src/bridge_coreml.zig") },
     .{ .namespace = "crashReporter", .path = "src/bridge_crash_reporter.zig", .source = @embedFile("src/bridge_crash_reporter.zig") },
     .{ .namespace = "dialog", .path = "src/bridge_dialog.zig", .source = @embedFile("src/bridge_dialog.zig") },
@@ -82,6 +83,7 @@ const declared_sources = [_]struct {
     .{ .namespace = "speechRecognition", .path = "src/bridge_speech_recognition.zig", .source = @embedFile("src/bridge_speech_recognition.zig") },
     .{ .namespace = "spotlight", .path = "src/bridge_spotlight.zig", .source = @embedFile("src/bridge_spotlight.zig") },
     .{ .namespace = "system", .path = "src/bridge_system.zig", .source = @embedFile("src/bridge_system.zig") },
+    .{ .namespace = "tags", .path = "src/bridge_tags.zig", .source = @embedFile("src/bridge_tags.zig") },
     .{ .namespace = "timers", .path = "src/bridge_timers.zig", .source = @embedFile("src/bridge_timers.zig") },
     .{ .namespace = "touchbar", .path = "src/bridge_touchbar.zig", .source = @embedFile("src/bridge_touchbar.zig") },
     .{ .namespace = "vision", .path = "src/bridge_vision.zig", .source = @embedFile("src/bridge_vision.zig") },
@@ -112,7 +114,7 @@ const windows_dispatcher_source = @embedFile("src/windows.zig");
 /// A ratchet, not a target. It exists so `undeclared` cannot quietly become
 /// where surfaces go to avoid being audited — the number may only ever be
 /// lowered, and lowering it is what "declaring a namespace" costs.
-const max_undeclared: usize = 11;
+const max_undeclared: usize = 9;
 
 /// The injected bridge script, so the channel list can be checked against the
 /// events the page actually subscribes to.
@@ -565,6 +567,7 @@ const field_checked = [_]struct {
     .{ .namespace = "shell", .source = @embedFile("src/bridge_shell.zig") },
     .{ .namespace = "shortcuts", .source = @embedFile("src/bridge_shortcuts.zig") },
     .{ .namespace = "spotlight", .source = @embedFile("src/bridge_spotlight.zig") },
+    .{ .namespace = "tags", .source = @embedFile("src/bridge_tags.zig") },
 };
 
 /// The body of `fn <action>(...)`, from its signature to the next `    fn `.

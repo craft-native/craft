@@ -1,8 +1,20 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const bridge_error = @import("bridge_error.zig");
+const capabilities = @import("capabilities.zig");
 
 const BridgeError = bridge_error.BridgeError;
+const ObjcId = if (builtin.os.tag == .macos) @import("macos.zig").objc.id else *anyopaque;
+
+/// Every action `ContinuityCameraBridge.handleMessage` dispatches on.
+pub const A = struct {
+    pub const list_cameras = "listCameras";
+};
+
+/// Capability table for `continuityCamera` on macOS (`ContinuityCameraBridge`).
+pub const capability_actions = [_]capabilities.ActionDecl{
+    .{ .name = A.list_cameras, .reply = .result },
+};
 
 /// Continuity Camera — using an iPhone (or other paired iOS device)
 /// as a webcam for the Mac.
@@ -30,7 +42,7 @@ pub const ContinuityCameraBridge = struct {
     pub fn deinit(_: *Self) void {}
 
     pub fn handleMessage(self: *Self, action: []const u8, _: []const u8) !void {
-        if (std.mem.eql(u8, action, "listCameras")) try self.listCameras() else return BridgeError.UnknownAction;
+        if (std.mem.eql(u8, action, A.list_cameras)) try self.listCameras() else return BridgeError.UnknownAction;
     }
 
     fn listCameras(self: *Self) !void {
@@ -79,7 +91,7 @@ pub const ContinuityCameraBridge = struct {
     }
 };
 
-fn appendCamera(allocator: std.mem.Allocator, buf: *std.ArrayListUnmanaged(u8), device: @import("macos.zig").objc.id) !void {
+fn appendCamera(allocator: std.mem.Allocator, buf: *std.ArrayListUnmanaged(u8), device: ObjcId) !void {
     const macos = @import("macos.zig");
 
     try buf.append(allocator, '{');
@@ -104,7 +116,7 @@ fn appendCamera(allocator: std.mem.Allocator, buf: *std.ArrayListUnmanaged(u8), 
     try buf.append(allocator, '}');
 }
 
-fn appendNSStringEscaped(allocator: std.mem.Allocator, buf: *std.ArrayListUnmanaged(u8), ns_string: @import("macos.zig").objc.id) void {
+fn appendNSStringEscaped(allocator: std.mem.Allocator, buf: *std.ArrayListUnmanaged(u8), ns_string: ObjcId) void {
     if (@intFromPtr(ns_string) == 0) return;
     const macos = @import("macos.zig");
     const utf8 = macos.msgSend0(ns_string, "UTF8String");

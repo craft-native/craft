@@ -26,6 +26,7 @@ const bridge_bluetooth = @import("bridge_bluetooth.zig");
 const bridge_bonjour = @import("bridge_bonjour.zig");
 const bridge_capabilities = @import("bridge_capabilities.zig");
 const bridge_clipboard = @import("bridge_clipboard_actions.zig");
+const bridge_continuity_camera = @import("bridge_continuity_camera.zig");
 const bridge_coreml = @import("bridge_coreml.zig");
 const bridge_crash_reporter = @import("bridge_crash_reporter.zig");
 const bridge_dialog = @import("bridge_dialog.zig");
@@ -54,6 +55,7 @@ const bridge_shortcuts = @import("bridge_shortcuts.zig");
 const bridge_speech_recognition = @import("bridge_speech_recognition.zig");
 const bridge_spotlight = @import("bridge_spotlight.zig");
 const bridge_system = @import("bridge_system.zig");
+const bridge_tags = @import("bridge_tags.zig");
 const bridge_timers = @import("bridge_timers.zig");
 const bridge_touchbar = @import("bridge_touchbar.zig");
 const bridge_tray = @import("bridge_tray.zig");
@@ -81,7 +83,7 @@ pub const registry = [_]capabilities.NamespaceDecl{
     // to have capabilities" from "capabilities says this is missing".
     .{ .name = "capabilities", .status = .declared, .actions = &bridge_capabilities.capability_actions },
     .{ .name = "clipboard", .status = .declared, .actions = &bridge_clipboard.capability_actions },
-    .{ .name = "continuityCamera", .status = .undeclared },
+    .{ .name = "continuityCamera", .status = .declared, .actions = &bridge_continuity_camera.capability_actions },
     .{ .name = "coreml", .status = .declared, .actions = &bridge_coreml.capability_actions },
     .{ .name = "crashReporter", .status = .declared, .actions = &bridge_crash_reporter.capability_actions },
     .{ .name = "dialog", .status = .declared, .actions = &bridge_dialog.capability_actions },
@@ -120,7 +122,7 @@ pub const registry = [_]capabilities.NamespaceDecl{
     .{ .name = "speechRecognition", .status = .declared, .actions = &bridge_speech_recognition.capability_actions },
     .{ .name = "spotlight", .status = .declared, .actions = &bridge_spotlight.capability_actions },
     .{ .name = "system", .status = .declared, .actions = &bridge_system.capability_actions },
-    .{ .name = "tags", .status = .undeclared },
+    .{ .name = "tags", .status = .declared, .actions = &bridge_tags.capability_actions },
     .{ .name = "timers", .status = .declared, .actions = &bridge_timers.capability_actions },
     .{ .name = "touchbar", .status = .declared, .actions = &bridge_touchbar.capability_actions },
     .{ .name = "tray", .status = .declared, .actions = &bridge_tray.capability_actions },
