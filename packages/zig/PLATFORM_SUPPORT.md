@@ -30,24 +30,31 @@ hang and it does not silently succeed.
 
 | Namespace | What it covers | macOS | Windows | Linux |
 |-----------|----------------|-------|---------|-------|
-| `window` | Named windows, parent and modal ownership, size, position, state, fullscreen, `executeJavaScript`, window events | yes | yes | yes |
+| `window` | Named windows, parent and modal ownership, size, position, state, fullscreen, `executeJavaScript`, window events, drag regions, isolated `dataStore` profiles | yes | yes | yes |
 | `clipboard` | `readText`, `writeText` | yes | yes | yes |
 | `notification` | `show`, `schedule`, `requestPermission` | yes | yes | yes |
 | `menu` | `craft.menu.set`, `addItem`, `removeItem`, `enableItem`, `disableItem`, `checkItem`, `uncheckItem`, `setItemLabel`, `onAction`, roles, accelerators | yes | yes | yes |
 | `dialog` | `showOpenDialog` (file, files, folder), `showSaveDialog`, `showAlert`, `showConfirm`, `showMessageBox` | yes | yes | yes |
 | `nativeUI` | `showContextMenu`, `onContextMenuAction` | yes | yes | yes |
 | `app` | `quit`, `relaunch`, `onSecondInstance` | yes | yes | yes |
+| `tray` | `setTitle`, `setTooltip`, `setIcon`, `setMenu`, `setVisible`, `setClickToToggle`, click and menu callbacks | yes | yes | yes |
+| `timers` | Native background `schedule`, `cancel` deadlines | yes | yes | yes |
+| `autoLaunch` | Login-item `enable`, `disable`, `isEnabled` | yes | yes | yes |
+| `fs` | File/directory read, write, stat, copy, move, delete (`watch`/`unwatch` return `PLATFORM_NOT_SUPPORTED` off macOS) | yes | yes | yes |
+| `shell` | `openUrl`, `openPath`, `showInFinder`, guarded `exec`/`spawn`/`kill`, env helpers | yes | yes | yes |
+| `prefs` | Persistent key/value preferences (`get`, `set`, `remove`, `clear`, `keys`, `getAll`) | yes | yes | yes |
+| `log` | Host logging (`debug`, `info`, `warn`, `error`) | yes | yes | yes |
+| `capabilities` | Runtime capability registry queries | yes | yes | yes |
 
 <!-- desktop-bridge-table:end -->
 
 Delivered to the page without a request, on all three: `craft.deepLink.onUrl`
 and `getInitialUrl`, and `craft.onFileDrop`.
 
-Every other namespace is macOS only: `fs`, `shell`, `keychain`, `tray`,
-`shortcuts`, `updater`, `system`, `power`, `network`, `bluetooth`, `screen`,
-`prefs`, `capabilities`, the rest of `nativeUI` (sidebars, split views, Quick
-Look), the rest of `app` (`getInfo`, Dock icon, badge, bounce), the Dock menu,
-and `dialog.showColorPicker`.
+Every other namespace is macOS only: `keychain`, `shortcuts`, `updater`,
+`system`, `power`, `network`, `bluetooth`, `screen`, the rest of `nativeUI`
+(sidebars, split views, Quick Look), the rest of `app` (`getInfo`, Dock icon,
+badge, bounce), the Dock menu, and `dialog.showColorPicker`.
 
 ### Where the platforms differ
 

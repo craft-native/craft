@@ -33,7 +33,7 @@ describe('Windows WebView2 COM contract', () => {
   })
 
   it('resolves a writable per-user WebView2 user data folder outside Program Files (#668)', () => {
-    expect(windowsSource).toContain('fn resolveWebView2UserDataFolder(allocator: std.mem.Allocator) ?[:0]u16')
+    expect(windowsSource).toContain('fn resolveWebView2UserDataFolder(allocator: std.mem.Allocator, data_store: ?[]const u8) ?[:0]u16')
     expect(windowsSource).toContain('if (user_data_folder) |udf| udf.ptr else null,')
     expect(windowsSource).toContain('{s}\\\\Craft\\\\WebView2\\\\{x}')
   })
