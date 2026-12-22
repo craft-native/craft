@@ -1,8 +1,39 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const bridge_error = @import("bridge_error.zig");
+const capabilities = @import("capabilities.zig");
 
 const BridgeError = bridge_error.BridgeError;
+
+/// Every action `TouchBarBridge.handleMessageInternal` dispatches on.
+pub const A = struct {
+    pub const set_items = "setItems";
+    pub const add_item = "addItem";
+    pub const remove_item = "removeItem";
+    pub const update_item = "updateItem";
+    pub const set_item_label = "setItemLabel";
+    pub const set_item_icon = "setItemIcon";
+    pub const set_item_enabled = "setItemEnabled";
+    pub const set_slider_value = "setSliderValue";
+    pub const clear = "clear";
+    pub const show = "show";
+    pub const hide = "hide";
+};
+
+/// Capability table for `touchbar` on macOS (`TouchBarBridge`).
+pub const capability_actions = [_]capabilities.ActionDecl{
+    .{ .name = A.set_items, .reply = .none },
+    .{ .name = A.add_item, .reply = .none },
+    .{ .name = A.remove_item, .reply = .none },
+    .{ .name = A.update_item, .reply = .none },
+    .{ .name = A.set_item_label, .reply = .none },
+    .{ .name = A.set_item_icon, .reply = .none },
+    .{ .name = A.set_item_enabled, .reply = .none },
+    .{ .name = A.set_slider_value, .reply = .none },
+    .{ .name = A.clear, .reply = .none },
+    .{ .name = A.show, .reply = .none },
+    .{ .name = A.hide, .reply = .none },
+};
 
 /// Touch Bar item types
 pub const TouchBarItemType = enum {
@@ -53,27 +84,27 @@ pub const TouchBarBridge = struct {
     }
 
     fn handleMessageInternal(self: *Self, action: []const u8, data: []const u8) !void {
-        if (std.mem.eql(u8, action, "setItems")) {
+        if (std.mem.eql(u8, action, A.set_items)) {
             try self.setItems(data);
-        } else if (std.mem.eql(u8, action, "addItem")) {
+        } else if (std.mem.eql(u8, action, A.add_item)) {
             try self.addItem(data);
-        } else if (std.mem.eql(u8, action, "removeItem")) {
+        } else if (std.mem.eql(u8, action, A.remove_item)) {
             try self.removeItem(data);
-        } else if (std.mem.eql(u8, action, "updateItem")) {
+        } else if (std.mem.eql(u8, action, A.update_item)) {
             try self.updateItem(data);
-        } else if (std.mem.eql(u8, action, "setItemLabel")) {
+        } else if (std.mem.eql(u8, action, A.set_item_label)) {
             try self.setItemLabel(data);
-        } else if (std.mem.eql(u8, action, "setItemIcon")) {
+        } else if (std.mem.eql(u8, action, A.set_item_icon)) {
             try self.setItemIcon(data);
-        } else if (std.mem.eql(u8, action, "setItemEnabled")) {
+        } else if (std.mem.eql(u8, action, A.set_item_enabled)) {
             try self.setItemEnabled(data);
-        } else if (std.mem.eql(u8, action, "setSliderValue")) {
+        } else if (std.mem.eql(u8, action, A.set_slider_value)) {
             try self.setSliderValue(data);
-        } else if (std.mem.eql(u8, action, "clear")) {
+        } else if (std.mem.eql(u8, action, A.clear)) {
             try self.clear();
-        } else if (std.mem.eql(u8, action, "show")) {
+        } else if (std.mem.eql(u8, action, A.show)) {
             try self.show();
-        } else if (std.mem.eql(u8, action, "hide")) {
+        } else if (std.mem.eql(u8, action, A.hide)) {
             try self.hide();
         } else {
             return BridgeError.UnknownAction;

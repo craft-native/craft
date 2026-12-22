@@ -76,8 +76,10 @@ const declared_sources = [_]struct {
     .{ .namespace = "shell", .path = "src/bridge_shell.zig", .source = @embedFile("src/bridge_shell.zig") },
     .{ .namespace = "shortcuts", .path = "src/bridge_shortcuts.zig", .source = @embedFile("src/bridge_shortcuts.zig") },
     .{ .namespace = "speechRecognition", .path = "src/bridge_speech_recognition.zig", .source = @embedFile("src/bridge_speech_recognition.zig") },
+    .{ .namespace = "spotlight", .path = "src/bridge_spotlight.zig", .source = @embedFile("src/bridge_spotlight.zig") },
     .{ .namespace = "system", .path = "src/bridge_system.zig", .source = @embedFile("src/bridge_system.zig") },
     .{ .namespace = "timers", .path = "src/bridge_timers.zig", .source = @embedFile("src/bridge_timers.zig") },
+    .{ .namespace = "touchbar", .path = "src/bridge_touchbar.zig", .source = @embedFile("src/bridge_touchbar.zig") },
     .{ .namespace = "vision", .path = "src/bridge_vision.zig", .source = @embedFile("src/bridge_vision.zig") },
     .{ .namespace = "window", .path = "src/bridge_window.zig", .source = @embedFile("src/bridge_window.zig") },
     .{
@@ -106,7 +108,7 @@ const windows_dispatcher_source = @embedFile("src/windows.zig");
 /// A ratchet, not a target. It exists so `undeclared` cannot quietly become
 /// where surfaces go to avoid being audited — the number may only ever be
 /// lowered, and lowering it is what "declaring a namespace" costs.
-const max_undeclared: usize = 17;
+const max_undeclared: usize = 15;
 
 /// The injected bridge script, so the channel list can be checked against the
 /// events the page actually subscribes to.
@@ -555,6 +557,7 @@ const field_checked = [_]struct {
     .{ .namespace = "serviceMenu", .source = @embedFile("src/bridge_service_menu.zig") },
     .{ .namespace = "shell", .source = @embedFile("src/bridge_shell.zig") },
     .{ .namespace = "shortcuts", .source = @embedFile("src/bridge_shortcuts.zig") },
+    .{ .namespace = "spotlight", .source = @embedFile("src/bridge_spotlight.zig") },
 };
 
 /// The body of `fn <action>(...)`, from its signature to the next `    fn `.

@@ -1,8 +1,31 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const bridge_error = @import("bridge_error.zig");
+const capabilities = @import("capabilities.zig");
 
 const BridgeError = bridge_error.BridgeError;
+
+/// Every action `SpotlightBridge.handleMessage` dispatches on.
+pub const A = struct {
+    pub const index = "index";
+    pub const index_items = "indexItems";
+    pub const remove = "remove";
+    pub const delete_items = "deleteItems";
+    pub const delete_items_in_domain = "deleteItemsInDomain";
+    pub const remove_all = "removeAll";
+    pub const delete_all_items = "deleteAllItems";
+};
+
+/// Capability table for `spotlight` on macOS (`SpotlightBridge`).
+pub const capability_actions = [_]capabilities.ActionDecl{
+    .{ .name = A.index, .reply = .result },
+    .{ .name = A.index_items, .reply = .result },
+    .{ .name = A.remove, .reply = .result },
+    .{ .name = A.delete_items, .reply = .result },
+    .{ .name = A.delete_items_in_domain, .reply = .result },
+    .{ .name = A.remove_all, .reply = .result },
+    .{ .name = A.delete_all_items, .reply = .result },
+};
 
 pub const SpotlightBridge = struct {
     allocator: std.mem.Allocator,
@@ -29,13 +52,13 @@ pub const SpotlightBridge = struct {
     pub fn handleMessage(self: *Self, action: []const u8, data: []const u8) !void {
         if (builtin.os.tag != .macos) return BridgeError.PlatformNotSupported;
 
-        if (std.mem.eql(u8, action, "index") or std.mem.eql(u8, action, "indexItems")) {
+        if (std.mem.eql(u8, action, A.index) or std.mem.eql(u8, action, A.index_items)) {
             try self.index(data);
-        } else if (std.mem.eql(u8, action, "remove") or std.mem.eql(u8, action, "deleteItems")) {
+        } else if (std.mem.eql(u8, action, A.remove) or std.mem.eql(u8, action, A.delete_items)) {
             try self.deleteItems(data);
-        } else if (std.mem.eql(u8, action, "deleteItemsInDomain")) {
+        } else if (std.mem.eql(u8, action, A.delete_items_in_domain)) {
             try self.deleteItemsInDomain(data);
-        } else if (std.mem.eql(u8, action, "removeAll") or std.mem.eql(u8, action, "deleteAllItems")) {
+        } else if (std.mem.eql(u8, action, A.remove_all) or std.mem.eql(u8, action, A.delete_all_items)) {
             try self.deleteAllItems();
         } else return BridgeError.UnknownAction;
     }

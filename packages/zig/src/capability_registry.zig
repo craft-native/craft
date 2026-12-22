@@ -48,8 +48,10 @@ const bridge_service_menu = @import("bridge_service_menu.zig");
 const bridge_shell = @import("bridge_shell.zig");
 const bridge_shortcuts = @import("bridge_shortcuts.zig");
 const bridge_speech_recognition = @import("bridge_speech_recognition.zig");
+const bridge_spotlight = @import("bridge_spotlight.zig");
 const bridge_system = @import("bridge_system.zig");
 const bridge_timers = @import("bridge_timers.zig");
+const bridge_touchbar = @import("bridge_touchbar.zig");
 const bridge_tray = @import("bridge_tray.zig");
 const bridge_vision = @import("bridge_vision.zig");
 const bridge_window = @import("bridge_window.zig");
@@ -112,11 +114,11 @@ pub const registry = [_]capabilities.NamespaceDecl{
     .{ .name = "shortcuts", .status = .declared, .actions = &bridge_shortcuts.capability_actions },
     .{ .name = "speech", .status = .undeclared },
     .{ .name = "speechRecognition", .status = .declared, .actions = &bridge_speech_recognition.capability_actions },
-    .{ .name = "spotlight", .status = .undeclared },
+    .{ .name = "spotlight", .status = .declared, .actions = &bridge_spotlight.capability_actions },
     .{ .name = "system", .status = .declared, .actions = &bridge_system.capability_actions },
     .{ .name = "tags", .status = .undeclared },
     .{ .name = "timers", .status = .declared, .actions = &bridge_timers.capability_actions },
-    .{ .name = "touchbar", .status = .undeclared },
+    .{ .name = "touchbar", .status = .declared, .actions = &bridge_touchbar.capability_actions },
     .{ .name = "tray", .status = .declared, .actions = &bridge_tray.capability_actions },
     .{ .name = "updater", .status = .unavailable, .reason = "the Sparkle framework is not linked into this build, so every updater call reaches a null SUUpdater" },
     .{ .name = "vision", .status = .declared, .actions = &bridge_vision.capability_actions },
