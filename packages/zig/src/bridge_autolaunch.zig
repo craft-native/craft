@@ -1,10 +1,23 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const bridge_error = @import("bridge_error.zig");
+const capabilities = @import("capabilities.zig");
 const desktop_deep_link = @import("desktop_deep_link.zig");
 const io_context = @import("io_context.zig");
 
 const BridgeError = bridge_error.BridgeError;
+
+pub const A = struct {
+    pub const enable = "enable";
+    pub const disable = "disable";
+    pub const is_enabled = "isEnabled";
+};
+
+pub const capability_actions = [_]capabilities.ActionDecl{
+    .{ .name = A.enable, .reply = .result },
+    .{ .name = A.disable, .reply = .result },
+    .{ .name = A.is_enabled, .reply = .result },
+};
 
 // Desktop "open at login" support (#588):
 // - macOS: SMAppService.mainAppService (Ventura 13+) via runtime objc lookup.
@@ -161,11 +174,11 @@ pub const AutoLaunchBridge = struct {
     }
 
     pub fn handleMessage(self: *Self, action: []const u8, data: []const u8) !void {
-        if (std.mem.eql(u8, action, "enable")) {
+        if (std.mem.eql(u8, action, A.enable)) {
             try self.enable(data);
-        } else if (std.mem.eql(u8, action, "disable")) {
+        } else if (std.mem.eql(u8, action, A.disable)) {
             try self.disable();
-        } else if (std.mem.eql(u8, action, "isEnabled")) {
+        } else if (std.mem.eql(u8, action, A.is_enabled)) {
             try self.isEnabled();
         } else {
             return BridgeError.UnknownAction;

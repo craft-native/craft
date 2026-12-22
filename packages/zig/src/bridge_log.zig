@@ -1,9 +1,18 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const bridge_error = @import("bridge_error.zig");
+const capabilities = @import("capabilities.zig");
 const host_log = @import("log.zig");
 
 const BridgeError = bridge_error.BridgeError;
+
+pub const A = struct {
+    pub const log = "log";
+};
+
+pub const capability_actions = [_]capabilities.ActionDecl{
+    .{ .name = A.log, .reply = .result },
+};
 
 /// The page's own log, forwarded to the same sink as craft's.
 ///
@@ -63,7 +72,7 @@ pub const LogBridge = struct {
     pub fn deinit(_: *Self) void {}
 
     pub fn handleMessage(self: *Self, action: []const u8, data: []const u8) !void {
-        if (std.mem.eql(u8, action, "log")) try self.log(data) else return BridgeError.UnknownAction;
+        if (std.mem.eql(u8, action, A.log)) try self.log(data) else return BridgeError.UnknownAction;
     }
 
     fn log(self: *Self, data: []const u8) !void {

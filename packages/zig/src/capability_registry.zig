@@ -19,9 +19,11 @@
 
 pub const capabilities = @import("capabilities.zig");
 const bridge_app = @import("bridge_app.zig");
+const bridge_autolaunch = @import("bridge_autolaunch.zig");
 const bridge_capabilities = @import("bridge_capabilities.zig");
 const bridge_clipboard = @import("bridge_clipboard_actions.zig");
 const bridge_haptics = @import("bridge_haptics.zig");
+const bridge_log = @import("bridge_log.zig");
 const bridge_prefs = @import("bridge_prefs_actions.zig");
 const bridge_screen = @import("bridge_screen_actions.zig");
 const bridge_timers = @import("bridge_timers.zig");
@@ -40,7 +42,7 @@ pub const registry = [_]capabilities.NamespaceDecl{
     .{ .name = "app", .status = .declared, .actions = &bridge_app.capability_actions },
     .{ .name = "appleScript", .status = .undeclared },
     .{ .name = "audio", .status = .undeclared },
-    .{ .name = "autoLaunch", .status = .undeclared },
+    .{ .name = "autoLaunch", .status = .declared, .actions = &bridge_autolaunch.capability_actions },
     .{ .name = "biometric", .status = .undeclared },
     .{ .name = "bluetooth", .status = .undeclared },
     .{ .name = "bonjour", .status = .undeclared },
@@ -64,7 +66,7 @@ pub const registry = [_]capabilities.NamespaceDecl{
     .{ .name = "keychain", .status = .undeclared },
     .{ .name = "localServer", .status = .undeclared },
     .{ .name = "location", .status = .undeclared },
-    .{ .name = "log", .status = .undeclared },
+    .{ .name = "log", .status = .declared, .actions = &bridge_log.capability_actions },
     .{ .name = "menu", .status = .undeclared },
     .{ .name = "menubarCollapse", .status = .undeclared },
     .{ .name = "midi", .status = .undeclared },
@@ -137,12 +139,12 @@ const desktop_tray_actions = [_]capabilities.ActionDecl{
 /// Namespaces routed by `linux.zig` (`onScriptMessage` + `handleDesktopAction`).
 pub const linux_registry = [_]capabilities.NamespaceDecl{
     .{ .name = "app", .status = .declared, .actions = &desktop_app_actions },
-    .{ .name = "autoLaunch", .status = .undeclared },
+    .{ .name = "autoLaunch", .status = .declared, .actions = &bridge_autolaunch.capability_actions },
     .{ .name = "capabilities", .status = .declared, .actions = &bridge_capabilities.capability_actions },
     .{ .name = "clipboard", .status = .declared, .actions = &desktop_clipboard_actions },
     .{ .name = "dialog", .status = .undeclared },
     .{ .name = "fs", .status = .undeclared },
-    .{ .name = "log", .status = .undeclared },
+    .{ .name = "log", .status = .declared, .actions = &bridge_log.capability_actions },
     .{ .name = "menu", .status = .undeclared },
     .{ .name = "nativeUI", .status = .undeclared },
     .{ .name = "notification", .status = .undeclared },
@@ -156,13 +158,13 @@ pub const linux_registry = [_]capabilities.NamespaceDecl{
 /// Namespaces routed by `windows.zig` (`WebMessageReceivedHandler.invoke` + `handleDesktopAction`).
 pub const windows_registry = [_]capabilities.NamespaceDecl{
     .{ .name = "app", .status = .declared, .actions = &desktop_app_actions },
-    .{ .name = "autoLaunch", .status = .undeclared },
+    .{ .name = "autoLaunch", .status = .declared, .actions = &bridge_autolaunch.capability_actions },
     .{ .name = "capabilities", .status = .declared, .actions = &bridge_capabilities.capability_actions },
     .{ .name = "clipboard", .status = .declared, .actions = &desktop_clipboard_actions },
     .{ .name = "dialog", .status = .undeclared },
     .{ .name = "fileDrop", .status = .undeclared },
     .{ .name = "fs", .status = .undeclared },
-    .{ .name = "log", .status = .undeclared },
+    .{ .name = "log", .status = .declared, .actions = &bridge_log.capability_actions },
     .{ .name = "menu", .status = .undeclared },
     .{ .name = "nativeUI", .status = .undeclared },
     .{ .name = "notification", .status = .undeclared },
