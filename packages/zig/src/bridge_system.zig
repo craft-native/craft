@@ -1,8 +1,45 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const bridge_error = @import("bridge_error.zig");
+const capabilities = @import("capabilities.zig");
 
 const BridgeError = bridge_error.BridgeError;
+
+/// Every action `SystemBridge.handleMessageInternal` dispatches on.
+pub const A = struct {
+    pub const get_appearance = "getAppearance";
+    pub const get_accent_color = "getAccentColor";
+    pub const get_highlight_color = "getHighlightColor";
+    pub const get_language = "getLanguage";
+    pub const get_locale = "getLocale";
+    pub const get_timezone = "getTimezone";
+    pub const is_24_hour_time = "is24HourTime";
+    pub const get_reduce_motion = "getReduceMotion";
+    pub const get_reduce_transparency = "getReduceTransparency";
+    pub const get_increase_contrast = "getIncreaseContrast";
+    pub const open_system_preferences = "openSystemPreferences";
+    pub const get_system_version = "getSystemVersion";
+    pub const get_hostname = "getHostname";
+    pub const get_username = "getUsername";
+};
+
+/// Capability table for `system` on macOS (`SystemBridge`).
+pub const capability_actions = [_]capabilities.ActionDecl{
+    .{ .name = A.get_appearance, .reply = .result },
+    .{ .name = A.get_accent_color, .reply = .result },
+    .{ .name = A.get_highlight_color, .reply = .result },
+    .{ .name = A.get_language, .reply = .result },
+    .{ .name = A.get_locale, .reply = .result },
+    .{ .name = A.get_timezone, .reply = .result },
+    .{ .name = A.is_24_hour_time, .reply = .result },
+    .{ .name = A.get_reduce_motion, .reply = .result },
+    .{ .name = A.get_reduce_transparency, .reply = .result },
+    .{ .name = A.get_increase_contrast, .reply = .result },
+    .{ .name = A.open_system_preferences, .reply = .none },
+    .{ .name = A.get_system_version, .reply = .result },
+    .{ .name = A.get_hostname, .reply = .result },
+    .{ .name = A.get_username, .reply = .result },
+};
 
 /// System preferences/settings bridge
 pub const SystemBridge = struct {
@@ -24,33 +61,33 @@ pub const SystemBridge = struct {
     }
 
     fn handleMessageInternal(self: *Self, action: []const u8, data: []const u8) !void {
-        if (std.mem.eql(u8, action, "getAppearance")) {
+        if (std.mem.eql(u8, action, A.get_appearance)) {
             try self.getAppearance(data);
-        } else if (std.mem.eql(u8, action, "getAccentColor")) {
+        } else if (std.mem.eql(u8, action, A.get_accent_color)) {
             try self.getAccentColor(data);
-        } else if (std.mem.eql(u8, action, "getHighlightColor")) {
+        } else if (std.mem.eql(u8, action, A.get_highlight_color)) {
             try self.getHighlightColor(data);
-        } else if (std.mem.eql(u8, action, "getLanguage")) {
+        } else if (std.mem.eql(u8, action, A.get_language)) {
             try self.getLanguage(data);
-        } else if (std.mem.eql(u8, action, "getLocale")) {
+        } else if (std.mem.eql(u8, action, A.get_locale)) {
             try self.getLocale(data);
-        } else if (std.mem.eql(u8, action, "getTimezone")) {
+        } else if (std.mem.eql(u8, action, A.get_timezone)) {
             try self.getTimezone(data);
-        } else if (std.mem.eql(u8, action, "is24HourTime")) {
+        } else if (std.mem.eql(u8, action, A.is_24_hour_time)) {
             try self.is24HourTime(data);
-        } else if (std.mem.eql(u8, action, "getReduceMotion")) {
+        } else if (std.mem.eql(u8, action, A.get_reduce_motion)) {
             try self.getReduceMotion(data);
-        } else if (std.mem.eql(u8, action, "getReduceTransparency")) {
+        } else if (std.mem.eql(u8, action, A.get_reduce_transparency)) {
             try self.getReduceTransparency(data);
-        } else if (std.mem.eql(u8, action, "getIncreaseContrast")) {
+        } else if (std.mem.eql(u8, action, A.get_increase_contrast)) {
             try self.getIncreaseContrast(data);
-        } else if (std.mem.eql(u8, action, "openSystemPreferences")) {
+        } else if (std.mem.eql(u8, action, A.open_system_preferences)) {
             try self.openSystemPreferences(data);
-        } else if (std.mem.eql(u8, action, "getSystemVersion")) {
+        } else if (std.mem.eql(u8, action, A.get_system_version)) {
             try self.getSystemVersion(data);
-        } else if (std.mem.eql(u8, action, "getHostname")) {
+        } else if (std.mem.eql(u8, action, A.get_hostname)) {
             try self.getHostname(data);
-        } else if (std.mem.eql(u8, action, "getUsername")) {
+        } else if (std.mem.eql(u8, action, A.get_username)) {
             try self.getUsername(data);
         } else {
             return BridgeError.UnknownAction;

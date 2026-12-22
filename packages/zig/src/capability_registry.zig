@@ -30,10 +30,12 @@ const bridge_log = @import("bridge_log.zig");
 const bridge_menu = @import("bridge_menu.zig");
 const bridge_native_ui = @import("bridge_native_ui_actions.zig");
 const bridge_notification = @import("bridge_notification.zig");
+const bridge_power = @import("bridge_power.zig");
 const bridge_prefs = @import("bridge_prefs_actions.zig");
 const bridge_screen = @import("bridge_screen_actions.zig");
 const bridge_shell = @import("bridge_shell.zig");
 const bridge_shortcuts = @import("bridge_shortcuts.zig");
+const bridge_system = @import("bridge_system.zig");
 const bridge_timers = @import("bridge_timers.zig");
 const bridge_tray = @import("bridge_tray.zig");
 const bridge_window = @import("bridge_window.zig");
@@ -84,7 +86,7 @@ pub const registry = [_]capabilities.NamespaceDecl{
     .{ .name = "notification", .status = .declared, .actions = &bridge_notification.capability_actions },
     .{ .name = "pdf", .status = .undeclared },
     .{ .name = "permissions", .status = .undeclared },
-    .{ .name = "power", .status = .undeclared },
+    .{ .name = "power", .status = .declared, .actions = &bridge_power.capability_actions },
     .{ .name = "prefs", .status = .declared, .actions = &bridge_prefs.capability_actions },
     .{ .name = "printing", .status = .undeclared },
     .{ .name = "screen", .status = .declared, .actions = &bridge_screen.capability_actions },
@@ -97,7 +99,7 @@ pub const registry = [_]capabilities.NamespaceDecl{
     .{ .name = "speech", .status = .undeclared },
     .{ .name = "speechRecognition", .status = .undeclared },
     .{ .name = "spotlight", .status = .undeclared },
-    .{ .name = "system", .status = .undeclared },
+    .{ .name = "system", .status = .declared, .actions = &bridge_system.capability_actions },
     .{ .name = "tags", .status = .undeclared },
     .{ .name = "timers", .status = .declared, .actions = &bridge_timers.capability_actions },
     .{ .name = "touchbar", .status = .undeclared },

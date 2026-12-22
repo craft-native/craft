@@ -60,8 +60,10 @@ const declared_sources = [_]struct {
         .names = @embedFile("src/bridge_native_ui_actions.zig"),
     },
     .{ .namespace = "notification", .path = "src/bridge_notification.zig", .source = @embedFile("src/bridge_notification.zig") },
+    .{ .namespace = "power", .path = "src/bridge_power.zig", .source = @embedFile("src/bridge_power.zig") },
     .{ .namespace = "shell", .path = "src/bridge_shell.zig", .source = @embedFile("src/bridge_shell.zig") },
     .{ .namespace = "shortcuts", .path = "src/bridge_shortcuts.zig", .source = @embedFile("src/bridge_shortcuts.zig") },
+    .{ .namespace = "system", .path = "src/bridge_system.zig", .source = @embedFile("src/bridge_system.zig") },
     .{ .namespace = "timers", .path = "src/bridge_timers.zig", .source = @embedFile("src/bridge_timers.zig") },
     .{ .namespace = "window", .path = "src/bridge_window.zig", .source = @embedFile("src/bridge_window.zig") },
     .{
@@ -90,7 +92,7 @@ const windows_dispatcher_source = @embedFile("src/windows.zig");
 /// A ratchet, not a target. It exists so `undeclared` cannot quietly become
 /// where surfaces go to avoid being audited — the number may only ever be
 /// lowered, and lowering it is what "declaring a namespace" costs.
-const max_undeclared: usize = 33;
+const max_undeclared: usize = 31;
 
 /// The injected bridge script, so the channel list can be checked against the
 /// events the page actually subscribes to.
@@ -531,6 +533,7 @@ const field_checked = [_]struct {
     .{ .namespace = "dialog", .source = @embedFile("src/bridge_dialog.zig") },
     .{ .namespace = "menu", .source = @embedFile("src/bridge_menu.zig") },
     .{ .namespace = "notification", .source = @embedFile("src/bridge_notification.zig") },
+    .{ .namespace = "power", .source = @embedFile("src/bridge_power.zig") },
     .{ .namespace = "shell", .source = @embedFile("src/bridge_shell.zig") },
     .{ .namespace = "shortcuts", .source = @embedFile("src/bridge_shortcuts.zig") },
 };

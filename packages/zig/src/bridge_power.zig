@@ -1,10 +1,39 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const bridge_error = @import("bridge_error.zig");
+const capabilities = @import("capabilities.zig");
 const logging = @import("logging.zig");
 
 const BridgeError = bridge_error.BridgeError;
 const log = logging.power;
+
+/// Every action `PowerBridge.handleMessageInternal` dispatches on.
+pub const A = struct {
+    pub const get_battery_level = "getBatteryLevel";
+    pub const is_charging = "isCharging";
+    pub const is_plugged_in = "isPluggedIn";
+    pub const get_battery_state = "getBatteryState";
+    pub const get_time_remaining = "getTimeRemaining";
+    pub const prevent_sleep = "preventSleep";
+    pub const allow_sleep = "allowSleep";
+    pub const is_low_power_mode = "isLowPowerMode";
+    pub const get_thermal_state = "getThermalState";
+    pub const get_uptime_seconds = "getUptimeSeconds";
+};
+
+/// Capability table for `power` on macOS (`PowerBridge`).
+pub const capability_actions = [_]capabilities.ActionDecl{
+    .{ .name = A.get_battery_level, .reply = .result },
+    .{ .name = A.is_charging, .reply = .result },
+    .{ .name = A.is_plugged_in, .reply = .result },
+    .{ .name = A.get_battery_state, .reply = .result },
+    .{ .name = A.get_time_remaining, .reply = .result },
+    .{ .name = A.prevent_sleep, .reply = .none },
+    .{ .name = A.allow_sleep, .reply = .none },
+    .{ .name = A.is_low_power_mode, .reply = .result },
+    .{ .name = A.get_thermal_state, .reply = .result },
+    .{ .name = A.get_uptime_seconds, .reply = .result },
+};
 
 /// Power management bridge for sleep/wake events, battery status
 pub const PowerBridge = struct {
@@ -29,25 +58,25 @@ pub const PowerBridge = struct {
     }
 
     fn handleMessageInternal(self: *Self, action: []const u8, data: []const u8) !void {
-        if (std.mem.eql(u8, action, "getBatteryLevel")) {
+        if (std.mem.eql(u8, action, A.get_battery_level)) {
             try self.getBatteryLevel(data);
-        } else if (std.mem.eql(u8, action, "isCharging")) {
+        } else if (std.mem.eql(u8, action, A.is_charging)) {
             try self.isCharging(data);
-        } else if (std.mem.eql(u8, action, "isPluggedIn")) {
+        } else if (std.mem.eql(u8, action, A.is_plugged_in)) {
             try self.isPluggedIn(data);
-        } else if (std.mem.eql(u8, action, "getBatteryState")) {
+        } else if (std.mem.eql(u8, action, A.get_battery_state)) {
             try self.getBatteryState(data);
-        } else if (std.mem.eql(u8, action, "getTimeRemaining")) {
+        } else if (std.mem.eql(u8, action, A.get_time_remaining)) {
             try self.getTimeRemaining(data);
-        } else if (std.mem.eql(u8, action, "preventSleep")) {
+        } else if (std.mem.eql(u8, action, A.prevent_sleep)) {
             try self.preventSleep(data);
-        } else if (std.mem.eql(u8, action, "allowSleep")) {
+        } else if (std.mem.eql(u8, action, A.allow_sleep)) {
             try self.allowSleep(data);
-        } else if (std.mem.eql(u8, action, "isLowPowerMode")) {
+        } else if (std.mem.eql(u8, action, A.is_low_power_mode)) {
             try self.isLowPowerMode(data);
-        } else if (std.mem.eql(u8, action, "getThermalState")) {
+        } else if (std.mem.eql(u8, action, A.get_thermal_state)) {
             try self.getThermalState(data);
-        } else if (std.mem.eql(u8, action, "getUptimeSeconds")) {
+        } else if (std.mem.eql(u8, action, A.get_uptime_seconds)) {
             try self.getUptimeSeconds(data);
         } else {
             return BridgeError.UnknownAction;
