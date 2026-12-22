@@ -1,8 +1,23 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const bridge_error = @import("bridge_error.zig");
+const capabilities = @import("capabilities.zig");
 
 const BridgeError = bridge_error.BridgeError;
+
+/// Every action `LocalServerBridge.handleMessage` dispatches on.
+pub const A = struct {
+    pub const start = "start";
+    pub const stop = "stop";
+    pub const respond = "respond";
+};
+
+/// Capability table for `localServer` on macOS (`LocalServerBridge`).
+pub const capability_actions = [_]capabilities.ActionDecl{
+    .{ .name = A.start, .reply = .result },
+    .{ .name = A.stop, .reply = .result },
+    .{ .name = A.respond, .reply = .result },
+};
 
 /// Local HTTP server bridge — designed for OAuth callback flows.
 ///
@@ -33,7 +48,7 @@ pub const LocalServerBridge = struct {
     }
 
     pub fn handleMessage(self: *Self, action: []const u8, data: []const u8) !void {
-        if (std.mem.eql(u8, action, "start")) try self.startServer(data) else if (std.mem.eql(u8, action, "stop")) try self.stopFromMessage() else if (std.mem.eql(u8, action, "respond")) try self.respondToRequest(data) else return BridgeError.UnknownAction;
+        if (std.mem.eql(u8, action, A.start)) try self.startServer(data) else if (std.mem.eql(u8, action, A.stop)) try self.stopFromMessage() else if (std.mem.eql(u8, action, A.respond)) try self.respondToRequest(data) else return BridgeError.UnknownAction;
     }
 
     fn startServer(self: *Self, data: []const u8) !void {

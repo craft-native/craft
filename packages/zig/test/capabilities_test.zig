@@ -48,9 +48,11 @@ const declared_sources = [_]struct {
     },
     .{ .namespace = "haptics", .path = "src/bridge_haptics.zig", .source = @embedFile("src/bridge_haptics.zig") },
     .{ .namespace = "keychain", .path = "src/bridge_keychain.zig", .source = @embedFile("src/bridge_keychain.zig") },
+    .{ .namespace = "localServer", .path = "src/bridge_local_server.zig", .source = @embedFile("src/bridge_local_server.zig") },
     .{ .namespace = "log", .path = "src/bridge_log.zig", .source = @embedFile("src/bridge_log.zig") },
     .{ .namespace = "autoLaunch", .path = "src/bridge_autolaunch.zig", .source = @embedFile("src/bridge_autolaunch.zig") },
     .{ .namespace = "bluetooth", .path = "src/bridge_bluetooth.zig", .source = @embedFile("src/bridge_bluetooth.zig") },
+    .{ .namespace = "crashReporter", .path = "src/bridge_crash_reporter.zig", .source = @embedFile("src/bridge_crash_reporter.zig") },
     .{ .namespace = "dialog", .path = "src/bridge_dialog.zig", .source = @embedFile("src/bridge_dialog.zig") },
     .{ .namespace = "fs", .path = "src/bridge_fs.zig", .source = @embedFile("src/bridge_fs.zig") },
     .{ .namespace = "menu", .path = "src/bridge_menu.zig", .source = @embedFile("src/bridge_menu.zig") },
@@ -96,7 +98,7 @@ const windows_dispatcher_source = @embedFile("src/windows.zig");
 /// A ratchet, not a target. It exists so `undeclared` cannot quietly become
 /// where surfaces go to avoid being audited — the number may only ever be
 /// lowered, and lowering it is what "declaring a namespace" costs.
-const max_undeclared: usize = 27;
+const max_undeclared: usize = 25;
 
 /// The injected bridge script, so the channel list can be checked against the
 /// events the page actually subscribes to.
@@ -531,6 +533,7 @@ const field_checked = [_]struct {
     .{ .namespace = "bluetooth", .source = @embedFile("src/bridge_bluetooth.zig") },
     .{ .namespace = "serial", .source = @embedFile("src/bridge_serial.zig") },
     .{ .namespace = "localServer", .source = @embedFile("src/bridge_local_server.zig") },
+    .{ .namespace = "crashReporter", .source = @embedFile("src/bridge_crash_reporter.zig") },
     .{ .namespace = "haptics", .source = @embedFile("src/bridge_haptics.zig") },
     .{ .namespace = "keychain", .source = @embedFile("src/bridge_keychain.zig") },
     .{ .namespace = "log", .source = @embedFile("src/bridge_log.zig") },

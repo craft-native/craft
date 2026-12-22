@@ -1,8 +1,31 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const bridge_error = @import("bridge_error.zig");
+const capabilities = @import("capabilities.zig");
 
 const BridgeError = bridge_error.BridgeError;
+
+/// Every action `CrashReporterBridge.handleMessage` dispatches on.
+pub const A = struct {
+    pub const report = "report";
+    pub const flush = "flush";
+    pub const clear = "clear";
+    pub const set_enabled = "setEnabled";
+    pub const set_user = "setUser";
+    pub const set_app_version = "setAppVersion";
+    pub const is_enabled = "isEnabled";
+};
+
+/// Capability table for `crashReporter` on macOS (`CrashReporterBridge`).
+pub const capability_actions = [_]capabilities.ActionDecl{
+    .{ .name = A.report, .reply = .result },
+    .{ .name = A.flush, .reply = .result },
+    .{ .name = A.clear, .reply = .result },
+    .{ .name = A.set_enabled, .reply = .result },
+    .{ .name = A.set_user, .reply = .result },
+    .{ .name = A.set_app_version, .reply = .result },
+    .{ .name = A.is_enabled, .reply = .result },
+};
 
 // `std.time.milliTimestamp` was removed in zig 0.17 and the public
 // `time.zig` surface was reduced to just the unit constants. Pull the
@@ -67,19 +90,19 @@ pub const CrashReporterBridge = struct {
     }
 
     pub fn handleMessage(self: *Self, action: []const u8, data: []const u8) !void {
-        if (std.mem.eql(u8, action, "report")) {
+        if (std.mem.eql(u8, action, A.report)) {
             try self.report(data);
-        } else if (std.mem.eql(u8, action, "flush")) {
+        } else if (std.mem.eql(u8, action, A.flush)) {
             try self.flush();
-        } else if (std.mem.eql(u8, action, "clear")) {
+        } else if (std.mem.eql(u8, action, A.clear)) {
             try self.clear();
-        } else if (std.mem.eql(u8, action, "setEnabled")) {
+        } else if (std.mem.eql(u8, action, A.set_enabled)) {
             try self.setEnabled(data);
-        } else if (std.mem.eql(u8, action, "setUser")) {
+        } else if (std.mem.eql(u8, action, A.set_user)) {
             try self.setUser(data);
-        } else if (std.mem.eql(u8, action, "setAppVersion")) {
+        } else if (std.mem.eql(u8, action, A.set_app_version)) {
             try self.setAppVersion(data);
-        } else if (std.mem.eql(u8, action, "isEnabled")) {
+        } else if (std.mem.eql(u8, action, A.is_enabled)) {
             const json = if (self.enabled) "{\"value\":true}" else "{\"value\":false}";
             bridge_error.sendResultToJS(self.allocator, "isEnabled", json);
         } else {

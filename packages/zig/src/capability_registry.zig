@@ -23,10 +23,12 @@ const bridge_autolaunch = @import("bridge_autolaunch.zig");
 const bridge_bluetooth = @import("bridge_bluetooth.zig");
 const bridge_capabilities = @import("bridge_capabilities.zig");
 const bridge_clipboard = @import("bridge_clipboard_actions.zig");
+const bridge_crash_reporter = @import("bridge_crash_reporter.zig");
 const bridge_dialog = @import("bridge_dialog.zig");
 const bridge_fs = @import("bridge_fs.zig");
 const bridge_haptics = @import("bridge_haptics.zig");
 const bridge_keychain = @import("bridge_keychain.zig");
+const bridge_local_server = @import("bridge_local_server.zig");
 const bridge_log = @import("bridge_log.zig");
 const bridge_menu = @import("bridge_menu.zig");
 const bridge_native_ui = @import("bridge_native_ui_actions.zig");
@@ -67,7 +69,7 @@ pub const registry = [_]capabilities.NamespaceDecl{
     .{ .name = "clipboard", .status = .declared, .actions = &bridge_clipboard.capability_actions },
     .{ .name = "continuityCamera", .status = .undeclared },
     .{ .name = "coreml", .status = .undeclared },
-    .{ .name = "crashReporter", .status = .undeclared },
+    .{ .name = "crashReporter", .status = .declared, .actions = &bridge_crash_reporter.capability_actions },
     .{ .name = "dialog", .status = .declared, .actions = &bridge_dialog.capability_actions },
     .{ .name = "dragOut", .status = .undeclared },
     .{ .name = "fileAssociations", .status = .undeclared },
@@ -79,7 +81,7 @@ pub const registry = [_]capabilities.NamespaceDecl{
     .{ .name = "haptics", .status = .declared, .actions = &bridge_haptics.capability_actions },
     .{ .name = "iap", .status = .undeclared },
     .{ .name = "keychain", .status = .declared, .actions = &bridge_keychain.capability_actions },
-    .{ .name = "localServer", .status = .undeclared },
+    .{ .name = "localServer", .status = .declared, .actions = &bridge_local_server.capability_actions },
     .{ .name = "location", .status = .undeclared },
     .{ .name = "log", .status = .declared, .actions = &bridge_log.capability_actions },
     .{ .name = "menu", .status = .declared, .actions = &bridge_menu.capability_actions },
