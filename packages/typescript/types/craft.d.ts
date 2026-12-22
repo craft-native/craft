@@ -1268,6 +1268,25 @@ export interface CraftBridge {
     printEscPos?(bytes: Uint8Array, target: { host: string; port?: number }): Promise<{ ok: boolean; error?: string }>;
     printHtml?(html: string, jobName?: string): Promise<{ ok: boolean; error?: string }>;
   };
+
+  /**
+   * Custom Kotlin bridge extensions registered in Craft Android WebView builds
+   * (for example read-only vehicle telemetry or MediaSession readers) (#680).
+   */
+  extensions?: CraftBridgeExtensions;
+}
+
+/** Android geolocation backend mode for WebView builds (#680). */
+export type CraftAndroidLocationProvider = 'gms' | 'aosp' | 'auto';
+
+/** Custom Android WebView Kotlin bridge extension surface (#680). */
+export interface CraftBridgeExtensions {
+  /** Return the registered custom extension module names. */
+  list(): string[];
+  /** Invoke an action on a registered custom Kotlin bridge module. */
+  call<T = unknown>(moduleName: string, action: string, payload?: Record<string, unknown>): Promise<T>;
+  /** Subscribe to window CustomEvents dispatched by a custom Kotlin bridge extension. */
+  on<T = unknown>(eventName: string, callback: (detail: T) => void): () => void;
 }
 
 export interface CraftSession {
@@ -1920,6 +1939,14 @@ export interface CraftCapabilities {
   /** Synchronous app state plus change events. */
   lifecycle?: boolean;
   geolocation: boolean;
+  /** Android WebView geolocation backend (`'gms'`, `'aosp'` zero-GMS, or `'auto'`) (#680). */
+  locationProvider?: CraftAndroidLocationProvider;
+  /** Whether Android WebView draws edge-to-edge under system bars (#680). */
+  edgeToEdge?: boolean;
+  /** Whether Android WebView stays inside persistent system bars / head-unit dock bounds (#680). */
+  respectSystemBars?: boolean;
+  /** Names of registered custom Android WebView Kotlin bridge extensions (#680). */
+  extensions?: string[];
   locationRecordingOwnership?: boolean;
   locationRecordingIntentIdentity?: boolean;
   /** `location.setRecordingPowerMode()` and `powerMode: 'auto'` (the OS power-saving signals). */

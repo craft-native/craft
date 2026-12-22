@@ -602,3 +602,68 @@ export function buildPreviewSpawnArgs(
     pythonArgs: ['-m', 'http.server', String(port), '--bind', trimmedHost, '--directory', servePath],
   }
 }
+
+export interface AndroidInitCliOptions {
+  renderer?: string
+  profile?: string
+  locationProvider?: string
+  edgeToEdge?: boolean
+  respectSystemBars?: boolean
+}
+
+export interface AndroidInitConfigOverrides {
+  renderer?: 'web' | 'native'
+  locationProvider?: 'gms' | 'aosp' | 'auto'
+  edgeToEdge?: boolean
+  respectSystemBars?: boolean
+  enableGeolocation?: boolean
+}
+
+/**
+ * Normalize CLI flags for `craft android init` into `@craft-native/android`
+ * `init({ config })` overrides, including the `--profile automotive` preset
+ * for Android 10 zero-GMS head units (#680).
+ */
+export function buildAndroidInitConfig(options?: AndroidInitCliOptions): AndroidInitConfigOverrides | undefined {
+  if (!options) return undefined
+
+  const config: AndroidInitConfigOverrides = {}
+
+  if (options.profile !== undefined) {
+    const profile = String(options.profile).trim().toLowerCase()
+    if (profile !== 'automotive') {
+      throw new Error(`Unknown Android profile: ${options.profile}. Supported profiles: automotive.`)
+    }
+    config.renderer = 'web'
+    config.locationProvider = 'aosp'
+    config.edgeToEdge = false
+    config.respectSystemBars = true
+    config.enableGeolocation = true
+  }
+
+  if (options.renderer !== undefined) {
+    const renderer = String(options.renderer).trim()
+    if (renderer !== 'web' && renderer !== 'native') {
+      throw new Error(`Unknown Android renderer: ${options.renderer}. Expected web or native.`)
+    }
+    if (options.profile && renderer !== 'web') {
+      throw new Error('Android profile "automotive" requires renderer "web" for Android 10 zero-GMS head units.')
+    }
+    config.renderer = renderer
+  }
+
+  if (options.locationProvider !== undefined) {
+    const provider = String(options.locationProvider).trim()
+    if (provider !== 'gms' && provider !== 'aosp' && provider !== 'auto') {
+      throw new Error(`Unknown Android locationProvider: ${options.locationProvider}. Expected gms, aosp, or auto.`)
+    }
+    config.locationProvider = provider
+  }
+
+  if (options.respectSystemBars === true || options.edgeToEdge === false) {
+    config.edgeToEdge = false
+    config.respectSystemBars = true
+  }
+
+  return Object.keys(config).length > 0 ? config : undefined
+}

@@ -10,6 +10,7 @@ import { existsSync } from 'node:fs'
 import process from 'node:process'
 import { CRAFT_CLI_SPAWN_MARKER, craftBinaryIsCliShimMessage, craftBinaryNotFoundMessage, resolveCraftBinary } from '../src/binary-resolver'
 import {
+  buildAndroidInitConfig,
   buildPreviewSpawnArgs,
   bundleWebEntryToHtml,
   createDevServerFetchHandler,
@@ -777,17 +778,23 @@ cli
   .command('android init <name>', 'Initialize a new Android project')
   .option('--package <name>', 'Package name (e.g., com.example.app)')
   .option('--renderer <kind>', 'Android renderer: web (default) or native')
+  .option('--profile <name>', 'Android target profile (e.g., automotive for Android 10 zero-GMS head units)')
+  .option('--location-provider <mode>', 'Android geolocation backend: gms (default), aosp (zero-GMS), or auto')
+  .option('--respect-system-bars', 'Keep WebView inside persistent system bars / head-unit dock bounds')
+  .option('--no-edge-to-edge', 'Disable edge-to-edge WebView drawing under system bars')
   .option('-o, --output <dir>', 'Output directory', { default: './android' })
   .example('craft android init MyApp')
   .example('craft android init MyApp --package com.example.myapp')
+  .example('craft android init CarOS --package dev.caros.cockpit --profile automotive')
   .action(async (name: string, options?: any) => {
     // @ts-ignore -- sibling package may not exist at typecheck time
     const androidModule = await import(androidModuleURL)
+    const config = buildAndroidInitConfig(options)
     await androidModule.init({
       name,
       packageName: options?.package,
       output: options?.output || './android',
-      config: options?.renderer ? { renderer: options.renderer } : undefined,
+      config,
     })
   })
 

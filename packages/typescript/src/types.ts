@@ -2677,6 +2677,25 @@ export interface IOSConfig {
 }
 
 /**
+ * Android geolocation backend mode for WebView builds (#680).
+ */
+export type AndroidLocationProvider = 'gms' | 'aosp' | 'auto'
+
+/**
+ * Custom Kotlin bridge extension registered into Craft Android WebView builds (#680).
+ */
+export interface AndroidBridgeExtensionConfig {
+  /** Unique JS module name exposed under `window.craft.extensions`. */
+  name: string
+  /** Kotlin class implementing `CraftBridgeExtension` with a public no-arg constructor. */
+  className: string
+  /** Optional local `.kt` source file copied into `app/src/main/java/<packagePath>/`. */
+  sourcePath?: string
+  /** Additional Android manifest permissions required by this extension. */
+  permissions?: string[]
+}
+
+/**
  * Android-specific configuration
  */
 export interface AndroidConfig {
@@ -2694,6 +2713,14 @@ export interface AndroidConfig {
   targetSdkVersion?: number
   /** Compile SDK version */
   compileSdkVersion?: number
+  /** Android geolocation backend (`'gms'`, `'aosp'` zero-GMS, or `'auto'`) (#680) */
+  locationProvider?: AndroidLocationProvider
+  /** Whether WebView draws edge-to-edge under system bars (default `true`; set `false` for head-unit docks) (#680) */
+  edgeToEdge?: boolean
+  /** Keep Android WebView inside system bar / head-unit dock bounds (#680) */
+  respectSystemBars?: boolean
+  /** Custom Kotlin bridge extensions registered in WebView builds (#680) */
+  bridgeExtensions?: AndroidBridgeExtensionConfig[]
   /** Supported screen sizes */
   screenSizes?: ('small' | 'normal' | 'large' | 'xlarge')[]
   /** Screen orientations */
