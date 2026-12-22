@@ -1,8 +1,21 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const bridge_error = @import("bridge_error.zig");
+const capabilities = @import("capabilities.zig");
 
 const BridgeError = bridge_error.BridgeError;
+
+/// Every action `FileAssociationsBridge.handleMessage` dispatches on.
+pub const A = struct {
+    pub const get_default = "getDefault";
+    pub const set_default = "setDefault";
+};
+
+/// Capability table for `fileAssociations` on macOS (`FileAssociationsBridge`).
+pub const capability_actions = [_]capabilities.ActionDecl{
+    .{ .name = A.get_default, .reply = .result },
+    .{ .name = A.set_default, .reply = .result },
+};
 
 extern "c" fn LSCopyDefaultRoleHandlerForContentType(content_type: ?*anyopaque, role: u32) ?*anyopaque;
 extern "c" fn LSSetDefaultRoleHandlerForContentType(content_type: ?*anyopaque, role: u32, handler: ?*anyopaque) i32;
@@ -27,7 +40,7 @@ pub const FileAssociationsBridge = struct {
     pub fn deinit(_: *Self) void {}
 
     pub fn handleMessage(self: *Self, action: []const u8, data: []const u8) !void {
-        if (std.mem.eql(u8, action, "getDefault")) try self.getDefault(data) else if (std.mem.eql(u8, action, "setDefault")) try self.setDefault(data) else return BridgeError.UnknownAction;
+        if (std.mem.eql(u8, action, A.get_default)) try self.getDefault(data) else if (std.mem.eql(u8, action, A.set_default)) try self.setDefault(data) else return BridgeError.UnknownAction;
     }
 
     fn getDefault(self: *Self, data: []const u8) !void {

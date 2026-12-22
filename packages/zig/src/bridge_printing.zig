@@ -1,9 +1,22 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const bridge_error = @import("bridge_error.zig");
+const capabilities = @import("capabilities.zig");
 const desktop_capabilities = @import("desktop_capabilities.zig");
 
 const BridgeError = bridge_error.BridgeError;
+
+/// Every action `PrintingBridge.handleMessage` dispatches on.
+pub const A = struct {
+    pub const print = "print";
+    pub const print_to_pdf = "printToPDF";
+};
+
+/// Capability table for `printing` on macOS (`PrintingBridge`).
+pub const capability_actions = [_]capabilities.ActionDecl{
+    .{ .name = A.print, .reply = .result },
+    .{ .name = A.print_to_pdf, .reply = .result },
+};
 
 /// Bridge for printing the current WKWebView's contents.
 ///
@@ -25,9 +38,9 @@ pub const PrintingBridge = struct {
     }
 
     pub fn handleMessage(self: *Self, action: []const u8, data: []const u8) !void {
-        if (std.mem.eql(u8, action, "print")) {
+        if (std.mem.eql(u8, action, A.print)) {
             try self.print();
-        } else if (std.mem.eql(u8, action, "printToPDF")) {
+        } else if (std.mem.eql(u8, action, A.print_to_pdf)) {
             try self.printToPDF(data);
         } else {
             return BridgeError.UnknownAction;

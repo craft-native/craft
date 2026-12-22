@@ -27,6 +27,7 @@ const bridge_clipboard = @import("bridge_clipboard_actions.zig");
 const bridge_coreml = @import("bridge_coreml.zig");
 const bridge_crash_reporter = @import("bridge_crash_reporter.zig");
 const bridge_dialog = @import("bridge_dialog.zig");
+const bridge_file_associations = @import("bridge_file_associations.zig");
 const bridge_fs = @import("bridge_fs.zig");
 const bridge_haptics = @import("bridge_haptics.zig");
 const bridge_keychain = @import("bridge_keychain.zig");
@@ -39,6 +40,7 @@ const bridge_notification = @import("bridge_notification.zig");
 const bridge_permissions = @import("bridge_permissions.zig");
 const bridge_power = @import("bridge_power.zig");
 const bridge_prefs = @import("bridge_prefs_actions.zig");
+const bridge_printing = @import("bridge_printing.zig");
 const bridge_screen = @import("bridge_screen_actions.zig");
 const bridge_serial = @import("bridge_serial.zig");
 const bridge_shell = @import("bridge_shell.zig");
@@ -74,7 +76,7 @@ pub const registry = [_]capabilities.NamespaceDecl{
     .{ .name = "crashReporter", .status = .declared, .actions = &bridge_crash_reporter.capability_actions },
     .{ .name = "dialog", .status = .declared, .actions = &bridge_dialog.capability_actions },
     .{ .name = "dragOut", .status = .undeclared },
-    .{ .name = "fileAssociations", .status = .undeclared },
+    .{ .name = "fileAssociations", .status = .declared, .actions = &bridge_file_associations.capability_actions },
     .{ .name = "focus", .status = .undeclared },
     .{ .name = "fs", .status = .declared, .actions = &bridge_fs.capability_actions },
     .{ .name = "handoff", .status = .undeclared },
@@ -96,7 +98,7 @@ pub const registry = [_]capabilities.NamespaceDecl{
     .{ .name = "permissions", .status = .declared, .actions = &bridge_permissions.capability_actions },
     .{ .name = "power", .status = .declared, .actions = &bridge_power.capability_actions },
     .{ .name = "prefs", .status = .declared, .actions = &bridge_prefs.capability_actions },
-    .{ .name = "printing", .status = .undeclared },
+    .{ .name = "printing", .status = .declared, .actions = &bridge_printing.capability_actions },
     .{ .name = "screen", .status = .declared, .actions = &bridge_screen.capability_actions },
     .{ .name = "screenCapture", .status = .undeclared },
     .{ .name = "screenSharing", .status = .undeclared },
