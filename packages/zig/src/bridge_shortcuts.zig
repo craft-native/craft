@@ -39,6 +39,38 @@ const BridgeError = bridge_error.BridgeError;
 pub const Modifiers = accel.Modifiers;
 pub const Shortcut = registry_mod.Registration;
 
+/// Every action `ShortcutsBridge.handleMessageInternal` dispatches on.
+pub const A = struct {
+    pub const register = "register";
+    pub const unregister = "unregister";
+    pub const unregister_all = "unregisterAll";
+    pub const enable = "enable";
+    pub const disable = "disable";
+    pub const is_registered = "isRegistered";
+    pub const list = "list";
+};
+
+comptime {
+    std.debug.assert(std.mem.eql(u8, A.register, registry_mod.action_register));
+    std.debug.assert(std.mem.eql(u8, A.unregister, registry_mod.action_unregister));
+    std.debug.assert(std.mem.eql(u8, A.unregister_all, registry_mod.action_unregister_all));
+    std.debug.assert(std.mem.eql(u8, A.enable, registry_mod.action_enable));
+    std.debug.assert(std.mem.eql(u8, A.disable, registry_mod.action_disable));
+    std.debug.assert(std.mem.eql(u8, A.is_registered, registry_mod.action_is_registered));
+    std.debug.assert(std.mem.eql(u8, A.list, registry_mod.action_list));
+}
+
+/// Capability table for `shortcuts` on macOS (`ShortcutsBridge`).
+pub const capability_actions = [_]capabilities.ActionDecl{
+    .{ .name = A.register, .reply = .none },
+    .{ .name = A.unregister, .reply = .none },
+    .{ .name = A.unregister_all, .reply = .none },
+    .{ .name = A.enable, .reply = .none },
+    .{ .name = A.disable, .reply = .none },
+    .{ .name = A.is_registered, .reply = .result },
+    .{ .name = A.list, .reply = .result },
+};
+
 pub const action_register = registry_mod.action_register;
 pub const action_unregister = registry_mod.action_unregister;
 pub const action_unregister_all = registry_mod.action_unregister_all;
@@ -114,30 +146,30 @@ pub const ShortcutsBridge = struct {
             // report. Every other verb is fire-and-forget, so its caller has
             // already moved on and there is nothing to reject — the error
             // event is the only way it hears anything at all.
-            const is_request = std.mem.eql(u8, action, action_is_registered) or
-                std.mem.eql(u8, action, action_list);
+            const is_request = std.mem.eql(u8, action, A.is_registered) or
+                std.mem.eql(u8, action, A.list);
             if (!is_request) self.reportFailure(data, bridge_err);
         };
     }
 
     fn handleMessageInternal(self: *Self, action: []const u8, data: []const u8) !void {
-        if (std.mem.eql(u8, action, action_register)) {
+        if (std.mem.eql(u8, action, A.register)) {
             self.ensureDelivery();
             const entry = try self.registry.register(data);
             log.debug("registered {s} as {s}", .{ entry.id, entry.accelerator });
-        } else if (std.mem.eql(u8, action, action_unregister)) {
+        } else if (std.mem.eql(u8, action, A.unregister)) {
             try self.registry.unregister(data);
-        } else if (std.mem.eql(u8, action, action_unregister_all)) {
+        } else if (std.mem.eql(u8, action, A.unregister_all)) {
             self.registry.unregisterAll();
-        } else if (std.mem.eql(u8, action, action_enable)) {
+        } else if (std.mem.eql(u8, action, A.enable)) {
             try self.registry.setEnabled(data, true);
-        } else if (std.mem.eql(u8, action, action_disable)) {
+        } else if (std.mem.eql(u8, action, A.disable)) {
             try self.registry.setEnabled(data, false);
-        } else if (std.mem.eql(u8, action, action_is_registered)) {
+        } else if (std.mem.eql(u8, action, A.is_registered)) {
             const json = try self.registry.isRegisteredJson(data);
             defer self.allocator.free(json);
             bridge_error.sendResultToJS(self.allocator, action, json);
-        } else if (std.mem.eql(u8, action, action_list)) {
+        } else if (std.mem.eql(u8, action, A.list)) {
             const json = try self.registry.listJson();
             defer self.allocator.free(json);
             bridge_error.sendResultToJS(self.allocator, action, json);

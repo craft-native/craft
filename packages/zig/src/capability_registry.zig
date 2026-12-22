@@ -25,6 +25,7 @@ const bridge_clipboard = @import("bridge_clipboard_actions.zig");
 const bridge_dialog = @import("bridge_dialog.zig");
 const bridge_fs = @import("bridge_fs.zig");
 const bridge_haptics = @import("bridge_haptics.zig");
+const bridge_keychain = @import("bridge_keychain.zig");
 const bridge_log = @import("bridge_log.zig");
 const bridge_menu = @import("bridge_menu.zig");
 const bridge_native_ui = @import("bridge_native_ui_actions.zig");
@@ -32,6 +33,7 @@ const bridge_notification = @import("bridge_notification.zig");
 const bridge_prefs = @import("bridge_prefs_actions.zig");
 const bridge_screen = @import("bridge_screen_actions.zig");
 const bridge_shell = @import("bridge_shell.zig");
+const bridge_shortcuts = @import("bridge_shortcuts.zig");
 const bridge_timers = @import("bridge_timers.zig");
 const bridge_tray = @import("bridge_tray.zig");
 const bridge_window = @import("bridge_window.zig");
@@ -70,7 +72,7 @@ pub const registry = [_]capabilities.NamespaceDecl{
     // half of the haptics API the phones already serve.
     .{ .name = "haptics", .status = .declared, .actions = &bridge_haptics.capability_actions },
     .{ .name = "iap", .status = .undeclared },
-    .{ .name = "keychain", .status = .undeclared },
+    .{ .name = "keychain", .status = .declared, .actions = &bridge_keychain.capability_actions },
     .{ .name = "localServer", .status = .undeclared },
     .{ .name = "location", .status = .undeclared },
     .{ .name = "log", .status = .declared, .actions = &bridge_log.capability_actions },
@@ -91,7 +93,7 @@ pub const registry = [_]capabilities.NamespaceDecl{
     .{ .name = "serial", .status = .undeclared },
     .{ .name = "serviceMenu", .status = .undeclared },
     .{ .name = "shell", .status = .declared, .actions = &bridge_shell.capability_actions },
-    .{ .name = "shortcuts", .status = .undeclared },
+    .{ .name = "shortcuts", .status = .declared, .actions = &bridge_shortcuts.capability_actions },
     .{ .name = "speech", .status = .undeclared },
     .{ .name = "speechRecognition", .status = .undeclared },
     .{ .name = "spotlight", .status = .undeclared },

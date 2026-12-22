@@ -1,12 +1,37 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const bridge_error = @import("bridge_error.zig");
+const capabilities = @import("capabilities.zig");
 const keychain_mod = @import("keychain.zig");
 
 const BridgeError = bridge_error.BridgeError;
 
 const pending = @import("ios_async.zig");
 const Operation = enum { set, get, delete, has };
+
+/// Every action `KeychainBridge` dispatches on.
+pub const A = struct {
+    pub const set = "set";
+    pub const get = "get";
+    pub const delete = "delete";
+    pub const has = "has";
+};
+
+/// Capability table for `keychain` on macOS (`KeychainBridge`).
+pub const capability_actions = [_]capabilities.ActionDecl{
+    .{ .name = A.set, .reply = .result },
+    .{ .name = A.get, .reply = .result },
+    .{ .name = A.delete, .reply = .result },
+    .{ .name = A.has, .reply = .result },
+};
+
+fn parseOperation(action: []const u8) ?Operation {
+    if (std.mem.eql(u8, action, A.set)) return .set;
+    if (std.mem.eql(u8, action, A.get)) return .get;
+    if (std.mem.eql(u8, action, A.delete)) return .delete;
+    if (std.mem.eql(u8, action, A.has)) return .has;
+    return null;
+}
 
 /// Keychain calls may wait for authentication. Keep them off AppKit's main
 /// thread, with owned arguments and the shared correlated reply lifecycle.
@@ -29,7 +54,7 @@ pub const KeychainBridge = struct {
 
 fn startWork(action: []const u8, data: []const u8, comptime runner: fn (*Work) void) !std.Thread {
     if (comptime builtin.os.tag != .macos and builtin.os.tag != .ios) return BridgeError.PlatformNotSupported;
-    const operation = std.meta.stringToEnum(Operation, action) orelse return BridgeError.UnknownAction;
+    const operation = parseOperation(action) orelse return BridgeError.UnknownAction;
     const allocator = std.heap.c_allocator;
     const payload = try parsePayload(allocator, data);
     errdefer freePayload(allocator, payload);
