@@ -27,6 +27,7 @@ const bridge_fs = @import("bridge_fs.zig");
 const bridge_haptics = @import("bridge_haptics.zig");
 const bridge_log = @import("bridge_log.zig");
 const bridge_menu = @import("bridge_menu.zig");
+const bridge_native_ui = @import("bridge_native_ui_actions.zig");
 const bridge_notification = @import("bridge_notification.zig");
 const bridge_prefs = @import("bridge_prefs_actions.zig");
 const bridge_screen = @import("bridge_screen_actions.zig");
@@ -76,7 +77,7 @@ pub const registry = [_]capabilities.NamespaceDecl{
     .{ .name = "menu", .status = .declared, .actions = &bridge_menu.capability_actions },
     .{ .name = "menubarCollapse", .status = .undeclared },
     .{ .name = "midi", .status = .undeclared },
-    .{ .name = "nativeUI", .status = .undeclared },
+    .{ .name = "nativeUI", .status = .declared, .actions = &bridge_native_ui.capability_actions },
     .{ .name = "network", .status = .undeclared },
     .{ .name = "notification", .status = .declared, .actions = &bridge_notification.capability_actions },
     .{ .name = "pdf", .status = .undeclared },
@@ -142,6 +143,13 @@ const desktop_tray_actions = [_]capabilities.ActionDecl{
     },
 };
 
+/// Action served by `fileDrop` on Windows (`windows_desktop.deliverFileDrop`).
+/// WebView2 hands dropped `File` objects to the host over this bridge so
+/// native can resolve their filesystem paths and emit `craft:fileDrop`.
+const windows_file_drop_actions = [_]capabilities.ActionDecl{
+    .{ .name = "files", .reply = .none },
+};
+
 /// Namespaces routed by `linux.zig` (`onScriptMessage` + `handleDesktopAction`).
 pub const linux_registry = [_]capabilities.NamespaceDecl{
     .{ .name = "app", .status = .declared, .actions = &desktop_app_actions },
@@ -152,7 +160,7 @@ pub const linux_registry = [_]capabilities.NamespaceDecl{
     .{ .name = "fs", .status = .declared, .actions = &bridge_fs.desktop_capability_actions },
     .{ .name = "log", .status = .declared, .actions = &bridge_log.capability_actions },
     .{ .name = "menu", .status = .declared, .actions = &bridge_menu.desktop_capability_actions },
-    .{ .name = "nativeUI", .status = .undeclared },
+    .{ .name = "nativeUI", .status = .declared, .actions = &bridge_native_ui.desktop_capability_actions },
     .{ .name = "notification", .status = .declared, .actions = &bridge_notification.desktop_capability_actions },
     .{ .name = "prefs", .status = .declared, .actions = &bridge_prefs.capability_actions },
     .{ .name = "shell", .status = .declared, .actions = &bridge_shell.capability_actions },
@@ -168,11 +176,11 @@ pub const windows_registry = [_]capabilities.NamespaceDecl{
     .{ .name = "capabilities", .status = .declared, .actions = &bridge_capabilities.capability_actions },
     .{ .name = "clipboard", .status = .declared, .actions = &desktop_clipboard_actions },
     .{ .name = "dialog", .status = .declared, .actions = &bridge_dialog.desktop_capability_actions },
-    .{ .name = "fileDrop", .status = .undeclared },
+    .{ .name = "fileDrop", .status = .declared, .actions = &windows_file_drop_actions },
     .{ .name = "fs", .status = .declared, .actions = &bridge_fs.desktop_capability_actions },
     .{ .name = "log", .status = .declared, .actions = &bridge_log.capability_actions },
     .{ .name = "menu", .status = .declared, .actions = &bridge_menu.desktop_capability_actions },
-    .{ .name = "nativeUI", .status = .undeclared },
+    .{ .name = "nativeUI", .status = .declared, .actions = &bridge_native_ui.desktop_capability_actions },
     .{ .name = "notification", .status = .declared, .actions = &bridge_notification.desktop_capability_actions },
     .{ .name = "prefs", .status = .declared, .actions = &bridge_prefs.capability_actions },
     .{ .name = "shell", .status = .declared, .actions = &bridge_shell.capability_actions },

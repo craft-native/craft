@@ -52,6 +52,12 @@ const declared_sources = [_]struct {
     .{ .namespace = "dialog", .path = "src/bridge_dialog.zig", .source = @embedFile("src/bridge_dialog.zig") },
     .{ .namespace = "fs", .path = "src/bridge_fs.zig", .source = @embedFile("src/bridge_fs.zig") },
     .{ .namespace = "menu", .path = "src/bridge_menu.zig", .source = @embedFile("src/bridge_menu.zig") },
+    .{
+        .namespace = "nativeUI",
+        .path = "src/bridge_native_ui.zig",
+        .source = @embedFile("src/bridge_native_ui.zig"),
+        .names = @embedFile("src/bridge_native_ui_actions.zig"),
+    },
     .{ .namespace = "notification", .path = "src/bridge_notification.zig", .source = @embedFile("src/bridge_notification.zig") },
     .{ .namespace = "shell", .path = "src/bridge_shell.zig", .source = @embedFile("src/bridge_shell.zig") },
     .{ .namespace = "timers", .path = "src/bridge_timers.zig", .source = @embedFile("src/bridge_timers.zig") },
@@ -82,7 +88,7 @@ const windows_dispatcher_source = @embedFile("src/windows.zig");
 /// A ratchet, not a target. It exists so `undeclared` cannot quietly become
 /// where surfaces go to avoid being audited — the number may only ever be
 /// lowered, and lowering it is what "declaring a namespace" costs.
-const max_undeclared: usize = 36;
+const max_undeclared: usize = 35;
 
 /// The injected bridge script, so the channel list can be checked against the
 /// events the page actually subscribes to.
@@ -740,8 +746,11 @@ fn checkDesktopRegistryMatchesDispatcher(
     const end = std.mem.indexOfPos(u8, source, start, end_marker) orelse return error.DispatcherNotFound;
     const scope = source[start..end];
 
-    // Direction 1: every registry row is actually routed by this OS dispatcher.
+    // Direction 1: every registry row is actually routed by this OS dispatcher
+    // and fully declared (100% declared coverage on Linux and Windows).
     for (reg, 0..) |ns, i| {
+        try testing.expectEqual(capabilities.NamespaceStatus.declared, ns.status);
+        try testing.expect(ns.actions.len > 0);
         for (reg[i + 1 ..]) |other| {
             if (std.mem.eql(u8, ns.name, other.name)) return error.DuplicateNamespace;
         }
@@ -821,6 +830,10 @@ test "Linux and Windows capability registries match their real dispatchers and o
     try testing.expectEqualStrings("live", linux_ns.get("menu").?.object.get("actions").?.object.get("setAppMenu").?.object.get("status").?.string);
     try testing.expectEqualStrings("unavailable", linux_ns.get("menu").?.object.get("actions").?.object.get("popup").?.object.get("status").?.string);
     try testing.expectEqualStrings("unavailable", linux_ns.get("menu").?.object.get("actions").?.object.get("setDockMenu").?.object.get("status").?.string);
+    try testing.expectEqualStrings("declared", linux_ns.get("nativeUI").?.object.get("status").?.string);
+    try testing.expectEqualStrings("live", linux_ns.get("nativeUI").?.object.get("actions").?.object.get("showContextMenu").?.object.get("status").?.string);
+    try testing.expectEqualStrings("unavailable", linux_ns.get("nativeUI").?.object.get("actions").?.object.get("createSidebar").?.object.get("status").?.string);
+    try testing.expectEqualStrings("unavailable", linux_ns.get("nativeUI").?.object.get("actions").?.object.get("showQuickLook").?.object.get("status").?.string);
     try testing.expectEqualStrings("declared", linux_ns.get("notification").?.object.get("status").?.string);
     try testing.expectEqualStrings("live", linux_ns.get("notification").?.object.get("actions").?.object.get("show").?.object.get("status").?.string);
     try testing.expectEqualStrings("unavailable", linux_ns.get("notification").?.object.get("actions").?.object.get("setBadge").?.object.get("status").?.string);
@@ -844,10 +857,15 @@ test "Linux and Windows capability registries match their real dispatchers and o
     const win_ns = win_parsed.value.object.get("namespaces").?.object;
     try testing.expectEqual(registry_mod.windows_registry.len, win_ns.count());
     try testing.expect(win_ns.get("fileDrop") != null);
+    try testing.expectEqualStrings("declared", win_ns.get("fileDrop").?.object.get("status").?.string);
+    try testing.expectEqualStrings("live", win_ns.get("fileDrop").?.object.get("actions").?.object.get("files").?.object.get("status").?.string);
     try testing.expectEqualStrings("declared", win_ns.get("dialog").?.object.get("status").?.string);
     try testing.expectEqualStrings("unavailable", win_ns.get("dialog").?.object.get("actions").?.object.get("showColorPicker").?.object.get("status").?.string);
     try testing.expectEqualStrings("declared", win_ns.get("menu").?.object.get("status").?.string);
     try testing.expectEqualStrings("unavailable", win_ns.get("menu").?.object.get("actions").?.object.get("popup").?.object.get("status").?.string);
+    try testing.expectEqualStrings("declared", win_ns.get("nativeUI").?.object.get("status").?.string);
+    try testing.expectEqualStrings("live", win_ns.get("nativeUI").?.object.get("actions").?.object.get("showContextMenu").?.object.get("status").?.string);
+    try testing.expectEqualStrings("unavailable", win_ns.get("nativeUI").?.object.get("actions").?.object.get("createSidebar").?.object.get("status").?.string);
     try testing.expectEqualStrings("declared", win_ns.get("notification").?.object.get("status").?.string);
     try testing.expectEqualStrings("unavailable", win_ns.get("notification").?.object.get("actions").?.object.get("cancel").?.object.get("status").?.string);
     try testing.expectEqualStrings("declared", win_ns.get("tray").?.object.get("status").?.string);

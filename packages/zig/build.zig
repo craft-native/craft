@@ -1833,6 +1833,8 @@ pub fn build(b: *std.Build) void {
         "src/bridge_autolaunch.zig",
         "src/bridge_dialog.zig",
         "src/bridge_menu.zig",
+        "src/bridge_native_ui.zig",
+        "src/bridge_native_ui_actions.zig",
         "src/bridge_notification.zig",
         "src/bridge_timers.zig",
         "src/bridge_prefs.zig",

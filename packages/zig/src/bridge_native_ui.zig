@@ -1,5 +1,6 @@
 const std = @import("std");
 const builtin = @import("builtin");
+const A = @import("bridge_native_ui_actions.zig").A;
 const macos = @import("macos.zig");
 const window_context = @import("window_context.zig");
 const NativeSidebar = @import("components/native_sidebar.zig").NativeSidebar;
@@ -214,89 +215,89 @@ pub const NativeUIBridge = struct {
         if (comptime std.ascii.eqlIgnoreCase(@tagName(builtin.mode), "debug"))
             std.debug.print("[NativeUI] Action: {s}, Data length: {d}\n", .{ action, data.len });
 
-        if (std.mem.eql(u8, action, "createSidebar")) {
+        if (std.mem.eql(u8, action, A.create_sidebar)) {
             self.createSidebar(data) catch |err| {
                 if (comptime std.ascii.eqlIgnoreCase(@tagName(builtin.mode), "debug"))
                     std.debug.print("[NativeUI] ERROR creating sidebar: {any}\n", .{err});
             };
-        } else if (std.mem.eql(u8, action, "createSpacesSidebar")) {
+        } else if (std.mem.eql(u8, action, A.create_spaces_sidebar)) {
             self.createSpacesSidebar(data) catch |err| {
                 if (comptime std.ascii.eqlIgnoreCase(@tagName(builtin.mode), "debug"))
                     std.debug.print("[NativeUI] ERROR creating spaces switcher: {any}\n", .{err});
             };
-        } else if (std.mem.eql(u8, action, "setSpaces")) {
+        } else if (std.mem.eql(u8, action, A.set_spaces)) {
             self.setSpaces(data) catch |err| {
                 if (comptime std.ascii.eqlIgnoreCase(@tagName(builtin.mode), "debug"))
                     std.debug.print("[NativeUI] ERROR setting spaces: {any}\n", .{err});
             };
-        } else if (std.mem.eql(u8, action, "setActiveSpace")) {
+        } else if (std.mem.eql(u8, action, A.set_active_space)) {
             self.setActiveSpace(data) catch |err| {
                 if (comptime std.ascii.eqlIgnoreCase(@tagName(builtin.mode), "debug"))
                     std.debug.print("[NativeUI] ERROR setting active space: {any}\n", .{err});
             };
-        } else if (std.mem.eql(u8, action, "addSidebarSection")) {
+        } else if (std.mem.eql(u8, action, A.add_sidebar_section)) {
             self.addSidebarSection(data) catch |err| {
                 if (comptime std.ascii.eqlIgnoreCase(@tagName(builtin.mode), "debug"))
                     std.debug.print("[NativeUI] ERROR adding sidebar section: {any}\n", .{err});
             };
-        } else if (std.mem.eql(u8, action, "setSidebarSections")) {
+        } else if (std.mem.eql(u8, action, A.set_sidebar_sections)) {
             self.setSidebarSections(data) catch |err| {
                 if (comptime std.ascii.eqlIgnoreCase(@tagName(builtin.mode), "debug"))
                     std.debug.print("[NativeUI] ERROR setting sidebar sections: {any}\n", .{err});
             };
-        } else if (std.mem.eql(u8, action, "updateSidebarItem")) {
+        } else if (std.mem.eql(u8, action, A.update_sidebar_item)) {
             self.updateSidebarItem(data) catch |err| {
                 if (comptime std.ascii.eqlIgnoreCase(@tagName(builtin.mode), "debug"))
                     std.debug.print("[NativeUI] ERROR updating sidebar item: {any}\n", .{err});
             };
-        } else if (std.mem.eql(u8, action, "setSelectedItem")) {
+        } else if (std.mem.eql(u8, action, A.set_selected_item)) {
             self.setSelectedItem(data) catch |err| {
                 if (comptime std.ascii.eqlIgnoreCase(@tagName(builtin.mode), "debug"))
                     std.debug.print("[NativeUI] ERROR setting selected item: {any}\n", .{err});
             };
-        } else if (std.mem.eql(u8, action, "createFileBrowser")) {
+        } else if (std.mem.eql(u8, action, A.create_file_browser)) {
             self.createFileBrowser(data) catch |err| {
                 if (comptime std.ascii.eqlIgnoreCase(@tagName(builtin.mode), "debug"))
                     std.debug.print("[NativeUI] ERROR creating file browser: {any}\n", .{err});
             };
-        } else if (std.mem.eql(u8, action, "addFile")) {
+        } else if (std.mem.eql(u8, action, A.add_file)) {
             self.addFile(data) catch |err| {
                 if (comptime std.ascii.eqlIgnoreCase(@tagName(builtin.mode), "debug"))
                     std.debug.print("[NativeUI] ERROR adding file: {any}\n", .{err});
             };
-        } else if (std.mem.eql(u8, action, "addFiles")) {
+        } else if (std.mem.eql(u8, action, A.add_files)) {
             self.addFiles(data) catch |err| {
                 if (comptime std.ascii.eqlIgnoreCase(@tagName(builtin.mode), "debug"))
                     std.debug.print("[NativeUI] ERROR adding files: {any}\n", .{err});
             };
-        } else if (std.mem.eql(u8, action, "clearFiles")) {
+        } else if (std.mem.eql(u8, action, A.clear_files)) {
             self.clearFiles(data) catch |err| {
                 if (comptime std.ascii.eqlIgnoreCase(@tagName(builtin.mode), "debug"))
                     std.debug.print("[NativeUI] ERROR clearing files: {any}\n", .{err});
             };
-        } else if (std.mem.eql(u8, action, "createSplitView")) {
+        } else if (std.mem.eql(u8, action, A.create_split_view)) {
             self.createSplitView(data) catch |err| {
                 if (comptime std.ascii.eqlIgnoreCase(@tagName(builtin.mode), "debug"))
                     std.debug.print("[NativeUI] ERROR creating split view: {any}\n", .{err});
             };
-        } else if (std.mem.eql(u8, action, "destroyComponent")) {
+        } else if (std.mem.eql(u8, action, A.destroy_component)) {
             self.destroyComponent(data) catch |err| {
                 if (comptime std.ascii.eqlIgnoreCase(@tagName(builtin.mode), "debug"))
                     std.debug.print("[NativeUI] ERROR destroying component: {any}\n", .{err});
             };
-        } else if (std.mem.eql(u8, action, "showContextMenu")) {
+        } else if (std.mem.eql(u8, action, A.show_context_menu)) {
             self.showContextMenu(data) catch |err| {
                 if (comptime std.ascii.eqlIgnoreCase(@tagName(builtin.mode), "debug"))
                     std.debug.print("[NativeUI] ERROR showing context menu: {any}\n", .{err});
             };
-        } else if (std.mem.eql(u8, action, "showQuickLook")) {
+        } else if (std.mem.eql(u8, action, A.show_quick_look)) {
             self.showQuickLook(data) catch |err| {
                 if (comptime std.ascii.eqlIgnoreCase(@tagName(builtin.mode), "debug"))
                     std.debug.print("[NativeUI] ERROR showing Quick Look: {any}\n", .{err});
             };
-        } else if (std.mem.eql(u8, action, "closeQuickLook")) {
+        } else if (std.mem.eql(u8, action, A.close_quick_look)) {
             self.closeQuickLook();
-        } else if (std.mem.eql(u8, action, "toggleQuickLook")) {
+        } else if (std.mem.eql(u8, action, A.toggle_quick_look)) {
             self.toggleQuickLook(data) catch |err| {
                 if (comptime std.ascii.eqlIgnoreCase(@tagName(builtin.mode), "debug"))
                     std.debug.print("[NativeUI] ERROR toggling Quick Look: {any}\n", .{err});
