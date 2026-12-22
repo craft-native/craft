@@ -1,8 +1,37 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const bridge_error = @import("bridge_error.zig");
+const capabilities = @import("capabilities.zig");
 
 const BridgeError = bridge_error.BridgeError;
+
+/// Every action `NetworkBridge.handleMessageInternal` dispatches on.
+pub const A = struct {
+    pub const is_connected = "isConnected";
+    pub const get_connection_type = "getConnectionType";
+    pub const get_wifi_ssid = "getWiFiSSID";
+    pub const get_wifi_signal_strength = "getWiFiSignalStrength";
+    pub const get_ip_address = "getIPAddress";
+    pub const get_mac_address = "getMACAddress";
+    pub const get_network_interfaces = "getNetworkInterfaces";
+    pub const is_vpn_connected = "isVPNConnected";
+    pub const get_proxy_settings = "getProxySettings";
+    pub const open_network_preferences = "openNetworkPreferences";
+};
+
+/// Capability table for `network` on macOS (`NetworkBridge`).
+pub const capability_actions = [_]capabilities.ActionDecl{
+    .{ .name = A.is_connected, .reply = .result },
+    .{ .name = A.get_connection_type, .reply = .result },
+    .{ .name = A.get_wifi_ssid, .reply = .result },
+    .{ .name = A.get_wifi_signal_strength, .reply = .result },
+    .{ .name = A.get_ip_address, .reply = .result },
+    .{ .name = A.get_mac_address, .reply = .result },
+    .{ .name = A.get_network_interfaces, .reply = .result },
+    .{ .name = A.is_vpn_connected, .reply = .result },
+    .{ .name = A.get_proxy_settings, .reply = .result },
+    .{ .name = A.open_network_preferences, .reply = .none },
+};
 
 /// Network status bridge for connection monitoring
 pub const NetworkBridge = struct {
@@ -24,25 +53,25 @@ pub const NetworkBridge = struct {
     }
 
     fn handleMessageInternal(self: *Self, action: []const u8, data: []const u8) !void {
-        if (std.mem.eql(u8, action, "isConnected")) {
+        if (std.mem.eql(u8, action, A.is_connected)) {
             try self.isConnected(data);
-        } else if (std.mem.eql(u8, action, "getConnectionType")) {
+        } else if (std.mem.eql(u8, action, A.get_connection_type)) {
             try self.getConnectionType(data);
-        } else if (std.mem.eql(u8, action, "getWiFiSSID")) {
+        } else if (std.mem.eql(u8, action, A.get_wifi_ssid)) {
             try self.getWiFiSSID(data);
-        } else if (std.mem.eql(u8, action, "getWiFiSignalStrength")) {
+        } else if (std.mem.eql(u8, action, A.get_wifi_signal_strength)) {
             try self.getWiFiSignalStrength(data);
-        } else if (std.mem.eql(u8, action, "getIPAddress")) {
+        } else if (std.mem.eql(u8, action, A.get_ip_address)) {
             try self.getIPAddress(data);
-        } else if (std.mem.eql(u8, action, "getMACAddress")) {
+        } else if (std.mem.eql(u8, action, A.get_mac_address)) {
             try self.getMACAddress(data);
-        } else if (std.mem.eql(u8, action, "getNetworkInterfaces")) {
+        } else if (std.mem.eql(u8, action, A.get_network_interfaces)) {
             try self.getNetworkInterfaces(data);
-        } else if (std.mem.eql(u8, action, "isVPNConnected")) {
+        } else if (std.mem.eql(u8, action, A.is_vpn_connected)) {
             try self.isVPNConnected(data);
-        } else if (std.mem.eql(u8, action, "getProxySettings")) {
+        } else if (std.mem.eql(u8, action, A.get_proxy_settings)) {
             try self.getProxySettings(data);
-        } else if (std.mem.eql(u8, action, "openNetworkPreferences")) {
+        } else if (std.mem.eql(u8, action, A.open_network_preferences)) {
             try self.openNetworkPreferences(data);
         } else {
             return BridgeError.UnknownAction;

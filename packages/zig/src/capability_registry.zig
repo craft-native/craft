@@ -29,7 +29,9 @@ const bridge_keychain = @import("bridge_keychain.zig");
 const bridge_log = @import("bridge_log.zig");
 const bridge_menu = @import("bridge_menu.zig");
 const bridge_native_ui = @import("bridge_native_ui_actions.zig");
+const bridge_network = @import("bridge_network.zig");
 const bridge_notification = @import("bridge_notification.zig");
+const bridge_permissions = @import("bridge_permissions.zig");
 const bridge_power = @import("bridge_power.zig");
 const bridge_prefs = @import("bridge_prefs_actions.zig");
 const bridge_screen = @import("bridge_screen_actions.zig");
@@ -82,10 +84,10 @@ pub const registry = [_]capabilities.NamespaceDecl{
     .{ .name = "menubarCollapse", .status = .undeclared },
     .{ .name = "midi", .status = .undeclared },
     .{ .name = "nativeUI", .status = .declared, .actions = &bridge_native_ui.capability_actions },
-    .{ .name = "network", .status = .undeclared },
+    .{ .name = "network", .status = .declared, .actions = &bridge_network.capability_actions },
     .{ .name = "notification", .status = .declared, .actions = &bridge_notification.capability_actions },
     .{ .name = "pdf", .status = .undeclared },
-    .{ .name = "permissions", .status = .undeclared },
+    .{ .name = "permissions", .status = .declared, .actions = &bridge_permissions.capability_actions },
     .{ .name = "power", .status = .declared, .actions = &bridge_power.capability_actions },
     .{ .name = "prefs", .status = .declared, .actions = &bridge_prefs.capability_actions },
     .{ .name = "printing", .status = .undeclared },

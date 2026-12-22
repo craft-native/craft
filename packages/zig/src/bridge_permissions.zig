@@ -1,8 +1,23 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const bridge_error = @import("bridge_error.zig");
+const capabilities = @import("capabilities.zig");
 
 const BridgeError = bridge_error.BridgeError;
+
+/// Every action `PermissionsBridge.handleMessage` dispatches on.
+pub const A = struct {
+    pub const check = "check";
+    pub const request = "request";
+    pub const open_settings = "openSettings";
+};
+
+/// Capability table for `permissions` on macOS (`PermissionsBridge`).
+pub const capability_actions = [_]capabilities.ActionDecl{
+    .{ .name = A.check, .reply = .result },
+    .{ .name = A.request, .reply = .result },
+    .{ .name = A.open_settings, .reply = .result },
+};
 
 /// Bridge for runtime permission checks (camera, microphone, etc).
 ///
@@ -24,11 +39,11 @@ pub const PermissionsBridge = struct {
     }
 
     pub fn handleMessage(self: *Self, action: []const u8, data: []const u8) !void {
-        if (std.mem.eql(u8, action, "check")) {
+        if (std.mem.eql(u8, action, A.check)) {
             try self.check(data);
-        } else if (std.mem.eql(u8, action, "request")) {
+        } else if (std.mem.eql(u8, action, A.request)) {
             try self.request(data);
-        } else if (std.mem.eql(u8, action, "openSettings")) {
+        } else if (std.mem.eql(u8, action, A.open_settings)) {
             try self.openSettings(data);
         } else {
             return BridgeError.UnknownAction;

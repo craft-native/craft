@@ -59,7 +59,9 @@ const declared_sources = [_]struct {
         .source = @embedFile("src/bridge_native_ui.zig"),
         .names = @embedFile("src/bridge_native_ui_actions.zig"),
     },
+    .{ .namespace = "network", .path = "src/bridge_network.zig", .source = @embedFile("src/bridge_network.zig") },
     .{ .namespace = "notification", .path = "src/bridge_notification.zig", .source = @embedFile("src/bridge_notification.zig") },
+    .{ .namespace = "permissions", .path = "src/bridge_permissions.zig", .source = @embedFile("src/bridge_permissions.zig") },
     .{ .namespace = "power", .path = "src/bridge_power.zig", .source = @embedFile("src/bridge_power.zig") },
     .{ .namespace = "shell", .path = "src/bridge_shell.zig", .source = @embedFile("src/bridge_shell.zig") },
     .{ .namespace = "shortcuts", .path = "src/bridge_shortcuts.zig", .source = @embedFile("src/bridge_shortcuts.zig") },
@@ -92,7 +94,7 @@ const windows_dispatcher_source = @embedFile("src/windows.zig");
 /// A ratchet, not a target. It exists so `undeclared` cannot quietly become
 /// where surfaces go to avoid being audited — the number may only ever be
 /// lowered, and lowering it is what "declaring a namespace" costs.
-const max_undeclared: usize = 31;
+const max_undeclared: usize = 29;
 
 /// The injected bridge script, so the channel list can be checked against the
 /// events the page actually subscribes to.
@@ -533,6 +535,7 @@ const field_checked = [_]struct {
     .{ .namespace = "dialog", .source = @embedFile("src/bridge_dialog.zig") },
     .{ .namespace = "menu", .source = @embedFile("src/bridge_menu.zig") },
     .{ .namespace = "notification", .source = @embedFile("src/bridge_notification.zig") },
+    .{ .namespace = "permissions", .source = @embedFile("src/bridge_permissions.zig") },
     .{ .namespace = "power", .source = @embedFile("src/bridge_power.zig") },
     .{ .namespace = "shell", .source = @embedFile("src/bridge_shell.zig") },
     .{ .namespace = "shortcuts", .source = @embedFile("src/bridge_shortcuts.zig") },
@@ -644,6 +647,14 @@ const field_exempt = [_]struct {
         .field = "itemId",
         .why = "delegates to `removeMenuItemImpl`, which reads \"itemId\"",
     },
+    .{
+        .namespace = "permissions",
+        .action = "check",
+        .field = "name",
+        .why = "delegates to `parseName`, which reads \"name\"",
+    },
+    .{ .namespace = "permissions", .action = "request", .field = "name", .why = "same helper" },
+    .{ .namespace = "permissions", .action = "openSettings", .field = "name", .why = "same helper" },
 };
 
 fn isExempt(namespace: []const u8, action: []const u8, field: []const u8) bool {
