@@ -868,6 +868,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             if let inner = control, style["overflow"] as? String != "visible", (number(style["borderRadius"]) ?? 0) > 0 {
                 inner.wantsLayer = true; inner.layer?.masksToBounds = true
                 inner.layer?.cornerRadius = number(style["borderRadius"]) ?? 0
+                inner.layer?.cornerCurve = .continuous
             }
         }
         if legacyShadow == 0 && !hasStack { control?.layer?.cornerRadius = 0 }
