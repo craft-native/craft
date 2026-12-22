@@ -113,6 +113,15 @@ struct CraftNativeActionError: Error {
     let message: String
 }
 
+/// fetch's `credentials: 'omit'`: the request carries no cookie from the
+/// app's store and keeps none the response sets. A bearer-token client wants
+/// this: a sign-in's cookies would otherwise ride along with every request
+/// after it, and a server that checks cookie-bearing writes for CSRF refuses
+/// them. The macOS host does the same.
+func craftApplyFetchCredentials(_ credentials: Any?, to request: inout URLRequest) {
+    if credentials as? String == "omit" { request.httpShouldHandleCookies = false }
+}
+
 /// Incremental bounded data/download delegate for native `fetch`, `upload`, `files.download`,
 /// and `Wallet.add`. Cancels oversized responses before OOMing or filling disk, enforces max
 /// redirects, blocks non-HTTP or HTTPS->HTTP downgrades, and strips Authorization/Cookie headers
@@ -246,6 +255,8 @@ private final class CraftNativeFetchDelegate: NSObject, URLSessionDataDelegate, 
         }
 
         var forwarded = request
+        // `credentials: 'omit'` holds for the whole fetch, wherever it is sent on to.
+        if task.originalRequest?.httpShouldHandleCookies == false { forwarded.httpShouldHandleCookies = false }
         if !Self.sameOrigin(sourceURL, targetURL), let fields = forwarded.allHTTPHeaderFields {
             for key in fields.keys {
                 let lower = key.lowercased()
@@ -1970,6 +1981,7 @@ enum CraftNativeActions {
         }
         var request = URLRequest(url: url, timeoutInterval: fetchRequestTimeoutSeconds)
         request.httpMethod = method
+        craftApplyFetchCredentials(options["credentials"], to: &request)
         if let headers = options["headers"] as? [String: Any] {
             for (name, value) in headers {
                 guard let value = value as? String else {
