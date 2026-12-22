@@ -173,6 +173,21 @@ class CraftBridge(
     private var navigationGeneration = 0
     private val pendingEvents = mutableListOf<Pair<String, Map<String, Any>>>()
     private val pendingNotificationTaps = mutableListOf<JSONObject>()
+    private val extensionLock = Any()
+    private val attachedExtensions = linkedMapOf<String, CraftBridgeExtension>()
+    private val pendingExtensionEvents = mutableListOf<Pair<String, String>>()
+    private val extensionHost = object : CraftBridgeExtensionHost {
+        override val activity: Activity get() = this@CraftBridge.activity
+        override val context: Context get() = this@CraftBridge.activity.applicationContext
+
+        override fun emitEvent(eventName: String, payload: JSONObject) {
+            emitEvent(eventName, payload.toString())
+        }
+
+        override fun emitEvent(eventName: String, payloadJson: String) {
+            emitExtensionEvent(eventName, payloadJson)
+        }
+    }
     private val localNotificationsEnabled = {{ENABLE_LOCAL_NOTIFICATIONS}}
 
     // What the app was built with (#209). The page refuses a disabled call
@@ -195,6 +210,137 @@ class CraftBridge(
     @Volatile
     private var webMessageListenerActive = false
     private val webMessageInvocationDepth = ThreadLocal.withInitial { 0 }
+
+    init {
+        attachBridgeExtensions()
+    }
+
+    private fun attachBridgeExtensions() {
+        val candidates = mutableListOf<CraftBridgeExtension>()
+        runCatching { candidates.addAll(CraftBridgeExtensionsGenerated.create()) }
+        runCatching { candidates.addAll(CraftBridgeExtensionRegistry.snapshot()) }
+        val replaced = mutableListOf<CraftBridgeExtension>()
+        val installed = mutableListOf<CraftBridgeExtension>()
+        synchronized(extensionLock) {
+            for (extension in candidates) {
+                val moduleName = extension.name.trim()
+                if (moduleName.isEmpty()) continue
+                attachedExtensions.put(moduleName, extension)?.let { previous ->
+                    if (previous !== extension) replaced.add(previous)
+                }
+                installed.add(extension)
+            }
+        }
+        replaced.forEach { previous -> runCatching { previous.onDestroy() } }
+        installed.forEach { extension -> runCatching { extension.onAttach(extensionHost) } }
+    }
+
+    private fun extensionNamesJson(): String {
+        val names = synchronized(extensionLock) { attachedExtensions.keys.toList() }
+        val array = JSONArray()
+        names.forEach { array.put(it) }
+        return array.toString()
+    }
+
+    private fun normalizeJsonLiteral(raw: String?): String {
+        if (raw == null) return "null"
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return "null"
+        return try {
+            when (val parsed = org.json.JSONTokener(trimmed).nextValue()) {
+                is JSONObject -> parsed.toString()
+                is JSONArray -> parsed.toString()
+                is Boolean, is Number -> parsed.toString()
+                JSONObject.NULL -> "null"
+                else -> JSONObject.quote(parsed.toString())
+            }
+        } catch (_: Exception) {
+            JSONObject.quote(raw)
+        }
+    }
+
+    private fun emitExtensionEvent(eventName: String, payloadJson: String) {
+        if (closed || eventName.isBlank()) return
+        val safePayload = normalizeJsonLiteral(payloadJson)
+        activity.runOnUiThread {
+            if (closed) return@runOnUiThread
+            if (bridgeReady) {
+                dispatchExtensionEvent(eventName, safePayload)
+            } else {
+                synchronized(extensionLock) {
+                    if (pendingExtensionEvents.size >= EXTENSION_MAX_PENDING_EVENTS) {
+                        pendingExtensionEvents.removeAt(0)
+                    }
+                    pendingExtensionEvents.add(eventName to safePayload)
+                }
+            }
+        }
+    }
+
+    private fun dispatchExtensionEvent(eventName: String, safePayloadJson: String) {
+        evaluateJavascriptUnlessClosed(
+            "window.dispatchEvent(new CustomEvent(${jsQuote(eventName)}, {detail: $safePayloadJson}));"
+        )
+    }
+
+    fun onResume() {
+        if (closed) return
+        val snapshot = synchronized(extensionLock) { attachedExtensions.values.toList() }
+        snapshot.forEach { extension -> runCatching { extension.onResume() } }
+    }
+
+    fun onPause() {
+        if (closed) return
+        val snapshot = synchronized(extensionLock) { attachedExtensions.values.toList() }
+        snapshot.forEach { extension -> runCatching { extension.onPause() } }
+    }
+
+    @JavascriptInterface
+    fun listExtensions(): String {
+        if (!requireTrustedPage("listExtensions")) return "[]"
+        return extensionNamesJson()
+    }
+
+    @JavascriptInterface
+    fun invokeExtension(id: Int, module: String, action: String, payloadJson: String) {
+        if (closed) return
+        if (!requireTrustedPage("invokeExtension") || !requireMainFrameChannel("invokeExtension")) {
+            evaluatePromiseJavascript(
+                "window.__craftExtensionError && window.__craftExtensionError($id, ${jsQuote("Untrusted origin")}, ${jsQuote("UNTRUSTED_ORIGIN")})"
+            )
+            return
+        }
+        val extension = synchronized(extensionLock) { attachedExtensions[module] }
+        if (extension == null) {
+            evaluatePromiseJavascript(
+                "window.__craftExtensionError && window.__craftExtensionError($id, ${jsQuote("Bridge extension not registered: $module")}, ${jsQuote("EXTENSION_NOT_FOUND")})"
+            )
+            return
+        }
+        val payload = if (payloadJson.isBlank()) {
+            JSONObject()
+        } else {
+            try {
+                JSONObject(payloadJson)
+            } catch (_: Exception) {
+                evaluatePromiseJavascript(
+                    "window.__craftExtensionError && window.__craftExtensionError($id, ${jsQuote("Extension payload must be a JSON object")}, ${jsQuote("INVALID_PAYLOAD")})"
+                )
+                return
+            }
+        }
+        try {
+            val result = extension.handleAction(action, payload, extensionHost)
+            val safeJson = normalizeJsonLiteral(result)
+            evaluatePromiseJavascript(
+                "window.__craftExtensionResult && window.__craftExtensionResult($id, $safeJson)"
+            )
+        } catch (error: Exception) {
+            evaluatePromiseJavascript(
+                "window.__craftExtensionError && window.__craftExtensionError($id, ${jsQuote(error.message ?: "Bridge extension call failed")}, ${jsQuote("EXTENSION_ERROR")})"
+            )
+        }
+    }
 
     fun setWebMessageListenerActive(active: Boolean) {
         webMessageListenerActive = active
@@ -300,6 +446,12 @@ class CraftBridge(
                 "cancelNotification" -> cancelNotification(msg.optString("id"))
                 "cancelAllNotifications" -> cancelAllNotifications()
                 "registerPush" -> registerPush()
+                "invokeExtension" -> invokeExtension(
+                    msg.optInt("id", 0),
+                    msg.optString("module"),
+                    msg.optString("method"),
+                    msg.optString("payload", "{}")
+                )
             }
         } finally {
             val remaining = (webMessageInvocationDepth.get() ?: 1) - 1
@@ -530,6 +682,9 @@ class CraftBridge(
                     secureStorage: {{ENABLE_SECURE_STORAGE}},
                     geolocation: {{ENABLE_GEOLOCATION}},
                     locationProvider: '{{LOCATION_PROVIDER}}',
+                    edgeToEdge: {{ENABLE_EDGE_TO_EDGE}},
+                    respectSystemBars: {{RESPECT_SYSTEM_BARS}},
+                    extensions: ${extensionNamesJson()},
                     crypto: true,
                     locationRecordingOwnership: {{ENABLE_GEOLOCATION}} && ${CraftNative.supportsRecordingOwnership()},
                     locationRecordingIntentIdentity: {{ENABLE_GEOLOCATION}} && ${CraftNative.supportsRecordingIntentIdentity()},
@@ -2191,6 +2346,82 @@ class CraftBridge(
                     acknowledgeRecording: function(options) { return heartRate('acknowledgeRecording', options); },
                     readRecording: function(options) { return heartRate('readRecording', options); }
                 };
+                // Custom Kotlin bridge extensions (#680). Uses ES5 syntax so
+                // legacy Android 10 WebViews (Chrome 74 floor) execute cleanly.
+                var extensionSequence = 0;
+                var extensionRequests = Object.create(null);
+                var extensionsClosed = false;
+                window.__craftExtensionResult = function(id, value) {
+                    var pending = extensionRequests[id];
+                    if (!pending) return;
+                    delete extensionRequests[id];
+                    pending.resolve(value);
+                };
+                window.__craftExtensionError = function(id, message, code) {
+                    var pending = extensionRequests[id];
+                    if (!pending) return;
+                    delete extensionRequests[id];
+                    var error = new Error(message || 'Bridge extension error');
+                    error.code = code || 'EXTENSION_ERROR';
+                    error.bridge = true;
+                    pending.reject(error);
+                };
+                window.__craftRejectExtensionRequests = function(message) {
+                    extensionsClosed = true;
+                    Object.keys(extensionRequests).forEach(function(id) {
+                        var pending = extensionRequests[id];
+                        delete extensionRequests[id];
+                        pending.reject(new Error(message || 'Android bridge closed'));
+                    });
+                };
+                craft.extensions = {
+                    list: function() {
+                        try {
+                            return JSON.parse(CraftAndroid.listExtensions() || '[]');
+                        } catch (e) {
+                            return [];
+                        }
+                    },
+                    call: function(moduleName, action, payload) {
+                        if (extensionsClosed) {
+                            return Promise.reject(new Error('Android bridge is closed'));
+                        }
+                        return new Promise(function(resolve, reject) {
+                            extensionSequence += 1;
+                            var id = extensionSequence;
+                            var serialized = JSON.stringify(payload == null ? {} : payload);
+                            extensionRequests[id] = {resolve: resolve, reject: reject};
+                            try {
+                                if (typeof window.CraftAndroidMessage !== 'undefined' && typeof window.CraftAndroidMessage.postMessage === 'function') {
+                                    window.CraftAndroidMessage.postMessage(JSON.stringify({
+                                        action: 'invokeExtension',
+                                        id: id,
+                                        module: String(moduleName || ''),
+                                        method: String(action || ''),
+                                        payload: serialized
+                                    }));
+                                } else {
+                                    CraftAndroid.invokeExtension(id, String(moduleName || ''), String(action || ''), serialized);
+                                }
+                            } catch (error) {
+                                delete extensionRequests[id];
+                                reject(error);
+                            }
+                        });
+                    },
+                    on: function(eventName, callback) {
+                        if (typeof callback !== 'function') {
+                            return function() {};
+                        }
+                        var handler = function(event) {
+                            callback(event && event.detail);
+                        };
+                        window.addEventListener(String(eventName), handler);
+                        return function() {
+                            window.removeEventListener(String(eventName), handler);
+                        };
+                    }
+                };
                 var shareApi = function(text, title) { return legacyShare(text, title); };
                 shareApi.share = function(options) {
                     options = options || {};
@@ -2243,6 +2474,14 @@ class CraftBridge(
                 val links = pendingDeepLinks.toList()
                 pendingDeepLinks.clear()
                 links.forEach { (url, initial) -> dispatchDeepLink(url, initial) }
+                val extensionEvents = synchronized(extensionLock) {
+                    val copy = pendingExtensionEvents.toList()
+                    pendingExtensionEvents.clear()
+                    copy
+                }
+                extensionEvents.forEach { (eventName, payloadJson) ->
+                    dispatchExtensionEvent(eventName, payloadJson)
+                }
             }
         }
     }
@@ -5540,13 +5779,21 @@ class CraftBridge(
                         "window.__craftRejectSecureStoreRequests && window.__craftRejectSecureStoreRequests('Android bridge closed');" +
                         "window.__craftRejectPermissionRequests && window.__craftRejectPermissionRequests('Android bridge closed');" +
                         "window.__craftRejectSpeechRequests && window.__craftRejectSpeechRequests('Android bridge closed');" +
-                        "window.__craftRejectHeartRateRequests && window.__craftRejectHeartRateRequests('Android bridge closed')",
+                        "window.__craftRejectHeartRateRequests && window.__craftRejectHeartRateRequests('Android bridge closed');" +
+                        "window.__craftRejectExtensionRequests && window.__craftRejectExtensionRequests('Android bridge closed')",
                     null
                 )
             }
         }
         CraftNative.close(activity)
         healthConnect.close()
+        val extensionsToDestroy = synchronized(extensionLock) {
+            pendingExtensionEvents.clear()
+            val copy = attachedExtensions.values.toList()
+            attachedExtensions.clear()
+            copy
+        }
+        extensionsToDestroy.forEach { extension -> runCatching { extension.onDestroy() } }
         // The strap and its recording carry on (the service is the
         // process's); only this page stops hearing them.
         if (heartRateEnabled) CraftHeartRate.get(activity).sinks.remove("page", heartRateSink)
@@ -6697,6 +6944,7 @@ class CraftBridge(
         private const val PERMISSION_REQUEST_START = 2000
         private const val PERMISSION_REQUEST_END = 2999
         private const val LOCATION_REQUEST_TIMEOUT_MS = 15_000L
+        private const val EXTENSION_MAX_PENDING_EVENTS = 128
         private const val DB_MAX_ROWS = 10_000
         private const val DB_MAX_BYTES = 16 * 1024 * 1024
         private const val ML_MAX_BASE64_CHARS = 16 * 1024 * 1024

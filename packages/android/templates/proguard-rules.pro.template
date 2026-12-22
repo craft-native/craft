@@ -10,6 +10,10 @@
     public void handleTrustedWebMessage(java.lang.String);
 }
 -keep class {{PACKAGE_NAME}}.CraftHealthConnect { *; }
+-keep class * implements {{PACKAGE_NAME}}.CraftBridgeExtension {
+    <init>(...);
+}
+-keep class {{PACKAGE_NAME}}.CraftBridgeExtensionsGenerated { *; }
 # libcraft.so finds this exact class and registers its private external methods
 # by their source names during JNI_OnLoad.
 -keep class com.craft.runtime.CraftNative { *; }

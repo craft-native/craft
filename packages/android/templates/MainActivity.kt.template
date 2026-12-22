@@ -108,20 +108,45 @@ class MainActivity : AppCompatActivity() {
         applyConfiguredAppearance()
         super.onCreate(savedInstanceState)
 
-        // Enable edge-to-edge
-        WindowCompat.setDecorFitsSystemWindows(window, false)
-        applySystemBarAppearance()
-
-        setContentView(R.layout.activity_main)
+        val respectSystemBars = shouldRespectSystemBars()
+        if (respectSystemBars) {
+            // Keep content inside the system/head-unit bar bounds (e.g. persistent
+            // automotive vendor bottom docks) instead of drawing edge-to-edge (#680).
+            WindowCompat.setDecorFitsSystemWindows(window, true)
+            applySystemBarAppearance()
+            setContentView(R.layout.activity_main)
+        } else {
+            // Enable edge-to-edge
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            applySystemBarAppearance()
+            setContentView(R.layout.activity_main)
+        }
         val decor = window.decorView
         decor.overlay.add(navigationBarProtection)
         // Let CoordinatorLayout keep its own inset listener and content
         // geometry. The overlay lives in the window's full view coordinates.
         val layoutListener = ViewTreeObserver.OnGlobalLayoutListener {
             navigationBarProtection.setBounds(0, 0, decor.width, decor.height)
-            val buttons = ViewCompat.getRootWindowInsets(decor)
-                ?.getInsets(WindowInsetsCompat.Type.tappableElement()) ?: Insets.NONE
-            applySystemBarAppearance(buttons)
+            if (respectSystemBars) {
+                if (Build.VERSION.SDK_INT >= 35 && ::webView.isInitialized) {
+                    val systemBars = ViewCompat.getRootWindowInsets(decor)
+                        ?.getInsets(WindowInsetsCompat.Type.systemBars()) ?: Insets.NONE
+                    val container = webView.parent as? android.view.View
+                    if (container != null && (
+                        container.paddingLeft != systemBars.left ||
+                        container.paddingTop != systemBars.top ||
+                        container.paddingRight != systemBars.right ||
+                        container.paddingBottom != systemBars.bottom
+                    )) {
+                        container.setPadding(systemBars.left, systemBars.top, systemBars.right, systemBars.bottom)
+                    }
+                }
+                applySystemBarAppearance(Insets.NONE)
+            } else {
+                val buttons = ViewCompat.getRootWindowInsets(decor)
+                    ?.getInsets(WindowInsetsCompat.Type.tappableElement()) ?: Insets.NONE
+                applySystemBarAppearance(buttons)
+            }
         }
         decorGlobalLayoutListener = layoutListener
         decor.viewTreeObserver.addOnGlobalLayoutListener(layoutListener)
@@ -166,6 +191,12 @@ class MainActivity : AppCompatActivity() {
         setupWebView()
         loadContent()
         setupNetworkMonitoring()
+    }
+
+    private fun shouldRespectSystemBars(): Boolean {
+        val configured = configJson() ?: return false
+        if (configured.optBoolean("respectSystemBars", false)) return true
+        return configured.has("edgeToEdge") && !configured.optBoolean("edgeToEdge", true)
     }
 
     private fun applyConfiguredAppearance() {
@@ -392,14 +423,19 @@ class MainActivity : AppCompatActivity() {
             for (candidate in candidates) {
                 try {
                     val stream = assets.open(candidate)
-                    val mimeType = URLConnection.guessContentTypeFromName(candidate)
-                        ?: when (candidate.substringAfterLast('.', "").lowercase()) {
-                            "js", "mjs" -> "text/javascript"
-                            "css" -> "text/css"
-                            "json", "webmanifest" -> "application/json"
-                            "svg" -> "image/svg+xml"
-                            else -> "application/octet-stream"
-                        }
+                    val mimeType = when (candidate.substringAfterLast('.', "").lowercase()) {
+                        "html", "htm" -> "text/html"
+                        "js", "mjs" -> "text/javascript"
+                        "css" -> "text/css"
+                        "json", "webmanifest" -> "application/json"
+                        "svg" -> "image/svg+xml"
+                        "glb" -> "model/gltf-binary"
+                        "gltf" -> "model/gltf+json"
+                        "woff2" -> "font/woff2"
+                        "woff" -> "font/woff"
+                        "wasm" -> "application/wasm"
+                        else -> URLConnection.guessContentTypeFromName(candidate) ?: "application/octet-stream"
+                    }
                     val encoding = if (mimeType.startsWith("text/") || mimeType.contains("javascript") || mimeType.contains("json")) "UTF-8" else null
                     return WebResourceResponse(mimeType, encoding, stream)
                 } catch (_: FileNotFoundException) {
@@ -501,10 +537,12 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         webView.onResume()
+        craftBridge.onResume()
         returnFromBundledFallback("the app returned to the foreground")
     }
 
     override fun onPause() {
+        craftBridge.onPause()
         webView.onPause()
         super.onPause()
     }

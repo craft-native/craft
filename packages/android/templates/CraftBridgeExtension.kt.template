@@ -1,0 +1,88 @@
+package {{PACKAGE_NAME}}
+
+import android.app.Activity
+import android.content.Context
+import org.json.JSONObject
+
+/**
+ * Host capabilities exposed to custom Android WebView bridge extensions (#680).
+ */
+interface CraftBridgeExtensionHost {
+    val activity: Activity
+    val context: Context
+
+    /** Dispatch a JSON object event into the WebView as a window CustomEvent. */
+    fun emitEvent(eventName: String, payload: JSONObject)
+
+    /** Dispatch a pre-serialized JSON payload into the WebView as a window CustomEvent. */
+    fun emitEvent(eventName: String, payloadJson: String)
+}
+
+/**
+ * Extension contract for registering custom Kotlin modules (for example
+ * automotive vehicle telemetry readers or MediaSession listeners) in a Craft
+ * Android WebView build without manually patching generated templates (#680).
+ */
+interface CraftBridgeExtension {
+    /** Unique module name exposed to JS under `window.craft.extensions`. */
+    val name: String
+
+    /** Called once when CraftBridge initializes this extension. */
+    fun onAttach(host: CraftBridgeExtensionHost) {}
+
+    /**
+     * Handle a JS call `craft.extensions.call(module, action, payload)`.
+     * Return a JSON literal string (object, array, string, number, boolean, or null)
+     * or `null` to resolve JS `null`. Throwing rejects the JS promise with the message.
+     */
+    fun handleAction(action: String, payload: JSONObject, host: CraftBridgeExtensionHost): String? = null
+
+    /** Called from MainActivity.onResume(). */
+    fun onResume() {}
+
+    /** Called from MainActivity.onPause(). */
+    fun onPause() {}
+
+    /** Called from CraftBridge.close() during activity teardown. */
+    fun onDestroy() {}
+}
+
+/**
+ * Thread-safe runtime registry for custom extensions registered from an
+ * Application class or tests, combined with compile-time extensions declared
+ * via `bridgeExtensions` in craft.config.json (#680).
+ */
+object CraftBridgeExtensionRegistry {
+    private val lock = Any()
+    private val factories = linkedMapOf<String, () -> CraftBridgeExtension>()
+
+    fun register(name: String, factory: () -> CraftBridgeExtension) {
+        require(name.isNotBlank()) { "Bridge extension name must not be blank" }
+        synchronized(lock) {
+            factories[name] = factory
+        }
+    }
+
+    fun register(extension: CraftBridgeExtension) {
+        register(extension.name) { extension }
+    }
+
+    fun unregister(name: String) {
+        synchronized(lock) {
+            factories.remove(name)
+        }
+    }
+
+    fun clear() {
+        synchronized(lock) {
+            factories.clear()
+        }
+    }
+
+    fun registeredNames(): List<String> = synchronized(lock) { factories.keys.toList() }
+
+    fun snapshot(): List<CraftBridgeExtension> {
+        val snapshotFactories = synchronized(lock) { factories.values.toList() }
+        return snapshotFactories.mapNotNull { factory -> runCatching { factory() }.getOrNull() }
+    }
+}

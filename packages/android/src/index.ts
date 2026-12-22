@@ -22,7 +22,7 @@ export function compressNativeSources(target: string): void {
   const packed = gzipSync(bytes, { level: 9 })
   if (packed.length < bytes.length) writeFileSync(target, packed)
 }
-import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { $ } from 'bun'
 import { androidMapHost, type AndroidMapProvider } from './native-map.js'
 import { renderAndroidPromiseRuntime } from './promise-runtime'
@@ -207,6 +207,24 @@ export interface CraftAndroidConfig {
    * - `'auto'`: prefer Play Services when present, falling back to AOSP `LocationManager` at runtime
    */
   locationProvider?: 'gms' | 'aosp' | 'auto'
+  /**
+   * Whether WebView draws edge-to-edge under system bars (default `true`).
+   * Set `false` (or `respectSystemBars: true`) on automotive head units with
+   * permanent vendor bottom docks so the app stays inside the system inset bounds (#680).
+   */
+  edgeToEdge?: boolean
+  /**
+   * Keep the Android WebView inside system bar / head-unit dock bounds
+   * (`WindowCompat.setDecorFitsSystemWindows(window, true)`) instead of drawing
+   * underneath persistent vendor navigation controls (#680).
+   */
+  respectSystemBars?: boolean
+  /**
+   * Custom Kotlin bridge extensions registered into Craft Android WebView builds
+   * (e.g. read-only vehicle telemetry or MediaSession readers) without patching
+   * generated templates (#680).
+   */
+  bridgeExtensions?: CraftAndroidBridgeExtension[]
   /** Foreground raw Android sensors on native screens; separate from iOS fused motion. */
   enableMotionSensors?: boolean
   /** Foreground pressure and session-relative altitude; does not enable background recording. */
@@ -390,6 +408,18 @@ export interface CraftTabBarConfig {
 export interface CraftPostGenerateHook {
   command: string
   args?: string[]
+}
+
+/** Custom Kotlin bridge module registered into a Craft Android WebView build (#680). */
+export interface CraftAndroidBridgeExtension {
+  /** Unique JS module name exposed under `window.craft.extensions`. */
+  name: string
+  /** Kotlin class implementing `CraftBridgeExtension` with a public no-arg constructor. */
+  className: string
+  /** Optional local `.kt` source file copied into `app/src/main/java/<packagePath>/`. */
+  sourcePath?: string
+  /** Additional Android manifest permissions required by this extension. */
+  permissions?: string[]
 }
 
 /** The shared health data types (the iOS builder's HealthKit names). */
@@ -759,6 +789,79 @@ function validateAndroidConfig(config: CraftAndroidConfig): void {
   if (config.renderer === 'native' && config.locationProvider === 'aosp' && (config.enableGeolocation || config.enableBackgroundLocation)) {
     throw new Error('Android locationProvider: "aosp" is currently supported for WebView builds (renderer: "web")')
   }
+  if (config.edgeToEdge !== undefined && typeof config.edgeToEdge !== 'boolean') {
+    throw new Error('Android edgeToEdge must be a boolean')
+  }
+  if (config.respectSystemBars !== undefined && typeof config.respectSystemBars !== 'boolean') {
+    throw new Error('Android respectSystemBars must be a boolean')
+  }
+  if (config.bridgeExtensions !== undefined) {
+    if (!Array.isArray(config.bridgeExtensions)) {
+      throw new Error('Android bridgeExtensions must be an array')
+    }
+    if (config.renderer === 'native' && config.bridgeExtensions.length > 0) {
+      throw new Error('Android bridgeExtensions is currently supported for WebView builds (renderer: "web")')
+    }
+    const reservedKotlinFiles = new Set([
+      'MainActivity.kt',
+      'CraftBridge.kt',
+      'CraftBridgeExtension.kt',
+      'CraftBridgeExtensionsGenerated.kt',
+      'CraftSystemBars.kt',
+      'CraftAppLinks.kt',
+      'CraftCrashReporter.kt',
+      'CraftPermissionPolicy.kt',
+      'CraftSecurePreferences.kt',
+      'CraftBiometricVault.kt',
+      'CraftHealthConnect.kt',
+      'CraftHeartRate.kt',
+      'CraftHeartRateCore.kt',
+      'CraftFeatureStubs.kt',
+      'CraftNativeNotificationReceiver.kt',
+    ])
+    const seenNames = new Set<string>()
+    const seenFiles = new Set<string>()
+    for (const extension of config.bridgeExtensions) {
+      if (!extension || typeof extension !== 'object') {
+        throw new Error('Each Android bridge extension must be an object with name and className')
+      }
+      if (typeof extension.name !== 'string' || !/^[A-Za-z][A-Za-z0-9._-]{0,63}$/.test(extension.name)) {
+        throw new Error(`Invalid Android bridge extension name: ${String(extension.name)}`)
+      }
+      const lowerName = extension.name.toLowerCase()
+      if (seenNames.has(lowerName)) {
+        throw new Error(`Duplicate Android bridge extension name: ${extension.name}`)
+      }
+      seenNames.add(lowerName)
+      if (typeof extension.className !== 'string' || !extension.className.trim()) {
+        throw new Error(`Android bridge extension "${extension.name}" requires a Kotlin className`)
+      }
+      const classSegments = extension.className.split('.')
+      if (classSegments.some(segment => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(segment) || KOTLIN_KEYWORDS.has(segment))) {
+        throw new Error(`Invalid Kotlin className for Android bridge extension "${extension.name}": ${extension.className}`)
+      }
+      if (extension.sourcePath !== undefined) {
+        if (typeof extension.sourcePath !== 'string' || extname(extension.sourcePath).toLowerCase() !== '.kt') {
+          throw new Error(`Android bridge extension "${extension.name}" sourcePath must reference a .kt file`)
+        }
+        const fileName = basename(extension.sourcePath)
+        if (reservedKotlinFiles.has(fileName) || seenFiles.has(fileName.toLowerCase())) {
+          throw new Error(`Android bridge extension "${extension.name}" sourcePath filename collides with generated file: ${fileName}`)
+        }
+        seenFiles.add(fileName.toLowerCase())
+      }
+      if (extension.permissions !== undefined) {
+        if (!Array.isArray(extension.permissions)) {
+          throw new Error(`Android bridge extension "${extension.name}" permissions must be an array of permission names`)
+        }
+        for (const permission of extension.permissions) {
+          if (typeof permission !== 'string' || !/^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$/.test(permission)) {
+            throw new Error(`Invalid Android permission for bridge extension "${extension.name}": ${String(permission)}`)
+          }
+        }
+      }
+    }
+  }
   if (config.tintColor !== undefined && !/^#[0-9a-f]{6}$/i.test(config.tintColor))
     throw new Error('Android tintColor must be a #RRGGBB color')
   const selection = config.tabBar?.selection
@@ -918,6 +1021,13 @@ function writeAndroidConfig(output: string, config: CraftAndroidConfig): void {
   delete runtimeConfig.splashResources
   delete runtimeConfig.notificationIconPath
   delete runtimeConfig.googleServicesFile
+  if (runtimeConfig.bridgeExtensions) {
+    runtimeConfig.bridgeExtensions = runtimeConfig.bridgeExtensions.map((extension) => {
+      const sanitized = { ...extension }
+      delete sanitized.sourcePath
+      return sanitized
+    })
+  }
   writeFileSync(
     join(output, 'app/src/main/assets/craft.config.json'),
     JSON.stringify(runtimeConfig, null, 2),
@@ -988,6 +1098,9 @@ export function renderAndroidPermissions(config: CraftAndroidConfig): string {
     permissions.add('android.permission.ACCESS_COARSE_LOCATION')
     permissions.add('android.permission.FOREGROUND_SERVICE')
     permissions.add('android.permission.FOREGROUND_SERVICE_HEALTH')
+  }
+  for (const extension of config.bridgeExtensions ?? []) {
+    for (const permission of extension.permissions ?? []) permissions.add(permission)
   }
   const bluetooth = config.enableBluetooth || config.enableHeartRate ? [
     '    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />',
@@ -1365,6 +1478,11 @@ export async function init(options: InitOptions): Promise<void> {
   if (config.notificationIconPath && notificationIconExtension === '.xml' && !/<vector[\s>]/.test(readFileSync(config.notificationIconPath, 'utf8'))) {
     throw new Error('Notification icon .xml must be an Android vector drawable (<vector>)')
   }
+  for (const extension of config.bridgeExtensions ?? []) {
+    if (extension.sourcePath) {
+      requireRegularFile(extension.sourcePath, `Android bridge extension "${extension.name}" sourcePath`)
+    }
+  }
   if (config.notificationColor !== undefined && !/^#[0-9a-f]{6}$/i.test(config.notificationColor)) {
     throw new Error(`notificationColor must be #RRGGBB, not ${String(config.notificationColor)}`)
   }
@@ -1596,6 +1714,8 @@ internal class CraftNativeMapView(context: Context) : FrameLayout(context) {
   const locationEnabled = Boolean(config.enableGeolocation || config.enableBackgroundLocation)
   const locationProvider = config.locationProvider ?? 'gms'
   const usesGmsLocation = locationEnabled && locationProvider !== 'aosp'
+  const respectSystemBars = Boolean(config.respectSystemBars || config.edgeToEdge === false)
+  const edgeToEdgeEnabled = !respectSystemBars
   const biometricEnabled = Boolean(config.enableBiometric)
   const reviewEnabled = Boolean(config.enableAppReview)
   const billingEnabled = Boolean(config.enableInAppPurchase)
@@ -1618,6 +1738,8 @@ internal class CraftNativeMapView(context: Context) : FrameLayout(context) {
     .replace(/\{\{ENABLE_GEOLOCATION\}\}/g, String(Boolean(config.enableGeolocation)))
     .replace(/\{\{ENABLE_BACKGROUND_LOCATION\}\}/g, String(Boolean(config.enableBackgroundLocation)))
     .replace(/\{\{LOCATION_PROVIDER\}\}/g, locationProvider)
+    .replace(/\{\{ENABLE_EDGE_TO_EDGE\}\}/g, String(edgeToEdgeEnabled))
+    .replace(/\{\{RESPECT_SYSTEM_BARS\}\}/g, String(respectSystemBars))
     .replace(/\{\{ENABLE_KEEP_AWAKE\}\}/g, String(Boolean(config.enableKeepAwake)))
     .replace(/\{\{ENABLE_DEEP_LINKS\}\}/g, String(Boolean(config.enableDeepLinks)))
     .replace(/\{\{ENABLE_HEALTH_CONNECT\}\}/g, String(Boolean(config.enableHealthConnect)))
@@ -1795,8 +1917,39 @@ internal class CraftNativeMapView(context: Context) : FrameLayout(context) {
   // Typed native screens have no WebView bridge or ML surface. Shipping its
   // otherwise unreachable OCR models added ~100 MB of native libraries.
   const bridgeFile = join(output, 'app/src/main/java', packagePath, 'CraftBridge.kt')
-  if (config.renderer === 'native') rmSync(bridgeFile, { force: true })
-  else writeFileSync(bridgeFile, craftBridge)
+  const bridgeExtensionFile = join(output, 'app/src/main/java', packagePath, 'CraftBridgeExtension.kt')
+  const bridgeExtensionsGeneratedFile = join(output, 'app/src/main/java', packagePath, 'CraftBridgeExtensionsGenerated.kt')
+  if (config.renderer === 'native') {
+    rmSync(bridgeFile, { force: true })
+    rmSync(bridgeExtensionFile, { force: true })
+    rmSync(bridgeExtensionsGeneratedFile, { force: true })
+  }
+  else {
+    writeFileSync(bridgeFile, craftBridge)
+    writeFileSync(
+      bridgeExtensionFile,
+      readFileSync(join(TEMPLATES_DIR, 'CraftBridgeExtension.kt.template'), 'utf-8').replace(/\{\{PACKAGE_NAME\}\}/g, finalPackageName),
+    )
+    const configuredExtensions = config.bridgeExtensions ?? []
+    for (const extension of configuredExtensions) {
+      if (extension.sourcePath) {
+        cpSync(
+          extension.sourcePath,
+          join(output, 'app/src/main/java', packagePath, basename(extension.sourcePath)),
+        )
+      }
+    }
+    const generatedEntries = configuredExtensions.map(extension => `        ${extension.className}()`).join(',\n')
+    writeFileSync(
+      bridgeExtensionsGeneratedFile,
+      `package ${finalPackageName}
+
+internal object CraftBridgeExtensionsGenerated {
+    fun create(): List<CraftBridgeExtension> = ${configuredExtensions.length > 0 ? `listOf(\n${generatedEntries}\n    )` : 'emptyList()'}
+}
+`,
+    )
+  }
 
   // CraftNative goes to a fixed package, not the app's. The prebuilt
   // libcraft.so binds its natives by class name in JNI_OnLoad, and it cannot
@@ -2449,7 +2602,7 @@ ${launch.base}</resources>
 <html>
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="viewport-fit=cover, width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="viewport" content="${respectSystemBars ? '' : 'viewport-fit=cover, '}width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <title>${escapeXml(name)}</title>
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
