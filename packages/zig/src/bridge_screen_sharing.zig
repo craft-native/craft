@@ -1,8 +1,12 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const bridge_error = @import("bridge_error.zig");
+const actions = @import("bridge_screen_sharing_actions.zig");
 const detect = @import("screen_sharing.zig");
 const pending = @import("ios_async.zig");
+
+pub const A = actions.A;
+pub const capability_actions = actions.capability_actions;
 
 const BridgeError = bridge_error.BridgeError;
 
@@ -48,11 +52,11 @@ pub const ScreenSharingBridge = struct {
     }
 
     fn dispatch(self: *Self, action: []const u8, data: []const u8) !void {
-        if (std.mem.eql(u8, action, "getState")) {
+        if (std.mem.eql(u8, action, A.get_state)) {
             try self.getState();
-        } else if (std.mem.eql(u8, action, "watch")) {
+        } else if (std.mem.eql(u8, action, A.watch)) {
             try self.watch(data);
-        } else if (std.mem.eql(u8, action, "unwatch")) {
+        } else if (std.mem.eql(u8, action, A.unwatch)) {
             stopWatching();
             bridge_error.sendResultToJS(self.allocator, "unwatch", "{\"ok\":true}");
         } else {

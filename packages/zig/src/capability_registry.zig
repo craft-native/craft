@@ -52,6 +52,7 @@ const bridge_prefs = @import("bridge_prefs_actions.zig");
 const bridge_printing = @import("bridge_printing.zig");
 const bridge_screen = @import("bridge_screen_actions.zig");
 const bridge_screen_capture = @import("bridge_screen_capture.zig");
+const bridge_screen_sharing = @import("bridge_screen_sharing_actions.zig");
 const bridge_serial = @import("bridge_serial.zig");
 const bridge_service_menu = @import("bridge_service_menu.zig");
 const bridge_shell = @import("bridge_shell.zig");
@@ -119,7 +120,7 @@ pub const registry = [_]capabilities.NamespaceDecl{
     .{ .name = "printing", .status = .declared, .actions = &bridge_printing.capability_actions },
     .{ .name = "screen", .status = .declared, .actions = &bridge_screen.capability_actions },
     .{ .name = "screenCapture", .status = .declared, .actions = &bridge_screen_capture.capability_actions },
-    .{ .name = "screenSharing", .status = .undeclared },
+    .{ .name = "screenSharing", .status = .declared, .actions = &bridge_screen_sharing.capability_actions },
     .{ .name = "serial", .status = .declared, .actions = &bridge_serial.capability_actions },
     .{ .name = "serviceMenu", .status = .declared, .actions = &bridge_service_menu.capability_actions },
     .{ .name = "shell", .status = .declared, .actions = &bridge_shell.capability_actions },
