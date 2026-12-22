@@ -1,9 +1,21 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const bridge_error = @import("bridge_error.zig");
+const capabilities = @import("capabilities.zig");
 const json = @import("apple_script_json.zig");
 
 const BridgeError = bridge_error.BridgeError;
+const ObjcId = if (builtin.os.tag == .macos) @import("macos.zig").objc.id else *anyopaque;
+
+/// Every action `AppleScriptBridge.handleMessage` dispatches on.
+pub const A = struct {
+    pub const execute = "execute";
+};
+
+/// Capability table for `appleScript` on macOS (`AppleScriptBridge`).
+pub const capability_actions = [_]capabilities.ActionDecl{
+    .{ .name = A.execute, .reply = .result },
+};
 
 /// Compile and execute AppleScript via `NSAppleScript`. Apps use this
 /// for system-automation flows: telling Mail to compose a message,
@@ -28,7 +40,7 @@ pub const AppleScriptBridge = struct {
     pub fn deinit(_: *Self) void {}
 
     pub fn handleMessage(self: *Self, action: []const u8, data: []const u8) !void {
-        if (std.mem.eql(u8, action, "execute")) try self.execute(data) else return BridgeError.UnknownAction;
+        if (std.mem.eql(u8, action, A.execute)) try self.execute(data) else return BridgeError.UnknownAction;
     }
 
     fn execute(self: *Self, data: []const u8) !void {
@@ -104,7 +116,7 @@ pub fn run(allocator: std.mem.Allocator, source: []const u8) ![]u8 {
 }
 
 /// The UTF-8 bytes of an NSString, valid while the string is alive. Null for nil.
-fn nsStringBytes(ns_string: @import("macos.zig").objc.id) ?[]const u8 {
+fn nsStringBytes(ns_string: ObjcId) ?[]const u8 {
     if (@intFromPtr(ns_string) == 0) return null;
     const macos = @import("macos.zig");
     const utf8 = macos.msgSend0(ns_string, "UTF8String");
@@ -112,7 +124,7 @@ fn nsStringBytes(ns_string: @import("macos.zig").objc.id) ?[]const u8 {
     return std.mem.span(@as([*:0]const u8, @ptrCast(utf8)));
 }
 
-fn longValue(number: @import("macos.zig").objc.id) i64 {
+fn longValue(number: ObjcId) i64 {
     const macos = @import("macos.zig");
     const Fn = *const fn (macos.objc.id, macos.objc.SEL) callconv(.c) c_long;
     const f: Fn = @ptrCast(&macos.objc.objc_msgSend);

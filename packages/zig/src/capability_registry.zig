@@ -19,6 +19,7 @@
 
 pub const capabilities = @import("capabilities.zig");
 const bridge_app = @import("bridge_app.zig");
+const bridge_apple_script = @import("bridge_apple_script.zig");
 const bridge_audio = @import("bridge_audio.zig");
 const bridge_autolaunch = @import("bridge_autolaunch.zig");
 const bridge_bluetooth = @import("bridge_bluetooth.zig");
@@ -40,6 +41,7 @@ const bridge_midi = @import("bridge_midi.zig");
 const bridge_native_ui = @import("bridge_native_ui_actions.zig");
 const bridge_network = @import("bridge_network.zig");
 const bridge_notification = @import("bridge_notification.zig");
+const bridge_pdf = @import("bridge_pdf.zig");
 const bridge_permissions = @import("bridge_permissions.zig");
 const bridge_power = @import("bridge_power.zig");
 const bridge_prefs = @import("bridge_prefs_actions.zig");
@@ -69,7 +71,7 @@ pub const registry = [_]capabilities.NamespaceDecl{
         .reason = "implemented but not routed: no dispatcher arm sends messages to it",
     },
     .{ .name = "app", .status = .declared, .actions = &bridge_app.capability_actions },
-    .{ .name = "appleScript", .status = .undeclared },
+    .{ .name = "appleScript", .status = .declared, .actions = &bridge_apple_script.capability_actions },
     .{ .name = "audio", .status = .declared, .actions = &bridge_audio.capability_actions },
     .{ .name = "autoLaunch", .status = .declared, .actions = &bridge_autolaunch.capability_actions },
     .{ .name = "biometric", .status = .undeclared },
@@ -102,7 +104,7 @@ pub const registry = [_]capabilities.NamespaceDecl{
     .{ .name = "nativeUI", .status = .declared, .actions = &bridge_native_ui.capability_actions },
     .{ .name = "network", .status = .declared, .actions = &bridge_network.capability_actions },
     .{ .name = "notification", .status = .declared, .actions = &bridge_notification.capability_actions },
-    .{ .name = "pdf", .status = .undeclared },
+    .{ .name = "pdf", .status = .declared, .actions = &bridge_pdf.capability_actions },
     .{ .name = "permissions", .status = .declared, .actions = &bridge_permissions.capability_actions },
     .{ .name = "power", .status = .declared, .actions = &bridge_power.capability_actions },
     .{ .name = "prefs", .status = .declared, .actions = &bridge_prefs.capability_actions },

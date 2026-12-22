@@ -40,6 +40,7 @@ const declared_sources = [_]struct {
     },
     .{ .namespace = "tray", .path = "src/bridge_tray.zig", .source = @embedFile("src/bridge_tray.zig") },
     .{ .namespace = "app", .path = "src/bridge_app.zig", .source = @embedFile("src/bridge_app.zig") },
+    .{ .namespace = "appleScript", .path = "src/bridge_apple_script.zig", .source = @embedFile("src/bridge_apple_script.zig") },
     .{ .namespace = "audio", .path = "src/bridge_audio.zig", .source = @embedFile("src/bridge_audio.zig") },
     .{
         .namespace = "screen",
@@ -70,6 +71,7 @@ const declared_sources = [_]struct {
     },
     .{ .namespace = "network", .path = "src/bridge_network.zig", .source = @embedFile("src/bridge_network.zig") },
     .{ .namespace = "notification", .path = "src/bridge_notification.zig", .source = @embedFile("src/bridge_notification.zig") },
+    .{ .namespace = "pdf", .path = "src/bridge_pdf.zig", .source = @embedFile("src/bridge_pdf.zig") },
     .{ .namespace = "permissions", .path = "src/bridge_permissions.zig", .source = @embedFile("src/bridge_permissions.zig") },
     .{ .namespace = "power", .path = "src/bridge_power.zig", .source = @embedFile("src/bridge_power.zig") },
     .{ .namespace = "printing", .path = "src/bridge_printing.zig", .source = @embedFile("src/bridge_printing.zig") },
@@ -110,7 +112,7 @@ const windows_dispatcher_source = @embedFile("src/windows.zig");
 /// A ratchet, not a target. It exists so `undeclared` cannot quietly become
 /// where surfaces go to avoid being audited — the number may only ever be
 /// lowered, and lowering it is what "declaring a namespace" costs.
-const max_undeclared: usize = 13;
+const max_undeclared: usize = 11;
 
 /// The injected bridge script, so the channel list can be checked against the
 /// events the page actually subscribes to.
@@ -542,6 +544,7 @@ const field_checked = [_]struct {
     .{ .namespace = "fs", .source = @embedFile("src/bridge_fs.zig") },
     .{ .namespace = "window", .source = @embedFile("src/bridge_window.zig") },
     .{ .namespace = "updater", .source = @embedFile("src/bridge_updater.zig") },
+    .{ .namespace = "appleScript", .source = @embedFile("src/bridge_apple_script.zig") },
     .{ .namespace = "audio", .source = @embedFile("src/bridge_audio.zig") },
     .{ .namespace = "bluetooth", .source = @embedFile("src/bridge_bluetooth.zig") },
     .{ .namespace = "serial", .source = @embedFile("src/bridge_serial.zig") },
@@ -554,6 +557,7 @@ const field_checked = [_]struct {
     .{ .namespace = "fileAssociations", .source = @embedFile("src/bridge_file_associations.zig") },
     .{ .namespace = "menu", .source = @embedFile("src/bridge_menu.zig") },
     .{ .namespace = "notification", .source = @embedFile("src/bridge_notification.zig") },
+    .{ .namespace = "pdf", .source = @embedFile("src/bridge_pdf.zig") },
     .{ .namespace = "permissions", .source = @embedFile("src/bridge_permissions.zig") },
     .{ .namespace = "power", .source = @embedFile("src/bridge_power.zig") },
     .{ .namespace = "printing", .source = @embedFile("src/bridge_printing.zig") },
@@ -677,6 +681,13 @@ const field_exempt = [_]struct {
     },
     .{ .namespace = "permissions", .action = "request", .field = "name", .why = "same helper" },
     .{ .namespace = "permissions", .action = "openSettings", .field = "name", .why = "same helper" },
+    .{
+        .namespace = "pdf",
+        .action = "countPages",
+        .field = "path",
+        .why = "delegates to `openPDF`, which parses \"path\"",
+    },
+    .{ .namespace = "pdf", .action = "extractText", .field = "path", .why = "same helper" },
 };
 
 fn isExempt(namespace: []const u8, action: []const u8, field: []const u8) bool {

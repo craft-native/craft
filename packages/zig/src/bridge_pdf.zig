@@ -1,8 +1,22 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const bridge_error = @import("bridge_error.zig");
+const capabilities = @import("capabilities.zig");
 
 const BridgeError = bridge_error.BridgeError;
+const ObjcId = if (builtin.os.tag == .macos) @import("macos.zig").objc.id else *anyopaque;
+
+/// Every action `PDFBridge.handleMessage` dispatches on.
+pub const A = struct {
+    pub const count_pages = "countPages";
+    pub const extract_text = "extractText";
+};
+
+/// Capability table for `pdf` on macOS (`PDFBridge`).
+pub const capability_actions = [_]capabilities.ActionDecl{
+    .{ .name = A.count_pages, .reply = .result },
+    .{ .name = A.extract_text, .reply = .result },
+};
 
 /// PDFKit-backed reader for PDFs on disk. Currently exposes:
 ///
@@ -25,7 +39,7 @@ pub const PDFBridge = struct {
     pub fn deinit(_: *Self) void {}
 
     pub fn handleMessage(self: *Self, action: []const u8, data: []const u8) !void {
-        if (std.mem.eql(u8, action, "countPages")) try self.countPages(data) else if (std.mem.eql(u8, action, "extractText")) try self.extractText(data) else return BridgeError.UnknownAction;
+        if (std.mem.eql(u8, action, A.count_pages)) try self.countPages(data) else if (std.mem.eql(u8, action, A.extract_text)) try self.extractText(data) else return BridgeError.UnknownAction;
     }
 
     fn countPages(self: *Self, data: []const u8) !void {
@@ -78,7 +92,7 @@ pub const PDFBridge = struct {
     }
 };
 
-fn openPDF(allocator: std.mem.Allocator, data: []const u8) !?@import("macos.zig").objc.id {
+fn openPDF(allocator: std.mem.Allocator, data: []const u8) !?ObjcId {
     const ParseShape = struct { path: []const u8 = "" };
     const parsed = std.json.parseFromSlice(ParseShape, allocator, data, .{
         .ignore_unknown_fields = true,
@@ -99,7 +113,7 @@ fn openPDF(allocator: std.mem.Allocator, data: []const u8) !?@import("macos.zig"
     return doc;
 }
 
-fn appendNSStringEscaped(allocator: std.mem.Allocator, buf: *std.ArrayListUnmanaged(u8), ns_string: @import("macos.zig").objc.id) void {
+fn appendNSStringEscaped(allocator: std.mem.Allocator, buf: *std.ArrayListUnmanaged(u8), ns_string: ObjcId) void {
     if (@intFromPtr(ns_string) == 0) return;
     const macos = @import("macos.zig");
     const utf8 = macos.msgSend0(ns_string, "UTF8String");
