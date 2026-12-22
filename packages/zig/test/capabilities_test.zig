@@ -52,8 +52,10 @@ const declared_sources = [_]struct {
     .{ .namespace = "dialog", .path = "src/bridge_dialog.zig", .source = @embedFile("src/bridge_dialog.zig") },
     .{ .namespace = "fs", .path = "src/bridge_fs.zig", .source = @embedFile("src/bridge_fs.zig") },
     .{ .namespace = "menu", .path = "src/bridge_menu.zig", .source = @embedFile("src/bridge_menu.zig") },
+    .{ .namespace = "notification", .path = "src/bridge_notification.zig", .source = @embedFile("src/bridge_notification.zig") },
     .{ .namespace = "shell", .path = "src/bridge_shell.zig", .source = @embedFile("src/bridge_shell.zig") },
     .{ .namespace = "timers", .path = "src/bridge_timers.zig", .source = @embedFile("src/bridge_timers.zig") },
+    .{ .namespace = "window", .path = "src/bridge_window.zig", .source = @embedFile("src/bridge_window.zig") },
     .{
         .namespace = "prefs",
         .path = "src/bridge_prefs.zig",
@@ -80,7 +82,7 @@ const windows_dispatcher_source = @embedFile("src/windows.zig");
 /// A ratchet, not a target. It exists so `undeclared` cannot quietly become
 /// where surfaces go to avoid being audited — the number may only ever be
 /// lowered, and lowering it is what "declaring a namespace" costs.
-const max_undeclared: usize = 38;
+const max_undeclared: usize = 36;
 
 /// The injected bridge script, so the channel list can be checked against the
 /// events the page actually subscribes to.
@@ -519,6 +521,7 @@ const field_checked = [_]struct {
     .{ .namespace = "log", .source = @embedFile("src/bridge_log.zig") },
     .{ .namespace = "dialog", .source = @embedFile("src/bridge_dialog.zig") },
     .{ .namespace = "menu", .source = @embedFile("src/bridge_menu.zig") },
+    .{ .namespace = "notification", .source = @embedFile("src/bridge_notification.zig") },
     .{ .namespace = "shell", .source = @embedFile("src/bridge_shell.zig") },
 };
 
@@ -818,9 +821,17 @@ test "Linux and Windows capability registries match their real dispatchers and o
     try testing.expectEqualStrings("live", linux_ns.get("menu").?.object.get("actions").?.object.get("setAppMenu").?.object.get("status").?.string);
     try testing.expectEqualStrings("unavailable", linux_ns.get("menu").?.object.get("actions").?.object.get("popup").?.object.get("status").?.string);
     try testing.expectEqualStrings("unavailable", linux_ns.get("menu").?.object.get("actions").?.object.get("setDockMenu").?.object.get("status").?.string);
+    try testing.expectEqualStrings("declared", linux_ns.get("notification").?.object.get("status").?.string);
+    try testing.expectEqualStrings("live", linux_ns.get("notification").?.object.get("actions").?.object.get("show").?.object.get("status").?.string);
+    try testing.expectEqualStrings("unavailable", linux_ns.get("notification").?.object.get("actions").?.object.get("setBadge").?.object.get("status").?.string);
+    try testing.expectEqualStrings("unavailable", linux_ns.get("notification").?.object.get("actions").?.object.get("hasDelivered").?.object.get("status").?.string);
     try testing.expectEqualStrings("declared", linux_ns.get("prefs").?.object.get("status").?.string);
     try testing.expectEqualStrings("declared", linux_ns.get("shell").?.object.get("status").?.string);
     try testing.expectEqualStrings("declared", linux_ns.get("tray").?.object.get("status").?.string);
+    try testing.expectEqualStrings("declared", linux_ns.get("window").?.object.get("status").?.string);
+    try testing.expectEqualStrings("live", linux_ns.get("window").?.object.get("actions").?.object.get("setBounds").?.object.get("status").?.string);
+    try testing.expectEqualStrings("unavailable", linux_ns.get("window").?.object.get("actions").?.object.get("setVibrancy").?.object.get("status").?.string);
+    try testing.expectEqualStrings("unavailable", linux_ns.get("window").?.object.get("actions").?.object.get("openNativeSettings").?.object.get("status").?.string);
     try testing.expect(linux_ns.get("appleScript") == null);
     try testing.expect(linux_ns.get("touchbar") == null);
     try testing.expect(linux_ns.get("haptics") == null);
@@ -837,7 +848,11 @@ test "Linux and Windows capability registries match their real dispatchers and o
     try testing.expectEqualStrings("unavailable", win_ns.get("dialog").?.object.get("actions").?.object.get("showColorPicker").?.object.get("status").?.string);
     try testing.expectEqualStrings("declared", win_ns.get("menu").?.object.get("status").?.string);
     try testing.expectEqualStrings("unavailable", win_ns.get("menu").?.object.get("actions").?.object.get("popup").?.object.get("status").?.string);
+    try testing.expectEqualStrings("declared", win_ns.get("notification").?.object.get("status").?.string);
+    try testing.expectEqualStrings("unavailable", win_ns.get("notification").?.object.get("actions").?.object.get("cancel").?.object.get("status").?.string);
     try testing.expectEqualStrings("declared", win_ns.get("tray").?.object.get("status").?.string);
+    try testing.expectEqualStrings("declared", win_ns.get("window").?.object.get("status").?.string);
+    try testing.expectEqualStrings("unavailable", win_ns.get("window").?.object.get("actions").?.object.get("setToolbar").?.object.get("status").?.string);
     try testing.expect(win_ns.get("appleScript") == null);
     try testing.expect(win_ns.get("touchbar") == null);
     try testing.expect(win_ns.get("haptics") == null);

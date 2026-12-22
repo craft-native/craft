@@ -1,6 +1,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const bridge_error = @import("bridge_error.zig");
+const capabilities = @import("capabilities.zig");
 const logging = @import("logging.zig");
 const io_context = @import("io_context.zig");
 // Hoisted once instead of re-importing inside every callsite — previously
@@ -13,6 +14,78 @@ const json_utils = @import("json_utils.zig");
 
 const BridgeError = bridge_error.BridgeError;
 const log = logging.notification;
+
+/// Every action `NotificationBridge` dispatches on.
+pub const A = struct {
+    pub const show = "show";
+    pub const schedule = "schedule";
+    pub const cancel = "cancel";
+    pub const cancel_all = "cancelAll";
+    pub const set_badge = "setBadge";
+    pub const clear_badge = "clearBadge";
+    pub const request_permission = "requestPermission";
+    pub const has_delivered = "hasDelivered";
+    pub const get_permission_status = "getPermissionStatus";
+};
+
+/// Capability table for `notification` on macOS (`UNUserNotificationCenter`).
+pub const capability_actions = [_]capabilities.ActionDecl{
+    .{ .name = A.show, .reply = .none },
+    .{ .name = A.schedule, .reply = .none },
+    .{ .name = A.cancel, .reply = .none },
+    .{ .name = A.cancel_all, .reply = .none },
+    .{ .name = A.set_badge, .reply = .none },
+    .{ .name = A.clear_badge, .reply = .none },
+    .{ .name = A.request_permission, .reply = .result },
+    .{ .name = A.has_delivered, .reply = .result },
+    .{ .name = A.get_permission_status, .reply = .result },
+};
+
+/// Capability table for `notification` on Linux and Windows
+/// (`handleLinuxDesktop` / `handleWindowsDesktop`). Immediate banners/toasts
+/// and permission checks are live; cancellation, Dock badges, and Notification
+/// Center queries are macOS-only.
+pub const desktop_capability_actions = [_]capabilities.ActionDecl{
+    .{ .name = A.show, .reply = .none },
+    .{ .name = A.schedule, .reply = .none },
+    .{
+        .name = A.cancel,
+        .reply = .none,
+        .status = .unavailable,
+        .reason = "notification cancellation is macOS-only",
+    },
+    .{
+        .name = A.cancel_all,
+        .reply = .none,
+        .status = .unavailable,
+        .reason = "notification cancellation is macOS-only",
+    },
+    .{
+        .name = A.set_badge,
+        .reply = .none,
+        .status = .unavailable,
+        .reason = "Dock badge is macOS-only",
+    },
+    .{
+        .name = A.clear_badge,
+        .reply = .none,
+        .status = .unavailable,
+        .reason = "Dock badge is macOS-only",
+    },
+    .{ .name = A.request_permission, .reply = .result },
+    .{
+        .name = A.has_delivered,
+        .reply = .result,
+        .status = .unavailable,
+        .reason = "delivered notification queries are macOS-only",
+    },
+    .{
+        .name = A.get_permission_status,
+        .reply = .result,
+        .status = .unavailable,
+        .reason = "notification permission status queries are macOS-only",
+    },
+};
 extern "kernel32" fn GetModuleFileNameW(?*anyopaque, [*]u16, c_ulong) callconv(.c) c_ulong;
 
 // UNUserNotificationCenter requires a completion block even when Craft only
@@ -111,45 +184,45 @@ pub const NotificationBridge = struct {
     /// permission query. Do not route macOS-only badge/cancel actions as if
     /// they worked on a Linux notification daemon.
     pub fn handleLinuxDesktop(self: *Self, action: []const u8, data: []const u8) !void {
-        if (std.mem.eql(u8, action, "schedule") or std.mem.eql(u8, action, "show"))
+        if (std.mem.eql(u8, action, A.schedule) or std.mem.eql(u8, action, A.show))
             return self.linuxShowNotification(data);
-        if (std.mem.eql(u8, action, "requestPermission")) return self.requestPermission(data);
+        if (std.mem.eql(u8, action, A.request_permission)) return self.requestPermission(data);
         return BridgeError.UnknownAction;
     }
 
     /// The MSI-backed desktop bridge supports immediate toasts and a permission
     /// query. Delayed scheduling/cancellation need a separate implementation.
     pub fn handleWindowsDesktop(self: *Self, action: []const u8, data: []const u8) !void {
-        if (std.mem.eql(u8, action, "show")) return self.windowsShowNotification(data);
-        if (std.mem.eql(u8, action, "schedule")) {
+        if (std.mem.eql(u8, action, A.show)) return self.windowsShowNotification(data);
+        if (std.mem.eql(u8, action, A.schedule)) {
             const Options = struct { delay: ?f64 = null };
             const parsed = std.json.parseFromSlice(Options, self.allocator, data, .{ .ignore_unknown_fields = true }) catch return BridgeError.InvalidJSON;
             defer parsed.deinit();
             if (parsed.value.delay == null or parsed.value.delay.? != 0) return BridgeError.PlatformNotSupported;
             return self.windowsShowNotification(data);
         }
-        if (std.mem.eql(u8, action, "requestPermission")) return self.requestPermission(data);
+        if (std.mem.eql(u8, action, A.request_permission)) return self.requestPermission(data);
         return BridgeError.UnknownAction;
     }
 
     fn handleMessageInternal(self: *Self, action: []const u8, data: []const u8) !void {
-        if (std.mem.eql(u8, action, "show")) {
+        if (std.mem.eql(u8, action, A.show)) {
             try self.showNotification(data);
-        } else if (std.mem.eql(u8, action, "schedule")) {
+        } else if (std.mem.eql(u8, action, A.schedule)) {
             try self.scheduleNotification(data);
-        } else if (std.mem.eql(u8, action, "cancel")) {
+        } else if (std.mem.eql(u8, action, A.cancel)) {
             try self.cancelNotification(data);
-        } else if (std.mem.eql(u8, action, "cancelAll")) {
+        } else if (std.mem.eql(u8, action, A.cancel_all)) {
             try self.cancelAllNotifications();
-        } else if (std.mem.eql(u8, action, "setBadge")) {
+        } else if (std.mem.eql(u8, action, A.set_badge)) {
             try self.setBadgeCount(data);
-        } else if (std.mem.eql(u8, action, "clearBadge")) {
+        } else if (std.mem.eql(u8, action, A.clear_badge)) {
             try self.clearBadge();
-        } else if (std.mem.eql(u8, action, "requestPermission")) {
+        } else if (std.mem.eql(u8, action, A.request_permission)) {
             try self.requestPermission(data);
-        } else if (std.mem.eql(u8, action, "hasDelivered")) {
+        } else if (std.mem.eql(u8, action, A.has_delivered)) {
             try self.hasDelivered(data);
-        } else if (std.mem.eql(u8, action, "getPermissionStatus")) {
+        } else if (std.mem.eql(u8, action, A.get_permission_status)) {
             try self.getPermissionStatus();
         } else {
             return BridgeError.UnknownAction;
@@ -953,7 +1026,6 @@ test "Linux desktop notification dispatch refuses unsupported actions" {
 //     anyone testing this hits.
 
 const notification_actions = @import("notification_actions.zig");
-const capabilities = @import("capabilities.zig");
 const objc = macos_mod.objc;
 
 /// Enough of the block ABI to call a completion handler that was handed to us.

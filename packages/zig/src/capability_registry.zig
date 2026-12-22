@@ -27,11 +27,13 @@ const bridge_fs = @import("bridge_fs.zig");
 const bridge_haptics = @import("bridge_haptics.zig");
 const bridge_log = @import("bridge_log.zig");
 const bridge_menu = @import("bridge_menu.zig");
+const bridge_notification = @import("bridge_notification.zig");
 const bridge_prefs = @import("bridge_prefs_actions.zig");
 const bridge_screen = @import("bridge_screen_actions.zig");
 const bridge_shell = @import("bridge_shell.zig");
 const bridge_timers = @import("bridge_timers.zig");
 const bridge_tray = @import("bridge_tray.zig");
+const bridge_window = @import("bridge_window.zig");
 
 pub const registry = [_]capabilities.NamespaceDecl{
     // Implemented and unreachable: bridge_marketplace.zig dispatches eleven
@@ -76,7 +78,7 @@ pub const registry = [_]capabilities.NamespaceDecl{
     .{ .name = "midi", .status = .undeclared },
     .{ .name = "nativeUI", .status = .undeclared },
     .{ .name = "network", .status = .undeclared },
-    .{ .name = "notification", .status = .undeclared },
+    .{ .name = "notification", .status = .declared, .actions = &bridge_notification.capability_actions },
     .{ .name = "pdf", .status = .undeclared },
     .{ .name = "permissions", .status = .undeclared },
     .{ .name = "power", .status = .undeclared },
@@ -99,7 +101,7 @@ pub const registry = [_]capabilities.NamespaceDecl{
     .{ .name = "tray", .status = .declared, .actions = &bridge_tray.capability_actions },
     .{ .name = "updater", .status = .unavailable, .reason = "the Sparkle framework is not linked into this build, so every updater call reaches a null SUUpdater" },
     .{ .name = "vision", .status = .undeclared },
-    .{ .name = "window", .status = .undeclared },
+    .{ .name = "window", .status = .declared, .actions = &bridge_window.capability_actions },
 };
 
 /// Actions served by `app` on Linux and Windows (`handleDesktopAction`).
@@ -151,12 +153,12 @@ pub const linux_registry = [_]capabilities.NamespaceDecl{
     .{ .name = "log", .status = .declared, .actions = &bridge_log.capability_actions },
     .{ .name = "menu", .status = .declared, .actions = &bridge_menu.desktop_capability_actions },
     .{ .name = "nativeUI", .status = .undeclared },
-    .{ .name = "notification", .status = .undeclared },
+    .{ .name = "notification", .status = .declared, .actions = &bridge_notification.desktop_capability_actions },
     .{ .name = "prefs", .status = .declared, .actions = &bridge_prefs.capability_actions },
     .{ .name = "shell", .status = .declared, .actions = &bridge_shell.capability_actions },
     .{ .name = "timers", .status = .declared, .actions = &bridge_timers.capability_actions },
     .{ .name = "tray", .status = .declared, .actions = &desktop_tray_actions },
-    .{ .name = "window", .status = .undeclared },
+    .{ .name = "window", .status = .declared, .actions = &bridge_window.desktop_capability_actions },
 };
 
 /// Namespaces routed by `windows.zig` (`WebMessageReceivedHandler.invoke` + `handleDesktopAction`).
@@ -171,12 +173,12 @@ pub const windows_registry = [_]capabilities.NamespaceDecl{
     .{ .name = "log", .status = .declared, .actions = &bridge_log.capability_actions },
     .{ .name = "menu", .status = .declared, .actions = &bridge_menu.desktop_capability_actions },
     .{ .name = "nativeUI", .status = .undeclared },
-    .{ .name = "notification", .status = .undeclared },
+    .{ .name = "notification", .status = .declared, .actions = &bridge_notification.desktop_capability_actions },
     .{ .name = "prefs", .status = .declared, .actions = &bridge_prefs.capability_actions },
     .{ .name = "shell", .status = .declared, .actions = &bridge_shell.capability_actions },
     .{ .name = "timers", .status = .declared, .actions = &bridge_timers.capability_actions },
     .{ .name = "tray", .status = .declared, .actions = &desktop_tray_actions },
-    .{ .name = "window", .status = .undeclared },
+    .{ .name = "window", .status = .declared, .actions = &bridge_window.desktop_capability_actions },
 };
 
 pub fn registryFor(os: @import("std").Target.Os.Tag) []const capabilities.NamespaceDecl {

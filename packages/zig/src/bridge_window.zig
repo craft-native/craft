@@ -2,6 +2,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const color_parse = @import("color.zig");
 const bridge_error = @import("bridge_error.zig");
+const capabilities = @import("capabilities.zig");
 const logging = @import("logging.zig");
 const json_utils = @import("json_utils.zig");
 const window_context = @import("window_context.zig");
@@ -10,6 +11,210 @@ const window_parent_options = @import("window_parent_options.zig");
 
 const BridgeError = bridge_error.BridgeError;
 const log = logging.window;
+
+/// Every action `WindowBridge.handleMessageWithData` dispatches on.
+pub const A = struct {
+    pub const show = "show";
+    pub const hide = "hide";
+    pub const toggle = "toggle";
+    pub const focus = "focus";
+    pub const blur = "blur";
+    pub const minimize = "minimize";
+    pub const maximize = "maximize";
+    pub const unmaximize = "unmaximize";
+    pub const restore = "restore";
+    pub const close = "close";
+    pub const destroy = "destroy";
+    pub const center = "center";
+    pub const toggle_fullscreen = "toggleFullscreen";
+    pub const set_fullscreen = "setFullscreen";
+    pub const set_size = "setSize";
+    pub const set_position = "setPosition";
+    pub const move_by = "moveBy";
+    pub const set_bounds = "setBounds";
+    pub const set_title = "setTitle";
+    pub const get_title = "getTitle";
+    pub const get_size = "getSize";
+    pub const get_position = "getPosition";
+    pub const get_bounds = "getBounds";
+    pub const is_always_on_top = "isAlwaysOnTop";
+    pub const is_resizable = "isResizable";
+    pub const is_movable = "isMovable";
+    pub const get_opacity = "getOpacity";
+    pub const get_state = "getState";
+    pub const get_focused = "getFocused";
+    pub const load_html = "loadHTML";
+    pub const load_url = "loadURL";
+    pub const reload = "reload";
+    pub const execute_javascript = "executeJavaScript";
+    pub const set_appearance = "setAppearance";
+    pub const set_vibrancy = "setVibrancy";
+    pub const set_web_sidebar_collapsed = "setWebSidebarCollapsed";
+    pub const set_always_on_top = "setAlwaysOnTop";
+    pub const set_opacity = "setOpacity";
+    pub const set_resizable = "setResizable";
+    pub const set_background_color = "setBackgroundColor";
+    pub const set_min_size = "setMinSize";
+    pub const set_minimum_size = "setMinimumSize";
+    pub const set_max_size = "setMaxSize";
+    pub const set_maximum_size = "setMaximumSize";
+    pub const set_movable = "setMovable";
+    pub const start_drag = "startDrag";
+    pub const set_drag_regions = "setDragRegions";
+    pub const set_has_shadow = "setHasShadow";
+    pub const set_window_level = "setWindowLevel";
+    pub const set_aspect_ratio = "setAspectRatio";
+    pub const flash_frame = "flashFrame";
+    pub const set_progress_bar = "setProgressBar";
+    pub const set_toolbar = "setToolbar";
+    pub const set_toolbar_selected_item = "setToolbarSelectedItem";
+    pub const show_popover = "showPopover";
+    pub const close_popover = "closePopover";
+    pub const open_native_settings = "openNativeSettings";
+    pub const update_native_settings = "updateNativeSettings";
+    pub const close_native_settings = "closeNativeSettings";
+    pub const open = "open";
+    pub const create = "create";
+    pub const open_external = "openExternal";
+    pub const remove_data_store = "removeDataStore";
+};
+
+/// Capability table for `window` on macOS (`WindowBridge`).
+pub const capability_actions = [_]capabilities.ActionDecl{
+    .{ .name = A.show, .reply = .none },
+    .{ .name = A.hide, .reply = .none },
+    .{ .name = A.toggle, .reply = .none },
+    .{ .name = A.focus, .reply = .none },
+    .{ .name = A.blur, .reply = .none },
+    .{ .name = A.minimize, .reply = .none },
+    .{ .name = A.maximize, .reply = .none },
+    .{ .name = A.unmaximize, .reply = .none },
+    .{ .name = A.restore, .reply = .none },
+    .{ .name = A.close, .reply = .none },
+    .{ .name = A.destroy, .reply = .none },
+    .{ .name = A.center, .reply = .none },
+    .{ .name = A.toggle_fullscreen, .reply = .none },
+    .{ .name = A.set_fullscreen, .reply = .none },
+    .{ .name = A.set_size, .reply = .none },
+    .{ .name = A.set_position, .reply = .none },
+    .{ .name = A.move_by, .reply = .none },
+    .{ .name = A.set_bounds, .reply = .none },
+    .{ .name = A.set_title, .reply = .none },
+    .{ .name = A.get_title, .reply = .result },
+    .{ .name = A.get_size, .reply = .result },
+    .{ .name = A.get_position, .reply = .result },
+    .{ .name = A.get_bounds, .reply = .result },
+    .{ .name = A.is_always_on_top, .reply = .result },
+    .{ .name = A.is_resizable, .reply = .result },
+    .{ .name = A.is_movable, .reply = .result },
+    .{ .name = A.get_opacity, .reply = .result },
+    .{ .name = A.get_state, .reply = .result },
+    .{ .name = A.get_focused, .reply = .result },
+    .{ .name = A.load_html, .reply = .none },
+    .{ .name = A.load_url, .reply = .none },
+    .{ .name = A.reload, .reply = .none },
+    .{ .name = A.execute_javascript, .reply = .result },
+    .{ .name = A.set_appearance, .reply = .none },
+    .{ .name = A.set_vibrancy, .reply = .none },
+    .{ .name = A.set_web_sidebar_collapsed, .reply = .none },
+    .{ .name = A.set_always_on_top, .reply = .none },
+    .{ .name = A.set_opacity, .reply = .none },
+    .{ .name = A.set_resizable, .reply = .none },
+    .{ .name = A.set_background_color, .reply = .none },
+    .{ .name = A.set_min_size, .reply = .none },
+    .{ .name = A.set_minimum_size, .reply = .none },
+    .{ .name = A.set_max_size, .reply = .none },
+    .{ .name = A.set_maximum_size, .reply = .none },
+    .{ .name = A.set_movable, .reply = .none },
+    .{ .name = A.start_drag, .reply = .none },
+    .{ .name = A.set_drag_regions, .reply = .none },
+    .{ .name = A.set_has_shadow, .reply = .none },
+    .{ .name = A.set_window_level, .reply = .none },
+    .{ .name = A.set_aspect_ratio, .reply = .none },
+    .{ .name = A.flash_frame, .reply = .none },
+    .{ .name = A.set_progress_bar, .reply = .none },
+    .{ .name = A.set_toolbar, .reply = .none },
+    .{ .name = A.set_toolbar_selected_item, .reply = .result },
+    .{ .name = A.show_popover, .reply = .result },
+    .{ .name = A.close_popover, .reply = .result },
+    .{ .name = A.open_native_settings, .reply = .result },
+    .{ .name = A.update_native_settings, .reply = .result },
+    .{ .name = A.close_native_settings, .reply = .result },
+    .{ .name = A.open, .reply = .result },
+    .{ .name = A.create, .reply = .result },
+    .{ .name = A.open_external, .reply = .result },
+    .{ .name = A.remove_data_store, .reply = .result },
+};
+
+/// Capability table for `window` on Linux and Windows (`handleWindowAction`).
+/// Portable geometry, lifecycle, drag-region, data-store, and eval controls are
+/// live; AppKit-specific chrome, vibrancy, toolbar, popover, and native
+/// Settings actions are reported unavailable.
+pub const desktop_capability_actions = [_]capabilities.ActionDecl{
+    .{ .name = A.show, .reply = .none },
+    .{ .name = A.hide, .reply = .none },
+    .{ .name = A.toggle, .reply = .none },
+    .{ .name = A.focus, .reply = .none },
+    .{ .name = A.blur, .reply = .none, .status = .unavailable, .reason = "programmatic window blur is macOS-only" },
+    .{ .name = A.minimize, .reply = .none },
+    .{ .name = A.maximize, .reply = .none },
+    .{ .name = A.unmaximize, .reply = .none },
+    .{ .name = A.restore, .reply = .none },
+    .{ .name = A.close, .reply = .none },
+    .{ .name = A.destroy, .reply = .none },
+    .{ .name = A.center, .reply = .none },
+    .{ .name = A.toggle_fullscreen, .reply = .none },
+    .{ .name = A.set_fullscreen, .reply = .none },
+    .{ .name = A.set_size, .reply = .none },
+    .{ .name = A.set_position, .reply = .none },
+    .{ .name = A.move_by, .reply = .none },
+    .{ .name = A.set_bounds, .reply = .none },
+    .{ .name = A.set_title, .reply = .none },
+    .{ .name = A.get_title, .reply = .result },
+    .{ .name = A.get_size, .reply = .result },
+    .{ .name = A.get_position, .reply = .result },
+    .{ .name = A.get_bounds, .reply = .result },
+    .{ .name = A.is_always_on_top, .reply = .result },
+    .{ .name = A.is_resizable, .reply = .result },
+    .{ .name = A.is_movable, .reply = .result, .status = .unavailable, .reason = "window movability controls are macOS-only" },
+    .{ .name = A.get_opacity, .reply = .result, .status = .unavailable, .reason = "window opacity controls are macOS-only" },
+    .{ .name = A.get_state, .reply = .result },
+    .{ .name = A.get_focused, .reply = .result },
+    .{ .name = A.load_html, .reply = .none },
+    .{ .name = A.load_url, .reply = .none },
+    .{ .name = A.reload, .reply = .none },
+    .{ .name = A.execute_javascript, .reply = .result },
+    .{ .name = A.set_appearance, .reply = .none, .status = .unavailable, .reason = "per-window appearance override is macOS-only" },
+    .{ .name = A.set_vibrancy, .reply = .none, .status = .unavailable, .reason = "NSVisualEffectView vibrancy is macOS-only" },
+    .{ .name = A.set_web_sidebar_collapsed, .reply = .none, .status = .unavailable, .reason = "native sidebar collapse is macOS-only" },
+    .{ .name = A.set_always_on_top, .reply = .none },
+    .{ .name = A.set_opacity, .reply = .none, .status = .unavailable, .reason = "window opacity controls are macOS-only" },
+    .{ .name = A.set_resizable, .reply = .none },
+    .{ .name = A.set_background_color, .reply = .none, .status = .unavailable, .reason = "native window background color override is macOS-only" },
+    .{ .name = A.set_min_size, .reply = .none },
+    .{ .name = A.set_minimum_size, .reply = .none },
+    .{ .name = A.set_max_size, .reply = .none },
+    .{ .name = A.set_maximum_size, .reply = .none },
+    .{ .name = A.set_movable, .reply = .none, .status = .unavailable, .reason = "window movability controls are macOS-only" },
+    .{ .name = A.start_drag, .reply = .none },
+    .{ .name = A.set_drag_regions, .reply = .none },
+    .{ .name = A.set_has_shadow, .reply = .none, .status = .unavailable, .reason = "window shadow toggle is macOS-only" },
+    .{ .name = A.set_window_level, .reply = .none, .status = .unavailable, .reason = "AppKit window levels are macOS-only" },
+    .{ .name = A.set_aspect_ratio, .reply = .none, .status = .unavailable, .reason = "window aspect ratio lock is macOS-only" },
+    .{ .name = A.flash_frame, .reply = .none },
+    .{ .name = A.set_progress_bar, .reply = .none, .status = .unavailable, .reason = "Dock icon progress bar is macOS-only" },
+    .{ .name = A.set_toolbar, .reply = .none, .status = .unavailable, .reason = "native NSToolbar is macOS-only" },
+    .{ .name = A.set_toolbar_selected_item, .reply = .result, .status = .unavailable, .reason = "native NSToolbar is macOS-only" },
+    .{ .name = A.show_popover, .reply = .result, .status = .unavailable, .reason = "native NSPopover is macOS-only" },
+    .{ .name = A.close_popover, .reply = .result, .status = .unavailable, .reason = "native NSPopover is macOS-only" },
+    .{ .name = A.open_native_settings, .reply = .result, .status = .unavailable, .reason = "native AppKit Settings window is macOS-only" },
+    .{ .name = A.update_native_settings, .reply = .result, .status = .unavailable, .reason = "native AppKit Settings window is macOS-only" },
+    .{ .name = A.close_native_settings, .reply = .result, .status = .unavailable, .reason = "native AppKit Settings window is macOS-only" },
+    .{ .name = A.open, .reply = .result },
+    .{ .name = A.create, .reply = .result },
+    .{ .name = A.open_external, .reply = .result, .status = .unavailable, .reason = "untrusted isolated external child windows are macOS-only" },
+    .{ .name = A.remove_data_store, .reply = .result },
+};
 
 fn formatOpenResult(allocator: std.mem.Allocator, name: []const u8) ![]u8 {
     var json: std.ArrayListUnmanaged(u8) = .empty;
@@ -144,127 +349,127 @@ pub const WindowBridge = struct {
     }
 
     pub fn handleMessageWithData(self: *Self, action: []const u8, data: ?[]const u8) !void {
-        if (std.mem.eql(u8, action, "show")) {
+        if (std.mem.eql(u8, action, A.show)) {
             try self.show(data);
-        } else if (std.mem.eql(u8, action, "hide")) {
+        } else if (std.mem.eql(u8, action, A.hide)) {
             try self.hide(data);
-        } else if (std.mem.eql(u8, action, "toggle")) {
+        } else if (std.mem.eql(u8, action, A.toggle)) {
             try self.toggle(data);
-        } else if (std.mem.eql(u8, action, "focus")) {
+        } else if (std.mem.eql(u8, action, A.focus)) {
             try self.focus(data);
-        } else if (std.mem.eql(u8, action, "blur")) {
+        } else if (std.mem.eql(u8, action, A.blur)) {
             try self.blur(data);
-        } else if (std.mem.eql(u8, action, "minimize")) {
+        } else if (std.mem.eql(u8, action, A.minimize)) {
             try self.minimize(data);
-        } else if (std.mem.eql(u8, action, "maximize")) {
+        } else if (std.mem.eql(u8, action, A.maximize)) {
             try self.maximize(data);
-        } else if (std.mem.eql(u8, action, "unmaximize")) {
+        } else if (std.mem.eql(u8, action, A.unmaximize)) {
             try self.unmaximize(data);
-        } else if (std.mem.eql(u8, action, "restore")) {
+        } else if (std.mem.eql(u8, action, A.restore)) {
             try self.restore(data);
-        } else if (std.mem.eql(u8, action, "close")) {
+        } else if (std.mem.eql(u8, action, A.close)) {
             try self.close(data);
-        } else if (std.mem.eql(u8, action, "destroy")) {
+        } else if (std.mem.eql(u8, action, A.destroy)) {
             try self.destroy(data);
-        } else if (std.mem.eql(u8, action, "center")) {
+        } else if (std.mem.eql(u8, action, A.center)) {
             try self.center(data);
-        } else if (std.mem.eql(u8, action, "toggleFullscreen")) {
+        } else if (std.mem.eql(u8, action, A.toggle_fullscreen)) {
             try self.toggleFullscreen(data);
-        } else if (std.mem.eql(u8, action, "setFullscreen")) {
+        } else if (std.mem.eql(u8, action, A.set_fullscreen)) {
             try self.setFullscreen(data);
-        } else if (std.mem.eql(u8, action, "setSize")) {
+        } else if (std.mem.eql(u8, action, A.set_size)) {
             try self.setSize(data);
-        } else if (std.mem.eql(u8, action, "setPosition")) {
+        } else if (std.mem.eql(u8, action, A.set_position)) {
             try self.setPosition(data);
-        } else if (std.mem.eql(u8, action, "moveBy")) {
+        } else if (std.mem.eql(u8, action, A.move_by)) {
             try self.moveBy(data);
-        } else if (std.mem.eql(u8, action, "setBounds")) {
+        } else if (std.mem.eql(u8, action, A.set_bounds)) {
             try self.setBounds(data);
-        } else if (std.mem.eql(u8, action, "setTitle")) {
+        } else if (std.mem.eql(u8, action, A.set_title)) {
             try self.setTitle(data);
-        } else if (std.mem.eql(u8, action, "getTitle")) {
+        } else if (std.mem.eql(u8, action, A.get_title)) {
             try self.getTitle(data);
-        } else if (std.mem.eql(u8, action, "getSize")) {
+        } else if (std.mem.eql(u8, action, A.get_size)) {
             try self.getSize(data);
-        } else if (std.mem.eql(u8, action, "getPosition")) {
+        } else if (std.mem.eql(u8, action, A.get_position)) {
             try self.getPosition(data);
-        } else if (std.mem.eql(u8, action, "getBounds")) {
+        } else if (std.mem.eql(u8, action, A.get_bounds)) {
             try self.getBounds(data);
-        } else if (std.mem.eql(u8, action, "isAlwaysOnTop")) {
+        } else if (std.mem.eql(u8, action, A.is_always_on_top)) {
             try self.isAlwaysOnTop(data);
-        } else if (std.mem.eql(u8, action, "isResizable")) {
+        } else if (std.mem.eql(u8, action, A.is_resizable)) {
             try self.isResizable(data);
-        } else if (std.mem.eql(u8, action, "isMovable")) {
+        } else if (std.mem.eql(u8, action, A.is_movable)) {
             try self.isMovable(data);
-        } else if (std.mem.eql(u8, action, "getOpacity")) {
+        } else if (std.mem.eql(u8, action, A.get_opacity)) {
             try self.getOpacity(data);
-        } else if (std.mem.eql(u8, action, "getState")) {
+        } else if (std.mem.eql(u8, action, A.get_state)) {
             try self.getState(data);
-        } else if (std.mem.eql(u8, action, "getFocused")) {
+        } else if (std.mem.eql(u8, action, A.get_focused)) {
             try self.getFocused();
-        } else if (std.mem.eql(u8, action, "loadHTML")) {
+        } else if (std.mem.eql(u8, action, A.load_html)) {
             try self.loadHTML(data);
-        } else if (std.mem.eql(u8, action, "loadURL")) {
+        } else if (std.mem.eql(u8, action, A.load_url)) {
             try self.loadURL(data);
-        } else if (std.mem.eql(u8, action, "reload")) {
+        } else if (std.mem.eql(u8, action, A.reload)) {
             try self.reload(data);
-        } else if (std.mem.eql(u8, action, "executeJavaScript")) {
+        } else if (std.mem.eql(u8, action, A.execute_javascript)) {
             try self.executeJavaScript(data);
-        } else if (std.mem.eql(u8, action, "setAppearance")) {
+        } else if (std.mem.eql(u8, action, A.set_appearance)) {
             try self.setAppearance(data);
-        } else if (std.mem.eql(u8, action, "setVibrancy")) {
+        } else if (std.mem.eql(u8, action, A.set_vibrancy)) {
             try self.setVibrancy(data);
-        } else if (std.mem.eql(u8, action, "setWebSidebarCollapsed")) {
+        } else if (std.mem.eql(u8, action, A.set_web_sidebar_collapsed)) {
             try self.setWebSidebarCollapsed(data);
-        } else if (std.mem.eql(u8, action, "setAlwaysOnTop")) {
+        } else if (std.mem.eql(u8, action, A.set_always_on_top)) {
             try self.setAlwaysOnTop(data);
-        } else if (std.mem.eql(u8, action, "setOpacity")) {
+        } else if (std.mem.eql(u8, action, A.set_opacity)) {
             try self.setOpacity(data);
-        } else if (std.mem.eql(u8, action, "setResizable")) {
+        } else if (std.mem.eql(u8, action, A.set_resizable)) {
             try self.setResizable(data);
-        } else if (std.mem.eql(u8, action, "setBackgroundColor")) {
+        } else if (std.mem.eql(u8, action, A.set_background_color)) {
             try self.setBackgroundColor(data);
-        } else if (std.mem.eql(u8, action, "setMinSize") or std.mem.eql(u8, action, "setMinimumSize")) {
+        } else if (std.mem.eql(u8, action, A.set_min_size) or std.mem.eql(u8, action, A.set_minimum_size)) {
             try self.setMinSize(data);
-        } else if (std.mem.eql(u8, action, "setMaxSize") or std.mem.eql(u8, action, "setMaximumSize")) {
+        } else if (std.mem.eql(u8, action, A.set_max_size) or std.mem.eql(u8, action, A.set_maximum_size)) {
             try self.setMaxSize(data);
-        } else if (std.mem.eql(u8, action, "setMovable")) {
+        } else if (std.mem.eql(u8, action, A.set_movable)) {
             try self.setMovable(data);
-        } else if (std.mem.eql(u8, action, "startDrag")) {
+        } else if (std.mem.eql(u8, action, A.start_drag)) {
             try self.startDrag(data);
-        } else if (std.mem.eql(u8, action, "setDragRegions")) {
+        } else if (std.mem.eql(u8, action, A.set_drag_regions)) {
             try self.setDragRegions(data);
-        } else if (std.mem.eql(u8, action, "setHasShadow")) {
+        } else if (std.mem.eql(u8, action, A.set_has_shadow)) {
             try self.setHasShadow(data);
-        } else if (std.mem.eql(u8, action, "setWindowLevel")) {
+        } else if (std.mem.eql(u8, action, A.set_window_level)) {
             try self.setWindowLevel(data);
-        } else if (std.mem.eql(u8, action, "setAspectRatio")) {
+        } else if (std.mem.eql(u8, action, A.set_aspect_ratio)) {
             try self.setAspectRatio(data);
-        } else if (std.mem.eql(u8, action, "flashFrame")) {
+        } else if (std.mem.eql(u8, action, A.flash_frame)) {
             try self.flashFrame(data);
-        } else if (std.mem.eql(u8, action, "setProgressBar")) {
+        } else if (std.mem.eql(u8, action, A.set_progress_bar)) {
             try self.setProgressBar(data);
-        } else if (std.mem.eql(u8, action, "setToolbar")) {
+        } else if (std.mem.eql(u8, action, A.set_toolbar)) {
             try self.setToolbar(data);
-        } else if (std.mem.eql(u8, action, "setToolbarSelectedItem")) {
+        } else if (std.mem.eql(u8, action, A.set_toolbar_selected_item)) {
             try self.setToolbarSelectedItem(data);
-        } else if (std.mem.eql(u8, action, "showPopover")) {
+        } else if (std.mem.eql(u8, action, A.show_popover)) {
             try self.showPopover(data);
-        } else if (std.mem.eql(u8, action, "closePopover")) {
+        } else if (std.mem.eql(u8, action, A.close_popover)) {
             try self.closePopover(data);
-        } else if (std.mem.eql(u8, action, "openNativeSettings")) {
+        } else if (std.mem.eql(u8, action, A.open_native_settings)) {
             try self.openNativeSettings(data);
-        } else if (std.mem.eql(u8, action, "updateNativeSettings")) {
+        } else if (std.mem.eql(u8, action, A.update_native_settings)) {
             try self.updateNativeSettings(data);
-        } else if (std.mem.eql(u8, action, "closeNativeSettings")) {
+        } else if (std.mem.eql(u8, action, A.close_native_settings)) {
             try self.closeNativeSettings(data);
-        } else if (std.mem.eql(u8, action, "open") or std.mem.eql(u8, action, "create")) {
+        } else if (std.mem.eql(u8, action, A.open) or std.mem.eql(u8, action, A.create)) {
             // `create` is what the TypeScript SDK's `windows.create()` has
             // always sent, to a host that had no handler for it. Same action.
             try self.open(data, false);
-        } else if (std.mem.eql(u8, action, "openExternal")) {
+        } else if (std.mem.eql(u8, action, A.open_external)) {
             try self.open(data, true);
-        } else if (std.mem.eql(u8, action, "removeDataStore")) {
+        } else if (std.mem.eql(u8, action, A.remove_data_store)) {
             try self.removeDataStore(data);
         } else {
             return BridgeError.UnknownAction;
