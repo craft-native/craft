@@ -2173,6 +2173,8 @@ pub fn build(b: *std.Build) void {
         },
         .linux => {
             system_tray_tests.root_module.linkSystemLibrary("gtk+-3.0", .{});
+            system_tray_tests.root_module.linkSystemLibrary("webkit2gtk-4.1", .{});
+            system_tray_tests.root_module.linkSystemLibrary("javascriptcoregtk-4.1", .{});
         },
         else => {},
     }
@@ -2207,6 +2209,8 @@ pub fn build(b: *std.Build) void {
         },
         .linux => {
             system_tray_benchmark.root_module.linkSystemLibrary("gtk+-3.0", .{});
+            system_tray_benchmark.root_module.linkSystemLibrary("webkit2gtk-4.1", .{});
+            system_tray_benchmark.root_module.linkSystemLibrary("javascriptcoregtk-4.1", .{});
         },
         else => {},
     }
