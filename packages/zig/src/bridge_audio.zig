@@ -1,8 +1,32 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const bridge_error = @import("bridge_error.zig");
+const capabilities = @import("capabilities.zig");
 
 const BridgeError = bridge_error.BridgeError;
+const ObjcId = if (builtin.os.tag == .macos) @import("macos.zig").objc.id else *anyopaque;
+
+/// Every action `AudioBridge.handleMessage` dispatches on.
+pub const A = struct {
+    pub const play = "play";
+    pub const stop = "stop";
+    pub const play_system_sound = "playSystemSound";
+    pub const start_recording = "startRecording";
+    pub const stop_recording = "stopRecording";
+    pub const is_playing = "isPlaying";
+    pub const is_recording = "isRecording";
+};
+
+/// Capability table for `audio` on macOS (`AudioBridge`).
+pub const capability_actions = [_]capabilities.ActionDecl{
+    .{ .name = A.play, .reply = .result },
+    .{ .name = A.stop, .reply = .result },
+    .{ .name = A.play_system_sound, .reply = .result },
+    .{ .name = A.start_recording, .reply = .result },
+    .{ .name = A.stop_recording, .reply = .result },
+    .{ .name = A.is_playing, .reply = .result },
+    .{ .name = A.is_recording, .reply = .result },
+};
 
 /// Audio playback + recording bridge.
 ///
@@ -16,8 +40,8 @@ const BridgeError = bridge_error.BridgeError;
 /// AVAudioEngine, which is out of scope for this module.
 pub const AudioBridge = struct {
     allocator: std.mem.Allocator,
-    current_sound: ?@import("macos.zig").objc.id = null,
-    current_recorder: ?@import("macos.zig").objc.id = null,
+    current_sound: ?ObjcId = null,
+    current_recorder: ?ObjcId = null,
 
     const Self = @This();
 
@@ -33,7 +57,7 @@ pub const AudioBridge = struct {
     }
 
     pub fn handleMessage(self: *Self, action: []const u8, data: []const u8) !void {
-        if (std.mem.eql(u8, action, "play")) try self.play(data) else if (std.mem.eql(u8, action, "stop")) try self.stop() else if (std.mem.eql(u8, action, "playSystemSound")) try self.playSystemSound(data) else if (std.mem.eql(u8, action, "startRecording")) try self.startRecording(data) else if (std.mem.eql(u8, action, "stopRecording")) try self.stopRecording() else if (std.mem.eql(u8, action, "isPlaying")) try self.isPlaying() else if (std.mem.eql(u8, action, "isRecording")) try self.isRecording() else return BridgeError.UnknownAction;
+        if (std.mem.eql(u8, action, A.play)) try self.play(data) else if (std.mem.eql(u8, action, A.stop)) try self.stop() else if (std.mem.eql(u8, action, A.play_system_sound)) try self.playSystemSound(data) else if (std.mem.eql(u8, action, A.start_recording)) try self.startRecording(data) else if (std.mem.eql(u8, action, A.stop_recording)) try self.stopRecording() else if (std.mem.eql(u8, action, A.is_playing)) try self.isPlaying() else if (std.mem.eql(u8, action, A.is_recording)) try self.isRecording() else return BridgeError.UnknownAction;
     }
 
     fn play(self: *Self, data: []const u8) !void {

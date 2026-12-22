@@ -19,6 +19,7 @@
 
 pub const capabilities = @import("capabilities.zig");
 const bridge_app = @import("bridge_app.zig");
+const bridge_audio = @import("bridge_audio.zig");
 const bridge_autolaunch = @import("bridge_autolaunch.zig");
 const bridge_bluetooth = @import("bridge_bluetooth.zig");
 const bridge_bonjour = @import("bridge_bonjour.zig");
@@ -34,6 +35,7 @@ const bridge_keychain = @import("bridge_keychain.zig");
 const bridge_local_server = @import("bridge_local_server.zig");
 const bridge_log = @import("bridge_log.zig");
 const bridge_menu = @import("bridge_menu.zig");
+const bridge_menubar = @import("bridge_menubar.zig");
 const bridge_midi = @import("bridge_midi.zig");
 const bridge_native_ui = @import("bridge_native_ui_actions.zig");
 const bridge_network = @import("bridge_network.zig");
@@ -68,7 +70,7 @@ pub const registry = [_]capabilities.NamespaceDecl{
     },
     .{ .name = "app", .status = .declared, .actions = &bridge_app.capability_actions },
     .{ .name = "appleScript", .status = .undeclared },
-    .{ .name = "audio", .status = .undeclared },
+    .{ .name = "audio", .status = .declared, .actions = &bridge_audio.capability_actions },
     .{ .name = "autoLaunch", .status = .declared, .actions = &bridge_autolaunch.capability_actions },
     .{ .name = "biometric", .status = .undeclared },
     .{ .name = "bluetooth", .status = .declared, .actions = &bridge_bluetooth.capability_actions },
@@ -95,7 +97,7 @@ pub const registry = [_]capabilities.NamespaceDecl{
     .{ .name = "location", .status = .undeclared },
     .{ .name = "log", .status = .declared, .actions = &bridge_log.capability_actions },
     .{ .name = "menu", .status = .declared, .actions = &bridge_menu.capability_actions },
-    .{ .name = "menubarCollapse", .status = .undeclared },
+    .{ .name = "menubarCollapse", .status = .declared, .actions = &bridge_menubar.capability_actions },
     .{ .name = "midi", .status = .declared, .actions = &bridge_midi.capability_actions },
     .{ .name = "nativeUI", .status = .declared, .actions = &bridge_native_ui.capability_actions },
     .{ .name = "network", .status = .declared, .actions = &bridge_network.capability_actions },

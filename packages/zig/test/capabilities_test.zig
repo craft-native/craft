@@ -40,6 +40,7 @@ const declared_sources = [_]struct {
     },
     .{ .namespace = "tray", .path = "src/bridge_tray.zig", .source = @embedFile("src/bridge_tray.zig") },
     .{ .namespace = "app", .path = "src/bridge_app.zig", .source = @embedFile("src/bridge_app.zig") },
+    .{ .namespace = "audio", .path = "src/bridge_audio.zig", .source = @embedFile("src/bridge_audio.zig") },
     .{
         .namespace = "screen",
         .path = "src/bridge_screen.zig",
@@ -59,6 +60,7 @@ const declared_sources = [_]struct {
     .{ .namespace = "fileAssociations", .path = "src/bridge_file_associations.zig", .source = @embedFile("src/bridge_file_associations.zig") },
     .{ .namespace = "fs", .path = "src/bridge_fs.zig", .source = @embedFile("src/bridge_fs.zig") },
     .{ .namespace = "menu", .path = "src/bridge_menu.zig", .source = @embedFile("src/bridge_menu.zig") },
+    .{ .namespace = "menubarCollapse", .path = "src/bridge_menubar.zig", .source = @embedFile("src/bridge_menubar.zig") },
     .{ .namespace = "midi", .path = "src/bridge_midi.zig", .source = @embedFile("src/bridge_midi.zig") },
     .{
         .namespace = "nativeUI",
@@ -108,7 +110,7 @@ const windows_dispatcher_source = @embedFile("src/windows.zig");
 /// A ratchet, not a target. It exists so `undeclared` cannot quietly become
 /// where surfaces go to avoid being audited — the number may only ever be
 /// lowered, and lowering it is what "declaring a namespace" costs.
-const max_undeclared: usize = 15;
+const max_undeclared: usize = 13;
 
 /// The injected bridge script, so the channel list can be checked against the
 /// events the page actually subscribes to.
@@ -540,6 +542,7 @@ const field_checked = [_]struct {
     .{ .namespace = "fs", .source = @embedFile("src/bridge_fs.zig") },
     .{ .namespace = "window", .source = @embedFile("src/bridge_window.zig") },
     .{ .namespace = "updater", .source = @embedFile("src/bridge_updater.zig") },
+    .{ .namespace = "audio", .source = @embedFile("src/bridge_audio.zig") },
     .{ .namespace = "bluetooth", .source = @embedFile("src/bridge_bluetooth.zig") },
     .{ .namespace = "serial", .source = @embedFile("src/bridge_serial.zig") },
     .{ .namespace = "localServer", .source = @embedFile("src/bridge_local_server.zig") },
