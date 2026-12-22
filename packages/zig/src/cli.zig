@@ -246,6 +246,10 @@ const BundleConfig = struct {
     menubarOnly: ?bool = null,
     trayPopover: ?bool = null,
     titlebarHidden: ?bool = null,
+    persistentStorage: ?bool = null,
+    webSidebarMaterial: ?bool = null,
+    webSidebarWidth: ?u32 = null,
+    webChromeControls: ?bool = null,
     headless: ?bool = null,
     keepRunning: ?bool = null,
     logFile: ?[]const u8 = null,
@@ -390,6 +394,10 @@ fn applyScalarConfig(cfg: BundleConfig, options: *WindowOptions) void {
     if (cfg.systemTray) |v| options.system_tray = v;
     if (cfg.hideDockIcon) |v| options.hide_dock_icon = v;
     if (cfg.titlebarHidden) |v| options.titlebar_hidden = v;
+    if (cfg.persistentStorage) |v| options.persistent_storage = v;
+    if (cfg.webSidebarMaterial) |v| options.web_sidebar_material = v;
+    if (cfg.webSidebarWidth) |v| options.web_sidebar_width = v;
+    if (cfg.webChromeControls) |v| options.web_chrome_controls = v;
     if (cfg.headless) |v| options.headless = v;
     if (cfg.keepRunning) |v| options.keep_running = v;
     if (cfg.logJson) |v| options.log_json = v;
@@ -518,6 +526,24 @@ test "a manifest can ask to run headless" {
     try std.testing.expect(options.headless);
 }
 
+test "a manifest can preserve browser storage and configure web sidebar material" {
+    const source =
+        \\{"persistentStorage":true,"webSidebarMaterial":true,"webSidebarWidth":218,"webChromeControls":false}
+    ;
+    const parsed = try std.json.parseFromSlice(BundleConfig, std.testing.allocator, source, .{
+        .ignore_unknown_fields = true,
+        .allocate = .alloc_always,
+    });
+    defer parsed.deinit();
+
+    var options = WindowOptions{};
+    applyScalarConfig(parsed.value, &options);
+    try std.testing.expect(options.persistent_storage);
+    try std.testing.expect(options.web_sidebar_material);
+    try std.testing.expectEqual(@as(u32, 218), options.web_sidebar_width);
+    try std.testing.expect(!options.web_chrome_controls);
+}
+
 test "unknown manifest keys are ignored rather than failing the launch" {
     const source =
         \\{"title":"Hush","somethingNewer":true}
@@ -531,11 +557,11 @@ test "unknown manifest keys are ignored rather than failing the launch" {
 }
 
 pub fn parseArgs(allocator: std.mem.Allocator, args: []const [:0]const u8) !WindowOptions {
-    for (args) |arg| {
-        if (std.mem.eql(u8, arg, "--capabilities")) {
-            std.debug.print("{{\"bundleBackend\":{s}}}\n", .{if (builtin.os.tag == .macos) "true" else "false"});
-            std.process.exit(0);
-        }
+    // A standalone flag probes the runtime. With a value it is the
+    // allowlist for a launch, handled by the normal argument parser below.
+    if (args.len == 2 and std.mem.eql(u8, args[1], "--capabilities")) {
+        std.debug.print("{{\"bundleBackend\":{s}}}\n", .{if (builtin.os.tag == .macos) "true" else "false"});
+        std.process.exit(0);
     }
     // First pass: check for --debug flag
     for (args) |arg| {
@@ -1136,6 +1162,14 @@ test "logging is off unless asked for" {
 test "--log-file without a value is an error, not a silent default" {
     var args = [_][:0]const u8{ "craft", "--log-file" };
     try std.testing.expectError(CliError.MissingValue, parseArgs(std.testing.allocator, &args));
+}
+
+test "--capabilities with a value configures the launch" {
+    const args = [_][:0]const u8{ "craft", "--capabilities", "none" };
+    var options = try parseArgs(std.testing.allocator, &args);
+    defer freeOptionStrings(std.testing.allocator, &options);
+    try std.testing.expect(options.capabilities_enforced);
+    try std.testing.expectEqualStrings("none", options.capabilities.?);
 }
 
 test "--single-instance collects the id and every instance argument" {

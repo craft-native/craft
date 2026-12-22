@@ -31,7 +31,9 @@ import {
   renderEntitlements,
   renderOrientations,
   renderPrivacyManifest,
+  renderLocalizedUsageDescriptions,
   renderUsageDescriptions,
+  writeLocalizedUsageDescriptions,
   renderAppBoundDomains,
   renderUrlTypes,
   renderWatchEntitlements,
@@ -185,6 +187,34 @@ describe('Craft iOS builder', () => {
     expect(custom).toContain('A &amp; B &lt;photos&gt;')
     expect(custom).not.toContain('NSMicrophoneUsageDescription')
     expect(renderUsageDescriptions({ ...base, enableVideoRecording: true })).toContain('NSMicrophoneUsageDescription')
+  })
+
+  it('writes translated purpose strings for the keys the Info.plist carries, one InfoPlist.strings per language', () => {
+    const config = {
+      appName: 'Permissions',
+      bundleId: 'dev.craft.permissions',
+      enableCamera: true,
+      usageDescriptions: { NSCameraUsageDescription: 'Shows the courier your door.' },
+      localizedUsageDescriptions: {
+        de: { NSCameraUsageDescription: 'Zeigt dem "Kurier" deine Tür.\nDanke', NSMicrophoneUsageDescription: 'Not carried' },
+        nl: { NSCameraUsageDescription: '  ' },
+      },
+    }
+    expect(renderLocalizedUsageDescriptions(config)).toEqual({
+      de: '"NSCameraUsageDescription" = "Zeigt dem \\"Kurier\\" deine Tür.\\nDanke";\n',
+    })
+    expect(() => renderLocalizedUsageDescriptions({ ...config, localizedUsageDescriptions: { '../x': {} } })).toThrow('not a language code')
+
+    const output = mkdtempSync(join(tmpdir(), 'craft-localized-'))
+    try {
+      mkdirSync(join(output, 'Localizations', 'fr.lproj'), { recursive: true })
+      expect(writeLocalizedUsageDescriptions(output, config)).toEqual(['de'])
+      expect(readFileSync(join(output, 'Localizations', 'de.lproj', 'InfoPlist.strings'), 'utf8')).toContain('Kurier')
+      expect(existsSync(join(output, 'Localizations', 'fr.lproj'))).toBe(false)
+    }
+    finally {
+      rmSync(output, { recursive: true, force: true })
+    }
   })
 
   it('derives independent permission bits and feature dependencies without using purpose strings as feature flags', () => {
@@ -646,7 +676,7 @@ writeFileSync(join(dir, 'ios-permissions.json'), JSON.stringify({ version: 1, ma
     expect(nativeSwift).not.toContain('else if type == "TextInput", let field = view as? UITextField')
     expect(nativeSwift).toContain('traits.insert(.notEnabled)')
     expect(nativeSwift).toContain('traits.insert(.selected)')
-    expect(nativeSwift).toContain('if !ownsTouches(view) { view.isUserInteractionEnabled = handlers[id] != nil || linkTargets[id] != nil || longPressHandlers[id] != nil || view is CraftNativeFlowView }')
+    expect(nativeSwift).toContain('if !ownsTouches(view) { view.isUserInteractionEnabled = handlers[id] != nil || linkTargets[id] != nil || longPressHandlers[id] != nil || panHandlers[id] != nil || pinchHandlers[id] != nil || view is CraftNativeFlowView }')
     expect(nativeSwift).toContain('if let control = view as? UIControl {')
     expect(nativeSwift).toContain('else if handlers[ObjectIdentifier(view)] != nil || longPressHandlers[ObjectIdentifier(view)] != nil {')
     expect(flatListSwift).toContain('UICollectionViewDiffableDataSource<Int, String>')
@@ -1156,6 +1186,28 @@ writeFileSync(join(dir, 'ios-permissions.json'), JSON.stringify({ version: 1, ma
     await init({ runtimeDir: null, name: 'SplashApp', bundleId: 'org.example.splash', output, config: {} })
     expect(readFileSync(join(output, 'Info.plist'), 'utf8')).not.toContain('UIImageName')
     expect(existsSync(join(output, 'Assets.xcassets', 'LaunchLogo.imageset'))).toBe(false)
+  })
+
+  it('shares one cold launch intro across standalone, routed, hybrid and web shells', async () => {
+    const dir = createTempDir('craft-ios-intro-')
+    const logo = join(dir, 'logo.svg')
+    writeFileSync(logo, '<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48"/>')
+    const output = join(dir, 'app')
+    for (const config of [
+      { renderer: 'native' as const },
+      { renderer: 'native' as const, nativeScreens: { '/': 'Home' } },
+      { nativeScreens: { '/': 'Home' } },
+      {},
+    ]) {
+      await init({ runtimeDir: null, name: 'Intro', output, config: { ...config, splashImagePath: logo } })
+      const app = readFileSync(join(output, 'Sources/IntroApp.swift'), 'utf8')
+      expect(app.match(/CraftSplashView\(/g)).toHaveLength(1)
+      expect(app).toContain('CraftHybrid.shared.isEnabled || appState.config.renderer != "native"')
+      expect(app).toContain('intro && phase == .active && !reduceMotion')
+      expect(app).toContain('Self.hasPresented = true')
+      expect(app).toContain('observesPage && chrome.splashVisible')
+      expect(app).toContain('CATransaction.setCompletionBlock(finished)')
+    }
   })
 
   it('takes a bitmap splash with its @2x and @3x files, light and dark', async () => {
@@ -1974,7 +2026,7 @@ writeFileSync(join(dir, 'ios-permissions.json'), JSON.stringify({ version: 1, ma
     expect(policy).toContain('installUserScripts(into: webView.configuration.userContentController)')
 
     // The coordinator has its web view from creation, not from didFinish.
-    const make = swift.slice(swift.indexOf('func makeUIView(context: Context) -> WKWebView {'), swift.indexOf('func updateUIView('))
+    const make = swift.slice(swift.indexOf('func makeUIView(context: Context) -> WKWebView {'), swift.indexOf('func updateUIView(_ webView: WKWebView'))
     expect(make.indexOf('coordinator.attach(webView)')).toBeGreaterThan(-1)
     expect(make.indexOf('coordinator.attach(webView)')).toBeLessThan(make.indexOf('webView.load('))
     const finish = swift.slice(swift.indexOf('func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {'), swift.indexOf('func webView(_ webView: WKWebView, decidePolicyFor'))
@@ -2422,6 +2474,80 @@ writeFileSync(join(dir, 'ios-permissions.json'), JSON.stringify({ version: 1, ma
     expect(swift).toContain('accessibilityActionHandlers.removeValue(forKey: id)')
   })
 
+  it('announces visible live region changes after full and targeted updates', () => {
+    const swift = readFileSync(join(import.meta.dir, '..', 'templates', 'CraftNativeScreen.swift'), 'utf8')
+    expect(swift).toContain('current.liveRegion = props["accessibilityLiveRegion"] as? String')
+    expect(swift.match(/defer \{ announceLiveChanges\(since: before\) \}/g)).toHaveLength(2)
+    expect(swift).toContain('UIAccessibility.isVoiceOverRunning, isShownOnScreen')
+    expect(swift).toContain('node.type != "TextInput"')
+    expect(swift).toContain('before[id] != message')
+    expect(swift).toContain('.accessibilitySpeechQueueAnnouncement: polite')
+  })
+
+  it.skipIf(process.platform !== 'darwin')('speaks changed live content once without reading hidden or editable values', () => {
+    const swift = readFileSync(join(import.meta.dir, '..', 'templates', 'CraftNativeScreen.swift'), 'utf8')
+    const methods = swift.slice(swift.indexOf('    private func liveMessages()'), swift.indexOf('    func render(_ document:'))
+    const dir = mkdtempSync(join(tmpdir(), 'craft-live-region-'))
+    try {
+      const source = join(dir, 'main.swift')
+      writeFileSync(source, `
+import Foundation
+extension NSAttributedString.Key { static let accessibilitySpeechQueueAnnouncement = Self("queue") }
+enum UIAccessibility {
+    static var isVoiceOverRunning = true
+    static var spoken: [String] = []
+    enum Notification { case announcement }
+    static func post(notification: Notification, argument: NSAttributedString) {
+        let queued = argument.attribute(.accessibilitySpeechQueueAnnouncement, at: 0, effectiveRange: nil) as! Bool
+        spoken.append((queued ? "queued:" : "urgent:") + argument.string)
+    }
+}
+struct UIApplication {
+    enum State { case active, background }
+    static var shared = UIApplication()
+    var applicationState = State.active
+}
+class View {
+    var isHidden = false, craftAccessibilityHidden = false, accessibilityElementsHidden = false
+    var accessibilityLabel: String?
+}
+class UILabel: View { var text: String? }
+class RenderedNode {
+    var identity = "region", type = "View"
+    var liveRegion: String?, protocolId: String?
+    var view: View = UILabel()
+    var children: [RenderedNode] = []
+}
+var renderedRoot: RenderedNode?
+var isShownOnScreen = true
+${methods}
+func update(_ change: () -> Void) {
+    let before = liveSnapshot()
+    change()
+    announceLiveChanges(since: before)
+}
+let root = RenderedNode(), text = RenderedNode(), input = RenderedNode()
+root.liveRegion = "polite"
+input.type = "TextInput"
+input.view.accessibilityLabel = "private"
+root.children = [text, input]
+let label = text.view as! UILabel
+label.text = "Ready"
+update { renderedRoot = root }
+update { label.text = "Checking" }
+update { label.text = "Checking" }
+update { root.view.isHidden = true; label.text = "Hidden" }
+update { root.view.isHidden = false; root.liveRegion = "assertive"; label.text = "Failed" }
+isShownOnScreen = false
+update { label.text = "Another tab" }
+assert(UIAccessibility.spoken == ["queued:Checking", "urgent:Failed"])
+`)
+      const result = Bun.spawnSync(['swift', source], { stdout: 'pipe', stderr: 'pipe', timeout: 20_000 })
+      expect(result.exitCode, result.stderr.toString()).toBe(0)
+    }
+    finally { rmSync(dir, { recursive: true, force: true }) }
+  }, 30_000)
+
   it('keeps labelled groups as containers and compact pickers as accessible buttons', () => {
     // A tour pager labelled for VoiceOver became one element and hid its pages.
     const swift = readFileSync(join(import.meta.dir, '..', 'templates', 'CraftNativeScreen.swift'), 'utf8')
@@ -2785,7 +2911,10 @@ writeFileSync(join(dir, 'ios-permissions.json'), JSON.stringify({ version: 1, ma
     expect(app).toContain('func setHiddenByScreen(_ hidden: Bool) {')
     expect(screen).toContain('case "NAVIGATE_POP_TO_ROOT":')
     expect(screen).toContain('navigationController?.popToRootViewController(animated: true)')
-    expect(hybrid).toContain('(nav.viewControllers.first as? CraftNativeScreenController)?.receiveRouteParams(routeParams, props: props)')
+    const tabHandoff = hybrid.slice(hybrid.indexOf('// Give the destination its route'), hybrid.indexOf('if fromLink, coverStack == nil'))
+    expect(tabHandoff).toContain('(nav.viewControllers.first as? CraftNativeScreenController)?.receiveRouteParams(params(for: raw, match), props: props)')
+    expect(tabHandoff).toContain('makeStack(tab: tab, rootPath: raw, hidden: true, props: props)')
+    expect(tabHandoff.indexOf('receiveRouteParams')).toBeLessThan(tabHandoff.indexOf('selectTabAsIfTapped(tab)'))
     expect(hybrid).toContain('(existing as? CraftNativeScreenController)?.receiveRouteParams(params(for: raw, match), props: props)')
     expect(hybrid).toContain('(nav.topViewController as? CraftNativeScreenController)?.screenVisibilityChanged(true)')
   })
@@ -4333,8 +4462,8 @@ print("OK")
     // retained roots strictly BEFORE selecting the tab.
     const tabBranchEnd = showNative.indexOf('if fromLink, coverStack == nil')
     const tabBranch = showNative.slice(0, tabBranchEnd)
-    const deliverIdx = tabBranch.indexOf('receiveRouteParams(routeParams, props: props)')
-    const coldMountIdx = tabBranch.indexOf('makeStack(tab: tab, rootPath: raw, props: props, hidden: tab != currentTab)')
+    const deliverIdx = tabBranch.indexOf('receiveRouteParams(params(for: raw, match), props: props)')
+    const coldMountIdx = tabBranch.indexOf('makeStack(tab: tab, rootPath: raw, hidden: true, props: props)')
     const selectIdx = tabBranch.indexOf('selectTabAsIfTapped(tab)')
     expect(deliverIdx).toBeGreaterThan(0)
     expect(coldMountIdx).toBeGreaterThan(0)

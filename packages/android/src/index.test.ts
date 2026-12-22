@@ -469,6 +469,10 @@ describe('Craft Android builder', () => {
       expect(nativeActivity).toContain('private fun craftNativeEventName(events: JSONObject, vararg names: String): String')
       expect(nativeActivity).toContain('?.takeUnless { it == "null" || it == "undefined" }')
       expect(nativeActivity).toContain('return craftNativeOptionalString(style.opt("resizeMode"))')
+      expect(nativeActivity).toContain('view.accessibilityLiveRegion = when (props.optString("accessibilityLiveRegion"))')
+      expect(nativeActivity).toContain('"polite" -> View.ACCESSIBILITY_LIVE_REGION_POLITE')
+      expect(nativeActivity).toContain('"assertive" -> View.ACCESSIBILITY_LIVE_REGION_ASSERTIVE')
+      expect(nativeActivity).toContain('else -> View.ACCESSIBILITY_LIVE_REGION_NONE')
       expect(nativeActivity).toContain('val label = craftNativeOptionalString(props.opt("accessibilityLabel"))')
       expect(nativeActivity).toContain('val hidden = if (props.has("hidden") && !props.isNull("hidden")) craftNativeBoolean(props.opt("hidden")) else null')
       expect(nativeActivity).toContain('view.tooltipText = craftNativeOptionalString(props.opt("accessibilityHint"))')
@@ -1093,6 +1097,29 @@ describe('Craft Android builder', () => {
 
     expect(() => androidSplashFiles(join(dir, 'missing'))).toThrow('must be a directory')
     expect(() => androidSplashFiles(join(resources, 'values'))).toThrow('hold no')
+  })
+
+  it('shares the launch animation across renderers and only references installed artwork', async () => {
+    const output = createTempDir('craft-android-intro-')
+    const resources = join(output, 'art')
+    const source = join(output, 'app/src/main/java/dev/craft/intro')
+    mkdirSync(join(resources, 'drawable'), { recursive: true })
+    writeFileSync(join(resources, 'drawable/splash_logo.png'), 'logo')
+    for (const renderer of ['web', 'native'] as const) {
+      for (const splashResources of [resources, undefined]) {
+        await init({ name: 'Intro', packageName: 'dev.craft.intro', output, runtimeDir: null, config: { renderer, splashResources } })
+        const activity = readFileSync(join(source, 'MainActivity.kt'), 'utf8')
+        expect(activity).toContain('CraftLaunchIntro.install(this, restoring = savedInstanceState != null)')
+        const intro = readFileSync(join(source, 'CraftLaunchIntro.kt'), 'utf8')
+        expect(intro).toContain('package dev.craft.intro')
+        expect(intro).toContain('if (launched) return')
+        expect(intro).toContain('restoring || !ValueAnimator.areAnimatorsEnabled()')
+        expect(intro).toContain('setOnExitAnimationListener')
+        expect(intro).toContain('doOnEnd { remove() }')
+        expect(intro.includes('R.drawable.splash_logo')).toBe(Boolean(splashResources))
+        expect(intro).not.toContain('{{')
+      }
+    }
   })
 
   it('pins Android appearance like the iOS host while keeping the system mode dynamic', async () => {

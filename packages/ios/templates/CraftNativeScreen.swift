@@ -9426,6 +9426,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         let type: String
         let view: UIView
         var protocolId: String?
+        var liveRegion: String?
         /// The node's effective style: its own, plus the `fontFamily` it
         /// inherited when it sets none (see `reconcile`).
         var style: [String: Any] = [:]
@@ -9474,6 +9475,8 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
     private var inputIdentities: [ObjectIdentifier: String] = [:]
     private var inputDrafts: [String: String] = [:]
     private var longPressHandlers: [ObjectIdentifier: String] = [:]
+    private var panHandlers: [ObjectIdentifier: String] = [:]
+    private var pinchHandlers: [ObjectIdentifier: String] = [:]
     private var contextMenus: [ObjectIdentifier: CraftNativeContextMenu] = [:]
     private var accessibilityActionHandlers: [ObjectIdentifier: String] = [:]
     private var accessibilityActionRevisions: [ObjectIdentifier: UUID] = [:]
@@ -9510,6 +9513,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
     private var pointerMoveRecognizers: [ObjectIdentifier: CraftNativePointerMoveGesture] = [:]
     private var longPressRecognizers: [ObjectIdentifier: UILongPressGestureRecognizer] = [:]
     private var holdConfirmControllers: [ObjectIdentifier: CraftNativeHoldConfirmController] = [:]
+    private var pinchRecognizers: [ObjectIdentifier: UIPinchGestureRecognizer] = [:]
     private var pressFeedbackRecognizers: [ObjectIdentifier: UILongPressGestureRecognizer] = [:]
     /// Views that show something under the finger: every pressable one that
     /// has not opted out (`pressFeedback={false}`).
@@ -13006,12 +13010,60 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
     }
 
     // Internal so simulator-hosted XCTest can assert actual UIView identity.
+    // Compare the committed views on either side of one render. A targeted
+    // child patch can change the spoken content of an unchanged parent.
+    private func liveMessages() -> [(id: String, message: String, polite: Bool)]? {
+        guard UIAccessibility.isVoiceOverRunning, isShownOnScreen,
+              UIApplication.shared.applicationState == .active, let root = renderedRoot else { return nil }
+        var messages: [(String, String, Bool)] = []
+        func visit(_ node: RenderedNode, collecting: Bool) -> String {
+            let view = node.view
+            guard !view.isHidden, !view.craftAccessibilityHidden, !view.accessibilityElementsHidden,
+                  node.type != "TextInput" else { return "" }
+            let live = node.liveRegion == "polite" || node.liveRegion == "assertive"
+            let read = collecting || live
+            var parts: [String] = []
+            for child in node.children {
+                let text = visit(child, collecting: read)
+                if !text.isEmpty { parts.append(text) }
+            }
+            guard read else { return "" }
+            let label = view.accessibilityLabel ?? (view as? UILabel)?.text ?? ""
+            let text = (label.isEmpty ? parts.joined(separator: " ") : label)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if live {
+                if !text.isEmpty { messages.append((node.protocolId ?? node.identity, text, node.liveRegion == "polite")) }
+                return ""
+            }
+            return text
+        }
+        _ = visit(root, collecting: false)
+        return messages
+    }
+
+    private func liveSnapshot() -> [String: String]? {
+        guard let messages = liveMessages() else { return nil }
+        var snapshot: [String: String] = [:]
+        for item in messages { snapshot[item.id] = item.message }
+        return snapshot
+    }
+
+    private func announceLiveChanges(since before: [String: String]?) {
+        guard let before, let messages = liveMessages() else { return }
+        for (id, message, polite) in messages where before[id] != message {
+            let speech = NSAttributedString(string: message, attributes: [.accessibilitySpeechQueueAnnouncement: polite])
+            UIAccessibility.post(notification: .announcement, argument: speech)
+        }
+    }
+
     func render(_ document: [String: Any]) {
         mutationDocument.replace(with: document)
         // Import assigns protocol IDs to legacy descendants. Draw that same
         // committed tree from the first frame, so later patches cannot turn
         // selector/positional identities into different native controls.
         guard let committed = mutationDocument.document else { return }
+        let before = liveSnapshot()
+        defer { announceLiveChanges(since: before) }
         renderCommitted(committed)
         if !hybridRendered {
             hybridRendered = true
@@ -13048,6 +13100,8 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
 
     @discardableResult
     func applyMutation(_ payload: [String: Any]) throws -> CraftNativeMutationResult {
+        let before = liveSnapshot()
+        defer { announceLiveChanges(since: before) }
         let result = try mutationDocument.apply(payload)
         let outermost = CraftRefreshLifecycle.beginRender()
         defer { CraftRefreshLifecycle.endRender(outermost, below: view) }
@@ -13261,6 +13315,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
 
         let result = current.view
         current.protocolId = protocolId
+        current.liveRegion = props["accessibilityLiveRegion"] as? String
         current.style = style
         current.inheritedFontFamily = inheritedFontFamily
         let linkTarget = ["href", "to"].lazy.compactMap { props[$0] as? String }
@@ -13914,6 +13969,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
             cancelHandler: holdCancelHandler,
             for: result
         )
+        updatePinchHandler(menuDisabled ? nil : nonEmptyHandler(events["onPinch"]), for: result)
         let swipeReveal = styleNumber(props["swipeReveal"]).flatMap { $0.isFinite && $0 > 0 ? CGFloat(min($0, 1000)) : nil }
         // An interactive swipe replaces the one-shot one on the same view.
         updateRowSwipeHandler(menuDisabled || swipeReveal != nil || (props["swipeEnabled"] as? Bool) == false ? nil : events["onSwipe"], direction: props["swipeDirection"] as? String, for: result)
@@ -14570,6 +14626,8 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         hoverControllers.removeValue(forKey: id)?.detach()
         if let recognizer = pointerMoveRecognizers.removeValue(forKey: id) { node.view.removeGestureRecognizer(recognizer) }
         longPressHandlers.removeValue(forKey: id)
+        panHandlers.removeValue(forKey: id)
+        pinchHandlers.removeValue(forKey: id)
         contextMenus.removeValue(forKey: id)?.detach()
         accessibilityActionHandlers.removeValue(forKey: id)
         accessibilityActionRevisions.removeValue(forKey: id)
@@ -14591,6 +14649,9 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
             node.view.removeGestureRecognizer(recognizer)
         }
         if let recognizer = longPressRecognizers.removeValue(forKey: id) {
+            node.view.removeGestureRecognizer(recognizer)
+        }
+        if let recognizer = pinchRecognizers.removeValue(forKey: id) {
             node.view.removeGestureRecognizer(recognizer)
         }
         if let recognizer = pressFeedbackRecognizers.removeValue(forKey: id) {
@@ -14763,7 +14824,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         }
         // A container keeps receiving touches without a handler of its own,
         // or every control inside it (and the screen root) would be dead.
-        if !ownsTouches(view) { view.isUserInteractionEnabled = actionable || longPressHandlers[id] != nil || view is CraftNativeFlowView }
+        if !ownsTouches(view) { view.isUserInteractionEnabled = actionable || longPressHandlers[id] != nil || panHandlers[id] != nil || pinchHandlers[id] != nil || view is CraftNativeFlowView }
     }
 
     /// What a view does under the finger, before the press is known to be
@@ -14786,7 +14847,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         guard watched || (shown && pressable) else {
             if let recognizer = pressFeedbackRecognizers.removeValue(forKey: id) { view.removeGestureRecognizer(recognizer) }
             if let pressable = view as? CraftNativeFlowView { pressable.backgroundColor = pressable.pressBaseBackgroundColor }
-            if !ownsTouches(view) { view.isUserInteractionEnabled = handlers[id] != nil || linkTargets[id] != nil || longPressHandlers[id] != nil || view is CraftNativeFlowView }
+            if !ownsTouches(view) { view.isUserInteractionEnabled = handlers[id] != nil || linkTargets[id] != nil || longPressHandlers[id] != nil || panHandlers[id] != nil || pinchHandlers[id] != nil || view is CraftNativeFlowView }
             return
         }
         if pressFeedbackRecognizers[id] == nil {
@@ -15020,7 +15081,28 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
             if let recognizer = longPressRecognizers.removeValue(forKey: id) {
                 view.removeGestureRecognizer(recognizer)
             }
-            if !ownsTouches(view) { view.isUserInteractionEnabled = handlers[id] != nil || linkTargets[id] != nil || view is CraftNativeFlowView }
+            if !ownsTouches(view) { view.isUserInteractionEnabled = handlers[id] != nil || linkTargets[id] != nil || panHandlers[id] != nil || pinchHandlers[id] != nil || view is CraftNativeFlowView }
+        }
+    }
+
+    private func updatePinchHandler(_ handler: String?, for view: UIView) {
+        let id = ObjectIdentifier(view)
+        if let handler, !handler.isEmpty {
+            pinchHandlers[id] = handler
+            view.isMultipleTouchEnabled = true
+            if !ownsTouches(view) { view.isUserInteractionEnabled = true }
+            if pinchRecognizers[id] == nil {
+                let recognizer = UIPinchGestureRecognizer(target: self, action: #selector(viewPinched(_:)))
+                recognizer.cancelsTouchesInView = false
+                pinchRecognizers[id] = recognizer
+                view.addGestureRecognizer(recognizer)
+            }
+        } else {
+            pinchHandlers.removeValue(forKey: id)
+            if let recognizer = pinchRecognizers.removeValue(forKey: id) {
+                view.removeGestureRecognizer(recognizer)
+            }
+            if !ownsTouches(view) { view.isUserInteractionEnabled = handlers[id] != nil || linkTargets[id] != nil || longPressHandlers[id] != nil || panHandlers[id] != nil || view is CraftNativeFlowView }
         }
     }
 
@@ -16792,6 +16874,26 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         send(type: "EVENT", payload: ["handlerName": handler, "nativeEvent": Self.pressEventPayload(for: sender, in: view)])
     }
 
+    @objc private func viewPinched(_ sender: UIPinchGestureRecognizer) {
+        guard let view = sender.view else { return }
+        let id = ObjectIdentifier(view)
+        guard let handler = pinchHandlers[id] else { return }
+        let phase: String
+        switch sender.state {
+        case .began: phase = "start"
+        case .changed: phase = "move"
+        case .ended: phase = "end"
+        case .cancelled, .failed: phase = "cancel"
+        default: return
+        }
+        var payload = Self.pressEventPayload(for: sender, in: view)
+        payload["phase"] = phase
+        payload["scale"] = Double(sender.scale)
+        payload["velocity"] = Double(sender.velocity)
+        payload["touches"] = sender.numberOfTouches
+        send(type: "EVENT", payload: ["handlerName": handler, "nativeEvent": payload])
+    }
+
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         // Sticky positioning is a native scroll behavior and must also run
         // without a JavaScript onScroll subscription, including animations.
@@ -17887,6 +17989,7 @@ final class CraftNativePanGesture: UIPanGestureRecognizer, UIGestureRecognizerDe
     var axis: CraftNativePanAxis
     var onEvent: (([String: Any]) -> Void)?
     private(set) var lastPayload: [String: Any]?
+    private var lastTranslation: CGPoint = .zero
 
     var acceptsHorizontal: Bool { isEnabled && (axis == .both || axis == .horizontal) }
 
@@ -17944,21 +18047,36 @@ final class CraftNativePanGesture: UIPanGestureRecognizer, UIGestureRecognizerDe
 
     func emit(state: UIGestureRecognizer.State, translation: CGPoint, velocity: CGPoint, location: CGPoint) {
         guard let view else { return }
+        let stateName: String
         let phase: String
         switch state {
-        case .began: phase = "began"
-        case .changed: phase = "changed"
-        case .ended: phase = "ended"
-        case .cancelled, .failed: phase = "cancelled"
+        case .began: stateName = "began"; phase = "start"
+        case .changed: stateName = "changed"; phase = "move"
+        case .ended: stateName = "ended"; phase = "end"
+        case .cancelled, .failed: stateName = "cancelled"; phase = "cancel"
         default: return
         }
-        let payload = craftNativePanPayload(
-            state: phase,
+        let prev = state == .began ? CGPoint.zero : lastTranslation
+        let dx = Double(translation.x - prev.x)
+        let dy = Double(translation.y - prev.y)
+        if state == .ended || state == .cancelled || state == .failed {
+            lastTranslation = .zero
+        } else {
+            lastTranslation = translation
+        }
+        var payload = craftNativePanPayload(
+            state: stateName,
             translation: translation,
             velocity: velocity,
             location: location,
             bounds: view.bounds
         )
+        payload["phase"] = phase
+        payload["dx"] = dx
+        payload["dy"] = dy
+        payload["vx"] = Double(velocity.x)
+        payload["vy"] = Double(velocity.y)
+        payload["touches"] = max(1, numberOfTouches)
         lastPayload = payload
         onEvent?(payload)
     }

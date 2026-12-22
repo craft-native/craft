@@ -5,22 +5,50 @@ import { createTempDir, removeTempDir } from '../../typescript/src/temp-dir'
 
 test.skipIf(process.platform !== 'darwin')('keeps Safari page gestures and controls outside its browser bars', async () => {
   const template = readFileSync(join(import.meta.dir, '../templates/testing/DriverTests.swift.template'), 'utf8')
-  const contentStart = template.indexOf('    func isFiniteRect(')
+  const contentStart = template.indexOf('    func browserContentFrame(')
   const contentEnd = template.indexOf('    func scrollViewport(', contentStart)
   const visibleStart = template.indexOf('    func visibleScrollFrame(')
   const visibleEnd = template.indexOf('    func scrollTargetVisible(', visibleStart)
-  const dragStart = template.indexOf('    func scrollDragEndpoints(')
-  const dragEnd = template.indexOf('    @discardableResult\n    func scrollPage(', dragStart)
   expect(contentStart).toBeGreaterThan(0)
   expect(contentEnd).toBeGreaterThan(contentStart)
-  expect(dragStart).toBeGreaterThan(0)
-  expect(dragEnd).toBeGreaterThan(dragStart)
+  const dragStart = template.indexOf('    func scrollDrag(')
+  const dragEnd = template.indexOf('    /// Whether', dragStart)
+  expect(template).toContain('let viewport = unobscuredContent(content, keyboard: keyboard)')
   const dir = createTempDir('craft-browser-scroll-')
   try {
     const source = join(dir, 'main.swift')
     writeFileSync(source, `import Foundation
 import CoreGraphics
+enum Role { case keyboard, scrollView, other }
+struct XCUIElementSnapshot {
+    let elementType: Role
+    let frame: CGRect
+    var identifier = ""
+    var children: [XCUIElementSnapshot] = []
+}
 ${template.slice(contentStart, contentEnd)}
+// iOS 27.2 exposes the typing tutorial in the keyboard container, above the keys.
+let screen = CGRect(x: 0, y: 0, width: 393, height: 852)
+let keys = XCUIElementSnapshot(elementType: .keyboard, frame: CGRect(x: 0, y: 568, width: 393, height: 226))
+let dock = XCUIElementSnapshot(elementType: .other, frame: CGRect(x: 0, y: 483, width: 393, height: 369), children: [keys])
+let system = XCUIElementSnapshot(elementType: .other, frame: screen, children: [dock])
+let obstruction = keyboardFrame(in: system, window: screen)
+precondition(obstruction == dock.frame)
+let visible = unobscuredContent(screen, keyboard: obstruction)
+precondition(visible.maxY == 483)
+// ZIP completion can hand focus to an email field while XCTest resolves Pay.
+let initial = unobscuredContent(screen, keyboard: keys.frame)
+let pay = CGRect(x: 32, y: 514, width: 150, height: 47)
+precondition(visibleScrollFrame(pay, in: initial))
+precondition(!confirmedScrollTarget(pay, measuredIn: initial, current: visible))
+precondition(!confirmedScrollTarget(pay, measuredIn: initial, current: nil))
+precondition(confirmedScrollTarget(pay, measuredIn: initial, current: initial))
+precondition(!confirmedScrollTarget(pay, measuredIn: visible, current: visible))
+precondition(!visibleScrollFrame(CGRect(x: 32, y: 514, width: 150, height: 47), in: visible))
+precondition(visibleScrollFrame(CGRect(x: 32, y: 340, width: 150, height: 47), in: visible))
+precondition(keyboardFrame(in: XCUIElementSnapshot(elementType: .other, frame: screen), window: screen) == nil)
+precondition(unobscuredContent(screen, keyboard: nil) == screen)
+precondition(unobscuredContent(screen, keyboard: CGRect(x: 70, y: 330, width: 240, height: 220)) == screen)
 ${template.slice(visibleStart, visibleEnd)}
 ${template.slice(dragStart, dragEnd)}
 // Recorded from an actual SFSafariViewController on a 375x667 phone.
@@ -52,45 +80,46 @@ precondition(visibleScrollFrame(CGRect(x: 24, y: 700, width: 354, height: 44), i
 precondition(browserContentFrame(app, topBar: CGRect(x: 0, y: 59, width: 402, height: 44), bottomBar: nativeBar).minY == 103)
 precondition(browserContentFrame(app, topBar: nil, bottomBar: .zero) == app)
 precondition(browserContentFrame(app, topBar: nil, bottomBar: CGRect(x: 0, y: 900, width: 402, height: 83)) == app)
-// #649: atomic snapshot viewport falls back to native chrome when Safari detaches or slides off-screen.
-precondition(resolvedScrollViewport(appFrame: web, webView: web, topBrowserBar: topBar, bottomBrowserBar: bottomBar, navigationBar: nil, tabBar: nil) == content)
-precondition(resolvedScrollViewport(appFrame: app, webView: app, topBrowserBar: CGRect(x: 0, y: 900, width: 402, height: 70), bottomBrowserBar: nil, navigationBar: CGRect(x: 0, y: 59, width: 402, height: 44), tabBar: nativeBar) == CGRect(x: 0, y: 103, width: 402, height: 688))
-precondition(resolvedScrollViewport(appFrame: app, webView: nil, topBrowserBar: nil, bottomBrowserBar: nil, navigationBar: nil, tabBar: nativeBar) == nativeContent)
-precondition(resolvedScrollViewport(appFrame: app, webView: CGRect(x: 0, y: 900, width: 402, height: 600), topBrowserBar: topBar, bottomBrowserBar: nil, navigationBar: nil, tabBar: nativeBar) == nativeContent)
-// #650: reject null, infinite, NaN, and overflowing scroll frames after app reactivation.
-precondition(browserContentFrame(.null, topBar: nil, bottomBar: nil) == .zero)
-precondition(browserContentFrame(.infinite, topBar: nil, bottomBar: nil) == .zero)
-precondition(scrollDragEndpoints(towardTop: false, in: .null) == nil)
-precondition(scrollDragEndpoints(towardTop: false, in: .infinite) == nil)
-precondition(scrollDragEndpoints(towardTop: false, in: CGRect(x: CGFloat.greatestFiniteMagnitude, y: 0, width: CGFloat.greatestFiniteMagnitude, height: 800)) == nil)
-precondition(scrollDragEndpoints(towardTop: false, in: CGRect(x: 0, y: CGFloat.nan, width: 400, height: 800)) == nil)
-// Non-finite keyboard frame must not corrupt a valid viewport drag.
-let safeDrag = scrollDragEndpoints(towardTop: false, in: nativeContent, keyboard: .infinite)
-precondition(safeDrag != nil && safeDrag!.from.dx.isFinite && safeDrag!.from.dy.isFinite && safeDrag!.to.dy.isFinite && safeDrag!.from.dy > safeDrag!.to.dy)
-let upDrag = scrollDragEndpoints(towardTop: true, in: nativeContent, keyboard: nil)
-precondition(upDrag != nil && upDrag!.from.dy < upDrag!.to.dy)
-// Non-finite target or viewport never counts as visible.
-precondition(!visibleScrollFrame(.infinite, in: nativeContent))
-precondition(!visibleScrollFrame(CGRect(x: 24, y: 200, width: 354, height: 44), in: .infinite))
-// #653: distant targets get a longer bounded stroke, and stalled drags switch columns.
-let distantAbove = CGRect(x: 24, y: -3687, width: 354, height: 44)
-let nearbyBelow = CGRect(x: 24, y: 831.3, width: 354, height: 44)
-precondition(needsLongScrollStroke(target: distantAbove, in: nativeContent))
-precondition(!needsLongScrollStroke(target: nearbyBelow, in: nativeContent))
-let shortUp = scrollDragEndpoints(towardTop: true, in: nativeContent, xFraction: 0.5, longStroke: false)!
-let longUp = scrollDragEndpoints(towardTop: true, in: nativeContent, xFraction: 0.12, longStroke: true)!
-precondition((longUp.to.dy - longUp.from.dy) > (shortUp.to.dy - shortUp.from.dy) * 1.5)
-precondition(abs(longUp.from.dx - (nativeContent.minX + nativeContent.width * 0.12)) < 0.01)
-precondition(longUp.from.dy >= nativeContent.minY && longUp.to.dy <= nativeContent.maxY)
-// Long stroke still stops above a visible keyboard.
-let keyboard = CGRect(x: 0, y: 520, width: 402, height: 354)
-let longAboveKeyboard = scrollDragEndpoints(towardTop: true, in: nativeContent, keyboard: keyboard, xFraction: 0.5, longStroke: true)!
-precondition(longAboveKeyboard.to.dy <= keyboard.minY - 24)
-// Stalled / absorbed drag (< 15% of drag span) advances column; real movement keeps it.
-let dragSpan = longUp.to.dy - longUp.from.dy
-precondition(shouldAdvanceScrollColumn(previous: distantAbove, current: distantAbove, towardTop: true, dragSpan: dragSpan))
-precondition(shouldAdvanceScrollColumn(previous: distantAbove, current: CGRect(x: 24, y: -3670, width: 354, height: 44), towardTop: true, dragSpan: dragSpan))
-precondition(!shouldAdvanceScrollColumn(previous: distantAbove, current: CGRect(x: 24, y: -3100, width: 354, height: 44), towardTop: true, dragSpan: dragSpan))
+// No XCTest gesture can start from a missing window or off-screen web view.
+precondition(scrollDrag(in: .null, window: app, keyboard: nil) == nil)
+precondition(scrollDrag(in: .infinite, window: .infinite, keyboard: nil) == nil)
+precondition(scrollDrag(in: app, window: .zero, keyboard: nil) == nil)
+precondition(scrollDrag(in: app.offsetBy(dx: app.width + 1, dy: 0), window: app, keyboard: nil) == nil)
+precondition(scrollDrag(in: app, window: app, keyboard: CGRect(x: 0, y: 45, width: 402, height: 400)) == nil)
+let offsetWindow = app.offsetBy(dx: 60, dy: 30)
+let drag = scrollDrag(in: nativeContent.offsetBy(dx: 60, dy: 30), window: offsetWindow, keyboard: nil)!
+precondition(drag.upper.dx == 0.5 && drag.lower.dx == 0.5)
+precondition(0 < drag.upper.dy && drag.upper.dy < drag.lower.dy && drag.lower.dy < 1)
+let distant = CGRect(x: 16, y: -3400, width: 180, height: 44)
+let long = scrollDrag(in: nativeContent, window: app, keyboard: nil, target: distant)!
+let short = scrollDrag(in: nativeContent, window: app, keyboard: nil)!
+precondition(abs(long.upper.dy - short.upper.dy) < 0.001)
+precondition(long.lower.dy - long.upper.dy > short.lower.dy - short.upper.dy)
+precondition(long.lower.dy * app.height < nativeBar.minY)
+// The restaurant ends above a fixed basket button. The window has no tab bar.
+let restaurant = CGRect(x: 0, y: 0, width: 402, height: 730)
+let guest = CGRect(x: 32, y: 1977.7, width: 338, height: 58)
+let row = XCUIElementSnapshot(elementType: .other, frame: guest, identifier: "guest")
+let menu = XCUIElementSnapshot(elementType: .scrollView, frame: restaurant, children: [row])
+let other = XCUIElementSnapshot(elementType: .other, frame: guest, identifier: "other")
+let sibling = XCUIElementSnapshot(elementType: .scrollView, frame: CGRect(x: 0, y: 100, width: 402, height: 80), children: [other])
+let page = XCUIElementSnapshot(elementType: .other, frame: app, children: [sibling, menu])
+let pageContent = CGRect(x: 0, y: 103, width: 402, height: 771)
+let region = scrollGestureFrame(in: page, viewport: pageContent, target: guest, identifier: "guest")
+precondition(region == pageContent.intersection(restaurant))
+precondition(scrollGestureFrame(in: page, viewport: pageContent, target: .null, identifier: "") == pageContent)
+precondition(scrollGestureFrame(in: page, viewport: pageContent, target: distant, identifier: "missing") == pageContent)
+let covered = XCUIElementSnapshot(elementType: .scrollView, frame: guest.insetBy(dx: -8, dy: -8), children: [row])
+let nested = XCUIElementSnapshot(elementType: .scrollView, frame: restaurant, children: [covered])
+precondition(scrollGestureFrame(in: nested, viewport: pageContent, target: guest, identifier: "guest") == region)
+for column: CGFloat in [0.5, 0.12, 0.88] {
+    let gesture = scrollDrag(in: region, window: app, keyboard: nil, column: column, target: guest)!
+    precondition(gesture.lower.dy * app.height < restaurant.maxY)
+    precondition(gesture.upper.dy * app.height > pageContent.minY)
+}
+let keyboard = CGRect(x: 0, y: 510, width: 402, height: 364)
+let aboveKeyboard = scrollDrag(in: nativeContent, window: app, keyboard: keyboard, target: distant)!
+precondition(aboveKeyboard.lower.dy * app.height <= keyboard.minY - 24)
 print("browser scroll viewport passed")
 `)
     const child = Bun.spawn(['swift', source], { stdout: 'pipe', stderr: 'pipe' })

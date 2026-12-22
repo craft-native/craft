@@ -2694,6 +2694,22 @@ internal object CraftNativeHoldConfirms {
         controllers[view]?.onTouch(event) == true
 }
 
+internal object CraftNativePinches {
+    private val detectors = WeakHashMap<View, android.view.ScaleGestureDetector>()
+
+    fun put(view: View, detector: android.view.ScaleGestureDetector) {
+        detectors[view] = detector
+    }
+
+    fun remove(view: View) {
+        detectors.remove(view)
+    }
+
+    fun onTouch(view: View, event: MotionEvent) {
+        detectors[view]?.onTouchEvent(event)
+    }
+}
+
 private fun craftSanitizedGestureDouble(value: Float): Double =
     if (value.isFinite()) value.toDouble() else 0.0
 
@@ -2894,6 +2910,9 @@ internal class CraftNativePanController(private val view: View) {
         }
     }
 
+    private var prevEmitRawX = 0f
+    private var prevEmitRawY = 0f
+
     private fun emit(state: String, event: MotionEvent) {
         val tracker = velocityTracker
         var vx = 0f
@@ -2902,6 +2921,19 @@ internal class CraftNativePanController(private val view: View) {
             tracker.computeCurrentVelocity(1000)
             vx = tracker.xVelocity
             vy = tracker.yVelocity
+        }
+        val density = view.resources.displayMetrics.density.coerceAtLeast(0.1f)
+        val dx = if (state == "began") (event.rawX - startRawX) else (event.rawX - prevEmitRawX)
+        val dy = if (state == "began") (event.rawY - startRawY) else (event.rawY - prevEmitRawY)
+        prevEmitRawX = event.rawX
+        prevEmitRawY = event.rawY
+        val w = view.width.toFloat().coerceAtLeast(1f)
+        val ht = view.height.toFloat().coerceAtLeast(1f)
+        val phase = when (state) {
+            "began" -> "start"
+            "changed" -> "move"
+            "ended" -> "end"
+            else -> "cancel"
         }
         val payload = craftNativePanPayload(
             view,
@@ -2913,6 +2945,12 @@ internal class CraftNativePanController(private val view: View) {
             event.x,
             event.y,
         )
+            .put("phase", phase)
+            .put("dx", (dx / density).toDouble())
+            .put("dy", (dy / density).toDouble())
+            .put("normalizedX", (event.x / w).coerceIn(0f, 1f).toDouble())
+            .put("normalizedY", (event.y / ht).coerceIn(0f, 1f).toDouble())
+            .put("touches", event.pointerCount.coerceAtLeast(1))
         lastPayload = payload
         onEvent?.invoke(payload)
     }
@@ -3067,6 +3105,22 @@ internal object CraftNativePans {
 
     fun onTouch(view: View, event: MotionEvent): Boolean =
         controllers[view]?.onTouch(event) == true
+}
+
+internal object CraftNativePinches {
+    private val detectors = WeakHashMap<View, android.view.ScaleGestureDetector>()
+
+    fun put(view: View, detector: android.view.ScaleGestureDetector) {
+        detectors[view] = detector
+    }
+
+    fun remove(view: View) {
+        detectors.remove(view)
+    }
+
+    fun onTouch(view: View, event: MotionEvent) {
+        detectors[view]?.onTouchEvent(event)
+    }
 }
 
 /**
@@ -8282,6 +8336,8 @@ class MainActivity : AppCompatActivity() {
         val pressUnderlayShowHandlers = mutableMapOf<View, String>()
         val pressUnderlayHideHandlers = mutableMapOf<View, String>()
         val longPressHandlers = mutableMapOf<View, String>()
+        val panHandlers = mutableMapOf<View, String>()
+        val pinchHandlers = mutableMapOf<View, String>()
         val contextMenus = mutableMapOf<View, CraftNativeContextMenu>()
         val accessibilityActionHandlers = mutableMapOf<View, String>()
         val accessibilityActionRevisions = mutableMapOf<View, Any>()
@@ -8572,6 +8628,7 @@ class MainActivity : AppCompatActivity() {
             pendingNotificationTap = notificationTap(intent)
         }
         setContentView(R.layout.activity_main)
+        CraftLaunchIntro.install(this, restoring = savedInstanceState != null)
         root = findViewById(R.id.native_root)
         root.foreground = navigationBarProtection
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
@@ -11258,6 +11315,7 @@ class MainActivity : AppCompatActivity() {
                     applyPressHighlight(control, style, false)
                 } else {
                     control.setOnTouchListener { view, event ->
+                        CraftNativePinches.onTouch(view, event)
                         val holdSuppressed = CraftNativeHoldConfirms.onTouch(view, event)
                         val panConsumed = CraftNativePans.onTouch(view, event)
                         if (panConsumed && event.actionMasked == android.view.MotionEvent.ACTION_MOVE) {
@@ -11388,6 +11446,7 @@ class MainActivity : AppCompatActivity() {
             if (!control.isClickable) {
                 control.isClickable = true
                 control.setOnTouchListener { view, event ->
+                    CraftNativePinches.onTouch(view, event)
                     CraftNativeHoldConfirms.onTouch(view, event)
                     CraftNativePans.onTouch(view, event)
                     true
@@ -11395,6 +11454,40 @@ class MainActivity : AppCompatActivity() {
             }
         } else {
             CraftNativeHoldConfirms.remove(control)
+        }
+        val pinchHandler = craftNativeEventName(events, "onPinch").takeUnless { longPressDisabled } ?: ""
+        if (pinchHandler.isNotBlank()) {
+            screen.pinchHandlers[control] = pinchHandler
+            val density = resources.displayMetrics.density.coerceAtLeast(0.1f)
+            val scaleDetector = android.view.ScaleGestureDetector(this, object : android.view.ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                private fun emitPinch(detector: android.view.ScaleGestureDetector, phase: String) {
+                    val h = screen.pinchHandlers[control] ?: return
+                    val w = control.width.toFloat().coerceAtLeast(1f)
+                    val ht = control.height.toFloat().coerceAtLeast(1f)
+                    val payload = JSONObject()
+                        .put("phase", phase)
+                        .put("scale", detector.scaleFactor.toDouble())
+                        .put("x", (detector.focusX / density).toDouble())
+                        .put("y", (detector.focusY / density).toDouble())
+                        .put("normalizedX", (detector.focusX / w).coerceIn(0f, 1f).toDouble())
+                        .put("normalizedY", (detector.focusY / ht).coerceIn(0f, 1f).toDouble())
+                        .put("touches", 2)
+                    send(screen, "EVENT", JSONObject().put("handlerName", h).put("nativeEvent", payload))
+                }
+                override fun onScaleBegin(detector: android.view.ScaleGestureDetector): Boolean { emitPinch(detector, "start"); return true }
+                override fun onScale(detector: android.view.ScaleGestureDetector): Boolean { emitPinch(detector, "move"); return true }
+                override fun onScaleEnd(detector: android.view.ScaleGestureDetector) { emitPinch(detector, "end") }
+            })
+            CraftNativePinches.put(control, scaleDetector)
+            if (!control.isClickable) {
+                control.setOnTouchListener { view, event ->
+                    CraftNativePinches.onTouch(view, event)
+                    CraftNativePans.onTouch(view, event) || event.actionMasked == MotionEvent.ACTION_DOWN
+                }
+            }
+        } else {
+            screen.pinchHandlers.remove(control)
+            CraftNativePinches.remove(control)
         }
         val panHandler = craftNativeEventName(events, "onPan")
             .takeUnless { longPressDisabled || !craftNativeBoolean(props.opt("panEnabled"), true) }
@@ -12593,6 +12686,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applyAccessibility(screen: Screen, view: View, props: JSONObject, type: String, fallbackLabel: String) {
+        view.accessibilityLiveRegion = when (props.optString("accessibilityLiveRegion")) {
+            "polite" -> View.ACCESSIBILITY_LIVE_REGION_POLITE
+            "assertive" -> View.ACCESSIBILITY_LIVE_REGION_ASSERTIVE
+            else -> View.ACCESSIBILITY_LIVE_REGION_NONE
+        }
         val language = craftNativeAccessibilityLanguage(props.opt("accessibilityLanguage"))
         if (view is TextView) {
             view.textLocales = if (language == null) view.context.resources.configuration.locales else android.os.LocaleList(language)
@@ -13725,9 +13823,12 @@ class MainActivity : AppCompatActivity() {
             screen.contextMenus.remove(it)?.clear()
             CraftNativeHoldConfirms.remove(it)
             CraftNativePans.remove(it)
+            CraftNativePinches.remove(it)
             CraftNativePointerTrackers.remove(it)
         }
         screen.longPressHandlers.keys.removeAll(released)
+        screen.panHandlers.keys.removeAll(released)
+        screen.pinchHandlers.keys.removeAll(released)
         screen.layoutHandlers.keys.removeAll(released)
         screen.layoutListeners.forEach { (view, listener) ->
             if (view in released) view.removeOnLayoutChangeListener(listener)

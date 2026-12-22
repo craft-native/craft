@@ -328,6 +328,10 @@ jobs:
         if: runner.os == 'macOS'
         run: bun test ./packages/macos/src
 
+      - name: Verify tvOS builder and native host
+        if: runner.os == 'macOS'
+        run: bun test ./packages/tvos/src
+
       - name: Verify WebKit inspection and distribution capabilities natively
         if: runner.os == 'macOS'
         run: |

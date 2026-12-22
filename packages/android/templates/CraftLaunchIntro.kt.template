@@ -1,0 +1,74 @@
+package {{PACKAGE_NAME}}
+
+import android.animation.AnimatorSet
+import android.animation.ObjectAnimator
+import android.animation.PropertyValuesHolder
+import android.animation.ValueAnimator
+import android.app.Activity
+import android.os.Build
+import android.view.View
+import android.view.ViewGroup
+import android.view.animation.OvershootInterpolator
+import android.widget.FrameLayout
+import android.widget.ImageView
+import androidx.core.animation.doOnEnd
+import androidx.core.view.doOnPreDraw
+
+/** One handoff per process. Never hold the first draw for the animation. */
+internal object CraftLaunchIntro {
+    private var launched = false
+
+    fun install(activity: Activity, restoring: Boolean) {
+        if (launched) return
+        launched = true
+        if (restoring || !ValueAnimator.areAnimatorsEnabled()) return
+
+        if (Build.VERSION.SDK_INT >= 31) {
+            // Animate the actual system artwork, including its mask and night variant.
+            activity.splashScreen.setOnExitAnimationListener { splash ->
+                val mark = splash.iconView
+                if (mark == null || activity.isFinishing || activity.isDestroyed) splash.remove()
+                else reveal(splash, mark) { splash.remove() }
+            }
+            return
+        }
+
+        // Earlier versions use a window background. Match its centered bitmap
+        // at intrinsic density until the activity is ready to draw underneath.
+        val logo = {{SPLASH_LOGO}}
+        if (logo == 0) return
+        val content = activity.findViewById<ViewGroup>(android.R.id.content)
+        val mark = ImageView(activity).apply {
+            setImageResource(logo)
+            scaleType = ImageView.ScaleType.CENTER
+        }
+        val cover = FrameLayout(activity).apply {
+            setBackgroundResource(R.color.background)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            isClickable = true
+            addView(mark, FrameLayout.LayoutParams(-1, -1))
+        }
+        content.addView(cover, ViewGroup.LayoutParams(-1, -1))
+        cover.doOnPreDraw { reveal(cover, mark) { content.removeView(cover) } }
+    }
+
+    private fun reveal(cover: View, mark: View, remove: () -> Unit) {
+        fun scale(from: Float, to: Float) = ObjectAnimator.ofPropertyValuesHolder(
+            mark,
+            PropertyValuesHolder.ofFloat(View.SCALE_X, from, to),
+            PropertyValuesHolder.ofFloat(View.SCALE_Y, from, to)
+        )
+        AnimatorSet().apply {
+            playSequentially(
+                scale(1f, 0.91f).setDuration(140),
+                scale(0.91f, 1f).apply {
+                    duration = 220
+                    interpolator = OvershootInterpolator(1.6f)
+                },
+                ObjectAnimator.ofFloat(cover, View.ALPHA, 1f, 0f).setDuration(240)
+            )
+            doOnEnd { remove() }
+            start()
+        }
+    }
+}

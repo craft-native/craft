@@ -69,5 +69,12 @@ describe('Craft Android native streaming, tap coordinates, and QR scanner', () =
     expect(mainKt).toContain('val webSockets = CraftNativeWebSockets()')
     expect(mainKt).toContain('WEBSOCKET_EVENT')
     expect(shellKt).toContain('globalThis.WebSocket = CraftWebSocket;')
+
+    // Native pan & pinch gestures for trackpad / zoom surfaces
+    expect(mainKt).toContain('craftNativeEventName(events, "onPan")')
+    expect(mainKt).toContain('craftNativeEventName(events, "onPinch")')
+    expect(mainKt).toContain('ScaleGestureDetector')
+    expect(mainKt).toContain('screen.panHandlers')
+    expect(mainKt).toContain('screen.pinchHandlers')
   })
 })

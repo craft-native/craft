@@ -164,6 +164,7 @@ export {
   uncheckMenuItem,
   setMenuItemLabel,
   clearDockMenu,
+  popupMenu,
   onMenuAction,
 } from './api/menu.js'
 export type {
@@ -172,6 +173,8 @@ export type {
   AppMenu,
   AppMenuOptions,
   DockMenuOptions,
+  PopupMenuItem,
+  PopupMenuOptions,
   MenuActionEvent,
 } from './api/menu.js'
 

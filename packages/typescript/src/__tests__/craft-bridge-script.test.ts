@@ -278,4 +278,48 @@ describe('craft-bridge.js', () => {
     wkHost.onMouseDown({ defaultPrevented: false, button: 0, detail: 1, clientX: 120, clientY: 20, target: wkHost.header })
     expect(wkHost.posted.filter(m => m.a === 'startDrag')).toHaveLength(0)
   })
+
+  it('exposes craft.menu.popup with popup positioning, selectedId checkmark, and resolves the chosen id', async () => {
+    const { window, posted } = loadBridgeInSandbox()
+
+    expect(typeof window.craft.menu.popup).toBe('function')
+    const promise = window.craft.menu.popup({
+      positioning: 'popup',
+      x: 84,
+      y: 32,
+      selectedId: 'oxblood-library',
+      items: [
+        { id: 'merino-dark', label: 'Merino Dark' },
+        { separator: true },
+        { id: 'oxblood-library', label: 'Oxblood Library', icon: 'paintpalette' },
+      ],
+    })
+
+    const sent = posted.filter(m => m.t === 'nativeUI' && m.a === 'showContextMenu')
+    expect(sent).toHaveLength(1)
+    const payload = JSON.parse(sent[0].d)
+    expect(payload.positioning).toBe('popup')
+    expect(payload.selectedId).toBe('oxblood-library')
+    expect(payload.x).toBe(84)
+    expect(payload.y).toBe(32)
+    expect(payload.items).toHaveLength(3)
+    expect(payload.items[0]).toMatchObject({ id: 'merino-dark', title: 'Merino Dark', checked: false, enabled: true })
+    expect(payload.items[1]).toMatchObject({ type: 'separator' })
+    expect(payload.items[2]).toMatchObject({ id: 'oxblood-library', title: 'Oxblood Library', checked: true, icon: 'paintpalette' })
+
+    window.__craftBridgeResult('showContextMenu', { id: 'merino-dark', targetId: '', targetType: 'popup' }, sent[0].i)
+    await expect(promise).resolves.toBe('merino-dark')
+
+    // Dismissed menu resolves to null
+    const dismissed = window.craft.menu.popup({
+      positioning: 'context',
+      x: 10,
+      y: 20,
+      items: [{ id: 'copy', label: 'Copy' }],
+    })
+    const sent2 = posted.filter(m => m.t === 'nativeUI' && m.a === 'showContextMenu')
+    expect(sent2).toHaveLength(2)
+    window.__craftBridgeResult('showContextMenu', { id: null, targetId: '', targetType: 'context' }, sent2[1].i)
+    await expect(dismissed).resolves.toBeNull()
+  })
 })

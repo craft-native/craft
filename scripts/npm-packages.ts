@@ -8,6 +8,7 @@ type Manifest = {
   name: string
   version: string
   private?: boolean
+  repository?: { url?: string }
   scripts?: Record<string, string>
   peerDependencies?: Record<string, string>
   main?: string
@@ -114,6 +115,8 @@ export async function verifyNpmPackages(buildOnly = false, archiveDir?: string):
       const entries = run(['tar', '-tzf', archive], temp).trim().split('\n')
       const packed: Manifest = JSON.parse(run(['tar', '-xOzf', archive, 'package/package.json'], temp))
       verifyArchiveTargets(packed, entries)
+      if (packed.repository?.url !== 'git+https://github.com/craft-native/craft.git')
+        throw new Error(`${pkg.name}: packed repository.url must identify craft-native/craft for npm provenance`)
       if (packed.name !== pkg.name || packed.version !== pkg.version)
         throw new Error(`${pkg.name}: packed identity differs from the source manifest`)
       archives.push({ name: packed.name, version: packed.version, file, sha256: createHash('sha256').update(readFileSync(archive)).digest('hex') })

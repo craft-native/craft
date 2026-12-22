@@ -859,6 +859,11 @@ struct CraftApp: App {
                 rootContent
                 #endif
             }
+                .overlay {
+                    // A standalone native screen has no page to signal readiness.
+                    CraftSplashView(background: appState.config.resolvedBackgroundColor,
+                                    observesPage: CraftHybrid.shared.isEnabled || appState.config.renderer != "native")
+                }
                 .tint(appState.config.tintColor.flatMap { UIColor(hex: $0) }.map { Color($0) })
                 .preferredColorScheme(appState.appearanceScheme)
                 .environmentObject(appState)
@@ -886,7 +891,6 @@ struct CraftApp: App {
                 CraftColorSchemeObserver()
                 CraftHybridRoot(config: appState.config)
                     .ignoresSafeArea()
-                CraftSplashView(background: appState.config.resolvedBackgroundColor)
             }
             // The keyboard covers the tab bar, as it does UIKit's: the
             // stack kept out of the keyboard's way and carried the bar
@@ -913,7 +917,6 @@ struct CraftApp: App {
                 CraftWebView(config: appState.config)
                     .ignoresSafeArea()
                 CraftTabBarView()
-                CraftSplashView(background: appState.config.resolvedBackgroundColor)
             }
             .ignoresSafeArea(.keyboard, edges: .bottom)
         }
@@ -2050,25 +2053,73 @@ private struct CraftTabSelectionIndicator: View {
     }
 }
 
-/// The launch screen, held until the page is ready: the same colour and the
-/// same logo at the same place, so the hand-over from the system's launch
-/// screen cannot be seen.
+/// Continue the system launch artwork while the first screen renders underneath.
+/// The intro belongs to the process. A slow page or WebKit recovery can still
+/// keep the same static splash up independently, without replaying the pulse.
+@MainActor
 struct CraftSplashView: View {
+    private static var hasPresented = false
     @ObservedObject private var chrome = CraftChrome.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var phase
+    @State private var intro = !Self.hasPresented
     let background: UIColor
+    let observesPage: Bool
 
     var body: some View {
-        if chrome.splashVisible {
-            ZStack {
-                Color(background)
-                if let logo = UIImage(named: "LaunchLogo") {
-                    Image(uiImage: logo)
+        let logo = UIImage(named: "LaunchLogo")
+        ZStack {
+            if (intro && !reduceMotion && logo != nil) || (observesPage && chrome.splashVisible) {
+                ZStack {
+                    Color(UIColor(named: "LaunchBackground") ?? background)
+                    if let logo {
+                        if intro && phase == .active && !reduceMotion {
+                            CraftLaunchMark(logo: logo) {
+                                withAnimation(CraftChrome.motion(.easeOut(duration: 0.24))) { intro = false }
+                            }
+                            .transition(.identity)
+                        } else {
+                            Image(uiImage: logo).transition(.identity)
+                        }
+                    }
                 }
+                .ignoresSafeArea()
+                .accessibilityHidden(true)
+                .transition(UIAccessibility.isReduceMotionEnabled ? .opacity : .opacity.combined(with: .scale(scale: 1.03)))
             }
-            .ignoresSafeArea()
-            .allowsHitTesting(true)
-            .transition(UIAccessibility.isReduceMotionEnabled ? .opacity : .opacity.combined(with: .scale(scale: 1.03)))
         }
+        .onAppear {
+            if Self.hasPresented || reduceMotion || logo == nil { intro = false }
+            Self.hasPresented = true
+        }
+        .onChange(of: phase) { if $0 == .background { intro = false } }
+        .onChange(of: reduceMotion) { if $0 { intro = false } }
+    }
+}
+
+/// Commit one animation to the render server. The main thread may still be
+/// mounting native content, so a timer can elapse before a single frame paints.
+private struct CraftLaunchMark: UIViewRepresentable {
+    let logo: UIImage
+    let finished: () -> Void
+
+    func makeUIView(context: Context) -> UIImageView {
+        let mark = UIImageView(image: logo)
+        mark.contentMode = .center
+        let pulse = CAKeyframeAnimation(keyPath: "transform.scale")
+        pulse.values = [1, 0.91, 1.035, 1]
+        pulse.keyTimes = [0, 0.38, 0.78, 1]
+        pulse.timingFunctions = [.easeInEaseOut, .easeOut, .easeInEaseOut].map { CAMediaTimingFunction(name: $0) }
+        pulse.duration = 0.36
+        CATransaction.begin()
+        CATransaction.setCompletionBlock(finished)
+        mark.layer.add(pulse, forKey: "craft.launch")
+        CATransaction.commit()
+        return mark
+    }
+
+    func updateUIView(_ mark: UIImageView, context: Context) {
+        mark.image = logo
     }
 }
 

@@ -1,6 +1,6 @@
 {
   "name": "craft-native",
-  "version": "0.0.588",
+  "version": "0.0.601",
   "type": "module",
   "sideEffects": false,
   "description": "Build desktop apps with web languages - TypeScript SDK for Craft",
@@ -162,6 +162,11 @@
       "browser": null,
       "import": "./dist/macos/src/index.js"
     },
+    "./tvos": {
+      "types": "./dist/tvos/src/index.d.ts",
+      "browser": null,
+      "import": "./dist/tvos/src/index.js"
+    },
     "./android": {
       "browser": null,
       "types": "./dist/android/src/index.d.ts",
@@ -238,6 +243,9 @@
       ],
       "macos": [
         "./dist/macos/src/index.d.ts"
+      ],
+      "tvos": [
+        "./dist/tvos/src/index.d.ts"
       ],
       "android": [
         "./dist/android/src/index.d.ts"

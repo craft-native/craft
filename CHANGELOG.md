@@ -1,5 +1,229 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.600...v0.0.601)
+
+## 🚀 Features
+
+- **macos**: add craft.menu.popup with native NSMenu positioning ([d00fb79](https://github.com/craft-native/craft/commit/d00fb79)) _(by Chris Breuer)_
+
+## 🐛 Bug Fixes
+
+- **ts**: type bridge request params and result in popupMenu ([40814fa](https://github.com/craft-native/craft/commit/40814fa)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.599...v0.0.600)
+
+## 🚀 Features
+
+- **mobile**: animate branded splash once on cold launch across iOS and Android ([d6e3f48](https://github.com/craft-native/craft/commit/d6e3f48)) _(by glennmichael123)_
+
+## 🐛 Bug Fixes
+
+- **ios**: start scroll gestures inside the target scroll view ([314a09f](https://github.com/craft-native/craft/commit/314a09f)) _(by Chris)_ ([#630](https://github.com/craft-native/craft/issues/630), [stacksjs/tipami#289](https://github.com/stacksjs/tipami/issues/289))
+
+## Contributors
+
+- _Chris_
+- _glennmichael123_
+
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.598...v0.0.599)
+
+## 🐛 Bug Fixes
+
+- **macos**: separate pointer selection from keyboard focus on rounded pressables ([204a2bc](https://github.com/craft-native/craft/commit/204a2bc)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.597...v0.0.598)
+
+## 🚀 Features
+
+- **macos**: blend individual shadows directly against window materials ([9f8395a](https://github.com/craft-native/craft/commit/9f8395a)) _(by Chris Breuer)_
+- **macos**: composite stacked inset and outer box shadows on AppKit surfaces ([af11bf0](https://github.com/craft-native/craft/commit/af11bf0)) _(by Chris Breuer)_
+- **ios**: localized permission purpose strings (InfoPlist.strings) ([20999de](https://github.com/craft-native/craft/commit/20999de)) _(by Chris)_
+
+## 🐛 Bug Fixes
+
+- **macos**: preserve AppKit button spacing when positioning traffic lights ([269606d](https://github.com/craft-native/craft/commit/269606d)) _(by Chris Breuer)_
+- **ci**: keep regex literals from hiding subprocess deadlines ([9f22b3f](https://github.com/craft-native/craft/commit/9f22b3f)) _(by Chris Breuer)_
+- **ios**: recheck the keyboard viewport before confirming scroll targets ([ef8c7c9](https://github.com/craft-native/craft/commit/ef8c7c9)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris_
+- _Chris Breuer_
+
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.596...v0.0.597)
+
+## 🚀 Features
+
+- **macos**: emit modifier keys, pointer move with SVG hit-testing, and segments prop ([df32316](https://github.com/craft-native/craft/commit/df32316)) _(by Chris Breuer)_
+- **macos**: persist window appearance and drive segmented controls in tests ([270a5aa](https://github.com/craft-native/craft/commit/270a5aa)) _(by Chris Breuer)_
+- **macos**: reveal scroll targets and fit multiline editors to content ([3ba4c8a](https://github.com/craft-native/craft/commit/3ba4c8a)) _(by Chris Breuer)_
+
+## 🐛 Bug Fixes
+
+- **macos**: distinguish card drags from clicks on nested controls ([43d9c4a](https://github.com/craft-native/craft/commit/43d9c4a)) _(by Chris Breuer)_
+- **macos**: synchronize split panes after restore and resize ([0d261ff](https://github.com/craft-native/craft/commit/0d261ff)) _(by Chris Breuer)_
+- **macos**: preserve native control sizing, appearance and picker identities ([32d05b8](https://github.com/craft-native/craft/commit/32d05b8)) _(by Chris Breuer)_
+- **ios**: keep scroll targets above the system keyboard and its accessory views ([5ecae60](https://github.com/craft-native/craft/commit/5ecae60)) _(by Chris Breuer)_ ([#672](https://github.com/craft-native/craft/issues/672), [stacksjs/tipami#356](https://github.com/stacksjs/tipami/issues/356))
+- **ios**: verify exact labels in live Safari views omitted from app snapshots ([bf7be42](https://github.com/craft-native/craft/commit/bf7be42)) _(by Chris Breuer)_ ([#672](https://github.com/craft-native/craft/issues/672))
+- **ios**: check live web controls during keyboard editing when snapshot labels are absent ([f3e557c](https://github.com/craft-native/craft/commit/f3e557c)) _(by Chris Breuer)_
+- **release**: require npm OIDC and verify repository metadata before publication ([6b4fd6b](https://github.com/craft-native/craft/commit/6b4fd6b)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.594...v0.0.596)
+
+## 🚀 Features
+
+- **tvos**: add @craft-native/tvos UIKit/TVUIKit native Apple TV host package ([0fbab02](https://github.com/craft-native/craft/commit/0fbab02)) _(by Chris Breuer)_
+- **macos**: add 2D Grid, GPU animations, WebSocket, and wallboard window/power controls ([c086a62](https://github.com/craft-native/craft/commit/c086a62)) _(by Chris Breuer)_
+- **zig**: add 2D weighted CSS Grid C-ABI (craft_native_grid_v2) to native_layout ([86c57e0](https://github.com/craft-native/craft/commit/86c57e0)) _(by Chris Breuer)_
+- **macos**: add native horizontal trackpad ScrollView and scroll test driver action ([7c55bdc](https://github.com/craft-native/craft/commit/7c55bdc)) _(by Chris)_
+
+## 🐛 Bug Fixes
+
+- **ios**: check exact label geometry before requesting XCTest hit points ([7f193cf](https://github.com/craft-native/craft/commit/7f193cf)) _(by Chris Breuer)_ ([stacksjs/tipami#353](https://github.com/stacksjs/tipami/issues/353))
+- **android**: apply native live regions and reset recycled views ([85957f1](https://github.com/craft-native/craft/commit/85957f1)) _(by Chris Breuer)_ ([#669](https://github.com/craft-native/craft/issues/669))
+- **ios**: announce changes to visible native live regions for VoiceOver ([c8799b2](https://github.com/craft-native/craft/commit/c8799b2)) _(by Chris Breuer)_ ([#669](https://github.com/craft-native/craft/issues/669))
+- **tvos**: ship standalone declarations and embed native builder sources ([6af2e30](https://github.com/craft-native/craft/commit/6af2e30)) _(by Chris Breuer)_
+- **ios**: check the accessibility snapshot before querying dismissing browser dialogs ([b3097a7](https://github.com/craft-native/craft/commit/b3097a7)) _(by Chris Breuer)_ ([#649](https://github.com/craft-native/craft/issues/649))
+- **macos**: bind native grid layout through C-compatible pointers ([9c67846](https://github.com/craft-native/craft/commit/9c67846)) _(by Chris Breuer)_
+- **tvos**: ship resolvable SDK declarations and run host tests on macOS ([6a4449b](https://github.com/craft-native/craft/commit/6a4449b)) _(by Chris Breuer)_
+- **native**: allow SplitView as a container in CraftNativeMutation ([145add8](https://github.com/craft-native/craft/commit/145add8)) _(by Chris)_
+- **macos**: send STACKS_DESKTOP_LAUNCH_TOKEN on /native/session and add split/session test driver hooks ([12a3743](https://github.com/craft-native/craft/commit/12a3743)) _(by Chris)_
+- **macos**: expand SplitView thin-divider hit-target, support dividerColor, and place dynamically mounted panes ([ec2a161](https://github.com/craft-native/craft/commit/ec2a161)) _(by Chris Breuer)_
+- **macos**: vertically center single-line TextInput and suppress double bezels on custom-bordered inputs ([dd9562e](https://github.com/craft-native/craft/commit/dd9562e)) _(by Chris)_
+- **macos**: match circular cornerCurve on rounded-full layers, gradients, and clipped controls ([2b8030e](https://github.com/craft-native/craft/commit/2b8030e)) _(by Chris)_
+- **macos**: allow loopback --api-url for packaged apps backed by an embedded local agent ([ba4d304](https://github.com/craft-native/craft/commit/ba4d304)) _(by Chris Breuer)_
+- **macos**: measure text tightly and center labels vertically inside pills and badges ([e785fbd](https://github.com/craft-native/craft/commit/e785fbd)) _(by Chris Breuer)_
+
+## 🧪 Tests
+
+- **ios**: verify typed input and wait for the rendered greeting ([12db412](https://github.com/craft-native/craft/commit/12db412)) _(by Chris Breuer)_
+
+## 🧹 Chores
+
+- **sdk**: export craft-native/tvos in TypeScript SDK build ([9292970](https://github.com/craft-native/craft/commit/9292970)) _(by Chris Breuer)_
+- release v0.0.595 ([e780276](https://github.com/craft-native/craft/commit/e780276)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris_
+- _Chris Breuer_
+
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.594...v0.0.595)
+
+## 🐛 Bug Fixes
+
+- **macos**: expand SplitView thin-divider hit-target, support dividerColor, and place dynamically mounted panes ([ec2a161](https://github.com/craft-native/craft/commit/ec2a161)) _(by Chris Breuer)_
+- **macos**: vertically center single-line TextInput and suppress double bezels on custom-bordered inputs ([dd9562e](https://github.com/craft-native/craft/commit/dd9562e)) _(by Chris)_
+- **macos**: match circular cornerCurve on rounded-full layers, gradients, and clipped controls ([2b8030e](https://github.com/craft-native/craft/commit/2b8030e)) _(by Chris)_
+- **macos**: allow loopback --api-url for packaged apps backed by an embedded local agent ([ba4d304](https://github.com/craft-native/craft/commit/ba4d304)) _(by Chris Breuer)_
+- **macos**: measure text tightly and center labels vertically inside pills and badges ([e785fbd](https://github.com/craft-native/craft/commit/e785fbd)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris_
+- _Chris Breuer_
+
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.593...v0.0.594)
+
+## 🐛 Bug Fixes
+
+- **ios**: measure scroll chrome from one accessibility snapshot ([698155e](https://github.com/craft-native/craft/commit/698155e)) _(by Chris Breuer)_ ([stacksjs/tipami#268](https://github.com/stacksjs/tipami/issues/268))
+
+## Contributors
+
+- _Chris Breuer_
+
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.592...v0.0.593)
+
+## 🐛 Bug Fixes
+
+- **android**: cancel ripple presses released outside the control ([15a608e](https://github.com/craft-native/craft/commit/15a608e)) _(by Chris Breuer)_ ([#658](https://github.com/craft-native/craft/issues/658))
+- **ios**: apply native tab parameters before appearance ([0528295](https://github.com/craft-native/craft/commit/0528295)) _(by Chris Breuer)_ ([#657](https://github.com/craft-native/craft/issues/657))
+
+## 🧪 Tests
+
+- synchronize iOS fetch timeout trace output ([bfb67d9](https://github.com/craft-native/craft/commit/bfb67d9)) _(by Chris Breuer)_ ([#656](https://github.com/craft-native/craft/issues/656))
+
+## Contributors
+
+- _Chris Breuer_
+
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.591...v0.0.592)
+
+## 🐛 Bug Fixes
+
+- **macos**: match 600s cold zig-js build budget in standalone-audio test ([2d96ca9](https://github.com/craft-native/craft/commit/2d96ca9)) _(by Chris Breuer)_
+- **ios**: scale held scroll gestures for distant targets ([cd9db06](https://github.com/craft-native/craft/commit/cd9db06)) _(by Chris Breuer)_
+- **ios**: change drag columns when scroll targets stall ([5d2d975](https://github.com/craft-native/craft/commit/5d2d975)) _(by Chris Breuer)_
+
+## 🧪 Tests
+
+- separate AppKit fixture build from audio acceptance ([3d5a8f2](https://github.com/craft-native/craft/commit/3d5a8f2)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.590...v0.0.591)
+
+## 🚀 Features
+
+- **macos**: add native audio, standalone mode, launch at login, and menubar polish ([c910104](https://github.com/craft-native/craft/commit/c910104)) _(by Chris Breuer)_
+
+## 🧪 Tests
+
+- **android**: measure touch holds at event delivery ([966f545](https://github.com/craft-native/craft/commit/966f545)) _(by Chris Breuer)_
+- **macos**: observe an intermediate map camera frame ([9200417](https://github.com/craft-native/craft/commit/9200417)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.589...v0.0.590)
+
+## 🚀 Features
+
+- **tray,power**: add native tray icon animation, full tray menus, and IOKit battery info ([5d4d4cc](https://github.com/craft-native/craft/commit/5d4d4cc)) _(by Chris Breuer)_
+
+## 🐛 Bug Fixes
+
+- **ios**: validate simulator scroll gesture coordinates ([a9cd7d8](https://github.com/craft-native/craft/commit/a9cd7d8)) _(by Chris)_
+- **cli**: honor desktop window and capability settings ([5f7b428](https://github.com/craft-native/craft/commit/5f7b428)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris_
+- _Chris Breuer_
+
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.588...v0.0.589)
+
+## 🚀 Features
+
+- **release**: build slim webview-only runtimes for Linux and Windows ([90b82c8](https://github.com/craft-native/craft/commit/90b82c8)) _(by Chris Breuer)_
+- **android**: add native onPan and onPinch gesture view events ([370462c](https://github.com/craft-native/craft/commit/370462c)) _(by Chris Breuer)_
+- **ios**: add native UIPanGestureRecognizer and UIPinchGestureRecognizer view events ([7a077da](https://github.com/craft-native/craft/commit/7a077da)) _(by Chris Breuer)_
+- **window**: add macOS ignoresMouseEvents support for click-through overlay windows ([38c1fee](https://github.com/craft-native/craft/commit/38c1fee)) _(by Chris Breuer)_
+
+## 🐛 Bug Fixes
+
+- **ci**: format bridge_test.zig and update iOS gesture interaction assertions ([7c4deba](https://github.com/craft-native/craft/commit/7c4deba)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.587...v0.0.588)
 
 ## 🚀 Features

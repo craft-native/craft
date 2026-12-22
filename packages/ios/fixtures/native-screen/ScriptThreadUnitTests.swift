@@ -653,9 +653,7 @@ final class ScriptThreadUnitTests: XCTestCase {
                 XCTAssertFalse(record.summary.contains(forbidden), "leaked \(forbidden) in \(record.summary)")
             }
 
-            // Drain the background script producer before flushing the frame-pacing
-            // file queue: `recordTimeout` publishes its in-memory entry and unlocks
-            // before enqueueing the pacing line (#656).
+            // The script thread retains the timeout before it enqueues the file write.
             CraftNativeScriptThread.queue.sync {}
             CraftFramePacing.shared.flush()
             let trace = try String(contentsOf: traceLog, encoding: .utf8)

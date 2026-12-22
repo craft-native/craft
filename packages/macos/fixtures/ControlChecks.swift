@@ -86,7 +86,7 @@ final class CraftMacRuntime {
 
         func renderOptions(disabled: Bool = false, hidden: Bool = false, displayNone: Bool = false, accessibilityHidden: Bool = false, ancestorHidden: Bool = false) {
             let caption = node("options-caption", "Text", props: ["text": "Options"])
-            var style: [String: Any] = ["width": 100, "height": 40]
+            var style: [String: Any] = ["width": 100, "height": 40, "borderRadius": 20]
             if displayNone { style["display"] = "none" }
             let options = node("options", "Pressable", style, [caption], props: [
                 "testID": "menu-item-options",
@@ -109,6 +109,12 @@ final class CraftMacRuntime {
         require(initialTree.contains { $0.role == .button && $0.id == "menu-item-options" && $0.label == "Options for Diner Coffee" },
                 "The named Pressable was absent from the window accessibility tree")
         require(window.makeFirstResponder(options), "The Pressable could not take keyboard focus")
+        require(options.focusRingType == .exterior, "Keyboard navigation lost the focus indicator")
+        let click = NSEvent.mouseEvent(with: .leftMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        options.mouseDown(with: click)
+        renderOptions()
+        require(options.focusRingType == .none, "Pointer selection acquired a keyboard ring after rendering")
         let before = runtime.events.count
         require(options.accessibilityPerformPress(), "The accessible Press action failed")
         let space = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
@@ -117,6 +123,16 @@ final class CraftMacRuntime {
         let repeatSpace = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
             windowNumber: window.windowNumber, context: nil, characters: " ", charactersIgnoringModifiers: " ", isARepeat: true, keyCode: 49)!
         options.keyDown(with: repeatSpace)
+        require(options.focusRingType == .exterior, "Keyboard activation did not restore the focus ring")
+        let mask = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 100, pixelsHigh: 40, bitsPerSample: 8,
+            samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: mask)
+        NSColor.black.setFill()
+        options.drawFocusRingMask()
+        NSGraphicsContext.restoreGraphicsState()
+        require(mask.colorAt(x: 0, y: 0)!.alphaComponent == 0 && mask.colorAt(x: 50, y: 20)!.alphaComponent == 1,
+                "The focus mask must follow the rounded press target")
         require(runtime.events.dropFirst(before).map(\.0) == ["open-options", "open-options"], "Accessibility and keyboard activation must each dispatch one press")
 
         // Disabled resigns focus and refuses accessibility, keyboard, and mouse activation.
@@ -201,6 +217,35 @@ final class CraftMacRuntime {
         require(filteredTree.contains { $0.role == .button && $0.id == "coffee-add" && $0.label == "Add Diner Coffee" },
                 "Filtered menu item Button was absent from the window accessibility tree")
         require(!filteredTree.contains { $0.id == "tea-options" }, "Removed menu item stayed in the accessibility tree after filtering")
+
+        let caption = node("caption", "Text", ["width": 120, "height": 36], props: ["text": "Drag here"])
+        let action = node("action", "Button", ["width": 72, "height": 32], props: ["title": "More"], events: ["onPress": "menu"])
+        let detail = node("detail", "Pressable", ["width": 72, "height": 32], [node("count", "Text", props: ["text": "2"])], events: ["onPress": "details"])
+        let row = node("row", "Pressable", ["flexDirection": "row", "height": 40], [caption, action, detail],
+                       props: ["draggable": true], events: ["onPress": "open"])
+        renderer.render(node("root", "View", ["flexGrow": 1], [row]))
+        let box = renderer.boxes["row"]!
+        func center(_ name: String) -> CGPoint {
+            let child = renderer.boxes[name]!
+            return child.convert(CGPoint(x: child.bounds.midX, y: child.bounds.midY), to: box.superview)
+        }
+        require(box.hitTest(center("action")) === renderer.boxes["action"]!.control, "The parent intercepted the embedded button")
+        require(box.hitTest(center("detail")) === renderer.boxes["detail"], "The parent intercepted the embedded action")
+        require(box.hitTest(center("caption")) === box, "Plain text stole the drag target")
+        let point = box.superview!.convert(center("caption"), to: nil)
+        func mouse(_ type: NSEvent.EventType) -> NSEvent {
+            NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                               context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        }
+        let count = runtime.events.count
+        box.mouseDown(with: mouse(.leftMouseDown))
+        require(runtime.events.count == count, "A potential drag activated the row on mouse down")
+        box.mouseUp(with: mouse(.leftMouseUp))
+        require(runtime.events.count == count + 1 && runtime.events.last?.0 == "open", "A click must activate exactly once")
+        box.mouseDown(with: mouse(.leftMouseDown))
+        box.downPoint = nil // The drag session took the gesture.
+        box.mouseUp(with: mouse(.leftMouseUp))
+        require(runtime.events.count == count + 1, "A drag must not activate the row")
     }
 
     static func buttonTitleChecks(_ renderer: CraftMacRenderer, _ window: NSWindow) {
@@ -353,6 +398,22 @@ final class CraftMacRuntime {
         pressBox.mouseDown(with: NSEvent.mouseEvent(with: .leftMouseDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!)
         require(runtime.events.last?.0 == "chart-press", "A press on the drawing did not fire onPress")
 
+        // A press and pointer move on the drawing report viewBox coordinates and hit-tested shape ids.
+        let hitSvg = node("hit-svg", "Svg", ["width": 200, "height": 100], [
+            node("shape-us", "Path", [:], props: ["id": "US", "fill": "#4f46e5", "geometry": [0, 10, 10, 1, 90, 10, 1, 90, 90, 1, 10, 90, 4]]),
+        ], props: ["viewBox": "0 0 200 100"], events: ["onPointerMove": "svg-move", "onPress": "svg-press"])
+        renderer.render(node("root", "View", ["flexGrow": 1, "alignItems": "flex-start"], [hitSvg]))
+        runtime.events.removeAll()
+        let hitBox = renderer.boxes["hit-svg"]!
+        let insideWin = hitBox.convert(CGPoint(x: 50, y: 50), to: nil)
+        let outsideWin = hitBox.convert(CGPoint(x: 150, y: 50), to: nil)
+        hitBox.mouseMoved(with: NSEvent.mouseEvent(with: .mouseMoved, location: insideWin, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 0, pressure: 0)!)
+        require(runtime.events.last?.0 == "svg-move" && runtime.events.last?.1["shapeId"] as? String == "US" && abs((runtime.events.last?.1["viewBoxX"] as? Double ?? -1) - 50) < 1, "Pointer move on SVG did not report hit shape: \(String(describing: runtime.events.last))")
+        hitBox.mouseDown(with: NSEvent.mouseEvent(with: .leftMouseDown, location: insideWin, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!)
+        require(runtime.events.last?.0 == "svg-press" && runtime.events.last?.1["shapeId"] as? String == "US", "Press on SVG did not report hit shape: \(String(describing: runtime.events.last))")
+        hitBox.mouseMoved(with: NSEvent.mouseEvent(with: .mouseMoved, location: outsideWin, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 0, pressure: 0)!)
+        require(runtime.events.last?.0 == "svg-move" && runtime.events.last?.1["shapeId"] == nil, "Pointer move outside shape still reported shapeId: \(String(describing: runtime.events.last))")
+
         // CSS colours as the iOS host reads them.
         require(CraftMacColor.css("#f00")?.usingColorSpace(.sRGB)?.redComponent == 1, "#rgb was not read")
         require(abs((CraftMacColor.css("rgba(0, 0, 255, 0.5)")?.alphaComponent ?? 0) - 0.5) < 0.01, "rgba() lost its alpha")
@@ -370,10 +431,34 @@ final class CraftMacRuntime {
     }
 
     static func formChecks(_ renderer: CraftMacRenderer, _ runtime: CraftMacRuntime) {
+        renderer.render(node("root", "View", [:], [
+            node("seg-compat", "SegmentedControl", props: ["segments": ["24h", "7d", "30d"], "selectedIndex": 1]),
+        ]))
+        let compatSeg = renderer.boxes["seg-compat"]!.control as! NSSegmentedControl
+        require(compatSeg.segmentCount == 3 && compatSeg.label(forSegment: 1) == "7d" && compatSeg.selectedSegment == 1, "SegmentedControl did not accept the segments prop")
+
+        renderer.render(node("root", "View", [:], [
+            node("sections", "SegmentedControl", props: ["controlSize": "large"]),
+            node("disabledAction", "Button", props: ["variant": "primary", "disabled": true, "title": "Create"]),
+            node("filter", "Checkbox", props: ["checked": true]),
+            node("secret", "TextInput", props: ["type": "password", "controlSize": "large", "accessibilityLabel": "Password"]),
+            node("members", "Picker", props: ["options": [["value": "1", "label": "Sam"], ["value": "2", "label": "Sam"]], "value": "2"]),
+        ], props: ["appearance": "dark"]))
+        let disabledAction = renderer.boxes["disabledAction"]!.control as! NSButton
+        require(!disabledAction.isEnabled && disabledAction.bezelColor == nil, "A disabled action kept its accent fill")
+        let filter = renderer.boxes["filter"]!.control as! NSButton
+        require(!filter.isBordered && filter.state == .on, "Checkbox received a push button border")
+        let members = renderer.boxes["members"]!.control as! NSPopUpButton
+        require(members.numberOfItems == 2 && members.indexOfSelectedItem == 1, "A duplicate name hid a picker option")
+        require(renderer.boxes["secret"]!.control?.accessibilityLabel() == "Password", "Secure input lost its accessible name")
+        let large = renderer.boxes["sections"]!.control as! NSSegmentedControl
+        require(large.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua, "Native controls did not inherit the dark surface")
+        require(large.controlSize == .large && (renderer.boxes["secret"]!.control as? NSSecureTextField)?.controlSize == .large, "Form control sizes were ignored")
         renderer.render(form("keys", slider: 0.3, date: "2026-10-12"))
         let segments = renderer.boxes["sections"]!.control as! NSSegmentedControl
         let slider = renderer.boxes["zoom"]!.control as! NSSlider
         let picker = renderer.boxes["since"]!.control as! NSDatePicker
+        require(renderer.boxes["root"]!.appearance == nil && segments.controlSize == .regular, "An appearance or size override survived removal")
         require(segments.segmentCount == 3 && segments.label(forSegment: 1) == "Keys" && segments.selectedSegment == 1, "The segments or their selection were not applied")
         require(abs(slider.doubleValue - 0.3) < 0.0001 && slider.numberOfTickMarks == 11 && slider.allowsTickMarkValuesOnly, "The slider's value or steps were not applied")
         require(CraftMacDates.event(picker.dateValue, mode: "date")["value"] as? String == "2026-10-12" && picker.datePickerElements == .yearMonthDay, "The date picker's value or mode was not applied")
@@ -647,6 +732,14 @@ final class CraftMacRuntime {
         require(!split.panes[0].isHidden && split.currentSizes()[0] == before, "Expanding did not bring the sidebar back at its size: \(split.currentSizes())")
         require(runtime.events.filter { $0.0 == "collapse" }.map { $0.1["collapsed"] as? Bool } == [true, false], "Expanding did not fire onCollapseChange")
 
+        // Signals update a single pane without redrawing the parent split.
+        for hidden in [true, false] {
+            let side = node("side", "Sidebar", props: ["collapsible": true, "collapsed": hidden, "initialSize": 200, "minSize": 120, "maxSize": 300])
+            require(renderer.update(["side"], parentOf: { _ in "split" }, node: { _ in side }), "Could not update just the sidebar")
+            layout()
+            require(split.panes[0].isHidden == hidden, "A pane-only mutation lost the collapse change")
+        }
+
         // The View menu's sidebar item, through the split and through the window's scene.
         let item = NSMenuItem(title: "", action: #selector(CraftMacSplit.toggleSidebar(_:)), keyEquivalent: "s")
         require(split.validateMenuItem(item) && item.title == "Hide Sidebar", "The sidebar item was not offered")
@@ -678,7 +771,10 @@ final class CraftMacRuntime {
 
         // A split with no flex grows to its tallest pane, as the flex container it replaced did.
         renderer.render(node("root", "View", ["flexGrow": 1], [node("natural", "SplitView", [:], [node("n1", "View", ["height": 80]), node("n2", "View", ["height": 50])])])); layout()
-        require(renderer.boxes["natural"]!.frame.height == 80 && (renderer.boxes["natural"]!.control as! CraftMacSplit).currentSizes()[0] == (400 - 1) / 2, "A natural split did not size to its panes: \(renderer.boxes["natural"]!.frame)")
+        let naturalSplit = renderer.boxes["natural"]!.control as! CraftMacSplit
+        require(renderer.boxes["natural"]!.frame.height == 80 && naturalSplit.currentSizes()[0] == (400 - 1) / 2, "A natural split did not size to its panes: \(renderer.boxes["natural"]!.frame)")
+        let thinHit = naturalSplit.splitView(naturalSplit, effectiveRect: CGRect(x: 199, y: 0, width: 1, height: 80), forDrawnRect: CGRect(x: 199, y: 0, width: 1, height: 80), ofDividerAt: 0)
+        require(thinHit.width == 9 && thinHit.minX == 195, "Thin vertical divider should expand its grab hit-target to 9pt: \(thinHit)")
 
         // #673: A SplitView root receiving Sidebar sections, selected, initialSize/minSize/maxSize
         // via incremental `updateNode` mutations populates the outline, selects the bound row,

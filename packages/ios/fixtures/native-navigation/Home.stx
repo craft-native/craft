@@ -1,5 +1,11 @@
 <script>
 const name = state('')
+let tabOpenings = 0
+
+function openParameterizedTab() {
+  const name = ++tabOpenings === 1 ? 'First' : 'Second'
+  globalThis.craft.navigation.open('/fifth?name=' + name)
+}
 // Explicit fixture-only compositor stimulus. Static system viewers need not
 // produce another video sample while the finger remains held down.
 const heldViewerHeartbeat = state(false)
@@ -651,6 +657,7 @@ function openDetailsThenUpdateBackground() {
     <Button testID="navigation-increment" @click="incrementNavigation()">Increment navigation state</Button>
     <Button testID="open-identity" @click="globalThis.craft.navigation.open('/identity')">Repeated selector identity</Button>
     <Button testID="navigation-open-details" @click="openDetails()">Open navigation details</Button>
+    <Button testID="navigation-open-parameterized-tab" @click="openParameterizedTab()">Open tab with parameters</Button>
     <Button testID="navigation-check-lifecycle" @click="verifyNavigationLifecycle()">Check details lifecycle</Button>
     <Text testID="navigation-lifecycle" :text="navigationLifecycle" />
     <Button testID="native-audio-context" @click="verifyAudioContext()">Check audio context</Button>

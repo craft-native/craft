@@ -1,7 +1,7 @@
 import XCTest
 
 extension DriverTests {
-    func testScrollRevealsTheWholeControlAboveNativeTabChrome() {
+    func testScrollRevealsTheWholeControlAboveNativeTabChrome() throws {
         bundledJourney = true
         app.launchArguments = ["tabbed-scroll"]
         defer { app.terminate(); app.launchArguments = [] }
@@ -13,7 +13,8 @@ extension DriverTests {
         let before = target.frame
         XCTAssertGreaterThan(before.maxY, bar.frame.minY)
         XCTAssertLessThan(before.midY, bar.frame.minY)
-        XCTAssertLessThanOrEqual(scrollViewport().maxY, bar.frame.minY)
+        let viewport = try XCTUnwrap(scrollViewport(in: app.snapshot()))
+        XCTAssertLessThanOrEqual(viewport.content.maxY, bar.frame.minY)
         run("scrollto native-language-de")
         XCTAssertLessThan(target.frame.minY, before.minY, "scrollto must deliver a drag for the covered control")
         XCTAssertLessThanOrEqual(target.frame.maxY, bar.frame.minY)

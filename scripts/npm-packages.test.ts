@@ -45,15 +45,21 @@ test('exports every verified npm archive with its exact digest', async () => {
   try {
     await verifyNpmPackages(false, output)
     const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')) as { packages: { name: string, version: string, file: string, sha256: string }[] }
-    expect(manifest.packages).toHaveLength(8)
+    expect(manifest.packages.map(archive => archive.name).sort()).toEqual([
+      '@craft-native/android', '@craft-native/ios', '@craft-native/react',
+      '@craft-native/svelte', '@craft-native/ts-maps', '@craft-native/tvos',
+      '@craft-native/vue', 'craft-native', 'create-craft',
+    ])
     for (const archive of manifest.packages) {
       const path = join(output, archive.file)
       expect(existsSync(path)).toBe(true)
       expect(createHash('sha256').update(readFileSync(path)).digest('hex')).toBe(archive.sha256)
+      const packed = Bun.spawnSync(['tar', '-xOzf', path, 'package/package.json'], { stdout: 'pipe', stderr: 'pipe' })
+      expect(packed.exitCode).toBe(0)
+      const pkg = JSON.parse(packed.stdout.toString())
+      expect(pkg.repository?.url, archive.name).toBe('git+https://github.com/craft-native/craft.git')
       if (['@craft-native/react', '@craft-native/svelte', '@craft-native/vue'].includes(archive.name)) {
-        const packed = Bun.spawnSync(['tar', '-xOzf', path, 'package/package.json'], { stdout: 'pipe', stderr: 'pipe' })
-        expect(packed.exitCode).toBe(0)
-        expect(JSON.parse(packed.stdout.toString()).dependencies['craft-native'])
+        expect(pkg.dependencies['craft-native'])
           .toBe(manifest.packages.find(item => item.name === 'craft-native')!.version)
       }
     }

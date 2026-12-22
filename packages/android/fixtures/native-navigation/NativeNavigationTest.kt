@@ -4141,23 +4141,33 @@ class NativeNavigationTest {
             // it to go idle first, and with a highlight animating on a slow
             // emulator that wait alone outlasted the long-press timeout, so
             // a 40 ms tap arrived as a hold.
-            fun touch(action: Int, x: Float, y: Float, began: Long) {
+            fun touch(action: Int, x: Float, y: Float, began: Long? = null): Long {
+                var deliveredAt = 0L
                 instrumentation.runOnMainSync {
-                    val event = MotionEvent.obtain(began, SystemClock.uptimeMillis(), action, x, y, 0)
+                    deliveredAt = SystemClock.uptimeMillis()
+                    val event = MotionEvent.obtain(began ?: deliveredAt, deliveredAt, action, x, y, 0)
                     try { control.dispatchTouchEvent(event) } finally { event.recycle() }
                 }
+                return deliveredAt
             }
             /** A finger down in the middle, kept there for `held` ms, then lifted. */
-            fun press(held: Long, drift: Float = 0f) {
-                val began = SystemClock.uptimeMillis()
+            fun press(held: Long, drift: Float = 0f, deliverMove: Boolean = true) {
                 val x = control.width / 2f
                 val y = control.height / 2f
-                touch(MotionEvent.ACTION_DOWN, x, y, began)
-                if (drift != 0f) touch(MotionEvent.ACTION_MOVE, x + drift, y, began)
+                val requestedDown = SystemClock.uptimeMillis()
+                val down = touch(MotionEvent.ACTION_DOWN, x, y)
+                if (drift != 0f && deliverMove) touch(MotionEvent.ACTION_MOVE, x + drift, y, down)
                 SystemClock.sleep(held)
-                touch(MotionEvent.ACTION_UP, x + drift, y, began)
-                val took = SystemClock.uptimeMillis() - began
-                if (held < timeout) assertTrue("$type: the test's ${held} ms touch took $took ms, past the long-press timeout", took < timeout)
+                val requestedUp = SystemClock.uptimeMillis()
+                val up = touch(MotionEvent.ACTION_UP, x + drift, y, down)
+                val deliveredHold = up - down
+                if (held < timeout) {
+                    assertTrue(
+                        "$type: requested ${held} ms, delivered ${deliveredHold} ms (timeout ${timeout} ms; " +
+                            "DOWN queued ${down - requestedDown} ms, UP queued ${up - requestedUp} ms)",
+                        deliveredHold < timeout,
+                    )
+                }
             }
             fun expectEvents(expected: String, message: String) {
                 val deadline = SystemClock.uptimeMillis() + 3000
@@ -4211,17 +4221,9 @@ class NativeNavigationTest {
                 // and lifted off the control it is not a press either.
                 press(held = timeout + 300, drift = 400f)
                 expectEvents("held,pressed", "a finger that moved away neither held nor pressed")
-                // #658: A sparse gesture whose first outside sample is ACTION_UP
-                // (no intervening ACTION_MOVE) must not fire onPress, and must
-                // leave the control ready for the next normal tap.
-                run {
-                    val slop = android.view.ViewConfiguration.get(control.context).scaledTouchSlop.toFloat()
-                    val began = SystemClock.uptimeMillis()
-                    touch(MotionEvent.ACTION_DOWN, control.width / 2f, control.height / 2f, began)
-                    SystemClock.sleep(40)
-                    touch(MotionEvent.ACTION_UP, control.width / 2f, -slop - 20f, began)
-                    expectEvents("held,pressed", "a sparse outside ACTION_UP without ACTION_MOVE must not click")
-                }
+                // The first point outside the control can be the release itself.
+                press(held = 40, drift = control.width.toFloat(), deliverMove = false)
+                expectEvents("held,pressed", "a release outside the control without an intermediate move is not a press")
                 // Lifted just before the time: a press, and no long press after.
                 press(held = timeout / 3)
                 SystemClock.sleep(timeout)

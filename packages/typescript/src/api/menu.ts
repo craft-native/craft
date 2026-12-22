@@ -67,6 +67,36 @@ export interface MenuActionEvent {
   id?: string
 }
 
+/**
+ * An item displayed inside a native popup or context menu ({@link popupMenu}).
+ */
+export interface PopupMenuItem {
+  id?: string
+  label?: string
+  title?: string
+  type?: 'standard' | 'separator' | 'submenu'
+  separator?: boolean
+  icon?: string
+  shortcut?: string
+  enabled?: boolean
+  disabled?: boolean
+  checked?: boolean
+  submenu?: PopupMenuItem[]
+}
+
+/**
+ * Options for {@link popupMenu} (`craft.menu.popup(...)`).
+ */
+export interface PopupMenuOptions {
+  items: PopupMenuItem[]
+  x: number
+  y: number
+  selectedId?: string
+  positioning?: 'popup' | 'context'
+  targetId?: string
+  targetType?: string
+}
+
 interface NativeMenuBridge {
   set?: (options: AppMenuOptions) => Promise<void>
   setDock?: (options: DockMenuOptions) => Promise<void>
@@ -78,6 +108,7 @@ interface NativeMenuBridge {
   uncheckItem?: (itemId: string) => Promise<void>
   setItemLabel?: (itemId: string, label: string) => Promise<void>
   clearDock?: () => Promise<void>
+  popup?: (options: PopupMenuOptions) => Promise<string | null>
   onAction?: (cb: (event: MenuActionEvent) => void) => () => void
 }
 
@@ -235,6 +266,38 @@ export function onMenuAction(callback: (event: MenuActionEvent) => void): () => 
   return () => window.removeEventListener('craft:menu:action', handler)
 }
 
+/**
+ * Display a native popup or context menu anchored at viewport coordinates.
+ * Resolves with the chosen item ID, or `null` if dismissed.
+ */
+export async function popupMenu(options: PopupMenuOptions): Promise<string | null> {
+  const native = getNativeMenu()
+  if (native?.popup) {
+    return native.popup(options)
+  }
+  const result = await getBridge().request<Record<string, unknown>, { id?: string | null }>('nativeUI.showContextMenu', {
+    targetId: options.targetId ?? '',
+    targetType: options.targetType ?? (options.positioning ?? 'context'),
+    x: options.x,
+    y: options.y,
+    positioning: options.positioning ?? 'context',
+    ...(options.selectedId != null ? { selectedId: options.selectedId } : {}),
+    items: options.items.map(item => (item.type === 'separator' || item.separator
+      ? { id: '', title: '', type: 'separator' }
+      : {
+          id: item.id ?? '',
+          title: item.title ?? item.label ?? item.id ?? '',
+          type: item.submenu?.length ? 'submenu' : (item.type ?? 'standard'),
+          enabled: item.enabled ?? (item.disabled !== undefined ? !item.disabled : true),
+          checked: item.checked ?? (options.positioning === 'popup' && options.selectedId != null && item.id === options.selectedId),
+          ...(item.icon ? { icon: item.icon } : {}),
+          ...(item.shortcut ? { shortcut: item.shortcut } : {}),
+          ...(item.submenu?.length ? { submenu: item.submenu } : {}),
+        })),
+  })
+  return result?.id ?? null
+}
+
 export interface MenuAPI {
   set: typeof setAppMenu
   setDock: typeof setDockMenu
@@ -246,6 +309,7 @@ export interface MenuAPI {
   uncheckItem: typeof uncheckMenuItem
   setItemLabel: typeof setMenuItemLabel
   clearDock: typeof clearDockMenu
+  popup: typeof popupMenu
   onAction: typeof onMenuAction
 }
 
@@ -260,6 +324,7 @@ export const menu: MenuAPI = {
   uncheckItem: uncheckMenuItem,
   setItemLabel: setMenuItemLabel,
   clearDock: clearDockMenu,
+  popup: popupMenu,
   onAction: onMenuAction,
 }
 

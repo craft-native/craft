@@ -1,6 +1,18 @@
 <script>
 const name = String(globalThis.craft.route.params.name ?? '')
 const count = Number(globalThis.craft.route.params.count ?? 0)
+const appearances = state([])
+
+function recordAppearance() {
+  appearances.set([...appearances(), String(globalThis.craft.route.params.name || 'default')])
+}
+
+onMount(() => {
+  const unsubscribe = globalThis.craft.navigation.onAppear(recordAppearance)
+  if (globalThis.craft.navigation.isFocused())
+    recordAppearance()
+  return unsubscribe
+})
 
 function goBack() {
   globalThis.craft.navigation.back()
@@ -11,6 +23,7 @@ function goBack() {
   <View class="p-4">
     <Text testID="summary-title" :text="'Summary for ' + name" />
     <Text testID="summary-count" :text="'Count: ' + count" />
+    <Text testID="summary-appearances" :text="appearances().join(', ')" />
     <Button testID="summary-back" @click="goBack()">Back to home</Button>
   </View>
 </template>

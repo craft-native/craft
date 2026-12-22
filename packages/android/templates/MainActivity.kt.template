@@ -121,6 +121,7 @@ class MainActivity : AppCompatActivity() {
             applySystemBarAppearance()
             setContentView(R.layout.activity_main)
         }
+        CraftLaunchIntro.install(this, restoring = savedInstanceState != null)
         val decor = window.decorView
         decor.overlay.add(navigationBarProtection)
         // Let CoordinatorLayout keep its own inset listener and content

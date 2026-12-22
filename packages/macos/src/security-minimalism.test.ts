@@ -16,6 +16,7 @@ describe('macOS security and minimalism', () => {
   it('omits AVKit, UserNotifications, and testDriver unless explicitly enabled', () => {
     expect(macosFeatureSwiftFlags({}, templates)).toEqual([])
     expect(macosFeatureSwiftFlags({ media: true }, templates)).toEqual(['-D', 'CRAFT_MEDIA', '-framework', 'AVKit'])
+    expect(macosFeatureSwiftFlags({ audio: true }, templates)).toEqual(['-D', 'CRAFT_AUDIO', '-framework', 'AVFoundation', join(templates, 'CraftMacAudio.swift')])
     expect(macosFeatureSwiftFlags({ notifications: true }, templates)).toEqual(['-D', 'CRAFT_NOTIFICATIONS', '-framework', 'UserNotifications'])
     expect(macosFeatureSwiftFlags({ testDriver: true }, templates)).toEqual(['-D', 'CRAFT_TEST_DRIVER'])
     expect(macosFeatureSwiftFlags({ maps: true }, templates)).toEqual(['-D', 'CRAFT_MAPS', '-framework', 'MapKit', '-framework', 'CoreLocation', join(templates, 'CraftMacMap.swift')])
@@ -27,6 +28,7 @@ describe('macOS security and minimalism', () => {
     expect(renderer).toContain('#if CRAFT_MEDIA\nimport AVKit\n#endif')
     expect(renderer).not.toContain('import MapKit')
     expect(readFileSync(join(templates, 'CraftMacMap.swift'), 'utf8').startsWith('#if CRAFT_MAPS\n')).toBe(true)
+    expect(readFileSync(join(templates, 'CraftMacAudio.swift'), 'utf8').startsWith('#if CRAFT_AUDIO\n')).toBe(true)
     expect(application).toContain('#if CRAFT_MEDIA\nimport AVKit\n#endif')
     expect(application).toContain('#if CRAFT_NOTIFICATIONS\nimport UserNotifications\n#endif')
     expect(application).toContain('#if DEBUG || CRAFT_TEST_DRIVER\n        let allowAdHoc = testDirectory != nil\n        #else\n        let allowAdHoc = false\n        #endif')

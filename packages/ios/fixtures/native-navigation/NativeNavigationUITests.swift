@@ -507,6 +507,25 @@ final class NativeNavigationUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Home"].isSelected)
     }
 
+    func testNativeTabReceivesLinkParametersBeforeAppearance() throws {
+        let app = XCUIApplication()
+        app.launch()
+        XCTAssertTrue(app.staticTexts["home-title"].waitForExistence(timeout: 10))
+
+        let open = app.buttons["navigation-open-parameterized-tab"]
+        XCTAssertTrue(open.waitForExistence(timeout: 10))
+        open.tap()
+        let appearances = app.staticTexts["summary-appearances"]
+        XCTAssertTrue(appearances.waitForExistence(timeout: 10))
+        XCTAssertEqual(appearances.label, "First")
+
+        app.buttons["Home"].tap()
+        XCTAssertTrue(app.staticTexts["home-title"].waitForExistence(timeout: 10))
+        open.tap()
+        XCTAssertTrue(appearances.waitForExistence(timeout: 10))
+        XCTAssertEqual(appearances.label, "First, Second")
+    }
+
     func testTabBarAccessibilityChromeStaysWithinStandardSizeWhileBodyScales() throws {
         let app = XCUIApplication()
         let tabs = [("/", "Home"), ("/details", "Details"), ("/third", "Third"), ("/fourth", "Fourth"), ("/fifth", "Fifth")]
@@ -1727,7 +1746,10 @@ final class NativeNavigationUITests: XCTestCase {
         field.tap()
         XCTAssertTrue(app.staticTexts["Focuses: 1"].waitForExistence(timeout: 5))
         field.typeText("Ada")
-        XCTAssertEqual(app.staticTexts["greeting"].label, "Hello Ada")
+        XCTAssertEqual(field.value as? String, "Ada")
+        // The final input event can reach the reactive label after typeText returns.
+        let greeting = app.staticTexts["greeting"]
+        XCTAssertTrue(waitForLabel(greeting, "Hello Ada"), "Last rendered greeting: \(greeting.label)")
         field.typeText("\n")
         XCTAssertEqual(app.staticTexts["name-submits"].label, "Submits: 1")
         notes.tap()

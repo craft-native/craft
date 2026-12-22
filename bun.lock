@@ -16,7 +16,7 @@
     },
     "benchmarks": {
       "name": "craft-benchmarks",
-      "version": "0.0.588",
+      "version": "0.0.601",
       "dependencies": {
         "mitata": "^1.0.10",
       },
@@ -26,13 +26,13 @@
     },
     "packages/android": {
       "name": "@craft-native/android",
-      "version": "0.0.588",
+      "version": "0.0.601",
     },
     "packages/create-craft": {
       "name": "create-craft",
-      "version": "0.0.588",
+      "version": "0.0.601",
       "bin": {
-        "create-craft": "./bin/cli.ts",
+        "create-craft": "./dist/cli.js",
       },
       "dependencies": {
         "@stacksjs/clapp": "^0.2.0",
@@ -43,7 +43,7 @@
     },
     "packages/examples-ts": {
       "name": "craft-examples",
-      "version": "0.0.588",
+      "version": "0.0.601",
       "dependencies": {
         "craft-native": "workspace:*",
       },
@@ -53,18 +53,18 @@
     },
     "packages/ios": {
       "name": "@craft-native/ios",
-      "version": "0.0.588",
+      "version": "0.0.601",
       "bin": {
         "craft-ios": "dist/cli.js",
       },
     },
     "packages/macos": {
       "name": "@craft-native/macos",
-      "version": "0.0.588",
+      "version": "0.0.601",
     },
     "packages/react": {
       "name": "@craft-native/react",
-      "version": "0.0.588",
+      "version": "0.0.601",
       "dependencies": {
         "craft-native": "workspace:*",
       },
@@ -79,7 +79,7 @@
     },
     "packages/svelte": {
       "name": "@craft-native/svelte",
-      "version": "0.0.588",
+      "version": "0.0.601",
       "dependencies": {
         "craft-native": "workspace:*",
       },
@@ -93,7 +93,7 @@
     },
     "packages/ts-maps": {
       "name": "@craft-native/ts-maps",
-      "version": "0.0.588",
+      "version": "0.0.601",
       "dependencies": {
         "ts-maps": "^0.3.9",
       },
@@ -101,10 +101,28 @@
         "@types/bun": "^1.2.0",
         "very-happy-dom": "^0.1.4",
       },
+      "peerDependencies": {
+        "craft-native": ">=0.0.1",
+        "ts-maps": "^0.3.9",
+      },
+      "optionalPeers": [
+        "craft-native",
+      ],
+    },
+    "packages/tvos": {
+      "name": "@craft-native/tvos",
+      "version": "0.0.601",
+      "bin": {
+        "craft-tvos": "./dist/cli.js",
+      },
+      "devDependencies": {
+        "@types/bun": "^1.2.0",
+        "@types/node": "^22.0.0",
+      },
     },
     "packages/typescript": {
       "name": "craft-native",
-      "version": "0.0.588",
+      "version": "0.0.601",
       "bin": {
         "craft-sdk": "./dist/cli.js",
       },
@@ -117,7 +135,7 @@
     },
     "packages/vue": {
       "name": "@craft-native/vue",
-      "version": "0.0.588",
+      "version": "0.0.601",
       "dependencies": {
         "craft-native": "workspace:*",
       },
@@ -152,6 +170,8 @@
     "@craft-native/svelte": ["@craft-native/svelte@workspace:packages/svelte"],
 
     "@craft-native/ts-maps": ["@craft-native/ts-maps@workspace:packages/ts-maps"],
+
+    "@craft-native/tvos": ["@craft-native/tvos@workspace:packages/tvos"],
 
     "@craft-native/vue": ["@craft-native/vue@workspace:packages/vue"],
 

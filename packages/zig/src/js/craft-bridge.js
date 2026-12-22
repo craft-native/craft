@@ -558,6 +558,7 @@
     setAspectRatio: function (w, h)   { return _send('window', 'setAspectRatio', _stringify({ width: _finite(w, 1), height: _finite(h, 1) })) },
     setOpacity:   function (op)       { return _send('window', 'setOpacity', _stringify({ value: op })) },
     setAlwaysOnTop: function (on)     { return _send('window', 'setAlwaysOnTop', _stringify({ value: !!on })) },
+    setIgnoresMouseEvents: function (on) { return _send('window', 'setIgnoresMouseEvents', _stringify({ value: !!on })) },
     setResizable: function (on)       { return _send('window', 'setResizable', _stringify({ value: !!on })) },
     setMovable:   function (on)       { return _send('window', 'setMovable', _stringify({ value: !!on })) },
     startDrag:    function ()         { return _send('window', 'startDrag') },
@@ -1251,6 +1252,27 @@
   // empty string, a wrong key does not raise anything: the lookup just misses
   // and the call returns as if it had worked. Same reason the action below is
   // `setAppMenu` and not `setApplicationMenu`, which no dispatcher ever had.
+  function _popupMenuItem(item, positioning, selectedId) {
+    if (!item || item.type === 'separator' || item.separator === true) {
+      return { id: '', title: '', type: 'separator' }
+    }
+    const id = item.id != null ? String(item.id) : (item.value != null ? String(item.value) : '')
+    const title = item.title != null ? String(item.title) : (item.label != null ? String(item.label) : id)
+    const out = {
+      id: id,
+      title: title,
+      type: Array.isArray(item.submenu) && item.submenu.length ? 'submenu' : (item.type || 'standard'),
+      enabled: item.enabled !== undefined ? Boolean(item.enabled) : (item.disabled !== undefined ? !item.disabled : true),
+      checked: item.checked !== undefined ? Boolean(item.checked) : (positioning === 'popup' && selectedId != null && id === String(selectedId)),
+    }
+    if (item.icon) out.icon = String(item.icon)
+    if (item.shortcut) out.shortcut = String(item.shortcut)
+    if (out.type === 'submenu') {
+      out.submenu = item.submenu.map(function (sub) { return _popupMenuItem(sub, 'context', null) })
+    }
+    return out
+  }
+
   window.craft.menu = {
     set:                  function (options)           { return _send('menu', 'setAppMenu', _stringify(options || {})) },
     setDock:              function (options)           { return _send('menu', 'setDockMenu', _stringify(options || {})) },
@@ -1262,7 +1284,27 @@
     uncheckItem:          function (itemId)            { return _send('menu', 'uncheckMenuItem', _stringify({ itemId: String(itemId) })) },
     setItemLabel:         function (itemId, label)     { return _send('menu', 'setMenuItemLabel', _stringify({ itemId: String(itemId), label: String(label) })) },
     clearDock:            function ()                  { return _send('menu', 'clearDockMenu') },
-    popup:                function (options)           { return _req('menu', 'popup', _stringify(options || {})).then(function (r) { return r && r.id != null ? r.id : null }) },
+    popup:                function (options) {
+      const o = options || {}
+      const positioning = o.positioning === 'popup' ? 'popup' : 'context'
+      const selectedId = o.selectedId != null ? String(o.selectedId) : null
+      const items = Array.isArray(o.items) ? o.items.map(function (item) { return _popupMenuItem(item, positioning, selectedId) }) : []
+      if (!items.length) return Promise.resolve(null)
+      const payload = {
+        targetId: o.targetId != null ? String(o.targetId) : '',
+        targetType: o.targetType != null ? String(o.targetType) : positioning,
+        x: typeof o.x === 'number' && Number.isFinite(o.x) ? o.x : 0,
+        y: typeof o.y === 'number' && Number.isFinite(o.y) ? o.y : 0,
+        positioning: positioning,
+        items: items,
+      }
+      if (selectedId != null) payload.selectedId = selectedId
+      return _req('nativeUI', 'showContextMenu', _stringify(payload)).then(function (r) {
+        if (r && typeof r === 'object' && r.id != null) return String(r.id)
+        if (typeof r === 'string' && r.length > 0) return r
+        return null
+      })
+    },
     onAction:             _evt('craft:menu:action'),
   }
 
@@ -1915,6 +1957,11 @@
     },
     setTooltip: function (t)        { return _send('tray', 'setTooltip', String(t == null ? '' : t)) },
     setIcon:    function (icon)     { return _send('tray', 'setIcon', _stringify({ icon: String(icon) })) },
+    setIconAnimation: function (frames, intervalMs, options) {
+      const opts = options || {}
+      return _send('tray', 'setIconAnimation', _stringify({ frames: Array.isArray(frames) ? frames.map(String) : [], intervalMs: typeof intervalMs === 'number' ? intervalMs : 250, respectReduceMotion: opts.respectReduceMotion !== false }))
+    },
+    stopIconAnimation: function ()  { return _send('tray', 'stopIconAnimation') },
     setMenu:    function (items)    { return _send('tray', 'setMenu', _stringify(items || [])) },
     destroy:    function ()         { return _send('tray', 'destroy') },
     onClick:    function (cb) {

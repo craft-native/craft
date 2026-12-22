@@ -236,7 +236,10 @@ final class CraftMacScriptThread: Thread {
 final class CraftMacRuntime {
     /// What this host offers a screen. `web` (tabs in a `<WebView>`) only in a build made with `webkit: true`.
     static var capabilities: [String] {
-        var list = ["desktop", "toolbar", "popover", "fontPanel", "statusItem", "globalShortcuts", "navigation", "browser", "share", "fetch", "eventStream", "storage", "secureStorage", "secureStorageSetIfAbsent", "snapshots", "crypto", "clipboard", "dialog", "linking", "haptics", "animation"]
+        var list = ["desktop", "toolbar", "popover", "fontPanel", "statusItem", "globalShortcuts", "navigation", "browser", "share", "fetch", "eventStream", "webSocket", "storage", "secureStorage", "secureStorageSetIfAbsent", "snapshots", "crypto", "clipboard", "dialog", "linking", "haptics", "animation", "power", "window"]
+        #if CRAFT_AUDIO
+        list.append("audio")
+        #endif
         #if CRAFT_NOTIFICATIONS
         list.append("notifications")
         #endif
@@ -262,6 +265,50 @@ final class CraftMacRuntime {
     private var tasks: [String: URLSessionTask] = [:]
     private let cancelLock = NSLock()
     private var pendingMainRequests: Set<String> = []
+    private var webSockets: [String: URLSessionWebSocketTask] = [:]
+    private lazy var wsSession = URLSession(configuration: .default)
+
+    private func openWebSocket(id: String, urlStr: String) {
+        guard let url = URL(string: urlStr) else { return }
+        let task = wsSession.webSocketTask(with: url)
+        webSockets[id] = task
+        task.resume()
+        thread.run { [weak self] in
+            _ = self?.context?.evaluateScript("var w = __craftMacWS['\(id)']; if (w) { w.readyState = 1; if (w.onopen) w.onopen({}); }")
+        }
+        receiveWebSocket(id: id, task: task)
+    }
+
+    private func receiveWebSocket(id: String, task: URLSessionWebSocketTask) {
+        task.receive { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success(.string(let text)):
+                if let encoded = try? JSONSerialization.data(withJSONObject: [text]),
+                   let arr = String(data: encoded, encoding: .utf8) {
+                    self.thread.run { [weak self] in
+                        _ = self?.context?.evaluateScript("var w = __craftMacWS['\(id)']; if (w && w.onmessage) w.onmessage({ data: (\(arr))[0] });")
+                    }
+                }
+                self.receiveWebSocket(id: id, task: task)
+            case .failure:
+                self.webSockets.removeValue(forKey: id)
+                self.thread.run { [weak self] in
+                    _ = self?.context?.evaluateScript("var w = __craftMacWS['\(id)']; if (w) { w.readyState = 3; if (w.onclose) w.onclose({}); }")
+                }
+            default:
+                self.receiveWebSocket(id: id, task: task)
+            }
+        }
+    }
+
+    private func sendWebSocket(id: String, text: String) {
+        webSockets[id]?.send(.string(text)) { _ in }
+    }
+
+    private func closeWebSocket(id: String) {
+        webSockets.removeValue(forKey: id)?.cancel(with: .normalClosure, reason: nil)
+    }
     // Script thread only: the context and what the screen asked of it.
     private var context: ZigJSContext?
     private var timers: [Int: CFRunLoopTimer] = [:]
@@ -394,6 +441,12 @@ final class CraftMacRuntime {
         context.setObject(fontPanelCall, forKeyedSubscript: "craftNativeFontPanel" as NSString)
         context.setObject(storageGet, forKeyedSubscript: "craftNativeStorageGet" as NSString)
         context.setObject(storageSet, forKeyedSubscript: "craftNativeStorageSet" as NSString)
+        let wsOpen: @convention(block) (String, String) -> Void = { [weak self] id, urlStr in self?.openWebSocket(id: id, urlStr: urlStr) }
+        let wsSend: @convention(block) (String, String) -> Void = { [weak self] id, text in self?.sendWebSocket(id: id, text: text) }
+        let wsClose: @convention(block) (String) -> Void = { [weak self] id in self?.closeWebSocket(id: id) }
+        context.setObject(wsOpen, forKeyedSubscript: "craftMacOpenWS" as NSString)
+        context.setObject(wsSend, forKeyedSubscript: "craftMacSendWS" as NSString)
+        context.setObject(wsClose, forKeyedSubscript: "craftMacCloseWS" as NSString)
         context.setObject(secureGet, forKeyedSubscript: "craftNativeSecureGet" as NSString)
         context.setObject(snapshotGet, forKeyedSubscript: "craftNativeSnapshotGet" as NSString)
         context.setObject(snapshotSet, forKeyedSubscript: "craftNativeSnapshotSet" as NSString)
@@ -433,6 +486,17 @@ final class CraftMacRuntime {
             setSync: function(key, value) { craftNativeStorageSet(String(key), JSON.stringify(value === undefined ? null : value)); }
         };
         craft.secureStorage = { getSync: function(key) { var value = craftNativeSecureGet(String(key)); return value === null || value === undefined ? null : value; } };
+        globalThis.__craftMacWS = {};
+        globalThis.WebSocket = function(url) {
+            var id = 'ws-' + Math.random().toString(36).slice(2);
+            var self = this;
+            this.readyState = 0;
+            this.send = function(data) { craftMacSendWS(id, String(data)); };
+            this.close = function() { self.readyState = 3; delete __craftMacWS[id]; craftMacCloseWS(id); };
+            __craftMacWS[id] = self;
+            craftMacOpenWS(id, String(url));
+        };
+        globalThis.WebSocket.OPEN = 1;
         craft.snapshots = {
             get: function(name) { var raw = craftNativeSnapshotGet(String(name)); if (raw === null || raw === undefined) return null; try { return JSON.parse(raw); } catch (e) { return null; } },
             set: function(name, value) {
@@ -641,6 +705,9 @@ final class CraftMacRuntime {
             CraftMacFontPanelCoordinator.shared.close(token: ObjectIdentifier(self))
             #if CRAFT_WEBKIT
             CraftMacWebTabs.shared.closeAll(owner: self)
+            #endif
+            #if CRAFT_AUDIO
+            CraftMacAudio.shared.stopAll(owner: self, fadeOut: 0)
             #endif
             self.detachScene()
         }
@@ -1050,9 +1117,12 @@ final class CraftMacRuntime {
         #if CRAFT_WEBKIT
         case "Web": CraftMacWebTabs.shared.perform(method, args, owner: self, answer: { [weak self] value in self?.answer(id, value) }, fail: { [weak self] code, message in self?.fail(id, code, message) })
         #endif
-        case "Desktop": CraftMacApplication.shared.perform(method, args: args, scene: scene, reply: { [weak self] value in self?.answer(id, value) })
+        case "Desktop", "Window", "Power", "Tray": CraftMacApplication.shared.perform(method, args: args, scene: scene, sender: self, reply: { [weak self] value in self?.answer(id, value) })
         case "StatusItem": CraftMacApplication.shared.statusItem(method, args: args, answer: { [weak self] value in self?.answer(id, value) }, fail: { [weak self] code, message in self?.fail(id, code, message) })
         case "Shortcuts": CraftMacApplication.shared.shortcuts(method, args: args, answer: { [weak self] value in self?.answer(id, value) }, fail: { [weak self] code, message in self?.fail(id, code, message) })
+        #if CRAFT_AUDIO
+        case "Audio": CraftMacAudio.shared.perform(method, args: args, owner: self, answer: { [weak self] value in self?.answer(id, value) }, fail: { [weak self] code, message in self?.fail(id, code, message) })
+        #endif
         #if CRAFT_MAPS
         case "Map": CraftMacMapView.perform(method, options: options, renderer: scene?.renderer, answer: { [weak self] value in self?.answer(id, value) }, fail: { [weak self] code, message in self?.fail(id, code, message) })
         #endif
@@ -1146,7 +1216,12 @@ final class CraftMacNetwork: NSObject, URLSessionDataDelegate {
         return effectivePort(for: a) == effectivePort(for: b)
     }
     func isSameOrigin(_ url: URL) -> Bool { Self.isSameOrigin(url, base) }
-    /// Apps that ship their own agent (Attic) hand out a session cookie at `/native/session`. It is asked
+    var isAuthorized: Bool {
+        gate.lock()
+        defer { gate.unlock() }
+        return authorized
+    }
+    /// Apps that ship their own agent hand out a session cookie at `/native/session`. It is asked
     /// for at once, while the window opens and the screen starts, and every request waits for it: the
     /// agent answers nothing else without it. The cookie is HttpOnly and stays in this session, shared
     /// by native windows; it never reaches JavaScript. `answered` gets nil, or why there is no session.
@@ -1154,21 +1229,40 @@ final class CraftMacNetwork: NSObject, URLSessionDataDelegate {
 
     func authorize(_ answered: @escaping (String?) -> Void) {
         gate.lock(); authorized = false; gate.unlock()
-        let taskId = TaskId()
-        let task = session.dataTask(with: URLRequest(url: base.appendingPathComponent("native/session"))) { [self] _, response, error in
-            cleanupRedirectState(for: taskId.value)
-            guard error == nil, (response as? HTTPURLResponse)?.statusCode == 200 else {
+        var request = URLRequest(url: base.appendingPathComponent("native/session"))
+        if let token = ProcessInfo.processInfo.environment["STACKS_DESKTOP_LAUNCH_TOKEN"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !token.isEmpty {
+            request.setValue(token, forHTTPHeaderField: "x-stacks-launch-token")
+        }
+        func attempt(_ remaining: Int) {
+            let taskId = TaskId()
+            let task = session.dataTask(with: request) { [self] _, response, error in
+                cleanupRedirectState(for: taskId.value)
+                let status = (response as? HTTPURLResponse)?.statusCode
+                if error == nil, status == 200 {
+                    gate.lock(); authorized = true; let waiting = held; held.removeAll(); gate.unlock()
+                    waiting.forEach { if $0.state == .suspended { $0.resume() } }
+                    answered(nil)
+                    return
+                }
+                // Retry briefly on loopback connection race while the local agent binds its socket.
+                if error != nil, remaining > 0 {
+                    DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.12) {
+                        attempt(remaining - 1)
+                    }
+                    return
+                }
                 // What waits stays unsent: the app shows why and quits.
                 gate.lock(); let waiting = held; held.removeAll(); gate.unlock()
                 waiting.forEach { $0.cancel() }
-                answered(error?.localizedDescription ?? "The local agent did not issue a native session."); return
+                let detail = error?.localizedDescription
+                    ?? (status != nil ? "The local agent rejected the native session (HTTP \(status!))." : "The local agent did not issue a native session.")
+                answered(detail)
             }
-            gate.lock(); authorized = true; let waiting = held; held.removeAll(); gate.unlock()
-            waiting.forEach { if $0.state == .suspended { $0.resume() } }
-            answered(nil)
+            taskId.value = task.taskIdentifier
+            task.resume()
         }
-        taskId.value = task.taskIdentifier
-        task.resume()
+        attempt(4)
     }
     /// Removes redirect tracking for completion-handler URLSession tasks, which trigger
     /// `willPerformHTTPRedirection` on the delegate without calling `didCompleteWithError`.

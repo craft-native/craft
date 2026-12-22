@@ -4188,7 +4188,7 @@ describe('native renderer component contract', () => {
   })
 
   it('keeps generic pressable views interactive without disabling scroll containers', () => {
-    expect(ios).toContain('if !ownsTouches(view) { view.isUserInteractionEnabled = actionable || longPressHandlers[id] != nil || view is CraftNativeFlowView }')
+    expect(ios).toContain('if !ownsTouches(view) { view.isUserInteractionEnabled = actionable || longPressHandlers[id] != nil || panHandlers[id] != nil || pinchHandlers[id] != nil || view is CraftNativeFlowView }')
     expect(ios).toContain('if let handler, !handler.isEmpty { handlers[id] = handler }')
     expect(ios).toContain('let handler = handler?.isEmpty == false ? handler : nil')
     expect(ios).toContain('list.onMomentumScrollEnd = nonEmptyHandler(events["onMomentumScrollEnd"]).map')
@@ -4227,7 +4227,7 @@ describe('native renderer component contract', () => {
     expect(androidNavigationTest).toContain('fun aHeldPressableSendsItsLongPressAndNoPress()')
     expect(guide).toContain('a held finger is the long\npress, and lifting it afterwards is not a press')
     expect(ios).toContain('if !ownsTouches(view) { view.isUserInteractionEnabled = true }')
-    expect(ios).toContain('view.isUserInteractionEnabled = handlers[id] != nil || linkTargets[id] != nil || view is CraftNativeFlowView')
+    expect(ios).toContain('view.isUserInteractionEnabled = handlers[id] != nil || linkTargets[id] != nil || panHandlers[id] != nil || pinchHandlers[id] != nil || view is CraftNativeFlowView')
   })
 
   it('lets accessibility disabled state disable controls without re-enabling them', () => {
@@ -5991,8 +5991,8 @@ describe('native tab route delivery and sparse Pressable release guards (#657, #
     expect(start).toBeGreaterThan(0)
     expect(end).toBeGreaterThan(start)
     const tabBranch = iosHybrid.slice(start, end)
-    const deliverIdx = tabBranch.indexOf('receiveRouteParams(routeParams, props: props)')
-    const coldMountIdx = tabBranch.indexOf('makeStack(tab: tab, rootPath: raw, props: props, hidden: tab != currentTab)')
+    const deliverIdx = tabBranch.indexOf('receiveRouteParams(params(for: raw, match), props: props)')
+    const coldMountIdx = tabBranch.indexOf('makeStack(tab: tab, rootPath: raw, hidden: true, props: props)')
     const selectIdx = tabBranch.indexOf('selectTabAsIfTapped(tab)')
     expect(deliverIdx).toBeGreaterThan(0)
     expect(coldMountIdx).toBeGreaterThan(0)
@@ -6163,7 +6163,7 @@ describe('continuous pan and pointer-move gestures with velocity across TypeScri
     expect(componentTypes).toContain('onPointerMove?: (event: PointerMoveEvent) => void')
 
     // macOS AppKit host
-    expect(macos).toContain('if wantsMove { options.insert(.mouseMoved) }')
+    expect(macos).toContain('if tracksMove { options.insert(.mouseMoved) }')
     expect(macos).toContain('override func mouseMoved(with event: NSEvent)')
     expect(macos).toContain('func panPayload(state: String, translation: CGPoint, velocity: CGPoint, at local: NSPoint)')
     expect(macos).toContain('fire("onPan", panPayload(')
@@ -6339,8 +6339,8 @@ describe('macOS native NSToolbar support in AppKit host (#676)', () => {
     expect(zigToolbar).toContain('toolbarSelectableItemIdentifiers:')
     expect(zigToolbar).toContain('NSSearchToolbarItem')
     expect(zigToolbar).toContain('craft:toolbar:select')
-    expect(zigWindow).toContain('action, "setToolbar"')
-    expect(zigWindow).toContain('action, "setToolbarSelectedItem"')
+    expect(zigWindow).toContain('action, A.set_toolbar)')
+    expect(zigWindow).toContain('action, A.set_toolbar_selected_item)')
     expect(zigCaps).toContain('.toolbar_select => "craft:toolbar:select"')
     expect(bridgeJs).toContain('setToolbarSelectedItem: 1')
     expect(bridgeJs).toContain("window.craft.window.onToolbarSelect   = _evt('craft:toolbar:select')")
@@ -6376,8 +6376,8 @@ describe('macOS top-anchored animated resize, native NSPopover, and Help button 
     expect(zigPopover).toContain('showRelativeToRect:ofView:preferredEdge:')
     expect(zigMacos).toContain('accessibilityDisplayShouldReduceMotion')
     expect(zigMacos).toContain('setFrame:display:animate:')
-    expect(zigWindow).toContain('action, "showPopover"')
-    expect(zigWindow).toContain('action, "closePopover"')
+    expect(zigWindow).toContain('action, A.show_popover)')
+    expect(zigWindow).toContain('action, A.close_popover)')
     expect(zigCaps).toContain('.popover_open => "craft:popover:open"')
     expect(zigCaps).toContain('.popover_close => "craft:popover:close"')
 
@@ -6444,20 +6444,20 @@ describe('macOS hybrid native AppKit Settings windows and native popup menus in 
 
     expect(zigPopup).toContain('popUpMenuPositioningItem:atLocation:inView:')
     expect(zigPopup).toContain('viewportPointToViewPoint')
-    expect(zigMenu).toContain('std.mem.eql(u8, action, "popup")')
+    expect(zigMenu).toContain('std.mem.eql(u8, action, A.popup)')
 
     expect(zigSettings).toContain('CraftNativeSettingsDelegate')
     expect(zigSettings).toContain('setToolbarStyle:')
     expect(zigSettings).toContain('setWindowSizeAnchored')
     expect(zigSettings).toContain('craft:settings:change')
     expect(zigSettings).toContain('craft:settings:close')
-    expect(zigWindow).toContain('action, "openNativeSettings"')
-    expect(zigWindow).toContain('action, "updateNativeSettings"')
-    expect(zigWindow).toContain('action, "closeNativeSettings"')
+    expect(zigWindow).toContain('action, A.open_native_settings)')
+    expect(zigWindow).toContain('action, A.update_native_settings)')
+    expect(zigWindow).toContain('action, A.close_native_settings)')
     expect(zigCaps).toContain('.settings_change => "craft:settings:change"')
     expect(zigCaps).toContain('.settings_close => "craft:settings:close"')
 
-    expect(bridgeJs).toContain("_req('menu', 'popup'")
+    expect(bridgeJs).toContain("_req('nativeUI', 'showContextMenu'")
     expect(bridgeJs).toContain("_req('window', 'openNativeSettings'")
     expect(bridgeJs).toContain("_evt('craft:settings:change')")
     expect(bridgeJs).toContain("_evt('craft:settings:close')")

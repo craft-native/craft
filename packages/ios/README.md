@@ -553,9 +553,13 @@ build configuration automatically.
 }
 ```
 
-- `splashMaxSeconds` (default 3): the splash stays until the page calls
-  `splash.hide()` or its first contentful paint is on screen, and never longer
-  than this.
+- `splashImagePath` and optional `splashImagePathDark` supply the launch logo.
+  On a fresh process launch, native, hybrid and web apps pulse that logo once
+  and fade into the first screen in about 600 ms. Reduce Motion skips the intro.
+  Returning to the foreground or recovering a web view never replays it.
+- `splashMaxSeconds` (default 3) bounds the separate web loading screen. The
+  static logo can stay after the pulse until the page calls `splash.hide()`,
+  its first contentful paint is on screen, or the deadline expires.
 - `requestTimeoutSeconds` (default 10): how long the app's own page may take
   before the load counts as unreachable and the bundled page stands in.
 - The bundled page `init` writes (`dist/index.html`, until your web assets

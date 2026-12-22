@@ -42,6 +42,11 @@ export interface MacOSNativeBuildOptions {
    */
   media?: boolean
   /**
+   * Link AVFoundation for `craft.audio` (bundled sounds, ambient soundscapes, chimes).
+   * Off by default so apps without audio playback do not link AVFoundation.
+   */
+  audio?: boolean
+  /**
    * Link UserNotifications for `craft.notifications`.
    * Off by default so apps without native notifications do not link UserNotifications.
    */
@@ -59,9 +64,10 @@ export interface MacOSNativeBuildOptions {
   testDriver?: boolean
 }
 
-export function macosFeatureSwiftFlags(options: Pick<MacOSNativeBuildOptions, 'webkit' | 'updater' | 'media' | 'notifications' | 'maps' | 'testDriver'>, templates: string): string[] {
+export function macosFeatureSwiftFlags(options: Pick<MacOSNativeBuildOptions, 'webkit' | 'updater' | 'media' | 'audio' | 'notifications' | 'maps' | 'testDriver'>, templates: string): string[] {
   const flags: string[] = []
   if (options.media) flags.push('-D', 'CRAFT_MEDIA', '-framework', 'AVKit')
+  if (options.audio) flags.push('-D', 'CRAFT_AUDIO', '-framework', 'AVFoundation', join(templates, 'CraftMacAudio.swift'))
   if (options.notifications) flags.push('-D', 'CRAFT_NOTIFICATIONS', '-framework', 'UserNotifications')
   if (options.webkit) flags.push('-D', 'CRAFT_WEBKIT', '-framework', 'WebKit', join(templates, 'CraftMacWebView.swift'))
   if (options.updater) flags.push('-D', 'CRAFT_UPDATER', join(templates, 'CraftMacUpdater.swift'))

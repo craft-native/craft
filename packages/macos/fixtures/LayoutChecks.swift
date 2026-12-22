@@ -56,11 +56,67 @@ final class CraftMacRuntime {
             try! data.write(to: URL(fileURLWithPath: path))
         }
     }
+    static func checkBoxShadows(_ renderer: CraftMacRenderer) {
+        let outer: [String: Any] = ["offsetX": 1, "offsetY": 3, "blurRadius": 10, "spreadDistance": 1, "color": "#000000"]
+        let inner: [String: Any] = ["offsetX": 0, "offsetY": -4, "blurRadius": 6, "spreadDistance": -4, "inset": true, "color": "color(display-p3 1 1 1 / 0.25)"]
+        func render(_ shadows: [[String: Any]], _ width: CGFloat) -> [CALayer] {
+            renderer.render(node("root", "View", ["flexGrow": 1], [
+                node("card", "View", ["width": width, "height": 40, "overflow": "hidden", "borderRadius": 10, "boxShadow": shadows])
+            ]))
+            let box = renderer.boxes["card"]!
+            box.layout()
+            require(box.bounds.width == width && box.bounds.height == 40, "Shadows changed layout")
+            require(box.control!.clipsToBounds, "The shadow unclipped the contents")
+            return (box.layer?.sublayers ?? []).filter { $0.name == "boxShadow" }
+        }
+        let layers = render([outer, inner], 120)
+        require(layers.count == 2 && layers.last?.shadowRadius == 5, "Incorrect shadow paint order or blur")
+        let inside = layers[0], outside = layers[1]
+        let center = CGPoint(x: inside.bounds.midX, y: inside.bounds.midY)
+        require(inside.shadowPath?.contains(center) == false, "Inset filled the center")
+        require(inside.shadowPath?.contains(CGPoint(x: 1, y: 1)) == true, "Missing inverse caster")
+        require(abs((inside.shadowColor?.alpha ?? 0) - 0.25) < 0.001, "Shadow lost P3 opacity")
+        let mask = outside.mask as! CAShapeLayer
+        require(mask.fillRule == .evenOdd && mask.path?.contains(CGPoint(x: outside.bounds.midX, y: outside.bounds.midY), using: .evenOdd) == false, "Outer shadow darkened a translucent interior")
+        require(outside.shadowPath?.boundingBox.width == 122, "Lost spread")
+        require(render([outer], 170).first?.shadowPath?.boundingBox.width == 172, "Stale shadow on resize")
+        let crisp = render([["offsetX": 0, "offsetY": 0, "spreadDistance": 0.5]], 170).first as! CAShapeLayer
+        require(crisp.path?.boundingBox.width == 171 && crisp.shadowPath == nil, "Zero blur must keep a sharp half-point spread")
+        // AppKit attaches view-backed layers to the layer tree when the view enters a window.
+        let window = NSWindow(contentRect: renderer.root.bounds, styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = renderer.root
+        defer { window.contentView = nil; window.close() }
+        let blended = outer.merging(["blendMode": "plusDarker"]) { _, new in new }
+        let mixed = render([blended, inner], 170)
+        let card = renderer.boxes["card"]!
+        guard let host = card.subviews.first(where: { $0 !== card.control }) else {
+            fatalError("Missing native blend host")
+        }
+        window.orderFrontRegardless()
+        window.displayIfNeeded()
+        CATransaction.flush()
+        require(mixed.count == 1 && host.hitTest(.zero) == nil, "Blended shadows cannot claim input")
+        require(host.frame.contains(card.bounds) && host.frame.width > 170, "Spread or blur was clipped")
+        guard let order = card.layer?.sublayers, let normal = order.firstIndex(of: mixed[0]),
+              let painted = host.layer, let blendedIndex = order.firstIndex(of: painted) else {
+            fatalError("Missing blended shadow layer")
+        }
+        require(normal < blendedIndex, "Incorrect mixed shadow order")
+        let lighter = inner.merging(["blendMode": "plusLighter"]) { _, new in new }
+        _ = render([lighter, outer], 210)
+        require(host.superview === card && host.frame.width >= 210, "Reused blend host did not follow resize")
+        _ = render([outer], 170)
+        require(host.superview == nil, "Removing blend mode left a stale host")
+        require(render([], 170).isEmpty, "Clearing shadows left stale layers")
+    }
+
     static func main() {
         _ = NSApplication.shared
         let runtime = CraftMacRuntime()
         let renderer = CraftMacRenderer(runtime: runtime)
         renderer.root.frame = CGRect(x: 0, y: 0, width: 320, height: 300)
+        checkBoxShadows(renderer)
         let scoped = node("scope", "View", [:], [node("fill", "ScrollView", ["flexGrow": 1])], props: ["data-stx-component-wrapper": true])
         renderer.render(node("root", "View", ["flexGrow": 1], [node("header", "View", ["height": 40]), scoped, node("footer", "View", ["height": 30])]))
         require(abs(renderer.boxes["scope"]!.frame.height - 230) < 1, "A component scope lost its root's flex space")
@@ -110,6 +166,46 @@ final class CraftMacRuntime {
         require(issueList.contentView.bounds.minY == 600, "A new scroll position was not clamped to the end of the document")
         scrollRenderer.render(scrollTree(3, 0))
         require(issueList.contentView.bounds.minY == 0, "A new scroll position could not return to the top")
+        let wideDocument = node("list", "ScrollView", ["flexGrow": 1], [node("rows", "View", ["height": 900])],
+                         props: ["contentContainerStyle": ["minWidth": 960], "showsHorizontalScrollIndicator": true,
+                                 "scrollPosition": ["key": 4, "x": 320, "y": 120]])
+        scrollRenderer.render(node("root", "View", ["flexGrow": 1], [wideDocument]))
+        require(issueList.documentView?.frame.width == 960 && issueList.hasHorizontalScroller, "Wide scroll content was squeezed into the viewport")
+        require(issueList.contentView.bounds.origin == CGPoint(x: 320, y: 120), "A wide document must scroll on both axes")
+        scrollRenderer.render(scrollTree(5, 0))
+        require(!issueList.hasHorizontalScroller && issueList.documentView?.frame.width == issueList.contentSize.width && issueList.contentView.bounds.minX == 0, "Horizontal overflow survived clearing the minimum width")
+
+
+        func revealTree(_ key: Int, margin: Int = 0) -> [String: Any] {
+            let rows = [node("above", "View", ["height": 480]),
+                        node("item", "View", ["height": 44], props: ["testID": "selected"]),
+                        node("below", "View", ["height": 420])]
+            let list = node("list", "ScrollView", ["flexGrow": 1], rows, props: ["scrollTarget": ["id": "selected", "key": key, "margin": margin]])
+            return node("root", "View", ["flexGrow": 1], [list])
+        }
+        scrollRenderer.render(revealTree(1))
+        require(issueList.contentView.bounds.maxY >= 524, "Scroll target did not reveal the selected row")
+        issueList.contentView.scroll(to: .zero)
+        scrollRenderer.render(revealTree(1))
+        require(issueList.contentView.bounds.minY == 0, "An unchanged target overrode manual scrolling")
+        scrollRenderer.render(revealTree(2))
+        require(issueList.contentView.bounds.maxY >= 524, "Changing the target key did not reveal the same row again")
+
+        scrollRenderer.render(revealTree(3, margin: 12))
+        require(issueList.contentView.bounds.maxY >= 536, "Reveal did not leave the requested space around the row")
+
+        func fieldHeight(_ value: String, width: CGFloat = 300, grow: Bool = true) -> CGFloat {
+            let field = node("title", "TextInput", ["fontSize": 18, "minHeight": 36, "maxHeight": 84],
+                             props: ["value": value, "multiline": true, "autoGrow": grow, "bordered": false])
+            renderer.render(node("root", "View", ["flexGrow": 1], [field]))
+            return renderer.boxes["title"]!.measure(width: width).height
+        }
+        let short = fieldHeight("A title")
+        require(short >= 36 && short < 48 && fieldHeight("") == short, "Single-line editor or minimum height was wrong")
+        require(fieldHeight("A title\n") > short, "Trailing newline must reserve a caret row")
+        require(fieldHeight("A longer title with wrapping", width: 104) > short, "Editor did not reflow at a narrower width")
+        require(fieldHeight(String(repeating: "many words ", count: 20)) == 84, "Editor exceeded its limit")
+        require(fieldHeight("Fixed", grow: false) == 48, "Existing multiline controls must keep their default height")
 
         renderer.render(node("root", "View", ["flexGrow": 1], [node("first", "View", ["height": 100, "flexGrow": 1]), node("second", "View", ["height": 0, "flexGrow": 1])]))
         require(abs(renderer.boxes["first"]!.frame.height - 200) < 1 && abs(renderer.boxes["second"]!.frame.height - 100) < 1, "Explicit flexGrow discarded its auto basis")
@@ -140,6 +236,21 @@ final class CraftMacRuntime {
         }
 
         checkTextLimits(renderer)
+
+        // Small badge/pill labels should measure tightly without trailing slack and center vertically inside their pill.
+        let pillLabel = node("pill-label", "Text", ["fontSize": 10, "fontWeight": "700"], props: ["text": "1"])
+        let pill = node("pill", "View", ["height": 18, "paddingHorizontal": 6, "borderRadius": 999, "alignItems": "center", "justifyContent": "center"], [pillLabel])
+        renderer.render(node("root", "View", ["flexGrow": 1, "alignItems": "flex-start"], [pill]))
+        renderer.boxes["root"]!.layoutSubtreeIfNeeded()
+        let pillBox = renderer.boxes["pill"]!
+        let pillTextBox = renderer.boxes["pill-label"]!
+        let pillField = pillTextBox.control as! NSTextField
+        require(pillTextBox.frame.height < 18, "Small badge text should not be inflated to 18pt height, got \(pillTextBox.frame.height)")
+        require(pillTextBox.frame.width <= 13, "Single-digit badge text had excess trailing slack: \(pillTextBox.frame.width)")
+        let fieldCenterY = pillTextBox.frame.minY + pillField.frame.midY
+        require(abs(fieldCenterY - pillBox.bounds.midY) <= 1.0, "Badge text was not vertically centered inside its pill (centerY=\(fieldCenterY), pillMidY=\(pillBox.bounds.midY))")
+        let fieldCenterX = pillTextBox.frame.midX
+        require(abs(fieldCenterX - pillBox.bounds.midX) <= 0.5, "Badge text was not horizontally centered inside its pill (centerX=\(fieldCenterX), pillMidX=\(pillBox.bounds.midX))")
 
         let avatar = node("avatar", "View", ["width": 40, "height": 40, "padding": 4, "borderBottomWidth": 1], [
             node("face", "View", ["width": 32, "height": 32]),

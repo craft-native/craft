@@ -266,6 +266,21 @@ function relativeSource(file: string): (specifier: string) => string | null {
   }
 }
 
+test('regex quotes and braces in a template do not hide the next spawning helper', () => {
+  const prefix = 'const clean = (value: string) => `"${value.replace(/["}]/g, replacement)}"`'
+  const source = prefix + '\n' + library
+  expect(blankLiterals(source)).toHaveLength(source.length)
+  expect(blankLiterals(source)).not.toContain('["}]')
+  expect(functionSpawns(source, 'merges')).toBe(true)
+  expect(functionSpawns(source, 'copies')).toBe(false)
+})
+
+test('regular expressions do not declare deadlines or close blocks and division remains code', () => {
+  const source = "test('pattern', () => { const re = /timeoutMs: 50000[)}/]/; const ratio = n / run({ timeoutMs: 9000 }) / 2 })"
+  expect(readTestBlocks(source)).toHaveLength(1)
+  expect(readBudgets(source)).toEqual([9000])
+})
+
 test('the scanner still sees the spawn that failed the release gate', () => {
   // A floor against the real source, so a change to the scanner cannot make
   // the repository-wide rule below pass by going blind. If `installRuntime`

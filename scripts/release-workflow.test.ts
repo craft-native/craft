@@ -11,6 +11,7 @@ import { nativeTestResultBundle } from '../packages/ios/scripts/native-test-resu
 afterAll(removeAllTempDirs)
 
 type Job = {
+  permissions?: Record<string, string>
   'timeout-minutes'?: number
   env?: Record<string, string>
   needs?: string | string[]
@@ -771,7 +772,8 @@ test('npm publication follows artifact validation, and macOS downloads run on bo
   expect(steps(release.jobs.npm)).not.toContain('pantry publish --npm')
   expect(steps(release.jobs.npm)).not.toContain('npm-packages.ts')
   expect(steps(release.jobs['prepare-npm'])).not.toContain('publish-npm-archives.ts')
-  expect(release.jobs.npm.steps!.find(step => step.name === 'Publish scanned npm archives')?.env?.NODE_AUTH_TOKEN).toBe('${{ secrets.NPM_TOKEN }}')
+  expect(release.jobs.npm.permissions).toEqual({ contents: 'read', 'id-token': 'write' })
+  expect(JSON.stringify(release.jobs.npm)).not.toMatch(/NPM_TOKEN|NODE_AUTH_TOKEN|BUN_AUTH_TOKEN/)
   const native = release.jobs.pantry.steps!
   expect(native.findIndex(step => step.name === 'Scan binaries prepared for publication')).toBeGreaterThan(native.findIndex(step => step.name === 'Notarize macOS binaries'))
   expect(native.findIndex(step => step.name === 'Stage draft release')).toBeGreaterThan(native.findIndex(step => step.name === 'Scan binaries prepared for publication'))
@@ -1106,6 +1108,15 @@ test('macOS publishes, signs and verifies both webview distribution variants fro
   expect(commands).toContain('"packages/zig/zig-out/bin/craft-webview:arm64-webview"')
   expect(commands).toContain('"packages/zig/zig-out/bin/craft-webview-app-store:arm64-webview-app-store"')
   expect(steps(release.jobs['verify-macos-downloads'])).toContain('for RUNTIME in craft craft-app-store craft-webview craft-webview-app-store')
+})
+
+test('Linux and Windows release legs also build slim webview-only runtimes', () => {
+  const step = release.jobs.pantry.steps?.find(s => s.name === 'Cross-compile additional targets (Linux)')?.run ?? ''
+  expect(step).toContain('-Djs-runtime=false -Dtarget="$zig_target" -Dcpu=baseline')
+  expect(step).toContain('craft-webview.exe')
+  expect(step).toContain('zig build -Doptimize=ReleaseSafe -Dversion="$VERSION" -Djs-runtime=false -Dcpu=baseline')
+  expect(step).toContain('cp "$RUNNER_TEMP/craft-webview" zig-out/bin/craft-webview')
+  expect(step).toContain('test "$(zig-out/bin/craft-webview --runtime-profile)" = webview')
 })
 
 test('macOS release enforces Ventura for both Apple Silicon webviews', () => {

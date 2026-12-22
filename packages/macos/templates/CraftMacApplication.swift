@@ -9,6 +9,7 @@ import UserNotifications
 #endif
 import UniformTypeIdentifiers
 import Carbon.HIToolbox
+import ServiceManagement
 
 /// A window that tells its screen when Escape reaches it unhandled: the screen hears it as the desktop
 /// command `escape` (close the open item, dismiss a sheet).
@@ -551,7 +552,10 @@ final class CraftMacScene: NSObject, NSWindowDelegate {
         let lights = options["trafficLights"] as? [Any] ?? (name == "main" ? application.trafficLights : nil)
         trafficLights = lights.flatMap { values in values.count == 2 ? number(values[0]).flatMap { x in number(values[1]).map { CGPoint(x: x, y: $0) } } : nil }
         isPanel = options["panel"] as? Bool == true
-        let style: NSWindow.StyleMask = isPanel ? [.borderless] : transparent ? [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView] : [.titled, .closable, .resizable, .miniaturizable]
+        let resizable = options["resizable"] as? Bool != false
+        var style: NSWindow.StyleMask = isPanel ? [.borderless] : [.titled, .closable, .miniaturizable]
+        if !isPanel && resizable { style.insert(.resizable) }
+        if !isPanel && transparent { style.insert(.fullSizeContentView) }
         let panel = CraftMacWindow(contentRect: CGRect(x: 0, y: 0, width: width, height: height), styleMask: style, backing: .buffered, defer: true)
         panel.runtime = runtime
         panel.isPanel = isPanel
@@ -564,7 +568,16 @@ final class CraftMacScene: NSObject, NSWindowDelegate {
             window.titlebarAppearsTransparent = true
             window.titleVisibility = .hidden
         }
-        window.minSize = isPanel ? CGSize(width: 1, height: 1) : CGSize(width: number(options["minWidth"]) ?? 640, height: number(options["minHeight"]) ?? 400)
+        if isPanel {
+            window.minSize = CGSize(width: 1, height: 1)
+        } else if !resizable {
+            window.minSize = CGSize(width: width, height: height)
+            window.maxSize = CGSize(width: width, height: height)
+        } else {
+            let defaultMinW = min(width, 640)
+            let defaultMinH = min(height, 400)
+            window.minSize = CGSize(width: number(options["minWidth"]) ?? defaultMinW, height: number(options["minHeight"]) ?? defaultMinH)
+        }
         // A small window that stays above others (a link opened from another app, a quick look).
         if options["floating"] as? Bool == true { window.level = .floating; window.collectionBehavior.insert(.fullScreenAuxiliary) }
         window.isReleasedWhenClosed = false
@@ -738,9 +751,12 @@ final class CraftMacScene: NSObject, NSWindowDelegate {
         let size = close.frame.size
         let height = size.height + inset.y * 2
         titlebar.frame = CGRect(x: titlebar.frame.minX, y: window.frame.height - height, width: titlebar.frame.width, height: height)
-        // The standard spacing: each button 6pt after the last.
-        for (index, type) in buttons.enumerated() {
-            window.standardWindowButton(type)?.setFrameOrigin(CGPoint(x: inset.x + CGFloat(index) * (size.width + 6), y: (height - size.height) / 2))
+        // AppKit owns the spacing, which varies by macOS version. Move the
+        // group by the same delta, even when layout runs again during resize.
+        let dx = inset.x - close.frame.minX
+        for type in buttons {
+            guard let button = window.standardWindowButton(type) else { continue }
+            button.setFrameOrigin(CGPoint(x: button.frame.minX + dx, y: (height - button.frame.height) / 2))
         }
     }
     /// Swaps the active native screen inside this window while preserving frame, title bar and chrome.
@@ -827,12 +843,21 @@ final class CraftMacScene: NSObject, NSWindowDelegate {
         CraftMacFontPanelCoordinator.shared.close(token: ObjectIdentifier(self))
         runtime.dispose()
         CraftMacApplication.shared.scenes.removeValue(forKey: name)
-        // The app's other windows learn it is gone (its tabs closed with it), so none waits on it.
-        for other in CraftMacApplication.shared.scenes.values { other.runtime.send("CRAFT_EVENT", ["event": "craftDesktopWindowClosed", "detail": ["name": name]]) }
+        // The app's other windows and __app runtime learn it is gone (its tabs closed with it), so none waits on it.
+        for other in CraftMacApplication.shared.allRuntimes where other !== runtime { other.send("CRAFT_EVENT", ["event": "craftDesktopWindowClosed", "detail": ["name": name]]) }
         CraftMacApplication.shared.quitReady(scene: name)
     }
-    func windowDidBecomeKey(_ notification: Notification) { runtime.send("SCREEN_FOCUS", ["focused": true]) }
+    private func updatePrimaryButtons() {
+        for box in renderer.boxes.values where box.props["variant"] as? String == "primary" {
+            box.updateButtonTint()
+        }
+    }
+    func windowDidBecomeKey(_ notification: Notification) {
+        updatePrimaryButtons()
+        runtime.send("SCREEN_FOCUS", ["focused": true])
+    }
     func windowDidResignKey(_ notification: Notification) {
+        updatePrimaryButtons()
         runtime.send("SCREEN_FOCUS", ["focused": false])
         // Another app or window took the focus: a click outside the popover.
         statusItem?.outsideClick()
@@ -893,6 +918,8 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
     var testMenuChoice: String?
     #endif
     var appearanceObservation: NSKeyValueObservation?
+    private var modifierMonitor: Any?
+    private var lastModifierFlags: (command: Bool, shift: Bool, option: Bool, control: Bool) = (false, false, false, false)
     /// The main window's screen, started before AppKit launched, waiting for its window.
     var preparedMain: CraftMacRuntime?
     /// The appearance it started with, which AppKit could not be asked yet.
@@ -968,12 +995,36 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
         }
     }
 
-    func applicationWillFinishLaunching(_ notification: Notification) { CraftTrace.mark("will finish launching") }
+    private let appearanceKey = "CraftAppAppearance"
+    private var preferredAppearance: String {
+        switch UserDefaults.standard.string(forKey: appearanceKey) {
+        case "dark": return "dark"
+        case "light": return "light"
+        default: return "system"
+        }
+    }
+
+    private func applyAppAppearance(_ preference: String) {
+        switch preference {
+        case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
+        case "light": NSApp.appearance = NSAppearance(named: .aqua)
+        default: NSApp.appearance = nil
+        }
+    }
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        CraftTrace.mark("will finish launching")
+        if preferredAppearance != "system" { applyAppAppearance(preferredAppearance) }
+    }
     func applicationDidFinishLaunching(_ notification: Notification) {
         CraftTrace.mark("did finish launching")
         CraftTrace.span("menus installed") { installMenus() }
         appearanceObservation = NSApp.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
             DispatchQueue.main.async { self?.appearanceChanged() }
+        }
+        modifierMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            self?.emitModifiers(event.modifierFlags)
+            return event
         }
         hotKeys.onPress = { [weak self] id in self?.broadcastEvent("craftGlobalShortcut", ["id": id, "accelerator": self?.hotKeys.accelerator(of: id) ?? ""]) }
         hotKeys.registerDeclared(declaredShortcuts)
@@ -1008,6 +1059,9 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
         }
     }
     private func sessionFailed(_ message: String) {
+        #if DEBUG || CRAFT_TEST_DRIVER
+        if testDirectory != nil { return }
+        #endif
         let alert = NSAlert(); alert.messageText = "Could not connect to the app"; alert.informativeText = message; alert.runModal(); NSApp.terminate(nil)
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -1038,7 +1092,30 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
         guard let probe = URL(string: "https://example.com"), let handler = NSWorkspace.shared.urlForApplication(toOpen: probe) else { return false }
         return handler.standardizedFileURL == Bundle.main.bundleURL.standardizedFileURL
     }
+    private func emitModifiers(_ flags: NSEvent.ModifierFlags) {
+        let next = (
+            command: flags.contains(.command),
+            shift: flags.contains(.shift),
+            option: flags.contains(.option),
+            control: flags.contains(.control)
+        )
+        guard next != lastModifierFlags else { return }
+        lastModifierFlags = next
+        broadcastEvent("craftModifierKeys", [
+            "command": next.command,
+            "shift": next.shift,
+            "option": next.option,
+            "control": next.control,
+        ])
+    }
+    func applicationDidBecomeActive(_ notification: Notification) {
+        emitModifiers(NSEvent.modifierFlags)
+    }
+    func applicationDidResignActive(_ notification: Notification) {
+        emitModifiers([])
+    }
     func applicationWillTerminate(_ notification: Notification) {
+        if let monitor = modifierMonitor { NSEvent.removeMonitor(monitor); modifierMonitor = nil }
         hotKeys.unregisterAll()
         for task in panelTasks.values {
             task.cancel()
@@ -1244,8 +1321,11 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
         let target = scenes.values.first { $0.window === NSApp.keyWindow } ?? scenes["main"]
         guard let target else { broadcast(id); return }
         target.runtime.send("CRAFT_EVENT", ["event": "craftDesktopCommand", "detail": ["id": id]])
+        if let appRuntime, appRuntime !== target.runtime {
+            appRuntime.send("CRAFT_EVENT", ["event": "craftDesktopCommand", "detail": ["id": id]])
+        }
     }
-    func broadcast(_ id: String) { for scene in scenes.values { scene.runtime.send("CRAFT_EVENT", ["event": "craftDesktopCommand", "detail": ["id": id]]) } }
+    func broadcast(_ id: String) { broadcastEvent("craftDesktopCommand", ["id": id]) }
     func appearanceChanged() {
         CATransaction.begin(); CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
@@ -1404,7 +1484,10 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
         }
     }
 
-    func perform(_ method: String, args: [Any], scene: CraftMacScene?, reply: @escaping (Any) -> Void) {
+    private var keepAwakeActivity: NSObjectProtocol?
+    private var wallboardStatusItem: NSStatusItem?
+
+    func perform(_ method: String, args: [Any], scene: CraftMacScene?, sender: CraftMacRuntime? = nil, reply: @escaping (Any) -> Void) {
         let options = args.first as? [String: Any] ?? [:]
         switch method {
         case "openWindow":
@@ -1459,10 +1542,29 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
             guard let image = filter.outputImage?.transformed(by: CGAffineTransform(scaleX: 8, y: 8)), let cg = Self.qrContext.createCGImage(image, from: image.extent), let data = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:]) else { reply(NSNull()); return }
             reply("data:image/png;base64," + data.base64EncodedString())
         case "post":
-            // A message for the app's other windows (a tab handed from a small window to the main one).
+            // A message for the app's other windows and background __app runtime.
             let message = args.first ?? NSNull()
-            for other in scenes.values where other !== scene { other.runtime.send("CRAFT_EVENT", ["event": "craftDesktopMessage", "detail": ["from": scene?.name ?? "", "message": message]]) }
+            let origin = sender ?? scene?.runtime
+            let from = scene?.name ?? (origin === appRuntime ? "__app" : "")
+            for other in allRuntimes where other !== origin {
+                other.send("CRAFT_EVENT", ["event": "craftDesktopMessage", "detail": ["from": from, "message": message]])
+            }
             reply(true)
+        case "quit":
+            reply(true)
+            NSApp.perform(#selector(NSApplication.terminate(_:)), with: nil, afterDelay: 0)
+        case "getAppearance": reply(preferredAppearance)
+        case "setAppearance":
+            guard let value = args.first as? String, ["system", "light", "dark"].contains(value) else { reply(NSNull()); return }
+            if value == "system" { UserDefaults.standard.removeObject(forKey: appearanceKey) }
+            else { UserDefaults.standard.set(value, forKey: appearanceKey) }
+            applyAppAppearance(value)
+            reply(preferredAppearance)
+        case "getLaunchAtLogin":
+            reply(launchAtLoginState())
+        case "setLaunchAtLogin":
+            let enabled = args.first as? Bool ?? (options["enabled"] as? Bool ?? false)
+            reply(setLaunchAtLogin(enabled))
         case "takeOpenedURLs": reply(openedURLs); openedURLs.removeAll()
         case "isDefaultBrowser": reply(isDefaultBrowser)
         case "setDefaultBrowser":
@@ -1523,10 +1625,94 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
             if let scene { CraftMacFontPanelCoordinator.shared.close(token: ObjectIdentifier(scene)) }
             else { CraftMacFontPanelCoordinator.shared.close() }
             reply(true)
+        case "toggleFullscreen":
+            scene?.window.toggleFullScreen(nil); reply(true)
+        case "setFullscreen":
+            let want = args.first as? Bool ?? true
+            if let window = scene?.window {
+                let isFull = window.styleMask.contains(.fullScreen)
+                if want != isFull { window.toggleFullScreen(nil) }
+            }
+            reply(true)
+        case "screens":
+            let list: [[String: Any]] = NSScreen.screens.enumerated().map { idx, screen in
+                let num = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? UInt32(idx)
+                return [
+                    "id": String(num),
+                    "name": screen.localizedName,
+                    "width": Int(screen.frame.width),
+                    "height": Int(screen.frame.height),
+                    "scale": Double(screen.backingScaleFactor),
+                    "isPrimary": screen == NSScreen.screens.first,
+                ]
+            }
+            reply(list)
+        case "openOnDisplay":
+            let displayId = options["displayId"] as? String ?? ""
+            let route = options["route"] as? String ?? initialRoute
+            let name = options["name"] as? String ?? "display-\(displayId)"
+            open(name: name, route: route, options: options)
+            if let target = scenes[name]?.window, let screen = NSScreen.screens.first(where: { (($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value).map(String.init) == displayId }) {
+                target.setFrame(screen.visibleFrame, display: true)
+                if options["fullscreen"] as? Bool == true && !target.styleMask.contains(.fullScreen) {
+                    target.toggleFullScreen(nil)
+                }
+            }
+            reply(["name": name])
+        case "setKeepAwake":
+            let enabled = args.first as? Bool ?? true
+            let reason = args.count > 1 ? (args[1] as? String ?? "Wallboard active") : "Wallboard active"
+            if enabled {
+                if keepAwakeActivity == nil {
+                    keepAwakeActivity = ProcessInfo.processInfo.beginActivity(options: [.idleDisplaySleepDisabled, .idleSystemSleepDisabled], reason: reason)
+                }
+            } else if let token = keepAwakeActivity {
+                ProcessInfo.processInfo.endActivity(token)
+                keepAwakeActivity = nil
+            }
+            reply(true)
+        case "setTrayStatus":
+            let item = wallboardStatusItem ?? NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+            wallboardStatusItem = item
+            if let symbol = options["symbol"] as? String {
+                item.button?.image = CraftMacSymbols.image(symbol, description: options["tooltip"] as? String)
+            }
+            if let title = options["title"] as? String { item.button?.title = title }
+            item.button?.toolTip = options["tooltip"] as? String
+            reply(true)
         case "holdQuit": scene?.holdsQuit = args.first as? Bool != false; reply(true)
         case "quitReady": if let scene { quitReady(scene: scene.name, token: args.first as? String) }; reply(true)
         default: reply(["error": "Unsupported desktop operation: \(method)"])
         }
+    }
+    private func launchAtLoginState() -> [String: Any] {
+        if #available(macOS 13.0, *) {
+            let status = SMAppService.mainApp.status
+            let name: String
+            switch status {
+            case .enabled: name = "enabled"
+            case .requiresApproval: name = "requiresApproval"
+            case .notRegistered: name = "notRegistered"
+            case .notFound: name = "notFound"
+            @unknown default: name = "unknown"
+            }
+            return ["enabled": status == .enabled, "status": name, "supported": true]
+        }
+        return ["enabled": false, "status": "unsupported", "supported": false]
+    }
+    private func setLaunchAtLogin(_ enabled: Bool) -> [String: Any] {
+        if #available(macOS 13.0, *) {
+            do {
+                if enabled { try SMAppService.mainApp.register() }
+                else { try SMAppService.mainApp.unregister() }
+                return launchAtLoginState()
+            } catch {
+                var state = launchAtLoginState()
+                state["error"] = error.localizedDescription
+                return state
+            }
+        }
+        return ["enabled": false, "status": "unsupported", "supported": false, "error": "Launch at login requires macOS 13 or later."]
     }
     private func upload(_ files: [[String: String]], endpoint: String, reply: @escaping (Any) -> Void) {
         var results: [Any] = []
@@ -1670,10 +1856,24 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
     private func testAction(_ action: [String: Any]) -> [String: Any] {
         let kind = action["action"] as? String ?? ""
         if kind == "command", let id = action["id"] as? String {
-            // Like a menu: to the named window, else the key one, else the main one.
+            // Like a menu: to the named window (or __app), else the key one, else the main one / __app.
+            if action["window"] as? String == "__app" {
+                appRuntime?.send("CRAFT_EVENT", ["event": "craftDesktopCommand", "detail": ["id": id]])
+                return ["ok": appRuntime != nil]
+            }
             let target = (action["window"] as? String).flatMap { scenes[$0] } ?? scenes.values.first { $0.window === NSApp.keyWindow } ?? scenes["main"]
-            target?.runtime.send("CRAFT_EVENT", ["event": "craftDesktopCommand", "detail": ["id": id]])
-            return ["ok": target != nil]
+            if let target {
+                target.runtime.send("CRAFT_EVENT", ["event": "craftDesktopCommand", "detail": ["id": id]])
+                if action["window"] == nil, let appRuntime, appRuntime !== target.runtime {
+                    appRuntime.send("CRAFT_EVENT", ["event": "craftDesktopCommand", "detail": ["id": id]])
+                }
+                return ["ok": true]
+            }
+            if action["window"] == nil, let appRuntime {
+                appRuntime.send("CRAFT_EVENT", ["event": "craftDesktopCommand", "detail": ["id": id]])
+                return ["ok": true]
+            }
+            return ["ok": false]
         }
         // After this result is written, from the run loop rather than a main-queue block (see applicationShouldTerminate).
         if kind == "quit" { NSApp.perform(#selector(NSApplication.terminate(_:)), with: nil, afterDelay: 0); return ["ok": true] }
@@ -1777,10 +1977,41 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
             else { return ["ok": false, "error": "Not a text input"] }
         case "pick":
             if let picker = box.control as? NSPopUpButton, let item = picker.itemArray.first(where: { ($0.representedObject as? String) == action["value"] as? String }) { picker.select(item); box.changed() }
+            else if let segments = box.control as? NSSegmentedControl, let value = action["value"] as? String,
+                    let index = box.segmentValues.firstIndex(of: value), segments.isEnabled(forSegment: index) {
+                segments.selectedSegment = index
+                box.segmentChanged()
+            }
             else if let sidebar = box.control as? CraftMacSidebar, let id = action["value"] as? String {
                 guard let row = (0..<sidebar.outline.numberOfRows).first(where: { (sidebar.outline.item(atRow: $0) as? CraftMacSidebar.Item)?.id == id }) else { return ["ok": false, "error": "Sidebar item not found"] }
                 sidebar.outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
             } else { return ["ok": false, "error": "Not a picker"] }
+        case "split":
+            guard let split = box.control as? CraftMacSplit else { return ["ok": false, "error": "Not a split view"] }
+            guard let pos = number(action["position"]), pos.isFinite else { return ["ok": false, "error": "Missing numeric position"] }
+            let divider = Int(number(action["divider"]) ?? 0)
+            guard divider >= 0, divider < max(0, split.panes.count - 1) else { return ["ok": false, "error": "Divider index out of range"] }
+            split.setPosition(CGFloat(pos), ofDividerAt: divider)
+            split.layoutSubtreeIfNeeded()
+            return ["ok": true, "paneSizes": split.panes.map { Double(split.isVertical ? $0.frame.width : $0.frame.height) }]
+        case "scroll":
+            guard let scroll = box.control as? NSScrollView else { return ["ok": false, "error": "Not a scroll view"] }
+            let maxX = max(0, (scroll.documentView?.frame.width ?? 0) - scroll.contentSize.width)
+            let maxY = max(0, (scroll.documentView?.frame.height ?? 0) - scroll.contentSize.height)
+            let cur = scroll.contentView.bounds.origin
+            let targetX = number(action["x"]).map { min(maxX, max(0, CGFloat($0))) } ?? cur.x
+            let targetY = number(action["y"]).map { min(maxY, max(0, CGFloat($0))) } ?? cur.y
+            scroll.contentView.scroll(to: CGPoint(x: targetX, y: targetY))
+            scroll.reflectScrolledClipView(scroll.contentView)
+            return [
+                "ok": true,
+                "x": Double(scroll.contentView.bounds.origin.x),
+                "y": Double(scroll.contentView.bounds.origin.y),
+                "contentWidth": Double(scroll.documentView?.frame.width ?? 0),
+                "contentHeight": Double(scroll.documentView?.frame.height ?? 0),
+                "viewportWidth": Double(scroll.contentSize.width),
+                "viewportHeight": Double(scroll.contentSize.height),
+            ]
         default: return ["ok": false, "error": "Unsupported test action"]
         }
         return ["ok": true]
@@ -1791,7 +2022,10 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
                 var node: [String: Any] = ["id": box.props["testID"] as? String ?? box.props["testId"] as? String ?? box.id, "type": box.kind,
                     "nativeClass": box.control.map { String(describing: type(of: $0)) } ?? "NSView", "visible": !box.isHiddenOrHasHiddenAncestor && box.window?.isVisible == true && !box.visibleRect.isEmpty,
                     "frame": [box.frame.minX, box.frame.minY, box.frame.width, box.frame.height]]
-                if let field = box.control as? NSTextField { node["value"] = field.stringValue }
+                if let segments = box.control as? NSSegmentedControl, box.segmentValues.indices.contains(segments.selectedSegment) {
+                    node["value"] = box.segmentValues[segments.selectedSegment]
+                }
+                if let field = box.control as? NSTextField, !(field is NSSecureTextField) { node["value"] = field.stringValue }
                 if let field = box.control as? NSTextField { node["fontSize"] = field.font?.pointSize; node["lines"] = field.maximumNumberOfLines }
                 let frame = box.convert(box.bounds, to: scene.renderer.root)
                 node["windowFrame"] = [frame.minX, frame.minY, frame.width, frame.height]
@@ -1802,6 +2036,17 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
                 if let button = box.control as? NSButton { node["label"] = button.title; node["enabled"] = button.isEnabled }
                 if let picker = box.control as? NSPopUpButton { node["value"] = picker.selectedItem?.representedObject ?? "" }
                 if let sidebar = box.control as? CraftMacSidebar { node["value"] = (sidebar.outline.item(atRow: sidebar.outline.selectedRow) as? CraftMacSidebar.Item)?.id ?? "" }
+                if let split = box.control as? CraftMacSplit {
+                    node["paneSizes"] = split.panes.map { Double(split.isVertical ? $0.frame.width : $0.frame.height) }
+                    node["paneCollapsed"] = split.panes.map { $0.isHidden || (split.isVertical ? $0.frame.width : $0.frame.height) < 1 }
+                    node["orientation"] = split.isVertical ? "horizontal" : "vertical"
+                }
+                if let scroll = box.control as? NSScrollView, box.kind != "TextInput" {
+                    node["scrollOffset"] = [Double(scroll.contentView.bounds.origin.x), Double(scroll.contentView.bounds.origin.y)]
+                    node["contentSize"] = [Double(scroll.documentView?.frame.width ?? 0), Double(scroll.documentView?.frame.height ?? 0)]
+                    node["viewportSize"] = [Double(scroll.contentSize.width), Double(scroll.contentSize.height)]
+                    node["horizontal"] = box.isHorizontalScroll
+                }
                 return node
             }
             func classes(_ view: NSView) -> [String] { [String(describing: type(of: view))] + view.subviews.flatMap(classes) }
@@ -1809,6 +2054,7 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
         }
         let webViews = windows.reduce(0) { count, window in count + ((window["viewClasses"] as? [String] ?? []).filter { $0.contains("WKWebView") || $0 == "WebView" }.count) }
         return ["renderer": "appkit", "scriptEngine": "zig-js", "appearance": CraftMacColor.isDark ? "dark" : "light", "windows": windows, "webViews": webViews, "menu": testMenu, "updater": updaterStatus(),
+                "sessionAuthorized": network?.isAuthorized ?? false, "sessionFailure": sessionFailure ?? NSNull(),
                 "statusItems": statusItems.values.sorted { $0.id < $1.id }.map(\.snapshot), "shortcuts": hotKeys.list,
                 "activationPolicy": NSApp.activationPolicy() == .accessory ? "accessory" : "regular"]
     }
@@ -1993,7 +2239,14 @@ final class CraftMacStatusItem: NSObject {
         guard let button = item.button else { return }
         let title = options["title"] as? String ?? ""
         let tooltip = options["tooltip"] as? String
-        button.title = title
+        if options["monospacedDigits"] as? Bool == true, !title.isEmpty {
+            button.attributedTitle = NSAttributedString(
+                string: title,
+                attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)]
+            )
+        } else {
+            button.title = title
+        }
         if let symbol = options["icon"] as? String, let image = CraftMacSymbols.image(symbol, description: tooltip ?? (title.isEmpty ? id : title)) {
             // Template: drawn in the menu bar's own colour, light, dark or tinted.
             image.isTemplate = options["template"] as? Bool != false
@@ -2124,7 +2377,26 @@ final class CraftMacStatusItem: NSObject {
         }
         let application = CraftMacApplication.shared
         if CommandLine.arguments.contains("--version") { print("craft native macOS renderer 0.0.172 (zig-js)"); return }
-        guard let api = URL(string: argument("--api-url", key: "apiUrl", allowFlag: allowCliOverrides)), ["http", "https"].contains(api.scheme?.lowercased() ?? ""), api.host != nil else { throw NSError(domain: "Craft", code: 1, userInfo: [NSLocalizedDescriptionKey: "--api-url must name the application's HTTP agent"] ) }
+        let noSessionFlag = allowCliOverrides && CommandLine.arguments.contains("--no-session")
+        application.requiresSession = !noSessionFlag && packaged["session"] as? Bool != false
+        var rawApiUrl = argument("--api-url", key: "apiUrl", allowFlag: allowCliOverrides)
+        // Packaged apps launched by an embedded sibling HTTP agent omit `apiUrl` from `craft-app.json`
+        // and pass `--api-url http://127.0.0.1:<port>` for the local agent's bound loopback port.
+        if rawApiUrl.isEmpty, packaged["apiUrl"] == nil,
+           let index = CommandLine.arguments.firstIndex(of: "--api-url"),
+           CommandLine.arguments.indices.contains(index + 1),
+           let candidate = URL(string: CommandLine.arguments[index + 1]),
+           candidate.scheme?.lowercased() == "http",
+           ["127.0.0.1", "localhost", "::1"].contains(candidate.host?.lowercased() ?? "") {
+            rawApiUrl = candidate.absoluteString
+        }
+        let api: URL
+        if rawApiUrl.isEmpty, !application.requiresSession {
+            api = URL(string: "https://localhost")!
+        } else {
+            guard let parsed = URL(string: rawApiUrl), ["http", "https"].contains(parsed.scheme?.lowercased() ?? ""), parsed.host != nil else { throw NSError(domain: "Craft", code: 1, userInfo: [NSLocalizedDescriptionKey: "--api-url must name the application's HTTP agent"] ) }
+            api = parsed
+        }
         let bundledScreens = Bundle.main.path(forResource: "native-screen", ofType: "js") ?? ""
         let bundlePath = argument("--native-bundle", fallback: bundledScreens, allowFlag: allowCliOverrides)
         guard !bundlePath.isEmpty else { throw NSError(domain: "Craft", code: 2, userInfo: [NSLocalizedDescriptionKey: "--native-bundle must name a compiled STX bundle"] ) }
@@ -2156,15 +2428,14 @@ final class CraftMacStatusItem: NSObject {
         application.declaredShortcuts = packaged["globalShortcuts"] as? [[String: Any]] ?? []
         let lights = argument("--traffic-lights", key: "trafficLights").split(separator: ",").compactMap { Double($0.trimmingCharacters(in: CharacterSet(charactersIn: " []"))) }
         if lights.count == 2 { application.trafficLights = lights }
-        let noSessionFlag = allowCliOverrides && CommandLine.arguments.contains("--no-session")
-        application.requiresSession = !noSessionFlag && packaged["session"] as? Bool != false
         for (flag, key) in [("--width", "width"), ("--height", "height"), ("--min-width", "minWidth"), ("--min-height", "minHeight")] {
             if let value = Double(argument(flag, key: key)), value.isFinite, value > 0 { application.mainWindowOptions[key] = value }
         }
         application.network = CraftMacNetwork(base: api)
         #if DEBUG || CRAFT_TEST_DRIVER
         let testDirectory = argument("--test-dir")
-        if !testDirectory.isEmpty { application.testDirectory = URL(fileURLWithPath: testDirectory, isDirectory: true) }
+        let resolvedTestDir = !testDirectory.isEmpty ? testDirectory : (ProcessInfo.processInfo.environment["CRAFT_TEST_DIR"] ?? "")
+        if !resolvedTestDir.isEmpty { application.testDirectory = URL(fileURLWithPath: resolvedTestDir, isDirectory: true) }
         #endif
         application.updates = packaged["updates"]
         application.prepareUpdater()

@@ -137,48 +137,19 @@ final class DriverTests: XCTestCase {
         app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@", id)).firstMatch
     }
 
-    /// Reads an element's frame via throwing `snapshot()` so a remote Safari
-    /// element that vanishes after `.exists` never fails the test mid-dismissal (#649),
-    /// and rejects null/infinite/non-finite frames after app reactivation (#650).
-    private func safeFrame(of element: XCUIElement) -> CGRect? {
-        guard element.exists, let frame = try? element.snapshot().frame, isFiniteRect(frame), !frame.isEmpty else { return nil }
-        return frame
-    }
-
-    private func safePresentedElements(in query: XCUIElementQuery) -> [XCUIElement] {
-        let first = query.firstMatch
-        guard first.exists, (try? first.snapshot()) != nil else { return [] }
-        var found = [first]
-        for index in 1..<4 {
-            let next = query.element(boundBy: index)
-            guard next.exists, (try? next.snapshot()) != nil else { break }
-            found.append(next)
-        }
-        return found
-    }
-
-    private func firstHittableMatch(in query: XCUIElementQuery) -> XCUIElement? {
-        let first = query.firstMatch
-        guard first.exists else { return nil }
-        if (try? first.snapshot()) != nil, first.isHittable { return first }
-        for index in 1..<8 {
-            let candidate = query.element(boundBy: index)
-            guard candidate.exists else { break }
-            if (try? candidate.snapshot()) != nil, candidate.isHittable { return candidate }
-        }
-        return nil
-    }
-
     func element(containing text: String, in target: XCUIApplication? = nil) -> XCUIElement? {
         let root = target ?? app
         let predicate = NSPredicate(format: "label CONTAINS[c] %@ OR value CONTAINS[c] %@ OR identifier == %@", text, text, text)
         for query in [root.buttons, root.links, root.staticTexts, root.otherElements, root.cells, root.textFields] {
-            if let candidate = firstHittableMatch(in: query.matching(predicate)) {
-                return candidate
+            let matches = query.matching(predicate)
+            let count = min(matches.count, 25)
+            for index in 0..<count {
+                let candidate = matches.element(boundBy: index)
+                if candidate.exists && candidate.isHittable { return candidate }
             }
         }
         let any = root.descendants(matching: .any).matching(predicate).firstMatch
-        return any.exists && (try? any.snapshot()) != nil ? any : nil
+        return any.exists ? any : nil
     }
 
     func passwordPromptDismissalAllowed(label: String, title: String, pending: Bool) -> Bool {
@@ -212,6 +183,10 @@ final class DriverTests: XCTestCase {
         }
     }
 
+    func webViewContains(_ label: String) -> Bool {
+        app.webViews.containing(NSPredicate(format: "label == %@", label)).firstMatch.exists
+    }
+
     /// Where a label is looked for, in order: the topmost presented alert,
     /// then the topmost sheet, then the whole app. A sheet's "Sign out" and
     /// the row that opened it share a label, and the row behind the sheet
@@ -220,24 +195,53 @@ final class DriverTests: XCTestCase {
         [alerts.last, sheets.last].compactMap { $0 } + [app]
     }
 
-    func presentedScopes() -> [XCUIElement] {
-        // Avoid `allElementsBoundByIndex`, which resolves disappearing remote
-        // Safari sheet elements during dismissal and fails XCTest (#649).
-        let alerts = safePresentedElements(in: app.alerts)
-        let sheets = safePresentedElements(in: app.sheets)
+    func presentedScopes(matching label: String? = nil) -> [XCUIElement] {
+        // Live dialog queries can fail inside XCTest while a remote browser
+        // detaches. Use one snapshot to decide which queries are needed.
+        // A snapshot alone never proves that a control is hittable.
+        var hasAlert = label == nil, hasSheet = label == nil
+        if let label {
+            guard let snapshot = try? app.snapshot() else { return [] }
+            var found = false
+            func collect(_ node: XCUIElementSnapshot) {
+                if node.elementType == .alert { hasAlert = true }
+                if node.elementType == .sheet { hasSheet = true }
+                if node.label == label { found = true }
+                for child in node.children { collect(child) }
+            }
+            collect(snapshot)
+            // Safari can omit its entire remote tree from the app snapshot.
+            // Require a live web descendant with this exact label before
+            // searching the app. Never go behind a presented dialog.
+            guard found || (!hasAlert && !hasSheet && webViewContains(label)) else { return [] }
+        }
+        let alerts = hasAlert ? app.alerts.allElementsBoundByIndex.filter { $0.exists } : []
+        let sheets = hasSheet ? app.sheets.allElementsBoundByIndex.filter { $0.exists } : []
         return searchScopes(alerts: alerts, sheets: sheets, app: app as XCUIElement)
     }
 
     func exact(_ label: String) -> XCUIElement? {
         let predicate = NSPredicate(format: "label == %@", label)
-        for scope in presentedScopes() {
+        for scope in presentedScopes(matching: label) {
             for query in [scope.buttons, scope.links, scope.staticTexts, scope.textFields, scope.textViews] {
-                if let candidate = firstHittableMatch(in: query.matching(predicate)) {
-                    return candidate
+                let matches = query.matching(predicate)
+                for index in 0..<min(matches.count, 25) {
+                    let candidate = matches.element(boundBy: index)
+                    if exactCandidate(candidate, label: label) { return candidate }
                 }
             }
         }
         return nil
+    }
+
+    func exactCandidate(_ candidate: XCUIElement, label: String) -> Bool {
+        // A matching index can change while a screen is laying out. XCTest can
+        // fail the test outright if asked for a hit point on an empty frame.
+        guard let snapshot = try? candidate.snapshot(), snapshot.label == label else { return false }
+        let frame = snapshot.frame
+        guard !frame.isEmpty, !frame.isInfinite,
+              [frame.minX, frame.maxX, frame.minY, frame.maxY].allSatisfy({ $0.isFinite }) else { return false }
+        return candidate.isHittable
     }
 
     func poll(_ seconds: Double, _ find: () -> XCUIElement?) -> XCUIElement? {
@@ -249,82 +253,97 @@ final class DriverTests: XCTestCase {
         return nil
     }
 
-    /// Rejects `.null`, `.infinite`, `NaN`, or huge frames whose `midX`/`maxY`
-    /// overflow to infinity before passing coordinates to XCTest (#650).
-    func isFiniteRect(_ rect: CGRect) -> Bool {
-        !rect.isNull && !rect.isInfinite
-            && rect.minX.isFinite && rect.minY.isFinite
-            && rect.width.isFinite && rect.height.isFinite
-            && rect.maxX.isFinite && rect.maxY.isFinite
-            && rect.midX.isFinite && rect.midY.isFinite
-    }
-
     /// Content can extend behind browser or native bars. Those regions accept
     /// touches for the bars, not for the controls reported underneath them.
     func browserContentFrame(_ frame: CGRect, topBar: CGRect?, bottomBar: CGRect?) -> CGRect {
-        guard isFiniteRect(frame), !frame.isEmpty else { return .zero }
         var top = frame.minY
         var bottom = frame.maxY
-        if let bar = topBar, isFiniteRect(bar), bar.contains(CGPoint(x: frame.midX, y: bar.midY)), bar.intersects(frame) {
+        if let bar = topBar, bar.contains(CGPoint(x: frame.midX, y: bar.midY)), bar.intersects(frame) {
             top = max(top, bar.maxY)
         }
-        if let bar = bottomBar, isFiniteRect(bar), bar.contains(CGPoint(x: frame.midX, y: bar.midY)), bar.intersects(frame) {
+        if let bar = bottomBar, bar.contains(CGPoint(x: frame.midX, y: bar.midY)), bar.intersects(frame) {
             bottom = min(bottom, bar.minY)
         }
         return CGRect(x: frame.minX, y: top, width: frame.width, height: max(0, bottom - top))
     }
 
-    /// Resolves browser vs native chrome from one atomic frame set so a
-    /// dismissing remote Safari sheet cannot vanish between existence and frame reads (#649).
-    func resolvedScrollViewport(
-        appFrame: CGRect,
-        webView: CGRect?,
-        topBrowserBar: CGRect?,
-        bottomBrowserBar: CGRect?,
-        navigationBar: CGRect?,
-        tabBar: CGRect?
-    ) -> CGRect {
-        let visibleTopBrowser = topBrowserBar.flatMap { !$0.isEmpty && $0.intersects(appFrame) ? $0 : nil }
-        let visibleBottomBrowser = bottomBrowserBar.flatMap { !$0.isEmpty && $0.intersects(appFrame) ? $0 : nil }
-        if let webView, !webView.isEmpty, visibleTopBrowser != nil || visibleBottomBrowser != nil {
-            let clipped = webView.intersection(appFrame)
-            if !clipped.isEmpty {
-                return browserContentFrame(clipped, topBar: visibleTopBrowser, bottomBar: visibleBottomBrowser)
-            }
+    /// SpringBoard hosts Safari's keyboard. Its dock also covers the input
+    /// accessory row and the first-use typing tutorial above the keys.
+    func keyboardFrame(in node: XCUIElementSnapshot, window: CGRect) -> CGRect? {
+        if node.elementType == .keyboard {
+            return node.frame.intersects(window) ? node.frame : nil
         }
-        return browserContentFrame(
-            appFrame,
-            topBar: navigationBar.flatMap { !$0.isEmpty ? $0 : nil },
-            bottomBar: tabBar.flatMap { !$0.isEmpty ? $0 : nil }
-        )
+        for child in node.children {
+            guard let keys = keyboardFrame(in: child, window: window) else { continue }
+            let frame = node.frame
+            if frame.minY > window.minY, frame.maxY == window.maxY,
+               frame.contains(keys), frame.minX <= window.minX, frame.maxX >= window.maxX {
+                return frame
+            }
+            return keys
+        }
+        return nil
     }
 
-    func scrollViewport() -> CGRect {
-        let rawAppFrame = (try? app.snapshot().frame) ?? .zero
-        let appFrame = isFiniteRect(rawAppFrame) ? rawAppFrame : .zero
-        let webView = safeFrame(of: app.webViews.firstMatch)
-        let topBar = safeFrame(of: app.otherElements["TopBrowserBar"])
-        let bottomBar = safeFrame(of: app.toolbars["BottomBrowserToolbar"])
-        let navigationBar = app.navigationBars.firstMatch
-        let tabBar = app.tabBars.firstMatch
-        return resolvedScrollViewport(
-            appFrame: appFrame,
-            webView: webView,
-            topBrowserBar: topBar,
-            bottomBrowserBar: bottomBar,
-            navigationBar: safeFrame(of: navigationBar),
-            tabBar: safeFrame(of: tabBar)
-        )
+    func unobscuredContent(_ content: CGRect, keyboard: CGRect?) -> CGRect {
+        guard let keyboard, keyboard.intersects(content),
+              keyboard.minX <= content.minX, keyboard.maxX >= content.maxX else { return content }
+        var visible = content
+        visible.size.height = max(0, keyboard.minY - content.minY)
+        return visible
+    }
+
+    /// Native pages can end above a fixed action bar. A drag must begin in
+    /// the scroll view containing the target, even when the row is off screen.
+    func scrollGestureFrame(in snapshot: XCUIElementSnapshot, viewport: CGRect, target: CGRect, identifier: String) -> CGRect {
+        guard !target.isEmpty, !target.isInfinite else { return viewport }
+        func find(_ node: XCUIElementSnapshot, within visible: CGRect) -> CGRect? {
+            if node.identifier == identifier && node.frame == target { return visible }
+            var region = visible
+            if node.elementType == .scrollView {
+                let clipped = visible.intersection(node.frame)
+                // An off-screen nested scroller must first be brought into view by its parent.
+                if !clipped.isEmpty { region = clipped }
+            }
+            for child in node.children {
+                if let match = find(child, within: region) { return match }
+            }
+            return nil
+        }
+        return find(snapshot, within: viewport) ?? viewport
+    }
+
+    func scrollViewport(in snapshot: XCUIElementSnapshot) -> (window: CGRect, content: CGRect, keyboard: CGRect?)? {
+        // A bar can disappear between an existence query and a frame query
+        // during activation. Measure all chrome from the same accessibility tree.
+        var window, web, browserTop, browserBottom, navigation, tabs, keyboard: CGRect?
+        func collect(_ node: XCUIElementSnapshot) {
+            switch node.elementType {
+            case .window where window == nil: window = node.frame
+            case .webView where web == nil: web = node.frame
+            case .other where node.identifier == "TopBrowserBar": browserTop = node.frame
+            case .toolbar where node.identifier == "BottomBrowserToolbar": browserBottom = node.frame
+            case .navigationBar where navigation == nil: navigation = node.frame
+            case .tabBar where tabs == nil: tabs = node.frame
+            case .keyboard where keyboard == nil: keyboard = node.frame
+            default: break
+            }
+            for child in node.children { collect(child) }
+        }
+        collect(snapshot)
+        guard let window, !window.isEmpty else { return nil }
+        if let web, browserTop != nil || browserBottom != nil {
+            let content = web.intersection(window)
+            if !content.isEmpty {
+                return (window, browserContentFrame(content, topBar: browserTop, bottomBar: browserBottom), keyboard)
+            }
+        }
+        return (window, browserContentFrame(window, topBar: navigation, bottomBar: tabs), keyboard)
     }
 
     /// A short target fits entirely; an oversized target fills the viewport.
     func visibleScrollFrame(_ target: CGRect, in viewport: CGRect) -> Bool {
-        guard !target.isNull, !target.isInfinite, !viewport.isNull, !viewport.isInfinite,
-              !target.isEmpty, !viewport.isEmpty,
-              target.minX.isFinite, target.minY.isFinite, target.maxX.isFinite, target.maxY.isFinite,
-              viewport.minX.isFinite, viewport.minY.isFinite, viewport.maxX.isFinite, viewport.maxY.isFinite else {
-            return false
-        }
+        guard !target.isEmpty, !viewport.isEmpty else { return false }
         // Compare edges directly: subtracting fractional coordinates can make a fully
         // visible row appear shorter. Allow one representable step at a shared edge.
         func covers(_ lower: CGFloat, _ upper: CGFloat, _ otherLower: CGFloat, _ otherUpper: CGFloat) -> Bool {
@@ -336,106 +355,49 @@ final class DriverTests: XCTestCase {
                 || covers(target.minY, target.maxY, viewport.minY, viewport.maxY))
     }
 
+    // Resolving a web control can outlast a keyboard transition. Discard
+    // the original measurement if the usable area changed during the query.
+    func confirmedScrollTarget(_ frame: CGRect, measuredIn viewport: CGRect, current: CGRect?) -> Bool {
+        current == viewport && visibleScrollFrame(frame, in: viewport)
+    }
+
     func scrollTargetVisible(_ target: XCUIElement?, in viewport: CGRect) -> Bool {
-        guard let target, target.exists, let snapshot = try? target.snapshot(), target.isHittable else { return false }
-        let frame = snapshot.frame
+        guard let target, target.exists, target.isHittable else { return false }
+        let frame = target.frame
         guard visibleScrollFrame(frame, in: viewport) else { return false }
         // Hittable alone accepts controls clipped by the scroll view's edge.
         // Only an ancestor scroll view clips this target, not its siblings.
-        // Probe bounded indices via throwing `snapshot()` instead of
-        // `allElementsBoundByIndex` so vanishing remote scroll views do not fail (#649).
-        let identity = NSPredicate(format: "identifier == %@ AND label == %@", snapshot.identifier, snapshot.label)
-        let scrolls = app.scrollViews
-        for index in 0..<8 {
-            let scroll = scrolls.element(boundBy: index)
-            guard scroll.exists else { break }
-            guard let scrollFrame = try? scroll.snapshot().frame, scrollFrame.intersects(frame) else { continue }
+        // One that does not overlap the target is not its ancestor, whatever
+        // the descendants query says: with a keyboard up, the query matched
+        // a form's Send button inside the keyboard's suggestion strip, and
+        // Send, in full view above the keys, could never be scrolled to.
+        let identity = NSPredicate(format: "identifier == %@ AND label == %@", target.identifier, target.label)
+        for scroll in app.scrollViews.allElementsBoundByIndex where scroll.frame.intersects(frame) {
             if scroll.descendants(matching: .any).matching(identity).firstMatch.exists,
-               !visibleScrollFrame(frame, in: scrollFrame.intersection(viewport)) { return false }
+               !visibleScrollFrame(frame, in: scroll.frame.intersection(viewport)) { return false }
         }
         return true
     }
 
-    /// About a third of a screen of scrolling, as a held drag.
-    ///
-    /// `app.swipeUp()` is a flick, and how far a flick throws a scroll view
-    /// depends on how its touches arrive: on a loaded machine, with a map
-    /// keeping the app busy, eight of them moved a trail page less than one
-    /// screen. A drag that stops before it lifts moves the content by its
-    /// own length every time. It runs between the middle of the screen and
-    /// the upper part, where a flick began too, so it stays off the keys when
-    /// a keyboard is up - an iOS 27 simulator reports its keyboard's frame
-    /// below the screen while drawing it over the lower half - and it stops
-    /// short of a keyboard whose frame is known.
-    /// Computes validated finite drag endpoints for `scrollPage`, returning nil
-    /// when the viewport or keyboard geometry is null, empty, infinite, or degenerate (#650, #653).
-    func scrollDragEndpoints(
-        towardTop: Bool,
-        in frame: CGRect,
-        keyboard: CGRect? = nil,
-        xFraction: CGFloat = 0.5,
-        longStroke: Bool = false
-    ) -> (from: CGVector, to: CGVector)? {
-        guard isFiniteRect(frame), !frame.isEmpty, xFraction.isFinite else { return nil }
-        var lower = frame.minY + frame.height * (longStroke ? 0.85 : 0.55)
-        if let keyboard, isFiniteRect(keyboard), !keyboard.isEmpty, keyboard.minY < frame.maxY {
+    /// A held drag has predictable travel on a busy simulator. Use more of
+    /// the viewport for a distant target and stay clear of the keyboard.
+    func scrollDrag(in viewport: CGRect, window: CGRect, keyboard: CGRect?, column: CGFloat = 0.5, target: CGRect = .null) -> (upper: CGVector, lower: CGVector)? {
+        let frame = viewport.intersection(window)
+        guard !frame.isEmpty, !frame.isInfinite, !window.isEmpty, !window.isInfinite,
+              [window.minX, window.minY, window.width, window.height,
+               frame.minX, frame.maxX, frame.minY, frame.maxY].allSatisfy({ $0.isFinite }) else { return nil }
+        let distance = max(frame.minY - target.minY, target.maxY - frame.maxY)
+        let travel: CGFloat = !target.isEmpty && distance > frame.height ? 0.7 : 0.4
+        let topInset: CGFloat = 0.15
+        var lower = frame.minY + frame.height * (topInset + travel)
+        if let keyboard, !keyboard.isEmpty, keyboard.intersects(frame) {
             lower = min(lower, keyboard.minY - 24)
         }
-        let minTop = frame.minY + frame.height * (longStroke ? 0.12 : 0.15)
-        let maxSpan = frame.height * (longStroke ? 0.72 : 0.4)
-        let upper = max(minTop, lower - maxSpan)
-        let clampedX = min(max(xFraction, 0.05), 0.95)
-        let x = frame.minX + frame.width * clampedX
-        guard x.isFinite, upper.isFinite, lower.isFinite, upper < lower else { return nil }
-        let start = CGVector(dx: x, dy: towardTop ? upper : lower)
-        let end = CGVector(dx: x, dy: towardTop ? lower : upper)
-        return (start, end)
-    }
-
-    /// Distant off-screen targets (> 1 viewport away) use a longer bounded stroke
-    /// so retained long pages remain reachable within the scrollto attempt budget (#653).
-    func needsLongScrollStroke(target: CGRect, in viewport: CGRect) -> Bool {
-        guard isFiniteRect(target), !target.isEmpty, isFiniteRect(viewport), !viewport.isEmpty else { return false }
-        let distanceAbove = viewport.minY - target.maxY
-        let distanceBelow = target.minY - viewport.maxY
-        return max(distanceAbove, distanceBelow) > viewport.height
-    }
-
-    /// Detects when a drag in the current horizontal column was absorbed or stalled
-    /// (less than 15% of the drag span in the intended direction) so scrollto can
-    /// try another column (#653).
-    func shouldAdvanceScrollColumn(
-        previous: CGRect,
-        current: CGRect,
-        towardTop: Bool,
-        dragSpan: CGFloat
-    ) -> Bool {
-        guard isFiniteRect(previous), !previous.isEmpty,
-              isFiniteRect(current), !current.isEmpty,
-              dragSpan.isFinite, dragSpan > 0 else { return false }
-        let progress = towardTop ? (current.midY - previous.midY) : (previous.midY - current.midY)
-        return progress < max(12, dragSpan * 0.15)
-    }
-
-    @discardableResult
-    func scrollPage(towardTop: Bool, in frame: CGRect, xFraction: CGFloat = 0.5, longStroke: Bool = false) -> CGFloat {
-        let keyboardElement = app.keyboards.firstMatch
-        let keyboardFrame = keyboardElement.exists ? (try? keyboardElement.snapshot().frame) : nil
-        guard let endpoints = scrollDragEndpoints(
-            towardTop: towardTop,
-            in: frame,
-            keyboard: keyboardFrame,
-            xFraction: xFraction,
-            longStroke: longStroke
-        ) else {
-            Thread.sleep(forTimeInterval: 0.25)
-            return 0
-        }
-        let origin = app.coordinate(withNormalizedOffset: .zero)
-        let from = origin.withOffset(endpoints.from)
-        let to = origin.withOffset(endpoints.to)
-        from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .default, thenHoldForDuration: 0.2)
-        return abs(endpoints.to.dy - endpoints.from.dy)
+        let upper = max(frame.minY + frame.height * topInset, lower - frame.height * travel)
+        guard upper < lower else { return nil }
+        let x = (frame.minX + frame.width * column - window.minX) / window.width
+        return (CGVector(dx: x, dy: (upper - window.minY) / window.height),
+                CGVector(dx: x, dy: (lower - window.minY) / window.height))
     }
 
     /// Whether `target`, or a field inside it, holds the keyboard.
@@ -598,11 +560,11 @@ final class DriverTests: XCTestCase {
     ///
     /// Waiting before the one gesture is not a second gesture.
     func settledFrame(_ target: XCUIElement, within seconds: TimeInterval = 1.0) -> CGRect {
-        var frame = (try? target.snapshot().frame) ?? .zero
+        var frame = target.frame
         let deadline = Date().addingTimeInterval(seconds)
         while Date() < deadline {
             Thread.sleep(forTimeInterval: 0.1)
-            guard let next = try? target.snapshot().frame else { return frame }
+            let next = target.frame
             if next.equalTo(frame) { return frame }
             frame = next
         }
@@ -1054,27 +1016,51 @@ final class DriverTests: XCTestCase {
         case "scrollto":
             let columns: [CGFloat] = [0.5, 0.12, 0.88]
             var columnIndex = 0
-            var previousTargetFrame: CGRect?
-            var previousTowardTop = false
-            var previousDragSpan: CGFloat = 0
+            var previousY: CGFloat?
+            func measure() -> (window: CGRect, viewport: CGRect, keyboard: CGRect?, snapshot: XCUIElementSnapshot)? {
+                guard let snapshot = try? app.snapshot(),
+                      let (windowFrame, content, localKeyboard) = scrollViewport(in: snapshot) else { return nil }
+                var keyboard = localKeyboard
+                if keyboard == nil {
+                    let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+                    guard let tree = try? system.snapshot() else { return nil }
+                    keyboard = keyboardFrame(in: tree, window: windowFrame)
+                }
+                let viewport = unobscuredContent(content, keyboard: keyboard)
+                return (windowFrame, viewport, keyboard, snapshot)
+            }
             for attempt in 0...12 {
-                let viewport = scrollViewport()
+                guard let (windowFrame, viewport, keyboard, snapshot) = measure() else {
+                    Thread.sleep(forTimeInterval: 0.25)
+                    continue
+                }
                 let found = element(containing: arg)
-                if scrollTargetVisible(found, in: viewport) {
+                if let found, scrollTargetVisible(found, in: viewport) {
+                    let current = measure()?.viewport
+                    guard confirmedScrollTarget(found.frame, measuredIn: viewport, current: current) else { continue }
                     check(true, "scrollto \(arg)")
                     return
                 }
                 guard attempt < 12 else { break }
-                let targetFrame = found.flatMap { try? $0.snapshot().frame } ?? .zero
-                if let previous = previousTargetFrame, previousDragSpan > 0,
-                   shouldAdvanceScrollColumn(previous: previous, current: targetFrame, towardTop: previousTowardTop, dragSpan: previousDragSpan) {
+                let targetFrame = found?.frame ?? .null
+                let targetY = targetFrame.midY
+                // A nested scroller or floating control can take the gesture.
+                // Change columns only when the last drag made no visible progress.
+                if let previousY, !targetY.isFinite || abs(targetY - previousY) < 1 {
                     columnIndex = (columnIndex + 1) % columns.count
                 }
-                let towardTop = isFiniteRect(targetFrame) && !targetFrame.isEmpty && isFiniteRect(viewport) && targetFrame.midY < viewport.midY
-                let longStroke = needsLongScrollStroke(target: targetFrame, in: viewport)
-                previousTargetFrame = isFiniteRect(targetFrame) && !targetFrame.isEmpty ? targetFrame : nil
-                previousTowardTop = towardTop
-                previousDragSpan = scrollPage(towardTop: towardTop, in: viewport, xFraction: columns[columnIndex], longStroke: longStroke)
+                let gestureFrame = scrollGestureFrame(in: snapshot, viewport: viewport, target: targetFrame, identifier: found?.identifier ?? "")
+                guard let drag = scrollDrag(in: gestureFrame, window: windowFrame, keyboard: keyboard, column: columns[columnIndex], target: targetFrame) else {
+                    Thread.sleep(forTimeInterval: 0.25)
+                    continue
+                }
+                let towardTop = !targetFrame.isEmpty && targetY < gestureFrame.midY
+                let window = app.windows.firstMatch
+                let upper = window.coordinate(withNormalizedOffset: drag.upper)
+                let lower = window.coordinate(withNormalizedOffset: drag.lower)
+                let (from, to) = towardTop ? (upper, lower) : (lower, upper)
+                from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .default, thenHoldForDuration: 0.2)
+                previousY = targetY
             }
             check(false, "scrollto \(arg)")
         case "swipe":
