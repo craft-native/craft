@@ -15,6 +15,8 @@ import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -393,11 +395,18 @@ class CraftBridge(
 
     // Location tracking
     // CRAFT_LOCATION_FIELDS_START
+    private val locationProviderMode = "{{LOCATION_PROVIDER}}"
+    // CRAFT_GMS_LOCATION_FIELDS_START
     private var fusedLocationClient: FusedLocationProviderClient? = null
     private val locationCallbacks = mutableMapOf<Int, LocationCallback>()
     private val oneShotLocationCallbacks = mutableSetOf<LocationCallback>()
-    private val oneShotLocationHandler = Handler(Looper.getMainLooper())
     private val oneShotLocationTimeouts = mutableMapOf<LocationCallback, Runnable>()
+    // CRAFT_GMS_LOCATION_FIELDS_END
+    private val aospLocationLock = Any()
+    private val aospWatchListeners = mutableMapOf<Int, LocationListener>()
+    private val aospOneShotListeners = mutableSetOf<LocationListener>()
+    private val aospOneShotTimeouts = mutableMapOf<LocationListener, Runnable>()
+    private val oneShotLocationHandler = Handler(Looper.getMainLooper())
     private var watchId = 0
     // CRAFT_LOCATION_FIELDS_END
     private val currentPositionSequence = java.util.concurrent.atomic.AtomicLong(0)
@@ -520,6 +529,7 @@ class CraftBridge(
                     pushNotifications: {{ENABLE_PUSH}},
                     secureStorage: {{ENABLE_SECURE_STORAGE}},
                     geolocation: {{ENABLE_GEOLOCATION}},
+                    locationProvider: '{{LOCATION_PROVIDER}}',
                     crypto: true,
                     locationRecordingOwnership: {{ENABLE_GEOLOCATION}} && ${CraftNative.supportsRecordingOwnership()},
                     locationRecordingIntentIdentity: {{ENABLE_GEOLOCATION}} && ${CraftNative.supportsRecordingIntentIdentity()},
@@ -3058,6 +3068,170 @@ class CraftBridge(
     }
 
     // CRAFT_LOCATION_METHODS_START
+    private fun locationToJson(location: Location): JSONObject = JSONObject().apply {
+        put("latitude", location.latitude)
+        put("longitude", location.longitude)
+        put("accuracy", location.accuracy)
+        put("altitude", location.altitude)
+        put("speed", location.speed)
+        put("heading", location.bearing)
+        put("timestamp", location.time)
+        location.provider?.let { put("provider", it) }
+    }
+
+    private fun aospLocationManager(): LocationManager? =
+        activity.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+
+    private fun enabledAospProviders(manager: LocationManager, gpsOnly: Boolean): List<String> {
+        val candidates = if (gpsOnly) {
+            listOf(LocationManager.GPS_PROVIDER)
+        } else {
+            listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
+        }
+        return candidates.filter { provider ->
+            runCatching { manager.isProviderEnabled(provider) }.getOrDefault(false)
+        }
+    }
+
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun bestLastKnownAospLocation(manager: LocationManager, maxAgeMs: Long, gpsOnly: Boolean): Location? {
+        if (maxAgeMs <= 0L) return null
+        val providers = if (gpsOnly) {
+            listOf(LocationManager.GPS_PROVIDER)
+        } else {
+            listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER)
+        }
+        val now = System.currentTimeMillis()
+        var best: Location? = null
+        for (provider in providers) {
+            val candidate = runCatching { manager.getLastKnownLocation(provider) }.getOrNull() ?: continue
+            if (candidate.time > 0L && now - candidate.time > maxAgeMs) continue
+            if (best == null || candidate.time > best.time) best = candidate
+        }
+        return best
+    }
+
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun getCurrentPositionAosp(
+        optionsJson: String,
+        requestId: Long,
+        resolve: (Location) -> Unit,
+        reject: (String) -> Unit
+    ) {
+        val manager = aospLocationManager()
+        if (manager == null) {
+            reject("Android LocationManager is unavailable")
+            return
+        }
+        val options = runCatching { JSONObject(optionsJson) }.getOrNull()
+        val maxAgeMs = options?.optLong("maximumAge", 60_000L)?.coerceAtLeast(0L) ?: 60_000L
+        val gpsOnly = options?.optBoolean("gpsOnly", false) == true
+
+        bestLastKnownAospLocation(manager, maxAgeMs, gpsOnly)?.let { cached ->
+            resolve(cached)
+            return
+        }
+
+        val providers = enabledAospProviders(manager, gpsOnly)
+        if (providers.isEmpty()) {
+            reject("No AOSP location provider is enabled (GPS/Network)")
+            return
+        }
+
+        val listener = object : LocationListener {
+            override fun onLocationChanged(location: Location) {
+                clearAospOneShotListener(manager, this)
+                if (requestId != currentPositionSequence.get()) return
+                resolve(location)
+            }
+
+            @Deprecated("Required for Android 8-9 LocationListener compatibility")
+            override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+
+            override fun onProviderEnabled(provider: String) {}
+
+            override fun onProviderDisabled(provider: String) {}
+        }
+
+        val timeout = Runnable {
+            val active = synchronized(aospLocationLock) { aospOneShotListeners.contains(listener) }
+            if (!active) return@Runnable
+            clearAospOneShotListener(manager, listener)
+            reject("Location request timed out; AOSP provider returned no position")
+        }
+        synchronized(aospLocationLock) {
+            aospOneShotListeners.add(listener)
+            aospOneShotTimeouts[listener] = timeout
+        }
+        oneShotLocationHandler.postDelayed(timeout, LOCATION_REQUEST_TIMEOUT_MS)
+
+        var registeredAny = false
+        for (provider in providers) {
+            try {
+                manager.requestLocationUpdates(provider, 0L, 0f, listener, Looper.getMainLooper())
+                registeredAny = true
+            } catch (_: Exception) {
+                // Continue trying any remaining enabled AOSP providers.
+            }
+        }
+        if (!registeredAny) {
+            clearAospOneShotListener(manager, listener)
+            reject("Failed to request updates from AOSP LocationManager")
+        }
+    }
+
+    private fun clearAospOneShotListener(manager: LocationManager, listener: LocationListener) {
+        runCatching { manager.removeUpdates(listener) }
+        val timeout = synchronized(aospLocationLock) {
+            aospOneShotListeners.remove(listener)
+            aospOneShotTimeouts.remove(listener)
+        }
+        timeout?.let { oneShotLocationHandler.removeCallbacks(it) }
+    }
+
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun watchPositionAosp(optionsJson: String): Int {
+        val manager = aospLocationManager() ?: return -1
+        val options = runCatching { JSONObject(optionsJson) }.getOrNull()
+        val intervalMs = options?.optLong("intervalMs", 1000L)?.coerceAtLeast(200L) ?: 1000L
+        val minDistanceMeters = options?.optDouble("minDistanceMeters", 0.0)?.toFloat()?.coerceAtLeast(0f) ?: 0f
+        val gpsOnly = options?.optBoolean("gpsOnly", false) == true
+        val providers = enabledAospProviders(manager, gpsOnly)
+        if (providers.isEmpty()) return -1
+
+        val currentWatchId = ++watchId
+        val listener = object : LocationListener {
+            override fun onLocationChanged(location: Location) {
+                val json = locationToJson(location)
+                evaluateJavascriptUnlessClosed(
+                    "window._craftLocationWatch_$currentWatchId && window._craftLocationWatch_$currentWatchId($json)"
+                )
+            }
+
+            @Deprecated("Required for Android 8-9 LocationListener compatibility")
+            override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+
+            override fun onProviderEnabled(provider: String) {}
+
+            override fun onProviderDisabled(provider: String) {}
+        }
+
+        var registeredAny = false
+        for (provider in providers) {
+            try {
+                manager.requestLocationUpdates(provider, intervalMs, minDistanceMeters, listener, Looper.getMainLooper())
+                registeredAny = true
+            } catch (_: Exception) {
+                // Try any remaining enabled provider.
+            }
+        }
+        if (!registeredAny) return -1
+        synchronized(aospLocationLock) {
+            aospWatchListeners[currentWatchId] = listener
+        }
+        return currentWatchId
+    }
+
     @JavascriptInterface
     fun getCurrentPosition(optionsJson: String) {
         if (!requireTrustedPage("getCurrentPosition")) {
@@ -3065,10 +3239,11 @@ class CraftBridge(
             return
         }
         // The task listeners and the fresh-location callback are
-        // CraftNative's, because they are Java interfaces. fusedLocationClient
-        // below is independent from the callbacks owned by watchPosition, so
-        // a one-shot lookup cannot overwrite or clear a continuous watch.
+        // CraftNative's, because they are Java interfaces. One-shot callbacks
+        // are independent from watchPosition so a one-shot lookup cannot
+        // overwrite or clear a continuous watch.
         val requestId = currentPositionSequence.incrementAndGet()
+        // CRAFT_GMS_LOCATION_CLEAR_START
         oneShotLocationCallbacks.forEach { callback ->
             runCatching { fusedLocationClient?.removeLocationUpdates(callback) }
         }
@@ -3077,6 +3252,23 @@ class CraftBridge(
             oneShotLocationHandler.removeCallbacks(timeout)
         }
         oneShotLocationTimeouts.clear()
+        // CRAFT_GMS_LOCATION_CLEAR_END
+        val staleListeners: List<LocationListener>
+        val staleTimeouts: List<Runnable>
+        synchronized(aospLocationLock) {
+            staleListeners = aospOneShotListeners.toList()
+            aospOneShotListeners.clear()
+            staleTimeouts = aospOneShotTimeouts.values.toList()
+            aospOneShotTimeouts.clear()
+        }
+        aospLocationManager()?.let { manager ->
+            staleListeners.forEach { listener ->
+                runCatching { manager.removeUpdates(listener) }
+            }
+        }
+        staleTimeouts.forEach { timeout ->
+            oneShotLocationHandler.removeCallbacks(timeout)
+        }
 
         if (CraftNative.getCurrentPosition(activity)) return
 
@@ -3085,15 +3277,7 @@ class CraftBridge(
         fun resolveLocationRequest(location: Location) {
             if (requestId != currentPositionSequence.get()) return
             if (!settled.compareAndSet(false, true) || closed) return
-            val json = JSONObject().apply {
-                put("latitude", location.latitude)
-                put("longitude", location.longitude)
-                put("accuracy", location.accuracy)
-                put("altitude", location.altitude)
-                put("speed", location.speed)
-                put("heading", location.bearing)
-                put("timestamp", location.time)
-            }
+            val json = locationToJson(location)
             evaluatePromiseJavascript(
                 "window._craftLocationResolve && window._craftLocationResolve($json)"
             )
@@ -3114,7 +3298,20 @@ class CraftBridge(
             return
         }
 
-        if (GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(activity) != ConnectionResult.SUCCESS) {
+        if (locationProviderMode == "aosp") {
+            getCurrentPositionAosp(optionsJson, requestId, ::resolveLocationRequest, { message -> rejectLocationRequest(message) })
+            return
+        }
+
+        // CRAFT_GMS_LOCATION_GET_START
+        val playServicesAvailable = runCatching {
+            GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(activity) == ConnectionResult.SUCCESS
+        }.getOrDefault(false)
+        if (!playServicesAvailable) {
+            if (locationProviderMode == "auto") {
+                getCurrentPositionAosp(optionsJson, requestId, ::resolveLocationRequest, { message -> rejectLocationRequest(message) })
+                return
+            }
             rejectLocationRequest("Google Play Services is unavailable")
             return
         }
@@ -3138,8 +3335,10 @@ class CraftBridge(
         } catch (error: Exception) {
             rejectLocationRequest(error.message ?: "Location lookup failed")
         }
+        // CRAFT_GMS_LOCATION_GET_END
     }
 
+    // CRAFT_GMS_LOCATION_HELPERS_START
     private fun requestFreshLocation(
         client: FusedLocationProviderClient,
         requestId: Long,
@@ -3197,6 +3396,7 @@ class CraftBridge(
             oneShotLocationHandler.removeCallbacks(timeout)
         }
     }
+    // CRAFT_GMS_LOCATION_HELPERS_END
 
     private fun rejectLocation(message: String, code: Int = 2) {
         evaluatePromiseJavascript(
@@ -3210,7 +3410,17 @@ class CraftBridge(
         if (!hasForegroundLocationPermission()) {
             return -1
         }
-        if (GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(activity) != ConnectionResult.SUCCESS) {
+        if (locationProviderMode == "aosp") {
+            return watchPositionAosp(optionsJson)
+        }
+        // CRAFT_GMS_LOCATION_WATCH_START
+        val playServicesAvailable = runCatching {
+            GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(activity) == ConnectionResult.SUCCESS
+        }.getOrDefault(false)
+        if (!playServicesAvailable) {
+            if (locationProviderMode == "auto") {
+                return watchPositionAosp(optionsJson)
+            }
             return -1
         }
 
@@ -3224,15 +3434,7 @@ class CraftBridge(
         val callback = object : LocationCallback() {
             override fun onLocationResult(result: LocationResult) {
                 val location = result.lastLocation ?: return
-                val json = JSONObject().apply {
-                    put("latitude", location.latitude)
-                    put("longitude", location.longitude)
-                    put("accuracy", location.accuracy)
-                    put("altitude", location.altitude)
-                    put("speed", location.speed)
-                    put("heading", location.bearing)
-                    put("timestamp", location.time)
-                }
+                val json = locationToJson(location)
                 evaluateJavascriptUnlessClosed(
                     "window._craftLocationWatch_$currentWatchId && window._craftLocationWatch_$currentWatchId($json)"
                 )
@@ -3245,12 +3447,18 @@ class CraftBridge(
         }
 
         return currentWatchId
+        // CRAFT_GMS_LOCATION_WATCH_END
     }
 
     @JavascriptInterface
     fun clearWatch(watchId: Int) {
+        // CRAFT_GMS_LOCATION_CLEAR_WATCH_START
         locationCallbacks.remove(watchId)?.let {
             fusedLocationClient?.removeLocationUpdates(it)
+        }
+        // CRAFT_GMS_LOCATION_CLEAR_WATCH_END
+        synchronized(aospLocationLock) { aospWatchListeners.remove(watchId) }?.let { listener ->
+            runCatching { aospLocationManager()?.removeUpdates(listener) }
         }
     }
 
@@ -5369,6 +5577,7 @@ class CraftBridge(
         audioFile = null
 
         // CRAFT_LOCATION_CLOSE_START
+        // CRAFT_GMS_LOCATION_CLOSE_START
         locationCallbacks.values.forEach { callback ->
             runCatching { fusedLocationClient?.removeLocationUpdates(callback) }
         }
@@ -5381,6 +5590,29 @@ class CraftBridge(
             oneShotLocationHandler.removeCallbacks(timeout)
         }
         oneShotLocationTimeouts.clear()
+        // CRAFT_GMS_LOCATION_CLOSE_END
+        val activeWatchListeners: List<LocationListener>
+        val activeOneShotListeners: List<LocationListener>
+        val activeOneShotTimeouts: List<Runnable>
+        synchronized(aospLocationLock) {
+            activeWatchListeners = aospWatchListeners.values.toList()
+            aospWatchListeners.clear()
+            activeOneShotListeners = aospOneShotListeners.toList()
+            aospOneShotListeners.clear()
+            activeOneShotTimeouts = aospOneShotTimeouts.values.toList()
+            aospOneShotTimeouts.clear()
+        }
+        aospLocationManager()?.let { manager ->
+            activeWatchListeners.forEach { listener ->
+                runCatching { manager.removeUpdates(listener) }
+            }
+            activeOneShotListeners.forEach { listener ->
+                runCatching { manager.removeUpdates(listener) }
+            }
+        }
+        activeOneShotTimeouts.forEach { timeout ->
+            oneShotLocationHandler.removeCallbacks(timeout)
+        }
         // CRAFT_LOCATION_CLOSE_END
 
         networkCallback?.let { callback ->

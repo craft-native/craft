@@ -11,6 +11,8 @@ import com.google.android.gms.location.FusedLocationProviderClient
 import com.google.android.gms.common.ConnectionResult
 import com.google.android.gms.common.GoogleApiAvailability
 import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
 import android.annotation.SuppressLint
 import android.Manifest
 import android.content.pm.PackageManager
@@ -206,6 +208,7 @@ object CraftNative {
         sensorManager = null
 
         // CRAFT_LOCATION_CLOSE_START
+        // CRAFT_GMS_LOCATION_CLOSE_START
         currentLocationCallbacks.forEach { (callback, client) ->
             runCatching { client.removeLocationUpdates(callback) }
         }
@@ -214,6 +217,21 @@ object CraftNative {
             currentLocationHandler.removeCallbacks(timeout)
         }
         currentLocationTimeouts.clear()
+        // CRAFT_GMS_LOCATION_CLOSE_END
+        val activeAospListeners: List<Pair<LocationListener, LocationManager>>
+        val activeAospTimeouts: List<Runnable>
+        synchronized(aospLocationLock) {
+            activeAospListeners = currentAospLocationListeners.entries.map { it.key to it.value }
+            currentAospLocationListeners.clear()
+            activeAospTimeouts = currentAospLocationTimeouts.values.toList()
+            currentAospLocationTimeouts.clear()
+        }
+        activeAospListeners.forEach { (listener, manager) ->
+            runCatching { manager.removeUpdates(listener) }
+        }
+        activeAospTimeouts.forEach { timeout ->
+            currentLocationHandler.removeCallbacks(timeout)
+        }
         currentPositionSequence.incrementAndGet()
         // CRAFT_LOCATION_CLOSE_END
     }
@@ -2487,11 +2505,96 @@ object CraftNative {
     /** `CraftBridge.REQUEST_LOCATION`, which this has to match. */
     private const val REQUEST_LOCATION = 1003
     // CRAFT_LOCATION_START
+    private const val LOCATION_PROVIDER_MODE = "{{LOCATION_PROVIDER}}"
+    // CRAFT_GMS_LOCATION_FIELDS_START
     private val currentLocationCallbacks = mutableMapOf<LocationCallback, FusedLocationProviderClient>()
-    private val currentLocationHandler = Handler(Looper.getMainLooper())
     private val currentLocationTimeouts = mutableMapOf<LocationCallback, Runnable>()
+    // CRAFT_GMS_LOCATION_FIELDS_END
+    private val aospLocationLock = Any()
+    private val currentAospLocationListeners = mutableMapOf<LocationListener, LocationManager>()
+    private val currentAospLocationTimeouts = mutableMapOf<LocationListener, Runnable>()
+    private val currentLocationHandler = Handler(Looper.getMainLooper())
     private val currentPositionSequence = java.util.concurrent.atomic.AtomicLong(0)
     private const val LOCATION_REQUEST_TIMEOUT_MS = 15_000L
+
+    @SuppressLint("MissingPermission")
+    private fun requestCurrentPositionAosp(
+        activity: Activity,
+        requestId: Long,
+        resolve: (Location) -> Unit,
+        reject: (String?) -> Unit
+    ) {
+        val manager = activity.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        if (manager == null) {
+            reject("Android LocationManager is unavailable")
+            return
+        }
+        val now = System.currentTimeMillis()
+        var best: Location? = null
+        for (provider in listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER)) {
+            val candidate = runCatching { manager.getLastKnownLocation(provider) }.getOrNull() ?: continue
+            if (candidate.time > 0L && now - candidate.time > 60_000L) continue
+            if (best == null || candidate.time > best.time) best = candidate
+        }
+        if (best != null) {
+            resolve(best)
+            return
+        }
+        val enabled = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER).filter { provider ->
+            runCatching { manager.isProviderEnabled(provider) }.getOrDefault(false)
+        }
+        if (enabled.isEmpty()) {
+            reject("No AOSP location provider is enabled (GPS/Network)")
+            return
+        }
+        val listener = object : LocationListener {
+            override fun onLocationChanged(location: Location) {
+                clearCurrentAospLocationListener(manager, this)
+                if (requestId != currentPositionSequence.get()) return
+                resolve(location)
+            }
+
+            @Deprecated("Required for Android 8-9 LocationListener compatibility")
+            override fun onStatusChanged(provider: String?, status: Int, extras: android.os.Bundle?) {}
+
+            override fun onProviderEnabled(provider: String) {}
+
+            override fun onProviderDisabled(provider: String) {}
+        }
+        val timeout = Runnable {
+            val active = synchronized(aospLocationLock) { currentAospLocationListeners.containsKey(listener) }
+            if (!active) return@Runnable
+            clearCurrentAospLocationListener(manager, listener)
+            reject("Location request timed out; AOSP provider returned no position")
+        }
+        synchronized(aospLocationLock) {
+            currentAospLocationListeners[listener] = manager
+            currentAospLocationTimeouts[listener] = timeout
+        }
+        currentLocationHandler.postDelayed(timeout, LOCATION_REQUEST_TIMEOUT_MS)
+        var registeredAny = false
+        for (provider in enabled) {
+            try {
+                manager.requestLocationUpdates(provider, 0L, 0f, listener, activity.mainLooper)
+                registeredAny = true
+            } catch (_: Exception) {
+                // Continue trying any remaining enabled AOSP provider.
+            }
+        }
+        if (!registeredAny) {
+            clearCurrentAospLocationListener(manager, listener)
+            reject("Failed to request updates from AOSP LocationManager")
+        }
+    }
+
+    private fun clearCurrentAospLocationListener(manager: LocationManager, listener: LocationListener) {
+        runCatching { manager.removeUpdates(listener) }
+        val timeout = synchronized(aospLocationLock) {
+            currentAospLocationListeners.remove(listener)
+            currentAospLocationTimeouts.remove(listener)
+        }
+        timeout?.let { currentLocationHandler.removeCallbacks(it) }
+    }
 
     @JvmStatic
     @SuppressLint("MissingPermission")
@@ -2511,6 +2614,7 @@ object CraftNative {
             failLocation(message)
         }
 
+        // CRAFT_GMS_LOCATION_CLEAR_START
         currentLocationCallbacks.forEach { (callback, client) ->
             runCatching { client.removeLocationUpdates(callback) }
         }
@@ -2519,8 +2623,36 @@ object CraftNative {
             currentLocationHandler.removeCallbacks(timeout)
         }
         currentLocationTimeouts.clear()
+        // CRAFT_GMS_LOCATION_CLEAR_END
+        val activeAospListeners: List<Pair<LocationListener, LocationManager>>
+        val activeAospTimeouts: List<Runnable>
+        synchronized(aospLocationLock) {
+            activeAospListeners = currentAospLocationListeners.entries.map { it.key to it.value }
+            currentAospLocationListeners.clear()
+            activeAospTimeouts = currentAospLocationTimeouts.values.toList()
+            currentAospLocationTimeouts.clear()
+        }
+        activeAospListeners.forEach { (listener, manager) ->
+            runCatching { manager.removeUpdates(listener) }
+        }
+        activeAospTimeouts.forEach { timeout ->
+            currentLocationHandler.removeCallbacks(timeout)
+        }
 
-        if (GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(activity) != ConnectionResult.SUCCESS) {
+        if (LOCATION_PROVIDER_MODE == "aosp") {
+            requestCurrentPositionAosp(activity, requestId, ::resolveLocationRequest, ::rejectLocationRequest)
+            return
+        }
+
+        // CRAFT_GMS_LOCATION_GET_START
+        val playServicesAvailable = runCatching {
+            GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(activity) == ConnectionResult.SUCCESS
+        }.getOrDefault(false)
+        if (!playServicesAvailable) {
+            if (LOCATION_PROVIDER_MODE == "auto") {
+                requestCurrentPositionAosp(activity, requestId, ::resolveLocationRequest, ::rejectLocationRequest)
+                return
+            }
             rejectLocationRequest("Google Play Services is unavailable")
             return
         }
@@ -2545,8 +2677,10 @@ object CraftNative {
         } catch (error: Exception) {
             rejectLocationRequest(error.message)
         }
+        // CRAFT_GMS_LOCATION_GET_END
     }
 
+    // CRAFT_GMS_LOCATION_HELPERS_START
     /**
      * The fallback when there is no cached fix.
      *
@@ -2607,6 +2741,7 @@ object CraftNative {
             currentLocationHandler.removeCallbacks(timeout)
         }
     }
+    // CRAFT_GMS_LOCATION_HELPERS_END
     // CRAFT_LOCATION_END
 
     private fun deliverLocation(location: Location) {

@@ -12,8 +12,12 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
 import android.os.BatteryManager
 import android.os.Build
+import android.os.Bundle
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
@@ -257,10 +261,12 @@ object CraftLocationRecordingStore {
         return nested?.takeIf { it.isNotBlank() }?.trim()
     }
 
+    // CRAFT_RECORDING_PROVIDER_CHECK_START
     fun hasFusedLocationProvider(context: Context): Boolean =
         runCatching {
             GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(context) == ConnectionResult.SUCCESS
         }.getOrDefault(false)
+    // CRAFT_RECORDING_PROVIDER_CHECK_END
 
     private fun requireFusedLocationProvider(context: Context, providerAvailable: (Context) -> Boolean) {
         if (!providerAvailable(context)) {
@@ -476,8 +482,11 @@ object CraftLocationRecordingStore {
 }
 
 class LocationRecordingService : Service() {
+    // CRAFT_RECORDING_GMS_FIELDS_START
     private val client by lazy { LocationServices.getFusedLocationProviderClient(this) }
     private var callback: LocationCallback? = null
+    // CRAFT_RECORDING_GMS_FIELDS_END
+    private var aospListener: LocationListener? = null
     private var callbackRecordingId: String? = null
     private var callbackSaver = false
     private var serviceStartId = 0
@@ -624,7 +633,8 @@ class LocationRecordingService : Service() {
         // `auto` can change what the recorder should do without a call: the
         // request is only rebuilt when the mode in use is not the one it was made for.
         val saver = CraftLocationRecordingStore.isPowerSaver(this)
-        if (callback != null && callbackRecordingId == id && callbackSaver == saver) {
+        val hasActiveListener = aospListener != null{{CRAFT_RECORDING_GMS_ACTIVE_EXPR}}
+        if (hasActiveListener && callbackRecordingId == id && callbackSaver == saver) {
             syncPowerReceiver()
             syncPressure()
             return true
@@ -638,6 +648,7 @@ class LocationRecordingService : Service() {
             runCatching { CraftLocationRecordingStore.finish(this, JSONObject().put("expectedId", id)) }
             return false
         }
+        // CRAFT_RECORDING_GMS_START_UPDATES_START
         // Saving power (an ultra): fixes at least 5 m apart and delivered in
         // batches of up to 20 s, each keeping its own time. 5 m stays under
         // the route's 30 s pause gap at any speed that counts as moving
@@ -675,13 +686,69 @@ class LocationRecordingService : Service() {
             runCatching { CraftLocationRecordingStore.finish(this, JSONObject().put("expectedId", id)) }
             false
         }
+        // CRAFT_RECORDING_GMS_START_UPDATES_END
+    }
+
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun startAospUpdates(id: String, saver: Boolean): Boolean {
+        val manager = getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: run {
+            runCatching { CraftLocationRecordingStore.finish(this, JSONObject().put("expectedId", id)) }
+            return false
+        }
+        val providers = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER).filter { provider ->
+            runCatching { manager.isProviderEnabled(provider) }.getOrDefault(false)
+        }
+        if (providers.isEmpty()) {
+            runCatching { CraftLocationRecordingStore.finish(this, JSONObject().put("expectedId", id)) }
+            return false
+        }
+        val listener = object : LocationListener {
+            override fun onLocationChanged(location: Location) {
+                CraftLocationRecordingStore.append(this@LocationRecordingService, location, id)
+            }
+
+            @Deprecated("Required for Android 8-9 LocationListener compatibility")
+            override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+
+            override fun onProviderEnabled(provider: String) {}
+
+            override fun onProviderDisabled(provider: String) {}
+        }
+        aospListener = listener
+        callbackRecordingId = id
+        callbackSaver = saver
+        syncPowerReceiver()
+        syncPressure()
+        val minTimeMs = if (saver) 5_000L else 2_000L
+        val minDistance = if (saver) 5f else 0f
+        var registeredAny = false
+        for (provider in providers) {
+            try {
+                manager.requestLocationUpdates(provider, minTimeMs, minDistance, listener, Looper.getMainLooper())
+                registeredAny = true
+            } catch (_: Exception) {
+                // Try any remaining enabled AOSP provider.
+            }
+        }
+        if (!registeredAny) {
+            stopUpdates()
+            runCatching { CraftLocationRecordingStore.finish(this, JSONObject().put("expectedId", id)) }
+            return false
+        }
+        return true
     }
 
     private fun stopUpdates() {
         pressure?.close()
         pressure = null
+        // CRAFT_RECORDING_GMS_STOP_UPDATES_START
         callback?.let { client.removeLocationUpdates(it) }
         callback = null
+        // CRAFT_RECORDING_GMS_STOP_UPDATES_END
+        aospListener?.let { listener ->
+            runCatching { (getSystemService(Context.LOCATION_SERVICE) as? LocationManager)?.removeUpdates(listener) }
+        }
+        aospListener = null
         callbackRecordingId = null
         callbackSaver = false
         powerReceiver?.let { runCatching { unregisterReceiver(it) } }
@@ -704,7 +771,8 @@ class LocationRecordingService : Service() {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
                 synchronized(CraftLocationRecordingStore) {
-                    if (callback != null && CraftLocationRecordingStore.isPowerSaver(this@LocationRecordingService) != callbackSaver) startUpdates()
+                    val active = aospListener != null{{CRAFT_RECORDING_GMS_ACTIVE_EXPR}}
+                    if (active && CraftLocationRecordingStore.isPowerSaver(this@LocationRecordingService) != callbackSaver) startUpdates()
                 }
             }
         }

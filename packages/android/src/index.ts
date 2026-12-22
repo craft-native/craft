@@ -199,6 +199,14 @@ export interface CraftAndroidConfig {
   enableSecureStorage?: boolean
   enableGeolocation?: boolean
   enableBackgroundLocation?: boolean
+  /**
+   * Android geolocation backend (#680):
+   * - `'gms'` (default): Google Play Services `FusedLocationProviderClient`
+   * - `'aosp'`: pure AOSP `android.location.LocationManager` (`GPS_PROVIDER` / `NETWORK_PROVIDER`),
+   *   omitting `play-services-location` for zero-GMS devices and automotive head units
+   * - `'auto'`: prefer Play Services when present, falling back to AOSP `LocationManager` at runtime
+   */
+  locationProvider?: 'gms' | 'aosp' | 'auto'
   /** Foreground raw Android sensors on native screens; separate from iOS fused motion. */
   enableMotionSensors?: boolean
   /** Foreground pressure and session-relative altitude; does not enable background recording. */
@@ -744,6 +752,12 @@ function validateAndroidConfig(config: CraftAndroidConfig): void {
   }
   if (config.appearance !== undefined && !['light', 'dark', 'system'].includes(config.appearance)) {
     throw new Error(`Unknown Android appearance: ${config.appearance}. Expected light, dark, or system.`)
+  }
+  if (config.locationProvider !== undefined && !['gms', 'aosp', 'auto'].includes(config.locationProvider)) {
+    throw new Error(`Unknown Android locationProvider: ${config.locationProvider}. Expected gms, aosp, or auto.`)
+  }
+  if (config.renderer === 'native' && config.locationProvider === 'aosp' && (config.enableGeolocation || config.enableBackgroundLocation)) {
+    throw new Error('Android locationProvider: "aosp" is currently supported for WebView builds (renderer: "web")')
   }
   if (config.tintColor !== undefined && !/^#[0-9a-f]{6}$/i.test(config.tintColor))
     throw new Error('Android tintColor must be a #RRGGBB color')
@@ -1580,6 +1594,8 @@ internal class CraftNativeMapView(context: Context) : FrameLayout(context) {
 
   const mlKitEnabled = config.renderer !== 'native' && Boolean(config.enableMLKit || config.enableQRScanner)
   const locationEnabled = Boolean(config.enableGeolocation || config.enableBackgroundLocation)
+  const locationProvider = config.locationProvider ?? 'gms'
+  const usesGmsLocation = locationEnabled && locationProvider !== 'aosp'
   const biometricEnabled = Boolean(config.enableBiometric)
   const reviewEnabled = Boolean(config.enableAppReview)
   const billingEnabled = Boolean(config.enableInAppPurchase)
@@ -1601,6 +1617,7 @@ internal class CraftNativeMapView(context: Context) : FrameLayout(context) {
     .replace(/\{\{ENABLE_FILE_DOWNLOAD\}\}/g, String(Boolean(config.enableFileDownload)))
     .replace(/\{\{ENABLE_GEOLOCATION\}\}/g, String(Boolean(config.enableGeolocation)))
     .replace(/\{\{ENABLE_BACKGROUND_LOCATION\}\}/g, String(Boolean(config.enableBackgroundLocation)))
+    .replace(/\{\{LOCATION_PROVIDER\}\}/g, locationProvider)
     .replace(/\{\{ENABLE_KEEP_AWAKE\}\}/g, String(Boolean(config.enableKeepAwake)))
     .replace(/\{\{ENABLE_DEEP_LINKS\}\}/g, String(Boolean(config.enableDeepLinks)))
     .replace(/\{\{ENABLE_HEALTH_CONNECT\}\}/g, String(Boolean(config.enableHealthConnect)))
@@ -1689,6 +1706,19 @@ internal class CraftNativeMapView(context: Context) : FrameLayout(context) {
         throw IllegalStateException("Geolocation is disabled")
     }`)
   }
+  else if (locationProvider === 'aosp') {
+    // Pure AOSP LocationManager: strip Google Play Services imports and FusedLocationProviderClient blocks
+    // so the resolved APK carries zero com.google.android.gms dependencies (#680).
+    craftBridge = craftBridge
+      .replace(/^import com\.google\.android\.gms\.(?:location|common)\..*\n/gm, '')
+      .replace(/    \/\/ CRAFT_GMS_LOCATION_FIELDS_START[\s\S]*?    \/\/ CRAFT_GMS_LOCATION_FIELDS_END\n?/g, '')
+      .replace(/        \/\/ CRAFT_GMS_LOCATION_CLEAR_START[\s\S]*?        \/\/ CRAFT_GMS_LOCATION_CLEAR_END\n?/g, '')
+      .replace(/        \/\/ CRAFT_GMS_LOCATION_GET_START[\s\S]*?        \/\/ CRAFT_GMS_LOCATION_GET_END\n?/g, '')
+      .replace(/    \/\/ CRAFT_GMS_LOCATION_HELPERS_START[\s\S]*?    \/\/ CRAFT_GMS_LOCATION_HELPERS_END\n?/g, '')
+      .replace(/        \/\/ CRAFT_GMS_LOCATION_WATCH_START[\s\S]*?        \/\/ CRAFT_GMS_LOCATION_WATCH_END/g, '        return -1')
+      .replace(/        \/\/ CRAFT_GMS_LOCATION_CLEAR_WATCH_START[\s\S]*?        \/\/ CRAFT_GMS_LOCATION_CLEAR_WATCH_END\n?/g, '')
+      .replace(/        \/\/ CRAFT_GMS_LOCATION_CLOSE_START[\s\S]*?        \/\/ CRAFT_GMS_LOCATION_CLOSE_END\n?/g, '')
+  }
   if (!reviewEnabled) {
     craftBridge = craftBridge
       .replace(/^import com\.google\.android\.play\.core\.review\..*\n/gm, '')
@@ -1773,6 +1803,7 @@ internal class CraftNativeMapView(context: Context) : FrameLayout(context) {
   // know a name chosen here — so this one file is deliberately not templated
   // and deliberately not under packagePath.
   let craftNative = readFileSync(join(TEMPLATES_DIR, 'CraftNative.kt.template'), 'utf-8')
+    .replace(/\{\{LOCATION_PROVIDER\}\}/g, locationProvider)
   if (!biometricEnabled) {
     craftNative = craftNative
       .replace(/^import androidx\.biometric\..*\n/gm, '')
@@ -1791,6 +1822,15 @@ internal class CraftNativeMapView(context: Context) : FrameLayout(context) {
     fun requestCurrentPosition(activity: Activity) {
         failLocation("Geolocation is disabled")
     }`)
+  }
+  else if (locationProvider === 'aosp') {
+    craftNative = craftNative
+      .replace(/^import com\.google\.android\.gms\.(?:location|common)\..*\n/gm, '')
+      .replace(/        \/\/ CRAFT_GMS_LOCATION_CLOSE_START[\s\S]*?        \/\/ CRAFT_GMS_LOCATION_CLOSE_END\n?/g, '')
+      .replace(/    \/\/ CRAFT_GMS_LOCATION_FIELDS_START[\s\S]*?    \/\/ CRAFT_GMS_LOCATION_FIELDS_END\n?/g, '')
+      .replace(/        \/\/ CRAFT_GMS_LOCATION_CLEAR_START[\s\S]*?        \/\/ CRAFT_GMS_LOCATION_CLEAR_END\n?/g, '')
+      .replace(/        \/\/ CRAFT_GMS_LOCATION_GET_START[\s\S]*?        \/\/ CRAFT_GMS_LOCATION_GET_END\n?/g, '')
+      .replace(/    \/\/ CRAFT_GMS_LOCATION_HELPERS_START[\s\S]*?    \/\/ CRAFT_GMS_LOCATION_HELPERS_END\n?/g, '')
   }
   if (!reviewEnabled) {
     craftNative = craftNative
@@ -1835,8 +1875,43 @@ internal class CraftNativeMapView(context: Context) : FrameLayout(context) {
   }
   const locationServiceFile = join(nativeDir, 'LocationRecordingService.kt')
   if (config.enableGeolocation || config.enableBackgroundLocation) {
-    const serviceTemplate = readFileSync(join(TEMPLATES_DIR, 'LocationRecordingService.kt.template'), 'utf-8')
-    writeFileSync(locationServiceFile, serviceTemplate.replace(/\{\{PACKAGE_NAME\}\}/g, finalPackageName))
+    let serviceSource = readFileSync(join(TEMPLATES_DIR, 'LocationRecordingService.kt.template'), 'utf-8')
+      .replace(/\{\{PACKAGE_NAME\}\}/g, finalPackageName)
+    if (locationProvider === 'aosp') {
+      serviceSource = serviceSource
+        .replace(/^import com\.google\.android\.gms\.(?:location|common)\..*\n/gm, '')
+        .replace(/    \/\/ CRAFT_RECORDING_PROVIDER_CHECK_START[\s\S]*?    \/\/ CRAFT_RECORDING_PROVIDER_CHECK_END/, () => `    fun hasFusedLocationProvider(context: Context): Boolean =
+        runCatching {
+            val manager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return false
+            manager.isProviderEnabled(LocationManager.GPS_PROVIDER) || manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+        }.getOrDefault(false)`)
+        .replace(/    \/\/ CRAFT_RECORDING_GMS_FIELDS_START[\s\S]*?    \/\/ CRAFT_RECORDING_GMS_FIELDS_END\n?/g, '')
+        .replace(/\{\{CRAFT_RECORDING_GMS_ACTIVE_EXPR\}\}/g, '')
+        .replace(/        \/\/ CRAFT_RECORDING_GMS_START_UPDATES_START[\s\S]*?        \/\/ CRAFT_RECORDING_GMS_START_UPDATES_END/, () => '        return startAospUpdates(id, saver)')
+        .replace(/        \/\/ CRAFT_RECORDING_GMS_STOP_UPDATES_START[\s\S]*?        \/\/ CRAFT_RECORDING_GMS_STOP_UPDATES_END\n?/g, '')
+    }
+    else if (locationProvider === 'auto') {
+      serviceSource = serviceSource
+        .replace(/    \/\/ CRAFT_RECORDING_PROVIDER_CHECK_START[\s\S]*?    \/\/ CRAFT_RECORDING_PROVIDER_CHECK_END/, () => `    fun hasPlayServicesLocation(context: Context): Boolean =
+        runCatching {
+            GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(context) == ConnectionResult.SUCCESS
+        }.getOrDefault(false)
+
+    fun hasFusedLocationProvider(context: Context): Boolean =
+        hasPlayServicesLocation(context) || runCatching {
+            val manager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return false
+            manager.isProviderEnabled(LocationManager.GPS_PROVIDER) || manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+        }.getOrDefault(false)`)
+        .replace(/\{\{CRAFT_RECORDING_GMS_ACTIVE_EXPR\}\}/g, ' || callback != null')
+        .replace(/        \/\/ CRAFT_RECORDING_GMS_START_UPDATES_START/, () => `        if (!CraftLocationRecordingStore.hasPlayServicesLocation(this)) {
+            return startAospUpdates(id, saver)
+        }`)
+    }
+    else {
+      serviceSource = serviceSource
+        .replace(/\{\{CRAFT_RECORDING_GMS_ACTIVE_EXPR\}\}/g, ' || callback != null')
+    }
+    writeFileSync(locationServiceFile, serviceSource)
   }
   else {
     rmSync(locationServiceFile, { force: true })
@@ -2143,7 +2218,7 @@ ${cleartextDomains.map(d => `        <domain includeSubdomains="false">${escapeX
     .replace(/\{\{SECURE_STORAGE_MIGRATION_DEPENDENCY\}\}/g, config.enableSecureStorage
       ? '    // Reads secure values stored by Craft v0.0.565 and earlier, once (CraftSecurePreferences.migrateLegacy)\n    implementation("androidx.security:security-crypto:1.1.0-alpha06")'
       : '')
-    .replace(/\{\{LOCATION_DEPENDENCY\}\}/g, config.enableGeolocation || config.enableBackgroundLocation
+    .replace(/\{\{LOCATION_DEPENDENCY\}\}/g, usesGmsLocation
       ? '    implementation("com.google.android.gms:play-services-location:21.1.0")'
       : '')
     .replace(/\{\{REVIEW_DEPENDENCIES\}\}/g, config.enableAppReview
