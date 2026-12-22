@@ -721,7 +721,7 @@ pub fn applyConfigToWindow(allocator: std.mem.Allocator, window: ?*anyopaque, co
         if (macos.msgSendBool1Sel(win, "respondsToSelector:", macos.sel("setToolbarStyle:"))) {
             const set_style: *const fn (macos.objc.id, macos.objc.SEL, c_long) callconv(.c) void =
                 @ptrCast(&macos.objc.objc_msgSend);
-            set_style(win, macos.sel("setToolbarStyle:"), @intFromEnum(style));
+            set_style(win, macos.sel("setToolbarStyle:"), @backingInt(style));
         }
         if (style == .preference) {
             const set_vis: *const fn (macos.objc.id, macos.objc.SEL, c_long) callconv(.c) void =
@@ -776,7 +776,7 @@ pub fn applyConfigToWindow(allocator: std.mem.Allocator, window: ?*anyopaque, co
 
     const mode = record.config.display_mode orelse DisplayMode.defaultFor(effective_style);
     macos.msgSendVoid1(toolbar, "setDelegate:", delegate);
-    macos.msgSendVoid1Ulong(toolbar, "setDisplayMode:", @intFromEnum(mode));
+    macos.msgSendVoid1Ulong(toolbar, "setDisplayMode:", @backingInt(mode));
     macos.msgSendVoid1(toolbar, "setAllowsUserCustomization:", record.config.allows_user_customization);
     macos.msgSendVoid1(toolbar, "setAutosavesConfiguration:", false);
     macos.msgSendVoid1(toolbar, "setShowsBaselineSeparator:", record.config.shows_baseline_separator);

@@ -592,7 +592,7 @@ pub fn showForWindow(allocator: std.mem.Allocator, window: ?*anyopaque, json_dat
 
     const set_behavior: *const fn (macos.objc.id, macos.objc.SEL, c_long) callconv(.c) void =
         @ptrCast(&macos.objc.objc_msgSend);
-    set_behavior(popover, macos.sel("setBehavior:"), @intFromEnum(cfg.behavior));
+    set_behavior(popover, macos.sel("setBehavior:"), @backingInt(cfg.behavior));
     macos.msgSendVoid1(popover, "setAnimates:", effectiveAnimate(cfg.animates, macos.shouldReduceMotion()));
     macos.msgSendVoid1Size(popover, "setContentSize:", .{ .width = cfg.width, .height = cfg.height });
     macos.msgSendVoid1(popover, "setContentViewController:", vc);
