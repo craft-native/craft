@@ -1,8 +1,73 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const bridge_error = @import("bridge_error.zig");
+const capabilities = @import("capabilities.zig");
 
 const BridgeError = bridge_error.BridgeError;
+
+/// Every action `DialogBridge.handleMessageWithData` dispatches on.
+pub const A = struct {
+    pub const open_file = "openFile";
+    pub const open_files = "openFiles";
+    pub const open_folder = "openFolder";
+    pub const save_file = "saveFile";
+    pub const show_alert = "showAlert";
+    pub const show_confirm = "showConfirm";
+    pub const show_color_picker = "showColorPicker";
+    pub const request_folder_access = "requestFolderAccess";
+    pub const granted_folders = "grantedFolders";
+    pub const revoke_folder_access = "revokeFolderAccess";
+};
+
+/// Capability table for `dialog` on macOS (`DialogBridge`).
+pub const capability_actions = [_]capabilities.ActionDecl{
+    .{ .name = A.open_file, .reply = .result },
+    .{ .name = A.open_files, .reply = .result },
+    .{ .name = A.open_folder, .reply = .result },
+    .{ .name = A.save_file, .reply = .result },
+    .{ .name = A.show_alert, .reply = .result },
+    .{ .name = A.show_confirm, .reply = .result },
+    .{ .name = A.show_color_picker, .reply = .result },
+    .{ .name = A.request_folder_access, .reply = .result },
+    .{ .name = A.granted_folders, .reply = .result },
+    .{ .name = A.revoke_folder_access, .reply = .result },
+};
+
+/// Capability table for `dialog` on Linux and Windows (`desktop_dialog.zig`).
+/// File pickers and alert/confirm dialogs are native; the color panel and
+/// security-scoped folder bookmarks are macOS-only.
+pub const desktop_capability_actions = [_]capabilities.ActionDecl{
+    .{ .name = A.open_file, .reply = .result },
+    .{ .name = A.open_files, .reply = .result },
+    .{ .name = A.open_folder, .reply = .result },
+    .{ .name = A.save_file, .reply = .result },
+    .{ .name = A.show_alert, .reply = .result },
+    .{ .name = A.show_confirm, .reply = .result },
+    .{
+        .name = A.show_color_picker,
+        .reply = .result,
+        .status = .unavailable,
+        .reason = "native color picker dialog is macOS-only",
+    },
+    .{
+        .name = A.request_folder_access,
+        .reply = .result,
+        .status = .unavailable,
+        .reason = "security-scoped folder bookmarks are macOS-only",
+    },
+    .{
+        .name = A.granted_folders,
+        .reply = .result,
+        .status = .unavailable,
+        .reason = "security-scoped folder bookmarks are macOS-only",
+    },
+    .{
+        .name = A.revoke_folder_access,
+        .reply = .result,
+        .status = .unavailable,
+        .reason = "security-scoped folder bookmarks are macOS-only",
+    },
+};
 
 /// Parse the dialog options payload using the JSON parser. Earlier each
 /// fn re-rolled its own `indexOf("\"title\":\"")` walk that broke on
@@ -242,25 +307,25 @@ pub const DialogBridge = struct {
     }
 
     pub fn handleMessageWithData(self: *Self, action: []const u8, data: ?[]const u8) !void {
-        if (std.mem.eql(u8, action, "openFile")) {
+        if (std.mem.eql(u8, action, A.open_file)) {
             try self.openFile(data);
-        } else if (std.mem.eql(u8, action, "openFiles")) {
+        } else if (std.mem.eql(u8, action, A.open_files)) {
             try self.openFiles(data);
-        } else if (std.mem.eql(u8, action, "openFolder")) {
+        } else if (std.mem.eql(u8, action, A.open_folder)) {
             try self.openFolder(data);
-        } else if (std.mem.eql(u8, action, "saveFile")) {
+        } else if (std.mem.eql(u8, action, A.save_file)) {
             try self.saveFile(data);
-        } else if (std.mem.eql(u8, action, "showAlert")) {
+        } else if (std.mem.eql(u8, action, A.show_alert)) {
             try self.showAlert(data);
-        } else if (std.mem.eql(u8, action, "showConfirm")) {
+        } else if (std.mem.eql(u8, action, A.show_confirm)) {
             try self.showConfirm(data);
-        } else if (std.mem.eql(u8, action, "showColorPicker")) {
+        } else if (std.mem.eql(u8, action, A.show_color_picker)) {
             try self.showColorPicker(data);
-        } else if (std.mem.eql(u8, action, "requestFolderAccess")) {
+        } else if (std.mem.eql(u8, action, A.request_folder_access)) {
             try self.requestFolderAccess(data);
-        } else if (std.mem.eql(u8, action, "grantedFolders")) {
+        } else if (std.mem.eql(u8, action, A.granted_folders)) {
             try self.grantedFolders();
-        } else if (std.mem.eql(u8, action, "revokeFolderAccess")) {
+        } else if (std.mem.eql(u8, action, A.revoke_folder_access)) {
             try self.revokeFolderAccess(data);
         } else {
             return BridgeError.UnknownAction;

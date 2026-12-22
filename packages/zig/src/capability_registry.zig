@@ -22,9 +22,11 @@ const bridge_app = @import("bridge_app.zig");
 const bridge_autolaunch = @import("bridge_autolaunch.zig");
 const bridge_capabilities = @import("bridge_capabilities.zig");
 const bridge_clipboard = @import("bridge_clipboard_actions.zig");
+const bridge_dialog = @import("bridge_dialog.zig");
 const bridge_fs = @import("bridge_fs.zig");
 const bridge_haptics = @import("bridge_haptics.zig");
 const bridge_log = @import("bridge_log.zig");
+const bridge_menu = @import("bridge_menu.zig");
 const bridge_prefs = @import("bridge_prefs_actions.zig");
 const bridge_screen = @import("bridge_screen_actions.zig");
 const bridge_shell = @import("bridge_shell.zig");
@@ -55,7 +57,7 @@ pub const registry = [_]capabilities.NamespaceDecl{
     .{ .name = "continuityCamera", .status = .undeclared },
     .{ .name = "coreml", .status = .undeclared },
     .{ .name = "crashReporter", .status = .undeclared },
-    .{ .name = "dialog", .status = .undeclared },
+    .{ .name = "dialog", .status = .declared, .actions = &bridge_dialog.capability_actions },
     .{ .name = "dragOut", .status = .undeclared },
     .{ .name = "fileAssociations", .status = .undeclared },
     .{ .name = "focus", .status = .undeclared },
@@ -69,7 +71,7 @@ pub const registry = [_]capabilities.NamespaceDecl{
     .{ .name = "localServer", .status = .undeclared },
     .{ .name = "location", .status = .undeclared },
     .{ .name = "log", .status = .declared, .actions = &bridge_log.capability_actions },
-    .{ .name = "menu", .status = .undeclared },
+    .{ .name = "menu", .status = .declared, .actions = &bridge_menu.capability_actions },
     .{ .name = "menubarCollapse", .status = .undeclared },
     .{ .name = "midi", .status = .undeclared },
     .{ .name = "nativeUI", .status = .undeclared },
@@ -144,10 +146,10 @@ pub const linux_registry = [_]capabilities.NamespaceDecl{
     .{ .name = "autoLaunch", .status = .declared, .actions = &bridge_autolaunch.capability_actions },
     .{ .name = "capabilities", .status = .declared, .actions = &bridge_capabilities.capability_actions },
     .{ .name = "clipboard", .status = .declared, .actions = &desktop_clipboard_actions },
-    .{ .name = "dialog", .status = .undeclared },
+    .{ .name = "dialog", .status = .declared, .actions = &bridge_dialog.desktop_capability_actions },
     .{ .name = "fs", .status = .declared, .actions = &bridge_fs.desktop_capability_actions },
     .{ .name = "log", .status = .declared, .actions = &bridge_log.capability_actions },
-    .{ .name = "menu", .status = .undeclared },
+    .{ .name = "menu", .status = .declared, .actions = &bridge_menu.desktop_capability_actions },
     .{ .name = "nativeUI", .status = .undeclared },
     .{ .name = "notification", .status = .undeclared },
     .{ .name = "prefs", .status = .declared, .actions = &bridge_prefs.capability_actions },
@@ -163,11 +165,11 @@ pub const windows_registry = [_]capabilities.NamespaceDecl{
     .{ .name = "autoLaunch", .status = .declared, .actions = &bridge_autolaunch.capability_actions },
     .{ .name = "capabilities", .status = .declared, .actions = &bridge_capabilities.capability_actions },
     .{ .name = "clipboard", .status = .declared, .actions = &desktop_clipboard_actions },
-    .{ .name = "dialog", .status = .undeclared },
+    .{ .name = "dialog", .status = .declared, .actions = &bridge_dialog.desktop_capability_actions },
     .{ .name = "fileDrop", .status = .undeclared },
     .{ .name = "fs", .status = .declared, .actions = &bridge_fs.desktop_capability_actions },
     .{ .name = "log", .status = .declared, .actions = &bridge_log.capability_actions },
-    .{ .name = "menu", .status = .undeclared },
+    .{ .name = "menu", .status = .declared, .actions = &bridge_menu.desktop_capability_actions },
     .{ .name = "nativeUI", .status = .undeclared },
     .{ .name = "notification", .status = .undeclared },
     .{ .name = "prefs", .status = .declared, .actions = &bridge_prefs.capability_actions },

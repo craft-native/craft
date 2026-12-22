@@ -49,7 +49,9 @@ const declared_sources = [_]struct {
     .{ .namespace = "haptics", .path = "src/bridge_haptics.zig", .source = @embedFile("src/bridge_haptics.zig") },
     .{ .namespace = "log", .path = "src/bridge_log.zig", .source = @embedFile("src/bridge_log.zig") },
     .{ .namespace = "autoLaunch", .path = "src/bridge_autolaunch.zig", .source = @embedFile("src/bridge_autolaunch.zig") },
+    .{ .namespace = "dialog", .path = "src/bridge_dialog.zig", .source = @embedFile("src/bridge_dialog.zig") },
     .{ .namespace = "fs", .path = "src/bridge_fs.zig", .source = @embedFile("src/bridge_fs.zig") },
+    .{ .namespace = "menu", .path = "src/bridge_menu.zig", .source = @embedFile("src/bridge_menu.zig") },
     .{ .namespace = "shell", .path = "src/bridge_shell.zig", .source = @embedFile("src/bridge_shell.zig") },
     .{ .namespace = "timers", .path = "src/bridge_timers.zig", .source = @embedFile("src/bridge_timers.zig") },
     .{
@@ -78,7 +80,7 @@ const windows_dispatcher_source = @embedFile("src/windows.zig");
 /// A ratchet, not a target. It exists so `undeclared` cannot quietly become
 /// where surfaces go to avoid being audited — the number may only ever be
 /// lowered, and lowering it is what "declaring a namespace" costs.
-const max_undeclared: usize = 40;
+const max_undeclared: usize = 38;
 
 /// The injected bridge script, so the channel list can be checked against the
 /// events the page actually subscribes to.
@@ -515,6 +517,8 @@ const field_checked = [_]struct {
     .{ .namespace = "localServer", .source = @embedFile("src/bridge_local_server.zig") },
     .{ .namespace = "haptics", .source = @embedFile("src/bridge_haptics.zig") },
     .{ .namespace = "log", .source = @embedFile("src/bridge_log.zig") },
+    .{ .namespace = "dialog", .source = @embedFile("src/bridge_dialog.zig") },
+    .{ .namespace = "menu", .source = @embedFile("src/bridge_menu.zig") },
     .{ .namespace = "shell", .source = @embedFile("src/bridge_shell.zig") },
 };
 
@@ -553,6 +557,11 @@ fn bridgeKnowsField(source: []const u8, name: []const u8) bool {
     var quoted_buf: [96]u8 = undefined;
     const quoted = std.fmt.bufPrint(&quoted_buf, "\"{s}\"", .{name}) catch return true;
     if (std.mem.indexOf(u8, source, quoted) != null) return true;
+
+    // Raw JSON needle inside a Zig string literal (`"\"itemId\":\""`).
+    var escaped_buf: [96]u8 = undefined;
+    const escaped = std.fmt.bufPrint(&escaped_buf, "\\\"{s}\\\"", .{name}) catch return true;
+    if (std.mem.indexOf(u8, source, escaped) != null) return true;
 
     // A struct field: the name at the start of an indented line, followed by a
     // colon. Anchored on the newline so `path:` inside `filePath:` or a
@@ -613,6 +622,12 @@ const field_exempt = [_]struct {
         .why = "delegates to `deviceAddress`, which accepts both \"id\" and \"address\"",
     },
     .{ .namespace = "bluetooth", .action = "disconnectDevice", .field = "id", .why = "same helper" },
+    .{
+        .namespace = "menu",
+        .action = "removeMenuItem",
+        .field = "itemId",
+        .why = "delegates to `removeMenuItemImpl`, which reads \"itemId\"",
+    },
 };
 
 fn isExempt(namespace: []const u8, action: []const u8, field: []const u8) bool {
@@ -791,10 +806,18 @@ test "Linux and Windows capability registries match their real dispatchers and o
     try testing.expectEqual(registry_mod.linux_registry.len, linux_ns.count());
     try testing.expectEqualStrings("declared", linux_ns.get("capabilities").?.object.get("status").?.string);
     try testing.expectEqualStrings("declared", linux_ns.get("autoLaunch").?.object.get("status").?.string);
+    try testing.expectEqualStrings("declared", linux_ns.get("dialog").?.object.get("status").?.string);
+    try testing.expectEqualStrings("live", linux_ns.get("dialog").?.object.get("actions").?.object.get("openFile").?.object.get("status").?.string);
+    try testing.expectEqualStrings("unavailable", linux_ns.get("dialog").?.object.get("actions").?.object.get("showColorPicker").?.object.get("status").?.string);
+    try testing.expectEqualStrings("unavailable", linux_ns.get("dialog").?.object.get("actions").?.object.get("requestFolderAccess").?.object.get("status").?.string);
     try testing.expectEqualStrings("declared", linux_ns.get("fs").?.object.get("status").?.string);
     try testing.expectEqualStrings("unavailable", linux_ns.get("fs").?.object.get("actions").?.object.get("watch").?.object.get("status").?.string);
     try testing.expectEqualStrings("unavailable", linux_ns.get("fs").?.object.get("actions").?.object.get("unwatch").?.object.get("status").?.string);
     try testing.expectEqualStrings("declared", linux_ns.get("log").?.object.get("status").?.string);
+    try testing.expectEqualStrings("declared", linux_ns.get("menu").?.object.get("status").?.string);
+    try testing.expectEqualStrings("live", linux_ns.get("menu").?.object.get("actions").?.object.get("setAppMenu").?.object.get("status").?.string);
+    try testing.expectEqualStrings("unavailable", linux_ns.get("menu").?.object.get("actions").?.object.get("popup").?.object.get("status").?.string);
+    try testing.expectEqualStrings("unavailable", linux_ns.get("menu").?.object.get("actions").?.object.get("setDockMenu").?.object.get("status").?.string);
     try testing.expectEqualStrings("declared", linux_ns.get("prefs").?.object.get("status").?.string);
     try testing.expectEqualStrings("declared", linux_ns.get("shell").?.object.get("status").?.string);
     try testing.expectEqualStrings("declared", linux_ns.get("tray").?.object.get("status").?.string);
@@ -810,6 +833,10 @@ test "Linux and Windows capability registries match their real dispatchers and o
     const win_ns = win_parsed.value.object.get("namespaces").?.object;
     try testing.expectEqual(registry_mod.windows_registry.len, win_ns.count());
     try testing.expect(win_ns.get("fileDrop") != null);
+    try testing.expectEqualStrings("declared", win_ns.get("dialog").?.object.get("status").?.string);
+    try testing.expectEqualStrings("unavailable", win_ns.get("dialog").?.object.get("actions").?.object.get("showColorPicker").?.object.get("status").?.string);
+    try testing.expectEqualStrings("declared", win_ns.get("menu").?.object.get("status").?.string);
+    try testing.expectEqualStrings("unavailable", win_ns.get("menu").?.object.get("actions").?.object.get("popup").?.object.get("status").?.string);
     try testing.expectEqualStrings("declared", win_ns.get("tray").?.object.get("status").?.string);
     try testing.expect(win_ns.get("appleScript") == null);
     try testing.expect(win_ns.get("touchbar") == null);

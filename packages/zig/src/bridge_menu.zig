@@ -30,12 +30,76 @@ pub const MenuItem = struct {
     submenu: ?[]MenuItem = null,
 };
 
+/// Every action `MenuBridge.handleMessageInternal` dispatches on.
+pub const A = struct {
+    pub const set_app_menu = "setAppMenu";
+    pub const set_application_menu = "setApplicationMenu";
+    pub const set_dock_menu = "setDockMenu";
+    pub const add_menu_item = "addMenuItem";
+    pub const remove_menu_item = "removeMenuItem";
+    pub const enable_menu_item = "enableMenuItem";
+    pub const disable_menu_item = "disableMenuItem";
+    pub const check_menu_item = "checkMenuItem";
+    pub const uncheck_menu_item = "uncheckMenuItem";
+    pub const set_menu_item_label = "setMenuItemLabel";
+    pub const clear_dock_menu = "clearDockMenu";
+    pub const popup = "popup";
+};
+
+/// Capability table for `menu` on macOS (`MenuBridge`).
+pub const capability_actions = [_]capabilities.ActionDecl{
+    .{ .name = A.set_app_menu, .reply = .none },
+    .{ .name = A.set_application_menu, .reply = .none },
+    .{ .name = A.set_dock_menu, .reply = .none },
+    .{ .name = A.add_menu_item, .reply = .none },
+    .{ .name = A.remove_menu_item, .reply = .none },
+    .{ .name = A.enable_menu_item, .reply = .none },
+    .{ .name = A.disable_menu_item, .reply = .none },
+    .{ .name = A.check_menu_item, .reply = .none },
+    .{ .name = A.uncheck_menu_item, .reply = .none },
+    .{ .name = A.set_menu_item_label, .reply = .none },
+    .{ .name = A.clear_dock_menu, .reply = .none },
+    .{ .name = A.popup, .reply = .result },
+};
+
+/// Capability table for `menu` on Linux and Windows (`linux_desktop.zig` / `windows_desktop.zig`).
+/// Application menu bar actions are native; Dock menus and NSMenu popup are macOS-only.
+pub const desktop_capability_actions = [_]capabilities.ActionDecl{
+    .{ .name = A.set_app_menu, .reply = .none },
+    .{ .name = A.set_application_menu, .reply = .none },
+    .{
+        .name = A.set_dock_menu,
+        .reply = .none,
+        .status = .unavailable,
+        .reason = "Dock menu is macOS-only",
+    },
+    .{ .name = A.add_menu_item, .reply = .none },
+    .{ .name = A.remove_menu_item, .reply = .none },
+    .{ .name = A.enable_menu_item, .reply = .none },
+    .{ .name = A.disable_menu_item, .reply = .none },
+    .{ .name = A.check_menu_item, .reply = .none },
+    .{ .name = A.uncheck_menu_item, .reply = .none },
+    .{ .name = A.set_menu_item_label, .reply = .none },
+    .{
+        .name = A.clear_dock_menu,
+        .reply = .none,
+        .status = .unavailable,
+        .reason = "Dock menu is macOS-only",
+    },
+    .{
+        .name = A.popup,
+        .reply = .result,
+        .status = .unavailable,
+        .reason = "native NSMenu popup is macOS-only; use craft.nativeUI.showContextMenu on Linux and Windows",
+    },
+};
+
 /// The action `craft-bridge.js` posts for `craft.menu.set`, named once so the
 /// dispatcher below and the contract test in `test/injected_js_test.zig` compare
 /// against the same bytes. A copy on each side is what #27 was: the JS said
 /// `setApplicationMenu`, the dispatcher said `setAppMenu`, and because an
 /// unrecognized action only logs, every call looked like it had worked.
-pub const action_set_app_menu = "setAppMenu";
+pub const action_set_app_menu = A.set_app_menu;
 
 /// Shape parsed from JSON: a single item in an items array.
 pub const ParsedItem = struct {
@@ -123,27 +187,27 @@ pub const MenuBridge = struct {
         // accepted for callers that post raw bridge messages against the old
         // contract — one string compare buys them a working menu instead of
         // the silent no-op #27 fixed.
-        if (std.mem.eql(u8, action, action_set_app_menu) or std.mem.eql(u8, action, "setApplicationMenu")) {
+        if (std.mem.eql(u8, action, A.set_app_menu) or std.mem.eql(u8, action, A.set_application_menu)) {
             try self.setAppMenu(data);
-        } else if (std.mem.eql(u8, action, "setDockMenu")) {
+        } else if (std.mem.eql(u8, action, A.set_dock_menu)) {
             try self.setDockMenu(data);
-        } else if (std.mem.eql(u8, action, "addMenuItem")) {
+        } else if (std.mem.eql(u8, action, A.add_menu_item)) {
             try self.addMenuItem(data);
-        } else if (std.mem.eql(u8, action, "removeMenuItem")) {
+        } else if (std.mem.eql(u8, action, A.remove_menu_item)) {
             try self.removeMenuItem(data);
-        } else if (std.mem.eql(u8, action, "enableMenuItem")) {
+        } else if (std.mem.eql(u8, action, A.enable_menu_item)) {
             try self.enableMenuItem(data);
-        } else if (std.mem.eql(u8, action, "disableMenuItem")) {
+        } else if (std.mem.eql(u8, action, A.disable_menu_item)) {
             try self.disableMenuItem(data);
-        } else if (std.mem.eql(u8, action, "checkMenuItem")) {
+        } else if (std.mem.eql(u8, action, A.check_menu_item)) {
             try self.checkMenuItem(data);
-        } else if (std.mem.eql(u8, action, "uncheckMenuItem")) {
+        } else if (std.mem.eql(u8, action, A.uncheck_menu_item)) {
             try self.uncheckMenuItem(data);
-        } else if (std.mem.eql(u8, action, "setMenuItemLabel")) {
+        } else if (std.mem.eql(u8, action, A.set_menu_item_label)) {
             try self.setMenuItemLabel(data);
-        } else if (std.mem.eql(u8, action, "clearDockMenu")) {
+        } else if (std.mem.eql(u8, action, A.clear_dock_menu)) {
             try self.clearDockMenu();
-        } else if (std.mem.eql(u8, action, "popup")) {
+        } else if (std.mem.eql(u8, action, A.popup)) {
             try self.popup(data);
         } else {
             return BridgeError.UnknownAction;
