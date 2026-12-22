@@ -54,6 +54,7 @@ const testing = std.testing;
 /// worse than an acknowledged gap.
 const templates = [_]Template{
     .{ .name = "CraftBridge.kt.template", .source = @embedFile("CraftBridge.kt.template") },
+    .{ .name = "CraftBridgeExtension.kt.template", .source = @embedFile("CraftBridgeExtension.kt.template") },
     .{ .name = "CraftHealthConnect.kt.template", .source = @embedFile("CraftHealthConnect.kt.template") },
     .{ .name = "CraftHealthConnectStub.kt.template", .source = @embedFile("CraftHealthConnectStub.kt.template") },
     .{ .name = "CraftNative.kt.template", .source = @embedFile("CraftNative.kt.template") },

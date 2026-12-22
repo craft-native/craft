@@ -824,6 +824,9 @@ pub fn build(b: *std.Build) void {
     android_escaping_tests.root_module.addAnonymousImport("CraftBridge.kt.template", .{
         .root_source_file = b.path("../android/templates/CraftBridge.kt.template"),
     });
+    android_escaping_tests.root_module.addAnonymousImport("CraftBridgeExtension.kt.template", .{
+        .root_source_file = b.path("../android/templates/CraftBridgeExtension.kt.template"),
+    });
     android_escaping_tests.root_module.addAnonymousImport("CraftHealthConnect.kt.template", .{
         .root_source_file = b.path("../android/templates/CraftHealthConnect.kt.template"),
     });

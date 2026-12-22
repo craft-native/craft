@@ -145,8 +145,10 @@ const zig_sources = [_][]const u8{
 /// session, its reconnects and a recording kept on disk, owned by
 /// CraftHeartRate.kt and the foreground service that keeps it reading;
 /// 43 with biometricCredential, whose AndroidKeyStore and BiometricPrompt
-/// state is shared by the Kotlin page bridge and native screens.
-const max_not_yet_migrated: usize = 43;
+/// state is shared by the Kotlin page bridge and native screens;
+/// 45 with listExtensions and invokeExtension (#680), which dispatch into
+/// app-registered Kotlin CraftBridgeExtension modules owned by CraftBridge.
+const max_not_yet_migrated: usize = 45;
 
 /// Every `@JavascriptInterface fun <name>(` in the Kotlin bridge.
 ///
@@ -477,6 +479,12 @@ const deliberate_deferrals = [_]Deferral{
     .{ .action = "requestFitnessAuthorization", .reason = "delegates to the generated real-or-stub CraftHealthConnect, which owns permission state and its Activity result" },
     .{ .action = "getFitnessData", .reason = "delegates to the optional coroutine-based CraftHealthConnect implementation; a JNI bounce would move no behaviour" },
     .{ .action = "saveHealthWorkout", .reason = "delegates to the optional coroutine-based CraftHealthConnect implementation; a JNI bounce would move no behaviour" },
+
+    // Custom Kotlin bridge extensions (#680): apps register CraftBridgeExtension
+    // implementations in Kotlin via `bridgeExtensions` or `CraftBridgeExtensionRegistry`,
+    // attached to each CraftBridge instance and its WebView event queue.
+    .{ .action = "listExtensions", .reason = "lists app-registered Kotlin CraftBridgeExtension modules owned by the CraftBridge instance (#680)" },
+    .{ .action = "invokeExtension", .reason = "dispatches into app-registered Kotlin CraftBridgeExtension modules owned by the CraftBridge instance (#680)" },
 };
 
 test "every recorded deferral is real, and still a deferral" {
