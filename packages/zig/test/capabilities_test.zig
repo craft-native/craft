@@ -50,6 +50,7 @@ const declared_sources = [_]struct {
     .{ .namespace = "keychain", .path = "src/bridge_keychain.zig", .source = @embedFile("src/bridge_keychain.zig") },
     .{ .namespace = "log", .path = "src/bridge_log.zig", .source = @embedFile("src/bridge_log.zig") },
     .{ .namespace = "autoLaunch", .path = "src/bridge_autolaunch.zig", .source = @embedFile("src/bridge_autolaunch.zig") },
+    .{ .namespace = "bluetooth", .path = "src/bridge_bluetooth.zig", .source = @embedFile("src/bridge_bluetooth.zig") },
     .{ .namespace = "dialog", .path = "src/bridge_dialog.zig", .source = @embedFile("src/bridge_dialog.zig") },
     .{ .namespace = "fs", .path = "src/bridge_fs.zig", .source = @embedFile("src/bridge_fs.zig") },
     .{ .namespace = "menu", .path = "src/bridge_menu.zig", .source = @embedFile("src/bridge_menu.zig") },
@@ -63,6 +64,7 @@ const declared_sources = [_]struct {
     .{ .namespace = "notification", .path = "src/bridge_notification.zig", .source = @embedFile("src/bridge_notification.zig") },
     .{ .namespace = "permissions", .path = "src/bridge_permissions.zig", .source = @embedFile("src/bridge_permissions.zig") },
     .{ .namespace = "power", .path = "src/bridge_power.zig", .source = @embedFile("src/bridge_power.zig") },
+    .{ .namespace = "serial", .path = "src/bridge_serial.zig", .source = @embedFile("src/bridge_serial.zig") },
     .{ .namespace = "shell", .path = "src/bridge_shell.zig", .source = @embedFile("src/bridge_shell.zig") },
     .{ .namespace = "shortcuts", .path = "src/bridge_shortcuts.zig", .source = @embedFile("src/bridge_shortcuts.zig") },
     .{ .namespace = "system", .path = "src/bridge_system.zig", .source = @embedFile("src/bridge_system.zig") },
@@ -94,7 +96,7 @@ const windows_dispatcher_source = @embedFile("src/windows.zig");
 /// A ratchet, not a target. It exists so `undeclared` cannot quietly become
 /// where surfaces go to avoid being audited — the number may only ever be
 /// lowered, and lowering it is what "declaring a namespace" costs.
-const max_undeclared: usize = 29;
+const max_undeclared: usize = 27;
 
 /// The injected bridge script, so the channel list can be checked against the
 /// events the page actually subscribes to.

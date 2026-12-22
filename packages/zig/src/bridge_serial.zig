@@ -1,8 +1,27 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const bridge_error = @import("bridge_error.zig");
+const capabilities = @import("capabilities.zig");
 
 const BridgeError = bridge_error.BridgeError;
+
+/// Every action `SerialBridge.handleMessage` dispatches on.
+pub const A = struct {
+    pub const list = "list";
+    pub const open = "open";
+    pub const write = "write";
+    pub const read = "read";
+    pub const close = "close";
+};
+
+/// Capability table for `serial` on macOS (`SerialBridge`).
+pub const capability_actions = [_]capabilities.ActionDecl{
+    .{ .name = A.list, .reply = .result },
+    .{ .name = A.open, .reply = .result },
+    .{ .name = A.write, .reply = .result },
+    .{ .name = A.read, .reply = .result },
+    .{ .name = A.close, .reply = .result },
+};
 
 // Platform-accurate libc `dirent` layout for `/dev` enumeration.
 const Dirent = if (builtin.os.tag == .macos) extern struct {
@@ -75,15 +94,15 @@ pub const SerialBridge = struct {
     }
 
     pub fn handleMessage(self: *Self, action: []const u8, data: []const u8) !void {
-        if (std.mem.eql(u8, action, "list")) {
+        if (std.mem.eql(u8, action, A.list)) {
             try self.list();
-        } else if (std.mem.eql(u8, action, "open")) {
+        } else if (std.mem.eql(u8, action, A.open)) {
             try self.open(data);
-        } else if (std.mem.eql(u8, action, "write")) {
+        } else if (std.mem.eql(u8, action, A.write)) {
             try self.write(data);
-        } else if (std.mem.eql(u8, action, "read")) {
+        } else if (std.mem.eql(u8, action, A.read)) {
             try self.read(data);
-        } else if (std.mem.eql(u8, action, "close")) {
+        } else if (std.mem.eql(u8, action, A.close)) {
             try self.close(data);
         } else return BridgeError.UnknownAction;
     }

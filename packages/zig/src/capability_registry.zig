@@ -20,6 +20,7 @@
 pub const capabilities = @import("capabilities.zig");
 const bridge_app = @import("bridge_app.zig");
 const bridge_autolaunch = @import("bridge_autolaunch.zig");
+const bridge_bluetooth = @import("bridge_bluetooth.zig");
 const bridge_capabilities = @import("bridge_capabilities.zig");
 const bridge_clipboard = @import("bridge_clipboard_actions.zig");
 const bridge_dialog = @import("bridge_dialog.zig");
@@ -35,6 +36,7 @@ const bridge_permissions = @import("bridge_permissions.zig");
 const bridge_power = @import("bridge_power.zig");
 const bridge_prefs = @import("bridge_prefs_actions.zig");
 const bridge_screen = @import("bridge_screen_actions.zig");
+const bridge_serial = @import("bridge_serial.zig");
 const bridge_shell = @import("bridge_shell.zig");
 const bridge_shortcuts = @import("bridge_shortcuts.zig");
 const bridge_system = @import("bridge_system.zig");
@@ -57,7 +59,7 @@ pub const registry = [_]capabilities.NamespaceDecl{
     .{ .name = "audio", .status = .undeclared },
     .{ .name = "autoLaunch", .status = .declared, .actions = &bridge_autolaunch.capability_actions },
     .{ .name = "biometric", .status = .undeclared },
-    .{ .name = "bluetooth", .status = .undeclared },
+    .{ .name = "bluetooth", .status = .declared, .actions = &bridge_bluetooth.capability_actions },
     .{ .name = "bonjour", .status = .undeclared },
     // The introspection namespace itself, so a page can tell "craft is too old
     // to have capabilities" from "capabilities says this is missing".
@@ -94,7 +96,7 @@ pub const registry = [_]capabilities.NamespaceDecl{
     .{ .name = "screen", .status = .declared, .actions = &bridge_screen.capability_actions },
     .{ .name = "screenCapture", .status = .undeclared },
     .{ .name = "screenSharing", .status = .undeclared },
-    .{ .name = "serial", .status = .undeclared },
+    .{ .name = "serial", .status = .declared, .actions = &bridge_serial.capability_actions },
     .{ .name = "serviceMenu", .status = .undeclared },
     .{ .name = "shell", .status = .declared, .actions = &bridge_shell.capability_actions },
     .{ .name = "shortcuts", .status = .declared, .actions = &bridge_shortcuts.capability_actions },

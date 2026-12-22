@@ -1,10 +1,41 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const bridge_error = @import("bridge_error.zig");
+const capabilities = @import("capabilities.zig");
 const logging = @import("logging.zig");
 
 const BridgeError = bridge_error.BridgeError;
 const log = logging.scoped("Bluetooth");
+
+/// Every action `BluetoothBridge.handleMessageInternal` dispatches on.
+pub const A = struct {
+    pub const is_available = "isAvailable";
+    pub const is_enabled = "isEnabled";
+    pub const get_power_state = "getPowerState";
+    pub const get_connected_devices = "getConnectedDevices";
+    pub const get_paired_devices = "getPairedDevices";
+    pub const start_discovery = "startDiscovery";
+    pub const stop_discovery = "stopDiscovery";
+    pub const is_discovering = "isDiscovering";
+    pub const connect_device = "connectDevice";
+    pub const disconnect_device = "disconnectDevice";
+    pub const open_bluetooth_preferences = "openBluetoothPreferences";
+};
+
+/// Capability table for `bluetooth` on macOS (`BluetoothBridge`).
+pub const capability_actions = [_]capabilities.ActionDecl{
+    .{ .name = A.is_available, .reply = .result },
+    .{ .name = A.is_enabled, .reply = .result },
+    .{ .name = A.get_power_state, .reply = .result },
+    .{ .name = A.get_connected_devices, .reply = .result },
+    .{ .name = A.get_paired_devices, .reply = .result },
+    .{ .name = A.start_discovery, .reply = .none },
+    .{ .name = A.stop_discovery, .reply = .none },
+    .{ .name = A.is_discovering, .reply = .result },
+    .{ .name = A.connect_device, .reply = .none },
+    .{ .name = A.disconnect_device, .reply = .none },
+    .{ .name = A.open_bluetooth_preferences, .reply = .none },
+};
 
 /// Bluetooth bridge for device discovery and connection
 pub const BluetoothBridge = struct {
@@ -27,27 +58,27 @@ pub const BluetoothBridge = struct {
     }
 
     fn handleMessageInternal(self: *Self, action: []const u8, data: []const u8) !void {
-        if (std.mem.eql(u8, action, "isAvailable")) {
+        if (std.mem.eql(u8, action, A.is_available)) {
             try self.isAvailable(data);
-        } else if (std.mem.eql(u8, action, "isEnabled")) {
+        } else if (std.mem.eql(u8, action, A.is_enabled)) {
             try self.isEnabled(data);
-        } else if (std.mem.eql(u8, action, "getPowerState")) {
+        } else if (std.mem.eql(u8, action, A.get_power_state)) {
             try self.getPowerState(data);
-        } else if (std.mem.eql(u8, action, "getConnectedDevices")) {
+        } else if (std.mem.eql(u8, action, A.get_connected_devices)) {
             try self.getConnectedDevices(data);
-        } else if (std.mem.eql(u8, action, "getPairedDevices")) {
+        } else if (std.mem.eql(u8, action, A.get_paired_devices)) {
             try self.getPairedDevices(data);
-        } else if (std.mem.eql(u8, action, "startDiscovery")) {
+        } else if (std.mem.eql(u8, action, A.start_discovery)) {
             try self.startDiscovery(data);
-        } else if (std.mem.eql(u8, action, "stopDiscovery")) {
+        } else if (std.mem.eql(u8, action, A.stop_discovery)) {
             try self.stopDiscovery(data);
-        } else if (std.mem.eql(u8, action, "isDiscovering")) {
+        } else if (std.mem.eql(u8, action, A.is_discovering)) {
             try self.isDiscovering(data);
-        } else if (std.mem.eql(u8, action, "connectDevice")) {
+        } else if (std.mem.eql(u8, action, A.connect_device)) {
             try self.connectDevice(data);
-        } else if (std.mem.eql(u8, action, "disconnectDevice")) {
+        } else if (std.mem.eql(u8, action, A.disconnect_device)) {
             try self.disconnectDevice(data);
-        } else if (std.mem.eql(u8, action, "openBluetoothPreferences")) {
+        } else if (std.mem.eql(u8, action, A.open_bluetooth_preferences)) {
             try self.openBluetoothPreferences(data);
         } else {
             return BridgeError.UnknownAction;
