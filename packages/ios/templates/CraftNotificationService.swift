@@ -62,7 +62,7 @@ final class CraftRemoteNotificationDelivery: NSObject, URLSessionDataDelegate {
     }
 
     func start(_ content: UNNotificationContent, completion: @escaping (UNNotificationContent) -> Void) {
-        queue.async {
+        queue.async { [self] in
             self.original = content
             self.handler = completion
             guard !self.expired, let raw = content.userInfo["craftAttachments"] as? [[String: Any]],
