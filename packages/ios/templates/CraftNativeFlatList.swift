@@ -435,6 +435,35 @@ final class CraftNativeFlatList: UICollectionView, UICollectionViewDelegateFlowL
         flowLayout.invalidateLayout(with: context)
         layoutIfNeeded()
         reclaimVisibleRows()
+        // An invalidation drops self-sized sizes, and UIKit measures again
+        // only the cells it dequeues: a row already on screen kept the 44pt
+        // estimate, and the rows below a tall header were drawn over it when
+        // the list came back from under a cover. Hand the layout each visible
+        // row's own size, as self-sizing would.
+        for _ in 0..<3 where commitMeasuredSizesOfVisibleRows() {
+            layoutIfNeeded()
+            reclaimVisibleRows()
+        }
+    }
+
+    /// Records each visible row's measured size in the layout where its frame
+    /// differs, through the invalidation UIKit's own self-sizing uses. Whether
+    /// any row changed.
+    private func commitMeasuredSizesOfVisibleRows() -> Bool {
+        var changed = false
+        for path in indexPathsForVisibleItems.sorted(by: { $0.item < $1.item }) {
+            guard let cell = cellForItem(at: path) as? Cell,
+                  let original = flowLayout.layoutAttributesForItem(at: path),
+                  let measured = cell.measuredSize(fallback: original.size),
+                  abs(original.size.width - measured.width) > 1.0 || abs(original.size.height - measured.height) > 1.0,
+                  let preferred = original.copy() as? UICollectionViewLayoutAttributes
+            else { continue }
+            preferred.size = measured
+            guard flowLayout.shouldInvalidateLayout(forPreferredLayoutAttributes: preferred, withOriginalAttributes: original) else { continue }
+            flowLayout.invalidateLayout(with: flowLayout.invalidationContext(forPreferredLayoutAttributes: preferred, withOriginalAttributes: original))
+            changed = true
+        }
+        return changed
     }
 
     /// Every row on screen draws its own view (simulator-hosted XCTest).

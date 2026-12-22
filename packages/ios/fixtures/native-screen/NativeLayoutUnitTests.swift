@@ -2127,6 +2127,53 @@ final class NativeLayoutUnitTests: XCTestCase {
         XCTAssertEqual(try frame("row-39", in: controller).maxY, controller.view.safeAreaLayoutGuide.layoutFrame.maxY, accuracy: 1)
     }
 
+    func testRowsOnScreenKeepTheirOwnHeightsAfterTheListChangesAndComesBack() async throws {
+        // A session list: a tall header (hero card, category chips) above
+        // short rows. Switching category from a few rows to all of them, then
+        // opening a cover over the list and closing it, left the header and the
+        // first rows at the 44pt estimate, so the rows were drawn over the
+        // header. A reset of the layout drops self-sized heights, and UIKit
+        // measures again only the cells it dequeues, not those already shown.
+        func list(_ ids: [String]) -> [String: Any] {
+            let header = box("header", props: ["listRole": "header", "key": "header"], [box("header-body", style: ["height": 420])])
+            let rows = ids.map { id in
+                box(id, props: ["listRole": "item", "key": id], [box("\(id)-body", style: ["height": 64])])
+            }
+            return box("root", style: ["flex": 1], [[
+                "id": "list", "type": "FlatList", "props": ["testID": "list"], "style": ["flex": 1], "children": [header] + rows,
+            ]])
+        }
+        let sleep = ["evening", "night-sky", "sleep-breath"]
+        let explore = ["arrive", "body-scan", "steady-focus", "quiet-sit", "post-run", "four-seven-eight", "slow-exhale", "box-breath", "easy-rhythm", "after-training", "evening", "night-sky", "sleep-breath"]
+        let (controller, _, window) = try await bottomLayoutScreen(list(sleep))
+        defer { window.isHidden = true }
+        controller.render(list(explore))
+        await settle(controller)
+
+        func assertStacked(_ label: String, file: StaticString = #filePath, line: UInt = #line) throws {
+            XCTAssertEqual(try frame("header", in: controller).height, 420, accuracy: 0.5, "\(label): the header keeps its own height", file: file, line: line)
+            var top = try frame("header", in: controller).maxY
+            for id in explore.prefix(4) {
+                let row = try frame(id, in: controller)
+                XCTAssertEqual(row.minY, top, accuracy: 0.5, "\(label): \(id) starts where the one above ends", file: file, line: line)
+                XCTAssertEqual(row.height, 64, accuracy: 0.5, "\(label): \(id) keeps its own height", file: file, line: line)
+                top = row.maxY
+            }
+        }
+        try assertStacked("after the category switch")
+
+        // A cover over the list, then closed.
+        let navigation = try XCTUnwrap(controller.navigationController)
+        let cover = UIViewController()
+        cover.modalPresentationStyle = .fullScreen
+        navigation.present(cover, animated: true)
+        try await Task.sleep(nanoseconds: 700_000_000)
+        cover.dismiss(animated: true)
+        try await Task.sleep(nanoseconds: 700_000_000)
+        await settle(controller)
+        try assertStacked("after the cover closed")
+    }
+
     func testTabbedScrollDoesNotDoubleTheKeyboardClearance() async throws {
         let (controller, _, window) = try await bottomLayoutScreen(tabScrollRoot())
         defer { window.isHidden = true }
