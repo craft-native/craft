@@ -12,12 +12,14 @@ import type {
   NotificationOptions,
   CraftEventType,
   IOSConfig,
+  AndroidBridgeExtensionConfig,
   AndroidConfig,
   MacOSConfig,
   WindowsConfig,
   LinuxConfig,
   CraftAppConfig
 } from '../types'
+import { buildAndroidInitConfig } from '../cli-helpers'
 
 describe('Type Definitions', () => {
   describe('AppConfig', () => {
@@ -197,6 +199,53 @@ describe('Type Definitions', () => {
 
       expect(config.packageName).toBe('com.example.app')
       expect(config.permissions).toContain('CAMERA')
+    })
+
+    it('should define Android automotive head-unit WebView configuration (#680)', () => {
+      const extension: AndroidBridgeExtensionConfig = {
+        name: 'carTelemetry',
+        className: 'CarTelemetryExtension',
+        sourcePath: './native/CarTelemetryExtension.kt',
+        permissions: ['android.permission.ACCESS_FINE_LOCATION'],
+      }
+      const config: AndroidConfig = {
+        packageName: 'dev.caros.cockpit',
+        appName: 'CarOS',
+        versionCode: 1,
+        versionName: '1.0.0',
+        minSdkVersion: 29,
+        locationProvider: 'aosp',
+        edgeToEdge: false,
+        respectSystemBars: true,
+        bridgeExtensions: [extension],
+      }
+
+      expect(config.locationProvider).toBe('aosp')
+      expect(config.edgeToEdge).toBe(false)
+      expect(config.respectSystemBars).toBe(true)
+      expect(config.bridgeExtensions?.[0]?.name).toBe('carTelemetry')
+
+      expect(buildAndroidInitConfig()).toBeUndefined()
+      expect(buildAndroidInitConfig({ edgeToEdge: true })).toBeUndefined()
+      expect(buildAndroidInitConfig({ profile: 'automotive', edgeToEdge: true })).toEqual({
+        renderer: 'web',
+        locationProvider: 'aosp',
+        edgeToEdge: false,
+        respectSystemBars: true,
+        enableGeolocation: true,
+      })
+      expect(buildAndroidInitConfig({ locationProvider: 'auto', respectSystemBars: true })).toEqual({
+        locationProvider: 'auto',
+        edgeToEdge: false,
+        respectSystemBars: true,
+      })
+      expect(buildAndroidInitConfig({ edgeToEdge: false })).toEqual({
+        edgeToEdge: false,
+        respectSystemBars: true,
+      })
+      expect(() => buildAndroidInitConfig({ profile: 'unknown' })).toThrow('Unknown Android profile')
+      expect(() => buildAndroidInitConfig({ profile: 'automotive', renderer: 'native' })).toThrow('requires renderer "web"')
+      expect(() => buildAndroidInitConfig({ locationProvider: 'invalid' })).toThrow('Unknown Android locationProvider')
     })
 
     it('should define macOS configuration', () => {

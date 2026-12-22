@@ -31,6 +31,7 @@ complete native message surface, see the [Bridge API](../BRIDGE_API.md).
 - [Secure Storage API](./mobile/secure-storage.md) - Keychain/Keystore storage
 - [Session API](./mobile/session.md) - The signed-in account and its changes (`craft.session`)
 - [Background API](./mobile/background.md) - Silent pushes, scheduled refresh and `complete(ok, id)`
+- [Android Automotive WebView Profile](../features/android-automotive-profile.md) - Zero-GMS AOSP geolocation, persistent dock insets, and custom Kotlin bridge extensions
 
 ## Platform-Specific APIs
 

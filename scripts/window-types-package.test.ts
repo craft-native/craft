@@ -65,7 +65,7 @@ describe('craft-native/window', () => {
   it('works from tsconfig "types" and as an import of its types', () => {
     const listed = compile(`const info = window.craft.getDeviceInfo()\nexport const tags: readonly string[] = info.languages ?? []\n`, { module: 'esnext', moduleResolution: 'bundler', types: ['craft-native/window'] })
     expect(listed.output).toBe('')
-    const imported = compile(`import type { CraftErrorCode, DeviceInfo } from 'craft-native/window'\nexport function first(info: DeviceInfo, code: CraftErrorCode): string { return info.languages?.[0] ?? code }\n`, { module: 'esnext', moduleResolution: 'bundler' })
+    const imported = compile(`import type { CraftAndroidLocationProvider, CraftBridgeExtensions, CraftErrorCode, DeviceInfo } from 'craft-native/window'\nexport function first(info: DeviceInfo, code: CraftErrorCode): string { return info.languages?.[0] ?? code }\nexport async function probeCar(ext?: CraftBridgeExtensions): Promise<{ provider: CraftAndroidLocationProvider | undefined; names: string[]; value: unknown }> {\n  const provider = window.craft.capabilities.locationProvider\n  const names = ext ? ext.list() : []\n  const off = ext ? ext.on<{ speed: number }>('car:telemetry', (d) => { void d.speed }) : () => {}\n  const value = ext ? await ext.call<{ ok: boolean }>('carTelemetry', 'snapshot') : null\n  off()\n  return { provider, names, value }\n}\n`, { module: 'esnext', moduleResolution: 'bundler' })
     expect(imported.output).toBe('')
   })
 
