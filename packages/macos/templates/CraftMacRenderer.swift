@@ -27,7 +27,12 @@ enum CraftMacImageCache {
 
     static func decode(_ data: Data, maxPixelSize: Int = 2048) -> (NSImage, Int)? {
         guard !data.isEmpty, data.count <= maxBytes else { return nil }
-        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
+        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else {
+            if let vector = NSImage(data: data), vector.size.width > 0, vector.size.height > 0 {
+                return (vector, max(1, data.count))
+            }
+            return nil
+        }
         let thumbOptions: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
@@ -36,7 +41,12 @@ enum CraftMacImageCache {
         ]
         let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary)
             ?? CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
-        guard let cgImage else { return nil }
+        guard let cgImage else {
+            if let vector = NSImage(data: data), vector.size.width > 0, vector.size.height > 0 {
+                return (vector, max(1, data.count))
+            }
+            return nil
+        }
         let size = NSSize(width: cgImage.width, height: cgImage.height)
         let image = NSImage(cgImage: cgImage, size: size)
         let cost = max(1, cgImage.bytesPerRow * cgImage.height)
