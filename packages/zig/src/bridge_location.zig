@@ -1,6 +1,10 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const bridge_error = @import("bridge_error.zig");
+const actions = @import("bridge_location_actions.zig");
+
+pub const A = actions.A;
+pub const capability_actions = actions.capability_actions;
 
 const BridgeError = bridge_error.BridgeError;
 
@@ -27,7 +31,7 @@ pub const LocationBridge = struct {
 
     pub fn handleMessage(self: *Self, action: []const u8, data: []const u8) !void {
         ensureManager();
-        if (std.mem.eql(u8, action, "requestPermission")) try self.requestPermission(data) else if (std.mem.eql(u8, action, "getAuthorization")) try self.getAuthorization() else if (std.mem.eql(u8, action, "getCurrentLocation")) try self.getCurrentLocation() else if (std.mem.eql(u8, action, "startWatching")) try self.startWatching(data) else if (std.mem.eql(u8, action, "stopWatching")) try self.stopWatching() else return BridgeError.UnknownAction;
+        if (std.mem.eql(u8, action, A.request_permission)) try self.requestPermission(data) else if (std.mem.eql(u8, action, A.get_authorization)) try self.getAuthorization() else if (std.mem.eql(u8, action, A.get_current_location)) try self.getCurrentLocation() else if (std.mem.eql(u8, action, A.start_watching)) try self.startWatching(data) else if (std.mem.eql(u8, action, A.stop_watching)) try self.stopWatching() else return BridgeError.UnknownAction;
     }
 
     fn requestPermission(self: *Self, data: []const u8) !void {

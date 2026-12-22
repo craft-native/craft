@@ -38,6 +38,7 @@ const bridge_handoff = @import("bridge_handoff.zig");
 const bridge_haptics = @import("bridge_haptics.zig");
 const bridge_keychain = @import("bridge_keychain.zig");
 const bridge_local_server = @import("bridge_local_server.zig");
+const bridge_location = @import("bridge_location_actions.zig");
 const bridge_log = @import("bridge_log.zig");
 const bridge_menu = @import("bridge_menu.zig");
 const bridge_menubar = @import("bridge_menubar.zig");
@@ -105,7 +106,7 @@ pub const registry = [_]capabilities.NamespaceDecl{
     .{ .name = "iap", .status = .undeclared },
     .{ .name = "keychain", .status = .declared, .actions = &bridge_keychain.capability_actions },
     .{ .name = "localServer", .status = .declared, .actions = &bridge_local_server.capability_actions },
-    .{ .name = "location", .status = .undeclared },
+    .{ .name = "location", .status = .declared, .actions = &bridge_location.capability_actions },
     .{ .name = "log", .status = .declared, .actions = &bridge_log.capability_actions },
     .{ .name = "menu", .status = .declared, .actions = &bridge_menu.capability_actions },
     .{ .name = "menubarCollapse", .status = .declared, .actions = &bridge_menubar.capability_actions },
