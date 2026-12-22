@@ -53,12 +53,14 @@ const declared_sources = [_]struct {
     .{ .namespace = "localServer", .path = "src/bridge_local_server.zig", .source = @embedFile("src/bridge_local_server.zig") },
     .{ .namespace = "log", .path = "src/bridge_log.zig", .source = @embedFile("src/bridge_log.zig") },
     .{ .namespace = "autoLaunch", .path = "src/bridge_autolaunch.zig", .source = @embedFile("src/bridge_autolaunch.zig") },
+    .{ .namespace = "biometric", .path = "src/bridge_biometric.zig", .source = @embedFile("src/bridge_biometric.zig") },
     .{ .namespace = "bluetooth", .path = "src/bridge_bluetooth.zig", .source = @embedFile("src/bridge_bluetooth.zig") },
     .{ .namespace = "bonjour", .path = "src/bridge_bonjour.zig", .source = @embedFile("src/bridge_bonjour.zig") },
     .{ .namespace = "continuityCamera", .path = "src/bridge_continuity_camera.zig", .source = @embedFile("src/bridge_continuity_camera.zig") },
     .{ .namespace = "coreml", .path = "src/bridge_coreml.zig", .source = @embedFile("src/bridge_coreml.zig") },
     .{ .namespace = "crashReporter", .path = "src/bridge_crash_reporter.zig", .source = @embedFile("src/bridge_crash_reporter.zig") },
     .{ .namespace = "dialog", .path = "src/bridge_dialog.zig", .source = @embedFile("src/bridge_dialog.zig") },
+    .{ .namespace = "dragOut", .path = "src/macos_drag_out.zig", .source = @embedFile("src/macos_drag_out.zig") },
     .{ .namespace = "fileAssociations", .path = "src/bridge_file_associations.zig", .source = @embedFile("src/bridge_file_associations.zig") },
     .{ .namespace = "focus", .path = "src/bridge_focus.zig", .source = @embedFile("src/bridge_focus.zig") },
     .{ .namespace = "fs", .path = "src/bridge_fs.zig", .source = @embedFile("src/bridge_fs.zig") },
@@ -118,7 +120,7 @@ const windows_dispatcher_source = @embedFile("src/windows.zig");
 /// A ratchet, not a target. It exists so `undeclared` cannot quietly become
 /// where surfaces go to avoid being audited — the number may only ever be
 /// lowered, and lowering it is what "declaring a namespace" costs.
-const max_undeclared: usize = 5;
+const max_undeclared: usize = 3;
 
 /// The injected bridge script, so the channel list can be checked against the
 /// events the page actually subscribes to.

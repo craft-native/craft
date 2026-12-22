@@ -1,8 +1,24 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const bridge_error = @import("bridge_error.zig");
+const capabilities = @import("capabilities.zig");
 
 const BridgeError = bridge_error.BridgeError;
+const ObjcId = if (builtin.os.tag == .macos) @import("macos.zig").objc.id else *anyopaque;
+
+/// Every action `BiometricBridge.handleMessage` dispatches on.
+pub const A = struct {
+    pub const is_available = "isAvailable";
+    pub const get_biometry_type = "getBiometryType";
+    pub const evaluate = "evaluate";
+};
+
+/// Capability table for `biometric` on macOS (`BiometricBridge`).
+pub const capability_actions = [_]capabilities.ActionDecl{
+    .{ .name = A.is_available, .reply = .result },
+    .{ .name = A.get_biometry_type, .reply = .result },
+    .{ .name = A.evaluate, .reply = .result },
+};
 
 /// Biometric authentication via LocalAuthentication framework.
 ///
@@ -26,7 +42,7 @@ pub const BiometricBridge = struct {
     pub fn deinit(_: *Self) void {}
 
     pub fn handleMessage(self: *Self, action: []const u8, data: []const u8) !void {
-        if (std.mem.eql(u8, action, "isAvailable")) try self.isAvailable() else if (std.mem.eql(u8, action, "getBiometryType")) try self.getBiometryType() else if (std.mem.eql(u8, action, "evaluate")) try self.evaluate(data) else return BridgeError.UnknownAction;
+        if (std.mem.eql(u8, action, A.is_available)) try self.isAvailable() else if (std.mem.eql(u8, action, A.get_biometry_type)) try self.getBiometryType() else if (std.mem.eql(u8, action, A.evaluate)) try self.evaluate(data) else return BridgeError.UnknownAction;
     }
 
     fn isAvailable(self: *Self) !void {
@@ -178,7 +194,7 @@ const BlockLayout = extern struct {
     isa: ?*anyopaque,
     flags: c_int,
     reserved: c_int,
-    invoke: *const fn (*const anyopaque, bool, @import("macos.zig").objc.id) callconv(.c) void,
+    invoke: *const fn (*const anyopaque, bool, ObjcId) callconv(.c) void,
     descriptor: *const BlockDescriptor,
 };
 
@@ -189,7 +205,7 @@ const BlockDescriptor = extern struct {
 
 extern var _NSConcreteGlobalBlock: anyopaque;
 
-fn evalInvoke(_: *const anyopaque, success: bool, err: @import("macos.zig").objc.id) callconv(.c) void {
+fn evalInvoke(_: *const anyopaque, success: bool, err: ObjcId) callconv(.c) void {
     eval_success.store(success, .release);
     if (!success and @intFromPtr(err) != 0) {
         const macos = @import("macos.zig");

@@ -1,11 +1,20 @@
 const std = @import("std");
 const builtin = @import("builtin");
-const macos = @import("macos.zig");
 const bridge_error = @import("bridge_error.zig");
+const capabilities = @import("capabilities.zig");
 const desktop_capabilities = @import("desktop_capabilities.zig");
 
-const objc = macos.objc;
 const max_drag_paths: usize = 256;
+
+/// Every action `macos_drag_out.handleMessage` dispatches on.
+pub const A = struct {
+    pub const start = "start";
+};
+
+/// Capability table for `dragOut` on macOS (`macos_drag_out`).
+pub const capability_actions = [_]capabilities.ActionDecl{
+    .{ .name = A.start, .reply = .none },
+};
 
 var installed: bool = false;
 
@@ -32,8 +41,8 @@ pub fn install() void {
 /// for click+drag flows — the OS picks up the drag as soon as the cursor
 /// moves a few pixels, which is the standard delay.
 pub fn handleMessage(action: []const u8, data: []const u8) !void {
-    if (builtin.target.os.tag != .macos) return;
-    if (!std.mem.eql(u8, action, "start")) return;
+    if (comptime builtin.target.os.tag != .macos) return;
+    if (!std.mem.eql(u8, action, A.start)) return;
 
     if (!desktop_capabilities.allowsNamespace("fs")) {
         return bridge_error.BridgeError.PermissionDenied;
@@ -54,6 +63,8 @@ pub fn handleMessage(action: []const u8, data: []const u8) !void {
         };
     }
 
+    const macos = @import("macos.zig");
+    const objc = macos.objc;
     const webview = macos.getMessageWebView() orelse return;
 
     // Build NSArray<NSDraggingItem*> — one per path, each backed by an

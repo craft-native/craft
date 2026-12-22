@@ -22,6 +22,7 @@ const bridge_app = @import("bridge_app.zig");
 const bridge_apple_script = @import("bridge_apple_script.zig");
 const bridge_audio = @import("bridge_audio.zig");
 const bridge_autolaunch = @import("bridge_autolaunch.zig");
+const bridge_biometric = @import("bridge_biometric.zig");
 const bridge_bluetooth = @import("bridge_bluetooth.zig");
 const bridge_bonjour = @import("bridge_bonjour.zig");
 const bridge_capabilities = @import("bridge_capabilities.zig");
@@ -65,6 +66,7 @@ const bridge_touchbar = @import("bridge_touchbar.zig");
 const bridge_tray = @import("bridge_tray.zig");
 const bridge_vision = @import("bridge_vision.zig");
 const bridge_window = @import("bridge_window.zig");
+const macos_drag_out = @import("macos_drag_out.zig");
 
 pub const registry = [_]capabilities.NamespaceDecl{
     // Implemented and unreachable: bridge_marketplace.zig dispatches eleven
@@ -80,7 +82,7 @@ pub const registry = [_]capabilities.NamespaceDecl{
     .{ .name = "appleScript", .status = .declared, .actions = &bridge_apple_script.capability_actions },
     .{ .name = "audio", .status = .declared, .actions = &bridge_audio.capability_actions },
     .{ .name = "autoLaunch", .status = .declared, .actions = &bridge_autolaunch.capability_actions },
-    .{ .name = "biometric", .status = .undeclared },
+    .{ .name = "biometric", .status = .declared, .actions = &bridge_biometric.capability_actions },
     .{ .name = "bluetooth", .status = .declared, .actions = &bridge_bluetooth.capability_actions },
     .{ .name = "bonjour", .status = .declared, .actions = &bridge_bonjour.capability_actions },
     // The introspection namespace itself, so a page can tell "craft is too old
@@ -91,7 +93,7 @@ pub const registry = [_]capabilities.NamespaceDecl{
     .{ .name = "coreml", .status = .declared, .actions = &bridge_coreml.capability_actions },
     .{ .name = "crashReporter", .status = .declared, .actions = &bridge_crash_reporter.capability_actions },
     .{ .name = "dialog", .status = .declared, .actions = &bridge_dialog.capability_actions },
-    .{ .name = "dragOut", .status = .undeclared },
+    .{ .name = "dragOut", .status = .declared, .actions = &macos_drag_out.capability_actions },
     .{ .name = "fileAssociations", .status = .declared, .actions = &bridge_file_associations.capability_actions },
     .{ .name = "focus", .status = .declared, .actions = &bridge_focus.capability_actions },
     .{ .name = "fs", .status = .declared, .actions = &bridge_fs.capability_actions },
