@@ -1739,7 +1739,7 @@ internal class CraftNativeMapView(context: Context) : FrameLayout(context) {
     .replace(/\{\{ENABLE_BACKGROUND_LOCATION\}\}/g, String(Boolean(config.enableBackgroundLocation)))
     .replace(/\{\{LOCATION_PROVIDER\}\}/g, locationProvider)
     .replace(/\{\{ENABLE_EDGE_TO_EDGE\}\}/g, String(edgeToEdgeEnabled))
-    .replace(/\{\{RESPECT_SYSTEM_BARS\}\}/g, String(respectSystemBars))
+    .replace(/\{\{ENABLE_RESPECT_SYSTEM_BARS\}\}/g, String(respectSystemBars))
     .replace(/\{\{ENABLE_KEEP_AWAKE\}\}/g, String(Boolean(config.enableKeepAwake)))
     .replace(/\{\{ENABLE_DEEP_LINKS\}\}/g, String(Boolean(config.enableDeepLinks)))
     .replace(/\{\{ENABLE_HEALTH_CONNECT\}\}/g, String(Boolean(config.enableHealthConnect)))

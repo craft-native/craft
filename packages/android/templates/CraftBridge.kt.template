@@ -546,8 +546,8 @@ class CraftBridge(
     private val pendingDeepLinks = mutableListOf<Pair<String, Boolean>>()
 
     // Location tracking
-    // CRAFT_LOCATION_FIELDS_START
     private val locationProviderMode = "{{LOCATION_PROVIDER}}"
+    // CRAFT_LOCATION_FIELDS_START
     // CRAFT_GMS_LOCATION_FIELDS_START
     private var fusedLocationClient: FusedLocationProviderClient? = null
     private val locationCallbacks = mutableMapOf<Int, LocationCallback>()
@@ -681,9 +681,9 @@ class CraftBridge(
                     pushNotifications: {{ENABLE_PUSH}},
                     secureStorage: {{ENABLE_SECURE_STORAGE}},
                     geolocation: {{ENABLE_GEOLOCATION}},
-                    locationProvider: '{{LOCATION_PROVIDER}}',
+                    locationProvider: ${jsQuote(locationProviderMode)},
                     edgeToEdge: {{ENABLE_EDGE_TO_EDGE}},
-                    respectSystemBars: {{RESPECT_SYSTEM_BARS}},
+                    respectSystemBars: {{ENABLE_RESPECT_SYSTEM_BARS}},
                     extensions: ${extensionNamesJson()},
                     crypto: true,
                     locationRecordingOwnership: {{ENABLE_GEOLOCATION}} && ${CraftNative.supportsRecordingOwnership()},

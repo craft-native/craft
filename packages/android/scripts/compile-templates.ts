@@ -77,6 +77,18 @@ const fixtures: CompileFixture[] = [
     packageName: 'dev.craft.fixture.minimal',
   },
   {
+    directoryName: 'caros-headunit',
+    name: 'CraftCarOsHeadUnit',
+    packageName: 'dev.craft.fixture.caros',
+    config: {
+      minSdk: 29,
+      enableGeolocation: true,
+      locationProvider: 'aosp',
+      edgeToEdge: false,
+      respectSystemBars: true,
+    },
+  },
+  {
     directoryName: 'capabilities',
     name: 'CraftTemplateCapabilities',
     packageName: 'dev.craft.fixture.capabilities',
@@ -129,6 +141,29 @@ try {
       writeGoogleServicesFixture(googleServicesFile, fixture.packageName)
       config.googleServicesFile = googleServicesFile
     }
+    if (fixture.directoryName === 'caros-headunit') {
+      const extensionPath = join(workspace, 'CarTelemetryExtension.kt')
+      writeFileSync(extensionPath, `package ${fixture.packageName}
+
+import org.json.JSONObject
+
+class CarTelemetryExtension : CraftBridgeExtension {
+    override val name: String = "carTelemetry"
+
+    override fun handleAction(action: String, payload: JSONObject, host: CraftBridgeExtensionHost): String? = when (action) {
+        "snapshot" -> JSONObject().put("speedKmh", 0.0).put("gear", "P").toString()
+        else -> null
+    }
+}
+`)
+      config.bridgeExtensions = [
+        {
+          name: 'carTelemetry',
+          className: 'CarTelemetryExtension',
+          sourcePath: extensionPath,
+        },
+      ]
+    }
 
     await init({
       name: fixture.name,
@@ -145,9 +180,9 @@ try {
     mkdirSync(testDirectory, { recursive: true })
     for (const testTemplate of compileTestTemplates) {
       if (testTemplate.nativeOnly && config.renderer !== 'native') continue
-      // Bundled-page fallback belongs to the WebView activity, not the native
-      // STX activity. The other bridge policy tests apply to both renderers.
-      if (config.renderer === 'native' && testTemplate.name === 'CraftLoadFailureTest.kt') continue
+      // Bundled-page fallback and WebView bridge extensions belong to the WebView
+      // activity, not the native STX activity. The other bridge policy tests apply to both renderers.
+      if (config.renderer === 'native' && (testTemplate.name === 'CraftLoadFailureTest.kt' || testTemplate.name === 'CraftCarOsBridgeTest.kt')) continue
       writeFileSync(
         join(testDirectory, testTemplate.name),
         testTemplate.source.replaceAll('{{PACKAGE_NAME}}', fixture.packageName),
@@ -171,6 +206,30 @@ try {
 
     if (result.exitCode !== 0) {
       throw new Error(`${fixture.name} Gradle build exited with ${result.exitCode}`)
+    }
+
+    if (config.locationProvider === 'aosp') {
+      const deps = Bun.spawnSync([
+        gradleExecutable,
+        '--no-daemon',
+        ':app:dependencies',
+        '--configuration',
+        'releaseRuntimeClasspath',
+      ], {
+        cwd: output,
+        env: process.env,
+        stderr: 'pipe',
+        stdout: 'pipe',
+      })
+      if (deps.exitCode !== 0) {
+        throw new Error(`${fixture.name} dependency audit exited with ${deps.exitCode}: ${deps.stderr.toString()}`)
+      }
+      const graph = deps.stdout.toString()
+      for (const forbidden of ['com.google.android.gms', 'com.google.android.play', 'com.google.firebase']) {
+        if (graph.includes(forbidden)) {
+          throw new Error(`${fixture.name} (locationProvider: 'aosp') unexpectedly resolved ${forbidden}`)
+        }
+      }
     }
   }
 }
