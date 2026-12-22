@@ -1526,6 +1526,9 @@ export type CraftErrorCode = NativeBridgeErrorCode
   // iOS only: there is no Android counterpart because the capability itself
   // does not exist there.
   | 'PASSKEY_FAILED'        // iOS only: the passkey request failed
+  // Android only: emitted when Android's permission launcher or request API
+  // throws before the system prompt can be presented.
+  | 'PERMISSION_ERROR'      // Android only: permission request could not be started
   | 'RECORDING_BUSY'        // Another microphone session is active
   | 'RECORDING_CANCELLED'   // The recording was cancelled
   | 'RECORDING_FAILED'      // The recording could not be completed or read

@@ -222,8 +222,8 @@ export async function createBrowserStorage(options: BrowserStorageOptions): Prom
           if (validatedKey === null) throw invalidArgument('Storage needs a non-empty key')
           name = validatedKey
           if (method === 'set' && args.length !== 2) throw invalidArgument('Storage.set needs a key and value')
-          if (method === 'setIfAbsent' && args.length !== 2) throw invalidArgument('Storage.setIfAbsent needs a key and value')
-          if (method === 'compareAndSet' && args.length !== 3) throw invalidArgument('Storage.compareAndSet needs a key, expected value and next value')
+          if (method === 'setIfAbsent' && atomicStorage && args.length !== 2) throw invalidArgument('Storage.setIfAbsent needs a key and value')
+          if (method === 'compareAndSet' && atomicStorage && args.length !== 3) throw invalidArgument('Storage.compareAndSet needs a key, expected value and next value')
         }
         const readOnly = method === 'get' || method === 'keys'
         return exclusive(() => checkpoint(source => {

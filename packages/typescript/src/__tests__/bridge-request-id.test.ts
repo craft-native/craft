@@ -583,12 +583,13 @@ it('correlates craft.menu.popup selections/dismissals and craft.settings.openNat
       { id: 'dark', label: 'Dark', checked: true },
     ],
   })
-  expect(h.sent[0]).toMatchObject({ t: 'menu', a: 'popup' })
-  h.reply('popup', { id: 'dark' }, h.sent[0].i!)
+  expect(h.sent[0]).toMatchObject({ t: 'nativeUI', a: 'showContextMenu' })
+  h.reply('showContextMenu', { id: 'dark' }, h.sent[0].i!)
   expect(await chosen).toBe('dark')
 
   const dismissed = h.craft.menu.popup({ items: [{ id: 'only', label: 'Only' }] })
-  h.reply('popup', { id: null }, h.sent[1].i!)
+  expect(h.sent[1]).toMatchObject({ t: 'nativeUI', a: 'showContextMenu' })
+  h.reply('showContextMenu', { id: null }, h.sent[1].i!)
   expect(await dismissed).toBeNull()
 
   const opened = h.craft.settings.openNative({

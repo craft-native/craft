@@ -281,6 +281,7 @@ describe('browser atomic account checkpoints', () => {
     const { browser } = await fixture()
     expect(browser.atomicStorage).toBe(false)
     await expect(browser.call('Storage', 'setIfAbsent', ['draft', null])).rejects.toMatchObject({ code: 'STORAGE_SET_IF_ABSENT_UNSUPPORTED' })
+    await expect(browser.call('Storage', 'setIfAbsent', ['draft', null, 1])).rejects.toMatchObject({ code: 'STORAGE_SET_IF_ABSENT_UNSUPPORTED' })
     await expect(browser.call('Storage', 'compareAndSet', ['draft', null, {}])).rejects.toMatchObject({ code: 'STORAGE_COMPARE_AND_SET_UNSUPPORTED' })
   })
   it('serializes competing creation, preserves stored null, and makes deletion win over CAS', async () => {
