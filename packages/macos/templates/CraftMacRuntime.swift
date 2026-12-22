@@ -1245,9 +1245,9 @@ final class CraftMacNetwork: NSObject, URLSessionDataDelegate {
                     answered(nil)
                     return
                 }
-                // Retry briefly on loopback connection race while the local agent binds its socket.
-                if error != nil, remaining > 0 {
-                    DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.12) {
+                // Retry briefly on loopback connection race or transient empty response while the local agent binds its socket.
+                if (error != nil || status == nil), remaining > 0 {
+                    DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.15) {
                         attempt(remaining - 1)
                     }
                     return
@@ -1262,7 +1262,7 @@ final class CraftMacNetwork: NSObject, URLSessionDataDelegate {
             taskId.value = task.taskIdentifier
             task.resume()
         }
-        attempt(4)
+        attempt(8)
     }
     /// Removes redirect tracking for completion-handler URLSession tasks, which trigger
     /// `willPerformHTTPRedirection` on the delegate without calling `didCompleteWithError`.
