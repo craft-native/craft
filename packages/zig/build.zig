@@ -1840,6 +1840,7 @@ pub fn build(b: *std.Build) void {
         // The bridges whose payload field names are checked against the page's
         // — see `field_checked` in the test.
         "src/bridge_fs.zig",
+        "src/bridge_shell.zig",
         "src/bridge_window.zig",
         "src/bridge_updater.zig",
         "src/bridge_bluetooth.zig",

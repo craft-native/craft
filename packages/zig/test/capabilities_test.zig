@@ -49,6 +49,8 @@ const declared_sources = [_]struct {
     .{ .namespace = "haptics", .path = "src/bridge_haptics.zig", .source = @embedFile("src/bridge_haptics.zig") },
     .{ .namespace = "log", .path = "src/bridge_log.zig", .source = @embedFile("src/bridge_log.zig") },
     .{ .namespace = "autoLaunch", .path = "src/bridge_autolaunch.zig", .source = @embedFile("src/bridge_autolaunch.zig") },
+    .{ .namespace = "fs", .path = "src/bridge_fs.zig", .source = @embedFile("src/bridge_fs.zig") },
+    .{ .namespace = "shell", .path = "src/bridge_shell.zig", .source = @embedFile("src/bridge_shell.zig") },
     .{ .namespace = "timers", .path = "src/bridge_timers.zig", .source = @embedFile("src/bridge_timers.zig") },
     .{
         .namespace = "prefs",
@@ -76,7 +78,7 @@ const windows_dispatcher_source = @embedFile("src/windows.zig");
 /// A ratchet, not a target. It exists so `undeclared` cannot quietly become
 /// where surfaces go to avoid being audited — the number may only ever be
 /// lowered, and lowering it is what "declaring a namespace" costs.
-const max_undeclared: usize = 42;
+const max_undeclared: usize = 40;
 
 /// The injected bridge script, so the channel list can be checked against the
 /// events the page actually subscribes to.
@@ -513,6 +515,7 @@ const field_checked = [_]struct {
     .{ .namespace = "localServer", .source = @embedFile("src/bridge_local_server.zig") },
     .{ .namespace = "haptics", .source = @embedFile("src/bridge_haptics.zig") },
     .{ .namespace = "log", .source = @embedFile("src/bridge_log.zig") },
+    .{ .namespace = "shell", .source = @embedFile("src/bridge_shell.zig") },
 };
 
 /// The body of `fn <action>(...)`, from its signature to the next `    fn `.
@@ -788,8 +791,12 @@ test "Linux and Windows capability registries match their real dispatchers and o
     try testing.expectEqual(registry_mod.linux_registry.len, linux_ns.count());
     try testing.expectEqualStrings("declared", linux_ns.get("capabilities").?.object.get("status").?.string);
     try testing.expectEqualStrings("declared", linux_ns.get("autoLaunch").?.object.get("status").?.string);
+    try testing.expectEqualStrings("declared", linux_ns.get("fs").?.object.get("status").?.string);
+    try testing.expectEqualStrings("unavailable", linux_ns.get("fs").?.object.get("actions").?.object.get("watch").?.object.get("status").?.string);
+    try testing.expectEqualStrings("unavailable", linux_ns.get("fs").?.object.get("actions").?.object.get("unwatch").?.object.get("status").?.string);
     try testing.expectEqualStrings("declared", linux_ns.get("log").?.object.get("status").?.string);
     try testing.expectEqualStrings("declared", linux_ns.get("prefs").?.object.get("status").?.string);
+    try testing.expectEqualStrings("declared", linux_ns.get("shell").?.object.get("status").?.string);
     try testing.expectEqualStrings("declared", linux_ns.get("tray").?.object.get("status").?.string);
     try testing.expect(linux_ns.get("appleScript") == null);
     try testing.expect(linux_ns.get("touchbar") == null);

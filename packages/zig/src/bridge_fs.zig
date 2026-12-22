@@ -1,12 +1,72 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const bridge_error = @import("bridge_error.zig");
+const capabilities = @import("capabilities.zig");
 const desktop_capabilities = @import("desktop_capabilities.zig");
 const io_context = @import("io_context.zig");
 const fs_watch = @import("fs_watch.zig");
 
 const BridgeError = bridge_error.BridgeError;
 const max_fs_read_bytes: usize = 32 * 1024 * 1024;
+
+pub const A = struct {
+    pub const read_file = "readFile";
+    pub const write_file = "writeFile";
+    pub const append_file = "appendFile";
+    pub const delete_file = "deleteFile";
+    pub const exists = "exists";
+    pub const stat = "stat";
+    pub const read_dir = "readDir";
+    pub const mkdir = "mkdir";
+    pub const rmdir = "rmdir";
+    pub const copy = "copy";
+    pub const move = "move";
+    pub const watch = "watch";
+    pub const unwatch = "unwatch";
+    pub const get_home_dir = "getHomeDir";
+    pub const get_temp_dir = "getTempDir";
+    pub const get_app_data_dir = "getAppDataDir";
+};
+
+pub const capability_actions = [_]capabilities.ActionDecl{
+    .{ .name = A.read_file, .reply = .result },
+    .{ .name = A.write_file, .reply = .none },
+    .{ .name = A.append_file, .reply = .none },
+    .{ .name = A.delete_file, .reply = .none },
+    .{ .name = A.exists, .reply = .result },
+    .{ .name = A.stat, .reply = .result },
+    .{ .name = A.read_dir, .reply = .result },
+    .{ .name = A.mkdir, .reply = .none },
+    .{ .name = A.rmdir, .reply = .none },
+    .{ .name = A.copy, .reply = .none },
+    .{ .name = A.move, .reply = .none },
+    .{ .name = A.watch, .reply = .result },
+    .{ .name = A.unwatch, .reply = .none },
+    .{ .name = A.get_home_dir, .reply = .result },
+    .{ .name = A.get_temp_dir, .reply = .result },
+    .{ .name = A.get_app_data_dir, .reply = .result },
+};
+
+/// Actions served by `fs` on Linux and Windows: file watching (`watch`/`unwatch`)
+/// is macOS-only and explicitly refuses with `PlatformNotSupported` elsewhere.
+pub const desktop_capability_actions = [_]capabilities.ActionDecl{
+    .{ .name = A.read_file, .reply = .result },
+    .{ .name = A.write_file, .reply = .none },
+    .{ .name = A.append_file, .reply = .none },
+    .{ .name = A.delete_file, .reply = .none },
+    .{ .name = A.exists, .reply = .result },
+    .{ .name = A.stat, .reply = .result },
+    .{ .name = A.read_dir, .reply = .result },
+    .{ .name = A.mkdir, .reply = .none },
+    .{ .name = A.rmdir, .reply = .none },
+    .{ .name = A.copy, .reply = .none },
+    .{ .name = A.move, .reply = .none },
+    .{ .name = A.watch, .reply = .result, .status = .unavailable, .reason = "file watching is macOS-only" },
+    .{ .name = A.unwatch, .reply = .none, .status = .unavailable, .reason = "file watching is macOS-only" },
+    .{ .name = A.get_home_dir, .reply = .result },
+    .{ .name = A.get_temp_dir, .reply = .result },
+    .{ .name = A.get_app_data_dir, .reply = .result },
+};
 
 fn validateFsPath(allocator: std.mem.Allocator, path: []const u8) BridgeError!void {
     if (path.len == 0) return BridgeError.MissingData;
@@ -117,37 +177,37 @@ pub const FSBridge = struct {
     }
 
     pub fn handleMessageInternal(self: *Self, action: []const u8, data: []const u8) !void {
-        if (std.mem.eql(u8, action, "readFile")) {
+        if (std.mem.eql(u8, action, A.read_file)) {
             try self.readFile(data);
-        } else if (std.mem.eql(u8, action, "writeFile")) {
+        } else if (std.mem.eql(u8, action, A.write_file)) {
             try self.writeFile(data);
-        } else if (std.mem.eql(u8, action, "appendFile")) {
+        } else if (std.mem.eql(u8, action, A.append_file)) {
             try self.appendFile(data);
-        } else if (std.mem.eql(u8, action, "deleteFile")) {
+        } else if (std.mem.eql(u8, action, A.delete_file)) {
             try self.deleteFile(data);
-        } else if (std.mem.eql(u8, action, "exists")) {
+        } else if (std.mem.eql(u8, action, A.exists)) {
             try self.exists(data);
-        } else if (std.mem.eql(u8, action, "stat")) {
+        } else if (std.mem.eql(u8, action, A.stat)) {
             try self.stat(data);
-        } else if (std.mem.eql(u8, action, "readDir")) {
+        } else if (std.mem.eql(u8, action, A.read_dir)) {
             try self.readDir(data);
-        } else if (std.mem.eql(u8, action, "mkdir")) {
+        } else if (std.mem.eql(u8, action, A.mkdir)) {
             try self.mkdir(data);
-        } else if (std.mem.eql(u8, action, "rmdir")) {
+        } else if (std.mem.eql(u8, action, A.rmdir)) {
             try self.rmdir(data);
-        } else if (std.mem.eql(u8, action, "copy")) {
+        } else if (std.mem.eql(u8, action, A.copy)) {
             try self.copy(data);
-        } else if (std.mem.eql(u8, action, "move")) {
+        } else if (std.mem.eql(u8, action, A.move)) {
             try self.move(data);
-        } else if (std.mem.eql(u8, action, "watch")) {
+        } else if (std.mem.eql(u8, action, A.watch)) {
             try self.watch(data);
-        } else if (std.mem.eql(u8, action, "unwatch")) {
+        } else if (std.mem.eql(u8, action, A.unwatch)) {
             try self.unwatch(data);
-        } else if (std.mem.eql(u8, action, "getHomeDir")) {
+        } else if (std.mem.eql(u8, action, A.get_home_dir)) {
             try self.getHomeDir();
-        } else if (std.mem.eql(u8, action, "getTempDir")) {
+        } else if (std.mem.eql(u8, action, A.get_temp_dir)) {
             try self.getTempDir();
-        } else if (std.mem.eql(u8, action, "getAppDataDir")) {
+        } else if (std.mem.eql(u8, action, A.get_app_data_dir)) {
             try self.getAppDataDir();
         } else {
             return BridgeError.UnknownAction;

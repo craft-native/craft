@@ -1,10 +1,33 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const bridge_error = @import("bridge_error.zig");
+const capabilities = @import("capabilities.zig");
 const io_context = @import("io_context.zig");
 const shell_url = @import("shell_url.zig");
 
 const BridgeError = bridge_error.BridgeError;
+
+pub const A = struct {
+    pub const exec = "exec";
+    pub const spawn = "spawn";
+    pub const kill = "kill";
+    pub const open_url = "openUrl";
+    pub const open_path = "openPath";
+    pub const show_in_finder = "showInFinder";
+    pub const get_env = "getEnv";
+    pub const set_env = "setEnv";
+};
+
+pub const capability_actions = [_]capabilities.ActionDecl{
+    .{ .name = A.exec, .reply = .result },
+    .{ .name = A.spawn, .reply = .none },
+    .{ .name = A.kill, .reply = .none },
+    .{ .name = A.open_url, .reply = .result },
+    .{ .name = A.open_path, .reply = .none },
+    .{ .name = A.show_in_finder, .reply = .none },
+    .{ .name = A.get_env, .reply = .result },
+    .{ .name = A.set_env, .reply = .none },
+};
 
 // libc env mutators. `std.c.setenv` was removed in zig 0.17, so we
 // declare the externs ourselves; on Windows the runtime exports
@@ -42,21 +65,21 @@ pub const ShellBridge = struct {
     }
 
     pub fn handleMessageInternal(self: *Self, action: []const u8, data: []const u8) !void {
-        if (std.mem.eql(u8, action, "exec")) {
+        if (std.mem.eql(u8, action, A.exec)) {
             try self.exec(data);
-        } else if (std.mem.eql(u8, action, "spawn")) {
+        } else if (std.mem.eql(u8, action, A.spawn)) {
             try self.spawn(data);
-        } else if (std.mem.eql(u8, action, "kill")) {
+        } else if (std.mem.eql(u8, action, A.kill)) {
             try self.kill(data);
-        } else if (std.mem.eql(u8, action, "openUrl")) {
+        } else if (std.mem.eql(u8, action, A.open_url)) {
             try self.openUrl(data);
-        } else if (std.mem.eql(u8, action, "openPath")) {
+        } else if (std.mem.eql(u8, action, A.open_path)) {
             try self.openPath(data);
-        } else if (std.mem.eql(u8, action, "showInFinder")) {
+        } else if (std.mem.eql(u8, action, A.show_in_finder)) {
             try self.showInFinder(data);
-        } else if (std.mem.eql(u8, action, "getEnv")) {
+        } else if (std.mem.eql(u8, action, A.get_env)) {
             try self.getEnv(data);
-        } else if (std.mem.eql(u8, action, "setEnv")) {
+        } else if (std.mem.eql(u8, action, A.set_env)) {
             try self.setEnv(data);
         } else {
             return BridgeError.UnknownAction;
