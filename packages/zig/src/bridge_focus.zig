@@ -1,9 +1,29 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const bridge_error = @import("bridge_error.zig");
+const capabilities = @import("capabilities.zig");
 const io_context = @import("io_context.zig");
 
 const BridgeError = bridge_error.BridgeError;
+const ObjcId = if (builtin.os.tag == .macos) @import("macos.zig").objc.id else *anyopaque;
+
+/// Every action `FocusBridge.handleMessage` dispatches on.
+pub const A = struct {
+    pub const get_status = "getStatus";
+    pub const request_authorization = "requestAuthorization";
+    pub const set_enabled = "setEnabled";
+    pub const run_shortcut = "runShortcut";
+    pub const list_shortcuts = "listShortcuts";
+};
+
+/// Capability table for `focus` on macOS (`FocusBridge`).
+pub const capability_actions = [_]capabilities.ActionDecl{
+    .{ .name = A.get_status, .reply = .result },
+    .{ .name = A.request_authorization, .reply = .result },
+    .{ .name = A.set_enabled, .reply = .result },
+    .{ .name = A.run_shortcut, .reply = .result },
+    .{ .name = A.list_shortcuts, .reply = .result },
+};
 
 /// Focus / Do Not Disturb bridge (macOS).
 ///
@@ -61,15 +81,15 @@ pub const FocusBridge = struct {
     }
 
     fn dispatch(self: *Self, action: []const u8, data: []const u8) !void {
-        if (std.mem.eql(u8, action, "getStatus")) {
+        if (std.mem.eql(u8, action, A.get_status)) {
             try self.getStatus();
-        } else if (std.mem.eql(u8, action, "requestAuthorization")) {
+        } else if (std.mem.eql(u8, action, A.request_authorization)) {
             try self.requestAuthorization();
-        } else if (std.mem.eql(u8, action, "setEnabled")) {
+        } else if (std.mem.eql(u8, action, A.set_enabled)) {
             try self.setEnabled(data);
-        } else if (std.mem.eql(u8, action, "runShortcut")) {
+        } else if (std.mem.eql(u8, action, A.run_shortcut)) {
             try self.runShortcut(data);
-        } else if (std.mem.eql(u8, action, "listShortcuts")) {
+        } else if (std.mem.eql(u8, action, A.list_shortcuts)) {
             try self.listShortcuts();
         } else {
             return BridgeError.UnknownAction;
@@ -473,7 +493,7 @@ fn loadIntents() void {
     _ = dlopen("/System/Library/Frameworks/Intents.framework/Intents", RTLD_LAZY);
 }
 
-fn focusStatusCenter() ?@import("macos.zig").objc.id {
+fn focusStatusCenter() ?ObjcId {
     if (comptime builtin.os.tag != .macos) return null;
     const macos = @import("macos.zig");
     loadIntents();

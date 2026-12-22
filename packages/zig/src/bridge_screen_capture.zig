@@ -1,8 +1,24 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const bridge_error = @import("bridge_error.zig");
+const capabilities = @import("capabilities.zig");
 
 const BridgeError = bridge_error.BridgeError;
+const ObjcId = if (builtin.os.tag == .macos) @import("macos.zig").objc.id else *anyopaque;
+
+/// Every action `ScreenCaptureBridge.handleMessage` dispatches on.
+pub const A = struct {
+    pub const capture_screen = "captureScreen";
+    pub const capture_window = "captureWindow";
+    pub const list_windows = "listWindows";
+};
+
+/// Capability table for `screenCapture` on macOS (`ScreenCaptureBridge`).
+pub const capability_actions = [_]capabilities.ActionDecl{
+    .{ .name = A.capture_screen, .reply = .result },
+    .{ .name = A.capture_window, .reply = .result },
+    .{ .name = A.list_windows, .reply = .result },
+};
 
 /// Screen capture bridge.
 ///
@@ -35,7 +51,7 @@ pub const ScreenCaptureBridge = struct {
     pub fn deinit(_: *Self) void {}
 
     pub fn handleMessage(self: *Self, action: []const u8, data: []const u8) !void {
-        if (std.mem.eql(u8, action, "captureScreen")) try self.captureScreen() else if (std.mem.eql(u8, action, "captureWindow")) try self.captureWindow(data) else if (std.mem.eql(u8, action, "listWindows")) try self.listWindows() else return BridgeError.UnknownAction;
+        if (std.mem.eql(u8, action, A.capture_screen)) try self.captureScreen() else if (std.mem.eql(u8, action, A.capture_window)) try self.captureWindow(data) else if (std.mem.eql(u8, action, A.list_windows)) try self.listWindows() else return BridgeError.UnknownAction;
     }
 
     fn captureScreen(self: *Self) !void {
@@ -199,7 +215,7 @@ fn sendImageResult(self: anytype, action: []const u8, cg_image: ?*anyopaque) !vo
     bridge_error.sendResultToJS(self.allocator, action, owned);
 }
 
-fn appendWindowJson(allocator: std.mem.Allocator, buf: *std.ArrayListUnmanaged(u8), dict: @import("macos.zig").objc.id) !void {
+fn appendWindowJson(allocator: std.mem.Allocator, buf: *std.ArrayListUnmanaged(u8), dict: ObjcId) !void {
     const macos = @import("macos.zig");
 
     const id_key = macos.createNSString("kCGWindowNumber");
@@ -229,7 +245,7 @@ fn appendWindowJson(allocator: std.mem.Allocator, buf: *std.ArrayListUnmanaged(u
     try buf.appendSlice(allocator, "\"}");
 }
 
-fn appendNSStringEscaped(allocator: std.mem.Allocator, buf: *std.ArrayListUnmanaged(u8), ns_str: @import("macos.zig").objc.id) void {
+fn appendNSStringEscaped(allocator: std.mem.Allocator, buf: *std.ArrayListUnmanaged(u8), ns_str: ObjcId) void {
     if (@intFromPtr(ns_str) == 0) return;
     const macos = @import("macos.zig");
     const utf8 = macos.msgSend0(ns_str, "UTF8String");
