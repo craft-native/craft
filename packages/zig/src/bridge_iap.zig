@@ -1,7 +1,11 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const bridge_error = @import("bridge_error.zig");
+const actions = @import("bridge_iap_actions.zig");
 const compat = @import("compat.zig");
+
+pub const A = actions.A;
+pub const capability_actions = actions.capability_actions;
 
 const BridgeError = bridge_error.BridgeError;
 
@@ -42,17 +46,17 @@ pub const IAPBridge = struct {
         // observer registration.
         installObserver();
 
-        if (std.mem.eql(u8, action, "isAvailable")) {
+        if (std.mem.eql(u8, action, A.is_available)) {
             try self.isAvailable();
-        } else if (std.mem.eql(u8, action, "getProducts")) {
+        } else if (std.mem.eql(u8, action, A.get_products)) {
             try self.getProducts(data);
-        } else if (std.mem.eql(u8, action, "purchase")) {
+        } else if (std.mem.eql(u8, action, A.purchase)) {
             try self.purchase(data);
-        } else if (std.mem.eql(u8, action, "restorePurchases")) {
+        } else if (std.mem.eql(u8, action, A.restore_purchases)) {
             try self.restorePurchases();
-        } else if (std.mem.eql(u8, action, "finishTransaction")) {
+        } else if (std.mem.eql(u8, action, A.finish_transaction)) {
             try self.finishTransaction(data);
-        } else if (std.mem.eql(u8, action, "getReceiptData")) {
+        } else if (std.mem.eql(u8, action, A.get_receipt_data)) {
             try self.getReceiptData();
         } else {
             return BridgeError.UnknownAction;

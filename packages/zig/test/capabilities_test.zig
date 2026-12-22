@@ -49,6 +49,12 @@ const declared_sources = [_]struct {
         .names = @embedFile("src/bridge_screen_actions.zig"),
     },
     .{ .namespace = "haptics", .path = "src/bridge_haptics.zig", .source = @embedFile("src/bridge_haptics.zig") },
+    .{
+        .namespace = "iap",
+        .path = "src/bridge_iap.zig",
+        .source = @embedFile("src/bridge_iap.zig"),
+        .names = @embedFile("src/bridge_iap_actions.zig"),
+    },
     .{ .namespace = "keychain", .path = "src/bridge_keychain.zig", .source = @embedFile("src/bridge_keychain.zig") },
     .{ .namespace = "localServer", .path = "src/bridge_local_server.zig", .source = @embedFile("src/bridge_local_server.zig") },
     .{
@@ -132,7 +138,7 @@ const windows_dispatcher_source = @embedFile("src/windows.zig");
 /// A ratchet, not a target. It exists so `undeclared` cannot quietly become
 /// where surfaces go to avoid being audited — the number may only ever be
 /// lowered, and lowering it is what "declaring a namespace" costs.
-const max_undeclared: usize = 1;
+const max_undeclared: usize = 0;
 
 /// The injected bridge script, so the channel list can be checked against the
 /// events the page actually subscribes to.
@@ -572,6 +578,7 @@ const field_checked = [_]struct {
     .{ .namespace = "location", .source = @embedFile("src/bridge_location.zig") },
     .{ .namespace = "crashReporter", .source = @embedFile("src/bridge_crash_reporter.zig") },
     .{ .namespace = "haptics", .source = @embedFile("src/bridge_haptics.zig") },
+    .{ .namespace = "iap", .source = @embedFile("src/bridge_iap.zig") },
     .{ .namespace = "keychain", .source = @embedFile("src/bridge_keychain.zig") },
     .{ .namespace = "log", .source = @embedFile("src/bridge_log.zig") },
     .{ .namespace = "dialog", .source = @embedFile("src/bridge_dialog.zig") },

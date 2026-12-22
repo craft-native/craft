@@ -4,18 +4,13 @@
 //! checked: `test/capabilities_test.zig` fails if the chain gains an arm this
 //! file does not list, or lists one the chain does not have.
 //!
-//! ## Why most rows say `undeclared`
+//! ## Every routed namespace is audited
 //!
-//! Declaring a namespace means refactoring its dispatch chain so the action
-//! names live in exactly one place, and that is a mechanical change across
-//! every bridge — around 279 action names in 47 files. Landing all of it beside
-//! a new public API would produce a diff reviewable only by trusting the
-//! compiler.
-//!
-//! So a namespace craft has not audited answers `undeclared`, which is a real
-//! answer an app can act on: craft will not claim anything about it. It is
-//! deliberately uncomfortable, and the conformance test holds a ceiling on how
-//! many there may be that only ever goes down.
+//! Declaring a namespace binds its dispatch chain to a single action-name table
+//! (`pub const A` + `pub const capability_actions`), enforced in both directions
+//! by `test/capabilities_test.zig`. Every routed desktop namespace is now either
+//! `.declared` or explicitly `.unavailable` / `.unrouted` with a reason, and
+//! `max_undeclared == 0` ensures new routed namespaces must be audited when added.
 
 pub const capabilities = @import("capabilities.zig");
 const bridge_app = @import("bridge_app.zig");
@@ -36,6 +31,7 @@ const bridge_focus = @import("bridge_focus.zig");
 const bridge_fs = @import("bridge_fs.zig");
 const bridge_handoff = @import("bridge_handoff.zig");
 const bridge_haptics = @import("bridge_haptics.zig");
+const bridge_iap = @import("bridge_iap_actions.zig");
 const bridge_keychain = @import("bridge_keychain.zig");
 const bridge_local_server = @import("bridge_local_server.zig");
 const bridge_location = @import("bridge_location_actions.zig");
@@ -103,7 +99,7 @@ pub const registry = [_]capabilities.NamespaceDecl{
     // Declared from its first commit rather than retrofitted: the trackpad
     // half of the haptics API the phones already serve.
     .{ .name = "haptics", .status = .declared, .actions = &bridge_haptics.capability_actions },
-    .{ .name = "iap", .status = .undeclared },
+    .{ .name = "iap", .status = .declared, .actions = &bridge_iap.capability_actions },
     .{ .name = "keychain", .status = .declared, .actions = &bridge_keychain.capability_actions },
     .{ .name = "localServer", .status = .declared, .actions = &bridge_local_server.capability_actions },
     .{ .name = "location", .status = .declared, .actions = &bridge_location.capability_actions },

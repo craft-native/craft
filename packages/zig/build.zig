@@ -1838,6 +1838,8 @@ pub fn build(b: *std.Build) void {
         "src/bridge_screen_sharing_actions.zig",
         "src/bridge_handoff.zig",
         "src/bridge_haptics.zig",
+        "src/bridge_iap.zig",
+        "src/bridge_iap_actions.zig",
         "src/bridge_keychain.zig",
         "src/bridge_location.zig",
         "src/bridge_location_actions.zig",
