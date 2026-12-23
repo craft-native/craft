@@ -204,6 +204,11 @@ export {
   setPrefJson,
   onSettingsOpen,
   openSettings,
+  openNativeSettings,
+  updateNativeSettings,
+  closeNativeSettings,
+  onNativeSettingsChange,
+  onNativeSettingsClose,
 } from './api/prefs.js'
 export type {
   PrefsAPI,
@@ -211,6 +216,18 @@ export type {
   PrefsValue,
   PrefsInfo,
   SettingsOpenEvent,
+  NativeSettingsStyle,
+  NativeSettingsControlKind,
+  NativeSettingsOption,
+  NativeSettingsField,
+  NativeSettingsPane,
+  NativeSettingsOptions,
+  NativeSettingsOpenResult,
+  NativeSettingsUpdateOptions,
+  NativeSettingsUpdateResult,
+  NativeSettingsCloseResult,
+  NativeSettingsChangeEvent,
+  NativeSettingsCloseEvent,
 } from './api/prefs.js'
 
 export {

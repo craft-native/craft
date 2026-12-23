@@ -77,6 +77,7 @@ export interface PopupMenuItem {
   type?: 'standard' | 'separator' | 'submenu'
   separator?: boolean
   icon?: string
+  symbol?: string
   shortcut?: string
   enabled?: boolean
   disabled?: boolean
@@ -89,10 +90,11 @@ export interface PopupMenuItem {
  */
 export interface PopupMenuOptions {
   items: PopupMenuItem[]
-  x: number
-  y: number
+  x?: number
+  y?: number
   selectedId?: string
   positioning?: 'popup' | 'context'
+  minWidth?: number
   targetId?: string
   targetType?: string
 }
@@ -266,34 +268,54 @@ export function onMenuAction(callback: (event: MenuActionEvent) => void): () => 
   return () => window.removeEventListener('craft:menu:action', handler)
 }
 
+function normalizePopupMenuItem(
+  item: PopupMenuItem,
+  positioning: 'popup' | 'context',
+  selectedId?: string,
+): Record<string, unknown> {
+  if (!item || item.type === 'separator' || item.separator) {
+    return { id: '', title: '', type: 'separator' }
+  }
+  const id = item.id ?? ''
+  const icon = item.icon ?? item.symbol
+  const hasSubmenu = Array.isArray(item.submenu) && item.submenu.length > 0
+  return {
+    id,
+    title: item.title ?? item.label ?? id,
+    type: hasSubmenu ? 'submenu' : (item.type ?? 'standard'),
+    enabled: item.enabled ?? (item.disabled !== undefined ? !item.disabled : true),
+    checked: item.checked ?? (positioning === 'popup' && selectedId != null && id === selectedId),
+    ...(icon ? { icon } : {}),
+    ...(item.shortcut ? { shortcut: item.shortcut } : {}),
+    ...(hasSubmenu ? { submenu: item.submenu!.map(sub => normalizePopupMenuItem(sub, 'context')) } : {}),
+  }
+}
+
 /**
  * Display a native popup or context menu anchored at viewport coordinates.
  * Resolves with the chosen item ID, or `null` if dismissed.
  */
 export async function popupMenu(options: PopupMenuOptions): Promise<string | null> {
+  if (!Array.isArray(options.items) || options.items.length === 0) {
+    return null
+  }
   const native = getNativeMenu()
   if (native?.popup) {
     return native.popup(options)
   }
+  const positioning = options.positioning === 'popup' ? 'popup' : 'context'
+  const hasX = typeof options.x === 'number' && Number.isFinite(options.x)
+  const hasY = typeof options.y === 'number' && Number.isFinite(options.y)
   const result = await getBridge().request<Record<string, unknown>, { id?: string | null }>('nativeUI.showContextMenu', {
     targetId: options.targetId ?? '',
-    targetType: options.targetType ?? (options.positioning ?? 'context'),
-    x: options.x,
-    y: options.y,
-    positioning: options.positioning ?? 'context',
+    targetType: options.targetType ?? positioning,
+    x: hasX ? options.x : 0,
+    y: hasY ? options.y : 0,
+    ...(!hasX && !hasY ? { useCursorPosition: true } : {}),
+    positioning,
     ...(options.selectedId != null ? { selectedId: options.selectedId } : {}),
-    items: options.items.map(item => (item.type === 'separator' || item.separator
-      ? { id: '', title: '', type: 'separator' }
-      : {
-          id: item.id ?? '',
-          title: item.title ?? item.label ?? item.id ?? '',
-          type: item.submenu?.length ? 'submenu' : (item.type ?? 'standard'),
-          enabled: item.enabled ?? (item.disabled !== undefined ? !item.disabled : true),
-          checked: item.checked ?? (options.positioning === 'popup' && options.selectedId != null && item.id === options.selectedId),
-          ...(item.icon ? { icon: item.icon } : {}),
-          ...(item.shortcut ? { shortcut: item.shortcut } : {}),
-          ...(item.submenu?.length ? { submenu: item.submenu } : {}),
-        })),
+    ...(typeof options.minWidth === 'number' && Number.isFinite(options.minWidth) && options.minWidth > 0 ? { minWidth: options.minWidth } : {}),
+    items: options.items.map(item => normalizePopupMenuItem(item, positioning, options.selectedId)),
   })
   return result?.id ?? null
 }

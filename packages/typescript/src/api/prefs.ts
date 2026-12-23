@@ -31,6 +31,132 @@ export interface SettingsOpenEvent {
   source?: string
 }
 
+/**
+ * Presentation style for a declarative native macOS AppKit Settings window (#679).
+ */
+export type NativeSettingsStyle = 'preference' | 'sidebar'
+
+/**
+ * Native AppKit control kinds supported inside `settings.openNative(...)` panes (#679).
+ */
+export type NativeSettingsControlKind =
+  | 'switch'
+  | 'toggle'
+  | 'checkbox'
+  | 'popup'
+  | 'select'
+  | 'text'
+  | 'textField'
+  | 'segmented'
+  | 'slider'
+  | 'color'
+  | 'colorWell'
+  | 'button'
+  | 'help'
+  | 'helpButton'
+  | 'separator'
+  | 'section'
+  | 'label'
+
+/**
+ * Option entry for `popup`, `select`, or `segmented` native settings controls.
+ */
+export type NativeSettingsOption =
+  | string
+  | { value: string; label: string }
+
+/**
+ * Field descriptor rendered inside a native AppKit Settings pane (#679).
+ */
+export interface NativeSettingsField {
+  key?: string
+  id?: string
+  kind: NativeSettingsControlKind
+  label?: string
+  description?: string
+  placeholder?: string
+  value?: string | number | boolean
+  min?: number
+  max?: number
+  options?: NativeSettingsOption[]
+  disabled?: boolean
+  prefKey?: string
+}
+
+/**
+ * Tab or sidebar pane rendered inside a native AppKit Settings window (#679).
+ */
+export interface NativeSettingsPane {
+  id: string
+  title: string
+  symbol?: string
+  width?: number
+  height?: number
+  fields: NativeSettingsField[]
+}
+
+/**
+ * Options for `settings.openNative(...)` (#679).
+ */
+export interface NativeSettingsOptions {
+  name?: string
+  title?: string
+  style?: NativeSettingsStyle
+  width?: number
+  height?: number
+  selectedPane?: string
+  panes: NativeSettingsPane[]
+}
+
+/**
+ * Result returned when opening a native AppKit Settings window (#679).
+ */
+export interface NativeSettingsOpenResult {
+  name: string
+  pane: string
+  opened: boolean
+}
+
+/**
+ * Options for updating an open native AppKit Settings window (#679).
+ */
+export interface NativeSettingsUpdateOptions {
+  name?: string
+  selectedPane?: string
+}
+
+/**
+ * Result returned when updating a native AppKit Settings window (#679).
+ */
+export interface NativeSettingsUpdateResult {
+  updated: boolean
+}
+
+/**
+ * Result returned when closing a native AppKit Settings window (#679).
+ */
+export interface NativeSettingsCloseResult {
+  closed: boolean
+}
+
+/**
+ * Event payload delivered when the user edits a control in a native AppKit Settings window (#679).
+ */
+export interface NativeSettingsChangeEvent {
+  window: string
+  pane: string
+  key: string
+  prefKey?: string
+  value: string | number | boolean
+}
+
+/**
+ * Event payload delivered when a native AppKit Settings window closes (#679).
+ */
+export interface NativeSettingsCloseEvent {
+  window: string
+}
+
 interface NativePrefsBridge {
   get?: (key: string, fallback?: PrefsValue) => Promise<PrefsValue | undefined>
   set?: (key: string, value: PrefsValue) => Promise<void>
@@ -43,6 +169,11 @@ interface NativePrefsBridge {
 interface NativeSettingsBridge {
   onOpen?: (cb: (event: SettingsOpenEvent) => void) => () => void
   open?: (source?: string) => Promise<void>
+  openNative?: (options: NativeSettingsOptions) => Promise<NativeSettingsOpenResult>
+  updateNative?: (options: NativeSettingsUpdateOptions) => Promise<NativeSettingsUpdateResult>
+  closeNative?: (name?: string | null) => Promise<NativeSettingsCloseResult>
+  onChange?: (cb: (event: NativeSettingsChangeEvent) => void) => () => void
+  onClose?: (cb: (event: NativeSettingsCloseEvent) => void) => () => void
 }
 
 const WEB_PREFIX = 'craft:prefs:'
@@ -303,6 +434,85 @@ export async function openSettings(source: string = 'app'): Promise<void> {
   }
 }
 
+/**
+ * Open a declarative native AppKit Settings window in `craft-runtime` (#679).
+ */
+export async function openNativeSettings(options: NativeSettingsOptions): Promise<NativeSettingsOpenResult> {
+  const native = getNativeSettings()
+  if (native?.openNative) {
+    return native.openNative(options)
+  }
+  const result = await getBridge().request<NativeSettingsOptions, NativeSettingsOpenResult>('window.openNativeSettings', options)
+  return result ?? { name: options.name ?? 'settings', pane: options.selectedPane ?? options.panes[0]?.id ?? '', opened: false }
+}
+
+/**
+ * Update an open native AppKit Settings window (for example selecting a different pane) (#679).
+ */
+export async function updateNativeSettings(options: NativeSettingsUpdateOptions): Promise<NativeSettingsUpdateResult> {
+  const native = getNativeSettings()
+  if (native?.updateNative) {
+    return native.updateNative(options)
+  }
+  const result = await getBridge().request<NativeSettingsUpdateOptions, NativeSettingsUpdateResult>('window.updateNativeSettings', options)
+  return result ?? { updated: false }
+}
+
+/**
+ * Close an open native AppKit Settings window by name, or the default settings window (#679).
+ */
+export async function closeNativeSettings(name?: string | null): Promise<NativeSettingsCloseResult> {
+  const native = getNativeSettings()
+  if (native?.closeNative) {
+    return native.closeNative(name)
+  }
+  const winName = name == null ? null : String(name)
+  const result = await getBridge().request<{ name: string | null }, NativeSettingsCloseResult>('window.closeNativeSettings', { name: winName })
+  return result ?? { closed: false }
+}
+
+/**
+ * Subscribe to control edit events emitted by a native AppKit Settings window (#679).
+ */
+export function onNativeSettingsChange(callback: (event: NativeSettingsChangeEvent) => void): () => void {
+  const native = getNativeSettings()
+  if (native?.onChange) {
+    return native.onChange(callback)
+  }
+  if (typeof window === 'undefined') {
+    return () => {}
+  }
+  const handler = (event: Event): void => {
+    const detail = (event as CustomEvent<NativeSettingsChangeEvent>).detail
+    if (detail) {
+      callback(detail)
+    }
+  }
+  window.addEventListener('craft:settings:change', handler)
+  return () => window.removeEventListener('craft:settings:change', handler)
+}
+
+/**
+ * Subscribe to close events emitted when a native AppKit Settings window closes (#679).
+ */
+export function onNativeSettingsClose(callback: (event: NativeSettingsCloseEvent) => void): () => void {
+  const native = getNativeSettings()
+  if (native?.onClose) {
+    return native.onClose(callback)
+  }
+  if (typeof window === 'undefined') {
+    return () => {}
+  }
+  const handler = (event: Event): void => {
+    const detail = (event as CustomEvent<NativeSettingsCloseEvent>).detail
+    if (detail) {
+      callback(detail)
+    }
+  }
+  window.addEventListener('craft:settings:close', handler)
+  return () => window.removeEventListener('craft:settings:close', handler)
+}
+
 export interface PrefsAPI {
   get: typeof getPref
   set: typeof setPref
@@ -330,11 +540,21 @@ export const prefs: PrefsAPI = {
 export interface SettingsAPI {
   onOpen: typeof onSettingsOpen
   open: typeof openSettings
+  openNative: typeof openNativeSettings
+  updateNative: typeof updateNativeSettings
+  closeNative: typeof closeNativeSettings
+  onChange: typeof onNativeSettingsChange
+  onClose: typeof onNativeSettingsClose
 }
 
 export const settings: SettingsAPI = {
   onOpen: onSettingsOpen,
   open: openSettings,
+  openNative: openNativeSettings,
+  updateNative: updateNativeSettings,
+  closeNative: closeNativeSettings,
+  onChange: onNativeSettingsChange,
+  onClose: onNativeSettingsClose,
 }
 
 export default prefs
