@@ -10673,16 +10673,39 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
                     if (runtimeCallback) runtimeCallback(raw);
                 };
                 var nextRequest = 0;
-                function request(module, method, args, untimed) {
+                function stripCapabilitySignal(options) {
+                    if (!options || typeof options !== 'object') return {};
+                    var copy = {};
+                    Object.keys(options).forEach(function(key) {
+                        if (key !== 'signal') copy[key] = options[key];
+                    });
+                    return copy;
+                }
+                function request(module, method, args, untimed, signal) {
+                    if (signal && signal.aborted) {
+                        var preAborted = new Error('Native capability cancelled');
+                        preAborted.code = 'CANCELLED';
+                        return Promise.reject(preAborted);
+                    }
                     return new Promise(function(resolve, reject) {
                         var id = 'craft-host-' + (++nextRequest);
+                        var settled = false;
+                        var onAbort = null;
+                        function cleanup() {
+                            remove();
+                            if (signal && onAbort && typeof signal.removeEventListener === 'function') {
+                                signal.removeEventListener('abort', onAbort);
+                            }
+                        }
                         var remove = bridge.addMessageListener(function(raw) {
                             var message;
                             try { message = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch (error) { return; }
                             var payload = message && message.payload;
                             if (!payload || payload.requestId !== id) return;
                             if (message.type !== 'API_ERROR' && message.type !== 'API_RESPONSE') return;
-                            remove();
+                            if (settled) return;
+                            settled = true;
+                            cleanup();
                             if (message.type === 'API_ERROR') {
                                 var failure = new Error(payload.message || 'Native capability failed');
                                 failure.code = payload.code || 'NATIVE_CALL_FAILED';
@@ -10691,6 +10714,26 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
                                 resolve(payload.data === undefined ? null : payload.data);
                             }
                         });
+                        if (signal && typeof signal.addEventListener === 'function') {
+                            onAbort = function() {
+                                if (settled) return;
+                                settled = true;
+                                cleanup();
+                                try {
+                                    bridge.postMessage(JSON.stringify({
+                                        type: 'API_CANCEL',
+                                        payload: {
+                                            version: bridge.capabilityProtocolVersion || 1,
+                                            requestId: id
+                                        }
+                                    }));
+                                } catch (error) {}
+                                var cancelled = new Error('Native capability cancelled');
+                                cancelled.code = 'CANCELLED';
+                                reject(cancelled);
+                            };
+                            signal.addEventListener('abort', onAbort, { once: true });
+                        }
                         try { bridge.postMessage(JSON.stringify({
                             type: 'API_REQUEST',
                             id: id,
@@ -10701,7 +10744,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
                                 args: args,
                                 untimed: untimed === true
                             }
-                        })); } catch (error) { remove(); reject(error); }
+                        })); } catch (error) { if (!settled) { settled = true; cleanup(); reject(error); } }
                     });
                 }
                 // Native capability ownership wins over any browser-shaped
@@ -10736,7 +10779,10 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
                     }
                     if (Array.isArray(bridge.capabilities) && bridge.capabilities.indexOf('qrScanner') >= 0) {
                         var qrScanner = {
-                            scan: function(options) { return request('QRScanner', 'scan', [options || {}], true); }
+                            scan: function(options) {
+                                var sig = options && typeof options === 'object' ? options.signal : undefined;
+                                return request('QRScanner', 'scan', [stripCapabilitySignal(options)], true, sig);
+                            }
                         };
                         Object.defineProperty(craft, 'qrScanner', {
                             configurable: true, enumerable: true,
@@ -10751,7 +10797,10 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
                     if (Array.isArray(bridge.capabilities) && bridge.capabilities.indexOf('cardScanner') >= 0) {
                         var cardScanner = {
                             isSupported: function() { return request('CardScanner', 'isSupported', []); },
-                            scan: function(options) { return request('CardScanner', 'scan', [options || {}], true); }
+                            scan: function(options) {
+                                var sig = options && typeof options === 'object' ? options.signal : undefined;
+                                return request('CardScanner', 'scan', [stripCapabilitySignal(options)], true, sig);
+                            }
                         };
                         Object.defineProperty(craft, 'cardScanner', {
                             configurable: true, enumerable: true,

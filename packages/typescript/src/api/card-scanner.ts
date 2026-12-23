@@ -78,7 +78,7 @@ export interface CardScannerAPI {
 
 interface NativeCardScannerBridge {
   isSupported?: () => Promise<Partial<CardScannerSupport>>
-  scan?: (options?: Omit<CardScanOptions, 'signal'>) => Promise<Partial<CardScanResult>>
+  scan?: (options?: CardScanOptions) => Promise<Partial<CardScanResult>>
   cancel?: () => Promise<void> | void
 }
 
@@ -336,7 +336,7 @@ export const cardScanner: CardScannerAPI = {
 
     const { signal, ...wireOptions } = options
     const captureCvc = Boolean(wireOptions.captureCvc)
-    const bridgeCall = native.scan(wireOptions)
+    const bridgeCall = native.scan(signal ? { ...wireOptions, signal } : wireOptions)
 
     if (!signal) {
       return normalizeCardScanResult(await bridgeCall, captureCvc)

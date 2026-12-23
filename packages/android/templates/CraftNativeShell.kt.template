@@ -959,16 +959,39 @@ internal object CraftNativePrelude {
           // object the bundle installed before the bridge ran. Otherwise an
           // action sheet silently falls back to the DOM renderer.
           var nextCapabilityRequest = 0;
-          function nativeRequest(module, method, args, untimed) {
+          function stripCapabilitySignal(options) {
+              if (!options || typeof options !== 'object') return {};
+              var copy = {};
+              Object.keys(options).forEach(function(key) {
+                if (key !== 'signal') copy[key] = options[key];
+              });
+              return copy;
+          }
+          function nativeRequest(module, method, args, untimed, signal) {
+              if (signal && signal.aborted) {
+                var preAborted = new Error('Native capability cancelled');
+                preAborted.code = 'CANCELLED';
+                return Promise.reject(preAborted);
+              }
               return new Promise(function(resolve, reject) {
                 var id = 'craft-host-' + (++nextCapabilityRequest);
+                var settled = false;
+                var onAbort = null;
+                function cleanup() {
+                  remove();
+                  if (signal && onAbort && typeof signal.removeEventListener === 'function') {
+                    signal.removeEventListener('abort', onAbort);
+                  }
+                }
                 var remove = __stxNativeBridge.addMessageListener(function(raw) {
                   var message;
                   try { message = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch (error) { return; }
                   var payload = message && message.payload;
                   if (!payload || payload.requestId !== id) return;
                   if (message.type !== 'API_ERROR' && message.type !== 'API_RESPONSE') return;
-                  remove();
+                  if (settled) return;
+                  settled = true;
+                  cleanup();
                   if (message.type === 'API_ERROR') {
                     var failure = new Error(payload.message || 'Native capability failed');
                     failure.code = payload.code || 'NATIVE_CALL_FAILED';
@@ -977,6 +1000,26 @@ internal object CraftNativePrelude {
                     resolve(payload.data === undefined ? null : payload.data);
                   }
                 });
+                if (signal && typeof signal.addEventListener === 'function') {
+                  onAbort = function() {
+                    if (settled) return;
+                    settled = true;
+                    cleanup();
+                    try {
+                      __stxNativeBridge.postMessage(JSON.stringify({
+                        type: 'API_CANCEL',
+                        payload: {
+                          version: __stxNativeBridge.capabilityProtocolVersion || 1,
+                          requestId: id,
+                        },
+                      }));
+                    } catch (error) {}
+                    var cancelled = new Error('Native capability cancelled');
+                    cancelled.code = 'CANCELLED';
+                    reject(cancelled);
+                  };
+                  signal.addEventListener('abort', onAbort, { once: true });
+                }
                 try { __stxNativeBridge.postMessage(JSON.stringify({
                   type: 'API_REQUEST',
                   id: id,
@@ -987,7 +1030,7 @@ internal object CraftNativePrelude {
                     args: args,
                     untimed: untimed === true,
                   },
-                })); } catch (error) { remove(); reject(error); }
+                })); } catch (error) { if (!settled) { settled = true; cleanup(); reject(error); } }
               });
           }
           function installNativeDialog() {
@@ -1004,13 +1047,19 @@ internal object CraftNativePrelude {
             }
             if (Array.isArray(__stxNativeBridge.capabilities) && __stxNativeBridge.capabilities.indexOf('qrScanner') >= 0) {
               craft.qrScanner = {
-                scan: function(options) { return nativeRequest('QRScanner', 'scan', [options || {}], true); },
+                scan: function(options) {
+                  var sig = options && typeof options === 'object' ? options.signal : undefined;
+                  return nativeRequest('QRScanner', 'scan', [stripCapabilitySignal(options)], true, sig);
+                },
               };
             }
             if (Array.isArray(__stxNativeBridge.capabilities) && __stxNativeBridge.capabilities.indexOf('cardScanner') >= 0) {
               craft.cardScanner = {
                 isSupported: function() { return nativeRequest('CardScanner', 'isSupported', [], false); },
-                scan: function(options) { return nativeRequest('CardScanner', 'scan', [options || {}], true); },
+                scan: function(options) {
+                  var sig = options && typeof options === 'object' ? options.signal : undefined;
+                  return nativeRequest('CardScanner', 'scan', [stripCapabilitySignal(options)], true, sig);
+                },
               };
             }
           }

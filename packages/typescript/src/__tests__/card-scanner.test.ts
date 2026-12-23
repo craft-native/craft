@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it } from 'bun:test'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import {
   cardScanner,
   expectedCvcLength,
@@ -149,5 +151,108 @@ describe('card-scanner OCR parsing, validation, and redaction (#662)', () => {
     controller.abort()
     await expect(pending).rejects.toMatchObject({ code: 'CANCELLED' })
     expect(cancelCalls).toBe(1)
+  })
+
+  it('posts API_CANCEL with matching requestId when AbortSignal fires on iOS and Android native shims (#662)', async () => {
+    const repoRoot = resolve(import.meta.dir, '../../../..')
+    const iosSource = readFileSync(resolve(repoRoot, 'packages/ios/templates/CraftNativeScreen.swift'), 'utf8')
+    const androidSource = readFileSync(resolve(repoRoot, 'packages/android/templates/CraftNativeShell.kt.template'), 'utf8')
+
+    const extractBlock = (source: string, startMarker: string, endMarker: string): string => {
+      const start = source.indexOf(startMarker)
+      expect(start).toBeGreaterThan(-1)
+      const end = source.indexOf(endMarker, start)
+      expect(end).toBeGreaterThan(start)
+      return source.slice(start, end)
+    }
+
+    const hosts: Array<{ name: string, script: string, bridgeParam: string }> = [
+      {
+        name: 'iOS',
+        script: extractBlock(iosSource, 'var nextRequest = 0;', "if (Array.isArray(bridge.capabilities) && bridge.capabilities.indexOf('shortcuts') >= 0)") + '}',
+        bridgeParam: 'bridge',
+      },
+      {
+        name: 'Android',
+        script: extractBlock(androidSource, 'var nextCapabilityRequest = 0;', 'globalThis.__craftInstallNativeDialog = installNativeDialog;'),
+        bridgeParam: '__stxNativeBridge',
+      },
+    ]
+
+    for (const host of hosts) {
+      const posted: Array<Record<string, any>> = []
+      const listeners: Array<(raw: string) => void> = []
+      const fakeBridge = {
+        capabilityProtocolVersion: 1,
+        capabilities: ['cardScanner', 'qrScanner'],
+        addMessageListener(cb: (raw: string) => void) {
+          listeners.push(cb)
+          return () => {
+            const idx = listeners.indexOf(cb)
+            if (idx >= 0) listeners.splice(idx, 1)
+          }
+        },
+        postMessage(raw: string) {
+          posted.push(JSON.parse(raw))
+        },
+      }
+      const fakeGlobal: Record<string, any> = {}
+      // eslint-disable-next-line no-new-func
+      const runner = new Function(host.bridgeParam, 'globalThis', `${host.script}\ninstallNativeDialog();`)
+      runner(fakeBridge, fakeGlobal)
+      ;(globalThis as { craft?: unknown }).craft = fakeGlobal.craft
+
+      // Pre-aborted signal must reject immediately without posting API_REQUEST.
+      const preAborted = new AbortController()
+      preAborted.abort()
+      await expect(cardScanner.scan({ captureCvc: true, signal: preAborted.signal })).rejects.toMatchObject({ code: 'CANCELLED' })
+      expect(posted).toHaveLength(0)
+
+      // Mid-scan abort must strip `signal` from API_REQUEST and emit API_CANCEL with matching requestId.
+      const midAbort = new AbortController()
+      const scanPromise = cardScanner.scan({ captureCvc: true, title: 'Scan card', signal: midAbort.signal })
+      expect(posted).toHaveLength(1)
+      expect(posted[0]!.type).toBe('API_REQUEST')
+      expect(posted[0]!.payload.module).toBe('CardScanner')
+      expect(posted[0]!.payload.method).toBe('scan')
+      expect(posted[0]!.payload.args).toEqual([{ captureCvc: true, title: 'Scan card' }])
+      const requestId = posted[0]!.id
+
+      midAbort.abort()
+      await expect(scanPromise).rejects.toMatchObject({ code: 'CANCELLED' })
+      expect(posted).toHaveLength(2)
+      expect(posted[1]).toEqual({
+        type: 'API_CANCEL',
+        payload: {
+          version: 1,
+          requestId,
+        },
+      })
+      expect(listeners).toHaveLength(0)
+
+      // Normal completion resolves normalized result and removes listener cleanly.
+      const okController = new AbortController()
+      const okPromise = cardScanner.scan({ captureCvc: false, signal: okController.signal })
+      expect(posted).toHaveLength(3)
+      const okId = posted[2]!.id
+      for (const cb of listeners.slice()) {
+        cb(JSON.stringify({
+          type: 'API_RESPONSE',
+          payload: {
+            requestId: okId,
+            data: { cancelled: false, number: '4242 4242 4242 4242', expiryMonth: 8, expiryYear: 2029 },
+          },
+        }))
+      }
+      expect(await okPromise).toEqual({
+        cancelled: false,
+        number: '4242424242424242',
+        expiryMonth: 8,
+        expiryYear: 2029,
+        capturedFields: ['number', 'expiry'],
+        partial: false,
+      })
+      expect(listeners).toHaveLength(0)
+    }
   })
 })
