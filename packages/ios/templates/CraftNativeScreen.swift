@@ -10756,6 +10756,12 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
                     craft.accessibility = {
                         announce: function(text, options) { return request('Accessibility', 'announce', [text, options == null ? {} : options]).then(function() {}); }
                     };
+                    // The launch splash, for an app that keeps it up until its
+                    // first screen has its data (splashWaitsForReady). Never
+                    // rejects: a host without one has nothing to hide.
+                    craft.splash = {
+                        hide: function() { return request('Splash', 'hide', []).then(function() { return true; }, function() { return false; }); }
+                    };
                     if (Array.isArray(bridge.capabilities) && bridge.capabilities.indexOf('dialog') >= 0) {
                         craft.dialog = {
                             alert: function(options) { return request('Dialog', 'alert', [options || {}], true).then(function() {}); },

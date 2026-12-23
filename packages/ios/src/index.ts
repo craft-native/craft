@@ -122,6 +122,20 @@ export interface RemoteSiteChooserConfig {
   switchLabel?: string
 }
 
+/** The full logo a folding launch starts from (`CraftConfig.splashLockup`). */
+export interface CraftSplashLockup {
+  /** PNG (with `@2x`/`@3x` beside it), PDF or SVG, drawn at its own size in points. */
+  imagePath: string
+  /** The full logo in Dark Mode. The light one if unset. */
+  imagePathDark?: string
+  /** Where the mark (`splashImagePath`) starts inside the full logo, in points. Default 0. */
+  markX?: number
+  /** Where the mark's top sits inside the full logo, in points. Default: centred. */
+  markY?: number
+  /** Where the name starts inside the full logo, in points. Default: the mark's right edge. */
+  nameStart?: number
+}
+
 export interface CraftConfig {
   appShortcuts?: CraftAppShortcut[]
   /** Bundled font files keyed by their PostScript font name, used as native fontFamily. */
@@ -345,6 +359,31 @@ export interface CraftConfig {
   splashImagePath?: string
   /** The splash logo in Dark Mode, on `backgroundColorDark`. The light one if unset. */
   splashImagePathDark?: string
+  /**
+   * The launch screen's colour, when it differs from the app's
+   * `backgroundColor`: the splash fades from it onto the app. Default
+   * `backgroundColor`.
+   */
+  splashBackgroundColor?: string
+  /** The launch colour in Dark Mode. Default `splashBackgroundColor`, then `backgroundColorDark`. */
+  splashBackgroundColorDark?: string
+  /**
+   * The app's full logo, its mark and its name, for a launch that folds the
+   * name away: the launch screen shows the full logo, the splash slides the
+   * name in under the mark while the mark moves to the middle, holds the mark
+   * until the first screen is ready, then zooms it out onto the app. The mark
+   * is `splashImagePath`, drawn at `markX`/`markY` inside the full logo, and
+   * the name is whatever the full logo draws from `nameStart` on.
+   */
+  splashLockup?: CraftSplashLockup
+  /**
+   * Keep the splash up after the start screen's first frame until the screen
+   * calls `craft.splash.hide()`, so it can show its data rather than a loading
+   * state. `splashMaxSeconds`, counted from launch, still ends it. A launch
+   * that opens on any other screen (a sign-in, a link) is released at its
+   * first frame.
+   */
+  splashWaitsForReady?: boolean
   /**
    * Whether the app uses encryption beyond the exempt kinds (HTTPS, the
    * system's own). Written as `ITSAppUsesNonExemptEncryption`, so App Store
@@ -1392,11 +1431,14 @@ function renderAssetCatalog(output: string, config: CraftConfig): void {
       components: { alpha: '1.000', blue: components[2], green: components[1], red: components[0] },
     }
   }
-  const colors: Array<Record<string, unknown>> = [{ color: colorEntry(config.backgroundColor), idiom: 'universal' }]
-  if (config.backgroundColorDark) {
+  // The launch colour: its own when the splash has one, else the app's.
+  const launchLight = config.splashBackgroundColor ?? config.backgroundColor
+  const launchDark = config.splashBackgroundColorDark ?? (config.splashBackgroundColor ? undefined : config.backgroundColorDark)
+  const colors: Array<Record<string, unknown>> = [{ color: colorEntry(launchLight), idiom: 'universal' }]
+  if (launchDark) {
     colors.push({
       appearances: [{ appearance: 'luminosity', value: 'dark' }],
-      color: colorEntry(config.backgroundColorDark),
+      color: colorEntry(launchDark),
       idiom: 'universal',
     })
   }
@@ -1405,11 +1447,14 @@ function renderAssetCatalog(output: string, config: CraftConfig): void {
     info: { author: 'xcode', version: 1 },
   }, null, 2)}\n`)
 
-  renderLaunchLogo(catalog, config)
+  renderLaunchImage(catalog, LAUNCH_LOGO, config.splashImagePath, config.splashImagePathDark)
+  renderLaunchImage(catalog, LAUNCH_LOCKUP, config.splashLockup?.imagePath, config.splashLockup?.imagePathDark)
 }
 
 /** The asset the launch screen and the splash both draw, so one hands over to the other unseen. */
 export const LAUNCH_LOGO = 'LaunchLogo'
+/** The full logo a folding launch starts from: the launch screen's image when there is one. */
+export const LAUNCH_LOCKUP = 'LaunchLockup'
 
 /**
  * A bitmap splash's `@2x` and `@3x` files beside it (`LaunchLogo.png`,
@@ -1425,14 +1470,14 @@ export function splashScales(source: string): Array<{ scale: 1 | 2 | 3, path: st
   return scales.length ? [{ scale: 1, path: source }, ...scales] : [{ scale: 1, path: source }]
 }
 
-function renderLaunchLogo(catalog: string, config: CraftConfig): void {
-  const imageset = join(catalog, `${LAUNCH_LOGO}.imageset`)
+function renderLaunchImage(catalog: string, name: string, light: string | undefined, darkSource: string | undefined): void {
+  const imageset = join(catalog, `${name}.imageset`)
   rmSync(imageset, { recursive: true, force: true })
-  if (!config.splashImagePath) return
+  if (!light) return
   mkdirSync(imageset, { recursive: true })
   const images: Array<Record<string, unknown>> = []
   let vector = false
-  for (const [source, dark] of [[config.splashImagePath, false], [config.splashImagePathDark, true]] as const) {
+  for (const [source, dark] of [[light, false], [darkSource, true]] as const) {
     if (!source) continue
     if (!existsSync(source)) throw new Error(`Splash image not found: ${source}`)
     const extension = source.split('.').pop()!.toLowerCase()
@@ -1442,7 +1487,7 @@ function renderLaunchLogo(catalog: string, config: CraftConfig): void {
     // stays the single image it always was.
     const scaled = files.length > 1
     for (const { scale, path } of files) {
-      const filename = `${LAUNCH_LOGO}${dark ? '-dark' : ''}${scale === 1 ? '' : `@${scale}x`}.${extension}`
+      const filename = `${name}${dark ? '-dark' : ''}${scale === 1 ? '' : `@${scale}x`}.${extension}`
       cpSync(path, join(imageset, filename))
       images.push({
         ...(dark ? { appearances: [{ appearance: 'luminosity', value: 'dark' }] } : {}),
@@ -1460,9 +1505,13 @@ function renderLaunchLogo(catalog: string, config: CraftConfig): void {
   }, null, 2)}\n`)
 }
 
-/** The launch screen: the background colour, and the splash logo on it when there is one. */
-export function renderLaunchScreen(config: Pick<CraftConfig, 'splashImagePath'>): string {
-  const image = config.splashImagePath ? `\n        <key>UIImageName</key>\n        <string>${LAUNCH_LOGO}</string>` : ''
+/**
+ * The launch screen: the launch colour, and on it the full logo when the
+ * launch folds one, else the splash logo when there is one.
+ */
+export function renderLaunchScreen(config: Pick<CraftConfig, 'splashImagePath' | 'splashLockup'>): string {
+  const name = config.splashLockup?.imagePath && config.splashImagePath ? LAUNCH_LOCKUP : config.splashImagePath ? LAUNCH_LOGO : undefined
+  const image = name ? `\n        <key>UIImageName</key>\n        <string>${name}</string>` : ''
   return `        <key>UIColorName</key>\n        <string>LaunchBackground</string>${image}`
 }
 

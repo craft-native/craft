@@ -901,7 +901,7 @@ enum CraftNativeActions {
     static func capabilities(config: CraftConfig) -> [String] {
         // `speech`, `audio` (background sound) and `eventStream` (a fetch read
         // as it arrives) need nothing the app has to declare.
-        var values = ["device", "clipboard", "haptics", "storage", "lifecycle", "fetch", "dialog", "speech", "audio", "eventStream", "linking", "badge", "animation", "viewFocus", "viewMeasure", "viewReparent", "viewNonModalPresentation", "nativePlatformControls"]
+        var values = ["device", "clipboard", "haptics", "storage", "lifecycle", "fetch", "dialog", "speech", "audio", "eventStream", "linking", "badge", "splash", "animation", "viewFocus", "viewMeasure", "viewReparent", "viewNonModalPresentation", "nativePlatformControls"]
         values.append("webSocket")
         values.append("uploadProgress")
         // #595: files.exportVideo, with FILES_EXPORT_PROGRESS.
@@ -1812,6 +1812,12 @@ enum CraftNativeActions {
             return
         case ("Badge", "clear"):
             setBadgeCount(0) { complete(requestToken, $0, completion) }
+            return
+        case ("Splash", "hide"):
+            DispatchQueue.main.async {
+                CraftChrome.shared.nativeScreenReady()
+                complete(requestToken, .success(true), completion)
+            }
             return
         case ("Notifications", _):
             guard config.enableLocalNotifications else {

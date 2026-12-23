@@ -733,7 +733,7 @@ writeFileSync(join(dir, 'ios-permissions.json'), JSON.stringify({ version: 1, ma
     expect(actionsSwift).toContain('ASAuthorizationPlatformPublicKeyCredentialProvider')
     expect(actionsSwift).toContain('import Security')
     // fetch: a URLSession task per request token, cancelled with the request.
-    expect(actionsSwift).toContain('var values = ["device", "clipboard", "haptics", "storage", "lifecycle", "fetch", "dialog", "speech", "audio", "eventStream", "linking", "badge", "animation", "viewFocus", "viewMeasure", "viewReparent", "viewNonModalPresentation", "nativePlatformControls"]')
+    expect(actionsSwift).toContain('var values = ["device", "clipboard", "haptics", "storage", "lifecycle", "fetch", "dialog", "speech", "audio", "eventStream", "linking", "badge", "splash", "animation", "viewFocus", "viewMeasure", "viewReparent", "viewNonModalPresentation", "nativePlatformControls"]')
     expect(actionsSwift).toContain('case ("Network", "fetch"):')
     expect(actionsSwift).toContain('final class CraftNativeFetchDiagnostics')
     expect(actionsSwift).toContain('queue.qualityOfService = .userInitiated')
@@ -1186,6 +1186,57 @@ writeFileSync(join(dir, 'ios-permissions.json'), JSON.stringify({ version: 1, ma
     await init({ runtimeDir: null, name: 'SplashApp', bundleId: 'org.example.splash', output, config: {} })
     expect(readFileSync(join(output, 'Info.plist'), 'utf8')).not.toContain('UIImageName')
     expect(existsSync(join(output, 'Assets.xcassets', 'LaunchLogo.imageset'))).toBe(false)
+  })
+
+  it('folds a full logo to its mark on its own launch colour, and waits for the screen to be ready', async () => {
+    const dir = createTempDir('craft-ios-lockup-')
+    const mark = join(dir, 'mark.svg')
+    const lockup = join(dir, 'lockup.svg')
+    const lockupDark = join(dir, 'lockup-dark.svg')
+    writeFileSync(mark, '<svg xmlns="http://www.w3.org/2000/svg" width="72" height="72"/>')
+    writeFileSync(lockup, '<svg xmlns="http://www.w3.org/2000/svg" width="286" height="84"/>')
+    writeFileSync(lockupDark, '<svg xmlns="http://www.w3.org/2000/svg" width="286" height="84"/>')
+    const output = join(dir, 'app')
+    await init({
+      runtimeDir: null,
+      name: 'FoldApp',
+      bundleId: 'org.example.fold',
+      output,
+      config: {
+        backgroundColor: '#000000',
+        splashBackgroundColor: '#dd0f15',
+        splashImagePath: mark,
+        splashLockup: { imagePath: lockup, imagePathDark: lockupDark, markX: 0, markY: 6, nameStart: 76 },
+        splashWaitsForReady: true,
+      },
+    })
+    // The launch screen is the full logo on the launch colour, not the app's.
+    expect(readFileSync(join(output, 'Info.plist'), 'utf8')).toContain('<string>LaunchBackground</string>\n        <key>UIImageName</key>\n        <string>LaunchLockup</string>')
+    const launch = JSON.parse(readFileSync(join(output, 'Assets.xcassets', 'LaunchBackground.colorset', 'Contents.json'), 'utf8'))
+    expect(launch.colors).toHaveLength(1)
+    expect(launch.colors[0].color.components).toEqual({ alpha: '1.000', blue: '0.082', green: '0.059', red: '0.867' })
+    const full = JSON.parse(readFileSync(join(output, 'Assets.xcassets', 'LaunchLockup.imageset', 'Contents.json'), 'utf8'))
+    expect(full.images.map((image: any) => image.filename)).toEqual(['LaunchLockup.svg', 'LaunchLockup-dark.svg'])
+    expect(existsSync(join(output, 'Assets.xcassets', 'LaunchLogo.imageset', 'LaunchLogo.svg'))).toBe(true)
+    const config = JSON.parse(readFileSync(join(output, 'craft.config.json'), 'utf8'))
+    expect(config.splashLockup).toMatchObject({ markX: 0, markY: 6, nameStart: 76 })
+    expect(config.splashWaitsForReady).toBe(true)
+
+    // The fold is committed to the render server at once, and a screen's
+    // first frame waits for its craft.splash.hide() when the app asks it to.
+    const swift = readFileSync(join(output, 'Sources', 'FoldAppApp.swift'), 'utf8')
+    expect(swift).toContain('final class CraftLaunchFoldView: UIView')
+    expect(swift).toContain('lockupLayout: appState.config.splashLockup')
+    expect(swift).toContain('func nativeScreenDrawn(waitsForReady: Bool, atMost seconds: Double)')
+    expect(readFileSync(join(output, 'Sources', 'CraftHybrid.swift'), 'utf8')).toContain('CraftChrome.shared.nativeScreenDrawn(waitsForReady: config.splashWaitsForReady && atStart, atMost: config.splashMaxSeconds)')
+    expect(readFileSync(join(output, 'Sources', 'CraftNativeActions.swift'), 'utf8')).toContain('case ("Splash", "hide"):')
+    // Native screens get craft.splash from the host, before stx's bridge runs.
+    expect(readFileSync(join(import.meta.dir, '..', 'templates', 'CraftNativeScreen.swift'), 'utf8')).toContain("request('Splash', 'hide', [])")
+
+    // Without a full logo, the launch is the mark as before, and no stale full logo stays.
+    await init({ runtimeDir: null, name: 'FoldApp', bundleId: 'org.example.fold', output, config: { splashImagePath: mark } })
+    expect(readFileSync(join(output, 'Info.plist'), 'utf8')).toContain('<string>LaunchLogo</string>')
+    expect(existsSync(join(output, 'Assets.xcassets', 'LaunchLockup.imageset'))).toBe(false)
   })
 
   it('shares one cold launch intro across standalone, routed, hybrid and web shells', async () => {
@@ -2783,7 +2834,7 @@ assert(UIAccessibility.spoken == ["queued:Checking", "urgent:Failed"])
     const hybrid = readFileSync(join(output, 'Sources', 'CraftHybrid.swift'), 'utf8')
     const app = readFileSync(join(output, 'Sources', 'GateApp.swift'), 'utf8')
 
-    expect(actions).toContain('"speech", "audio", "eventStream", "linking", "badge", "animation", "viewFocus", "viewMeasure", "viewReparent", "viewNonModalPresentation", "nativePlatformControls"]')
+    expect(actions).toContain('"speech", "audio", "eventStream", "linking", "badge", "splash", "animation", "viewFocus", "viewMeasure", "viewReparent", "viewNonModalPresentation", "nativePlatformControls"]')
     expect(actions).toContain('if config.enablePushNotifications { values.append("push") }')
     expect(actions).toContain('if config.enableShare { values.append("share") }')
     for (const call of ['case ("Speech", "speak"):', 'case ("Push", _):', 'case ("Linking", "openURL"), ("Linking", "canOpenURL"):', 'case ("Share", "share"):'])
@@ -3461,7 +3512,7 @@ assert(UIAccessibility.spoken == ["queued:Checking", "urgent:Failed"])
     await init({ name: 'NativeBadge', bundleId: 'org.example.nativebadge', output, config: { renderer: 'native' } as any })
     const actions = readFileSync(join(output, 'Sources', 'CraftNativeActions.swift'), 'utf8')
     const badge = actions.slice(actions.indexOf('private static func setBadgeCount('))
-    expect(actions).toContain('"linking", "badge", "animation", "viewFocus", "viewMeasure", "viewReparent", "viewNonModalPresentation", "nativePlatformControls"]')
+    expect(actions).toContain('"linking", "badge", "splash", "animation", "viewFocus", "viewMeasure", "viewReparent", "viewNonModalPresentation", "nativePlatformControls"]')
     expect(actions).toContain('case ("Badge", "set"):')
     expect(actions).toContain('case ("Badge", "clear"):')
     expect(badge).toContain('UNUserNotificationCenter.current().setBadgeCount(count)')

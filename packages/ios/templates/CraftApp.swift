@@ -862,7 +862,8 @@ struct CraftApp: App {
                 .overlay {
                     // A standalone native screen has no page to signal readiness.
                     CraftSplashView(background: appState.config.resolvedBackgroundColor,
-                                    observesPage: CraftHybrid.shared.isEnabled || appState.config.renderer != "native")
+                                    observesPage: CraftHybrid.shared.isEnabled || appState.config.renderer != "native",
+                                    lockupLayout: appState.config.splashLockup)
                 }
                 .tint(appState.config.tintColor.flatMap { UIColor(hex: $0) }.map { Color($0) })
                 .preferredColorScheme(appState.appearanceScheme)
@@ -1110,6 +1111,8 @@ final class CraftChrome: ObservableObject {
     private var occupied: CGFloat = 0
     private var pendingHide: DispatchWorkItem?
     private var splashDeadline: DispatchWorkItem?
+    /// Made as the app starts, so a wait counted from launch starts here.
+    private let createdAt = CACurrentMediaTime()
     private var tabSwipePrevious: String?
     private var tabSwipeTarget: String?
     /// One generator for every tab change. A new one per tick started the
@@ -1289,11 +1292,15 @@ final class CraftChrome: ObservableObject {
     /// (`splashMaxSeconds`, three by default). It used to be ten: a page that
     /// never painted held a logo on screen for ten seconds, which reads as a
     /// hang rather than a launch.
-    func holdSplash(atMost seconds: Double) {
+    func holdSplash(atMost seconds: Double, fromLaunch: Bool = false) {
+        guard splashVisible else { return }
         splashDeadline?.cancel()
         let deadline = DispatchWorkItem { [weak self] in self?.hideSplash() }
         splashDeadline = deadline
-        DispatchQueue.main.asyncAfter(deadline: .now() + max(0.5, seconds), execute: deadline)
+        // From launch, the time already spent counts: a slow first frame does
+        // not buy the screen a longer wait.
+        let left = fromLaunch ? seconds - (CACurrentMediaTime() - createdAt) : seconds
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(fromLaunch ? 0 : 0.5, left), execute: deadline)
     }
 
     func handle(_ body: [String: Any]) {
@@ -1455,6 +1462,26 @@ final class CraftChrome: ObservableObject {
     func showSplash(atMost seconds: Double) {
         withAnimation(nil) { splashVisible = true }
         holdSplash(atMost: seconds)
+    }
+
+    private var screenReady = false
+    private var screenDrawn = false
+
+    /// A native screen said it is ready (`craft.splash.hide()`). Before its
+    /// first frame that would uncover an empty screen, so it waits for it.
+    func nativeScreenReady() {
+        screenReady = true
+        if screenDrawn { hideSplash() }
+    }
+
+    /// The first native screen's first frame is on screen. The splash leaves
+    /// now, or, for an app that waits for its data, once the screen says so
+    /// or the launch has run `seconds`.
+    func nativeScreenDrawn(waitsForReady: Bool, atMost seconds: Double) {
+        guard !screenDrawn else { return }
+        screenDrawn = true
+        if !waitsForReady || screenReady { hideSplash() }
+        else { holdSplash(atMost: seconds, fromLaunch: true) }
     }
 
     func hideSplash() {
@@ -2063,29 +2090,46 @@ struct CraftSplashView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var phase
     @State private var intro = !Self.hasPresented
+    /// The name has folded away: from here on the splash is the mark alone.
+    @State private var folded = false
     let background: UIColor
     let observesPage: Bool
+    var lockupLayout: CraftSplashLockup? = nil
 
     var body: some View {
         let logo = UIImage(named: "LaunchLogo")
+        // A folding launch: the launch screen showed the full logo, so the
+        // splash starts from it and folds it down to the mark.
+        let lockup = lockupLayout == nil || logo == nil ? nil : UIImage(named: "LaunchLockup")
         ZStack {
             if (intro && !reduceMotion && logo != nil) || (observesPage && chrome.splashVisible) {
                 ZStack {
                     Color(UIColor(named: "LaunchBackground") ?? background)
                     if let logo {
                         if intro && phase == .active && !reduceMotion {
-                            CraftLaunchMark(logo: logo) {
-                                withAnimation(CraftChrome.motion(.easeOut(duration: 0.24))) { intro = false }
+                            if let lockup, let lockupLayout {
+                                CraftLaunchFold(lockup: lockup, mark: logo, layout: lockupLayout) {
+                                    folded = true
+                                    withAnimation(CraftChrome.motion(.easeOut(duration: 0.39))) { intro = false }
+                                }
+                                .transition(.identity)
+                            } else {
+                                CraftLaunchMark(logo: logo) {
+                                    withAnimation(CraftChrome.motion(.easeOut(duration: 0.24))) { intro = false }
+                                }
+                                .transition(.identity)
                             }
-                            .transition(.identity)
                         } else {
-                            Image(uiImage: logo).transition(.identity)
+                            Image(uiImage: lockup != nil && !folded ? lockup! : logo).transition(.identity)
                         }
                     }
                 }
                 .ignoresSafeArea()
                 .accessibilityHidden(true)
-                .transition(UIAccessibility.isReduceMotionEnabled ? .opacity : .opacity.combined(with: .scale(scale: 1.03)))
+                // A folded launch leaves on its mark, which grows as it fades.
+                .transition(UIAccessibility.isReduceMotionEnabled ? .opacity
+                    : lockup != nil ? .opacity.combined(with: .scale(scale: 1.6))
+                    : .opacity.combined(with: .scale(scale: 1.03)))
             }
         }
         .onAppear {
@@ -2094,6 +2138,112 @@ struct CraftSplashView: View {
         }
         .onChange(of: phase) { if $0 == .background { intro = false } }
         .onChange(of: reduceMotion) { if $0 { intro = false } }
+    }
+}
+
+/// The full logo folding to its mark: it holds as the launch screen left it,
+/// then the name slides in under the mark while the mark moves to the middle,
+/// and the mark holds alone a moment. Every step is committed to the render
+/// server at once, so it plays on time while the main thread still mounts the
+/// first screen (a timer there could elapse before a frame paints).
+private struct CraftLaunchFold: UIViewRepresentable {
+    let lockup: UIImage
+    let mark: UIImage
+    let layout: CraftSplashLockup
+    let finished: () -> Void
+
+    func makeUIView(context: Context) -> CraftLaunchFoldView {
+        CraftLaunchFoldView(lockup: lockup, mark: mark, layout: layout, finished: finished)
+    }
+
+    func updateUIView(_ view: CraftLaunchFoldView, context: Context) {}
+}
+
+final class CraftLaunchFoldView: UIView {
+    static let hold: CFTimeInterval = 0.55
+    static let fold: CFTimeInterval = 0.66
+    static let rest: CFTimeInterval = 0.25
+
+    private let stage = UIView()
+    private let nameClip = UIView()
+    private let name: UIImageView
+    private let markView: UIImageView
+    private let layout: CraftSplashLockup
+    private let finished: () -> Void
+    private var started = false
+
+    init(lockup: UIImage, mark: UIImage, layout: CraftSplashLockup, finished: @escaping () -> Void) {
+        name = UIImageView(image: lockup)
+        markView = UIImageView(image: mark)
+        self.layout = layout
+        self.finished = finished
+        super.init(frame: .zero)
+        isUserInteractionEnabled = false
+        nameClip.clipsToBounds = true
+        nameClip.addSubview(name)
+        stage.addSubview(nameClip)
+        stage.addSubview(markView)
+        addSubview(stage)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard !started, bounds.width > 0, bounds.height > 0, let full = name.image else { return }
+        started = true
+        let size = full.size
+        let markSize = markView.image?.size ?? .zero
+        // Where the launch screen drew the full logo: the middle of the screen.
+        stage.frame = CGRect(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2, width: size.width, height: size.height)
+        let markX = CGFloat(layout.markX ?? 0)
+        let markY = CGFloat(layout.markY ?? Double((size.height - markSize.height) / 2))
+        let nameStart = CGFloat(layout.nameStart ?? Double(markX + markSize.width))
+        markView.frame = CGRect(origin: CGPoint(x: markX, y: markY), size: markSize)
+        // The name shows only right of the mark, and the edge travels with the
+        // mark, so the letters pass in under it rather than through it.
+        let edge = min(markX + markSize.width, nameStart)
+        let travel = size.width / 2 - (markX + markSize.width / 2)
+        let drift = max(0, size.width - edge - travel) + 6
+        nameClip.frame = CGRect(x: edge, y: 0, width: size.width - edge + abs(travel) + drift, height: size.height)
+        name.frame = CGRect(x: -edge, y: 0, width: size.width, height: size.height)
+
+        let begin = CACurrentMediaTime() + Self.hold
+        let curve = CAMediaTimingFunction(controlPoints: 0.65, 0, 0.35, 1)
+        func slide(_ layer: CALayer, by dx: CGFloat) -> CABasicAnimation {
+            let from = layer.position
+            layer.position = CGPoint(x: from.x + dx, y: from.y)
+            let move = CABasicAnimation(keyPath: "position.x")
+            move.fromValue = from.x
+            move.toValue = from.x + dx
+            move.beginTime = begin
+            move.duration = Self.fold
+            move.timingFunction = curve
+            move.fillMode = .backwards
+            return move
+        }
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { [finished] in finished() }
+        markView.layer.add(slide(markView.layer, by: travel), forKey: "craft.launch.mark")
+        nameClip.layer.add(slide(nameClip.layer, by: travel), forKey: "craft.launch.edge")
+        name.layer.add(slide(name.layer, by: -(travel + drift)), forKey: "craft.launch.name")
+        let fade = CAKeyframeAnimation(keyPath: "opacity")
+        fade.values = [1, 1, 0]
+        fade.keyTimes = [0, 0.3, 0.9]
+        fade.beginTime = begin
+        fade.duration = Self.fold
+        fade.fillMode = .backwards
+        name.layer.opacity = 0
+        name.layer.add(fade, forKey: "craft.launch.fade")
+        // The mark alone, a moment, before the splash may leave.
+        let rest = CABasicAnimation(keyPath: "opacity")
+        rest.fromValue = 1
+        rest.toValue = 1
+        rest.beginTime = begin + Self.fold
+        rest.duration = Self.rest
+        markView.layer.add(rest, forKey: "craft.launch.rest")
+        CATransaction.commit()
     }
 }
 
@@ -2399,6 +2549,13 @@ extension CraftConfig {
 }
 
 // MARK: - Configuration
+/// Where a folding launch's mark and name sit in its full logo, in points.
+struct CraftSplashLockup: Codable {
+    var markX: Double? = nil
+    var markY: Double? = nil
+    var nameStart: Double? = nil
+}
+
 struct CraftConfiguredShortcut: Codable {
     var id: String
     var title: String
@@ -2554,6 +2711,12 @@ struct CraftConfig: Codable {
     /// The longest the launch splash stays up when the page neither says it is
     /// ready nor paints.
     var splashMaxSeconds: Double = 3
+    /// The full logo a folding launch starts from (`LaunchLockup`), and where
+    /// its mark and its name sit in it.
+    var splashLockup: CraftSplashLockup? = nil
+    /// A native screen's first frame leaves the splash up until the screen
+    /// calls `craft.splash.hide()` (or `splashMaxSeconds` from launch passes).
+    var splashWaitsForReady: Bool = false
     /// How long the app's own page may take to answer before the load counts
     /// as unreachable and the bundled copy stands in.
     var requestTimeoutSeconds: Double = 10

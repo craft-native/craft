@@ -3859,7 +3859,13 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
             // The app script after the first frame, never before it.
             self?.hybrid.startAppScript()
         }
-        CraftChrome.shared.hideSplash()
+        // An app that shows its data rather than a loading state keeps the
+        // splash until the screen says it is ready, or the launch runs long.
+        // Only the start screen is asked to say it is ready. A launch that
+        // opens anywhere else (a sign-in the gate sent someone to, a shared
+        // link) has nothing of its own to fetch first, and would wait out the cap.
+        let atStart = CraftHybridRoutes.normalize(path) != nil && CraftHybridRoutes.normalize(path) == CraftHybridRoutes.normalize(hybrid.startPath)
+        CraftChrome.shared.nativeScreenDrawn(waitsForReady: config.splashWaitsForReady && atStart, atMost: config.splashMaxSeconds)
     }
 
     func nativeScreen(_ screen: CraftNativeScreenController, didFail message: String) {
