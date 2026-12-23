@@ -13,6 +13,7 @@ const window_registry = @import("window_registry.zig");
 const request_context = @import("request_context.zig");
 const window_context = @import("window_context.zig");
 const window_chrome = @import("window_chrome.zig");
+const WindowVibrancy = @import("window_vibrancy.zig").WindowVibrancy;
 
 // Objective-C runtime types and functions (manual declarations to avoid @cImport issues)
 pub const objc = struct {
@@ -106,6 +107,7 @@ const WebMaterialSlot = struct {
     container: objc.id = null,
     span: WebMaterialSpan = .none,
     material_view: objc.id = null,
+    uses_glass_content: bool = false,
     tint: objc.id = null,
     content_surface: objc.id = null,
     toggle_button: objc.id = null,
@@ -140,19 +142,28 @@ fn webMaterialSlot(window: objc.id, create: bool) ?*WebMaterialSlot {
 /// Does nothing to a window with no backdrop.
 pub fn setWebMaterial(window: objc.id, material: c_long) void {
     const slot = webMaterialSlot(window, false) orelse return;
-    if (slot.material_view != null) _ = msgSend1(slot.material_view, "setMaterial:", material);
+    const view = slot.material_view orelse return;
+    if (msgSendBool1Sel(view, "respondsToSelector:", sel("setMaterial:"))) {
+        _ = msgSend1(view, "setMaterial:", material);
+    }
 }
 
 /// Round a `--web-window-material` backdrop's corners.
 ///
-/// With the material view's `maskImage`, a stretchable rounded rectangle, which
-/// is how AppKit asks for it. Neither of the obvious ways works: an
-/// NSVisualEffectView manages its own layer and ignores a corner radius set on
-/// it, and masking an ancestor instead stops it blending with what is behind
-/// the window, so it falls back to an opaque fill.
+/// On `NSGlassEffectView` (macOS 26+), `setCornerRadius:` rounds the Liquid
+/// Glass directly. On `NSVisualEffectView`, use `maskImage` with a stretchable
+/// rounded rectangle, which is how AppKit asks for it: an NSVisualEffectView
+/// manages its own layer and ignores a corner radius set on it, and masking an
+/// ancestor instead stops it blending with what is behind the window, so it
+/// falls back to an opaque fill.
 pub fn setWebMaterialCornerRadius(window: objc.id, radius: f64) void {
     const slot = webMaterialSlot(window, false) orelse return;
     const view = slot.material_view orelse return;
+
+    if (slot.uses_glass_content and msgSendBool1Sel(view, "respondsToSelector:", sel("setCornerRadius:"))) {
+        msgSendVoid1(view, "setCornerRadius:", radius);
+        return;
+    }
 
     const side = radius * 2 + 1;
     const image = msgSend1(msgSend0(getClass("NSImage"), "alloc"), "initWithSize:", NSSize{ .width = side, .height = side });
@@ -219,6 +230,9 @@ pub const WindowStyle = struct {
     /// Draw that same material behind the *whole* web view rather than a
     /// leading strip. See `WebMaterialSpan` for what the two shapes mean.
     web_window_material: bool = false,
+    /// Native macOS window backdrop material (`glass` for Liquid Glass on
+    /// macOS 26+ with HUD fallback, or an AppKit `NSVisualEffectMaterial`).
+    vibrancy: ?WindowVibrancy = null,
     web_sidebar_width: u32 = 286,
     web_sidebar_material_opacity: f64 = 0.78,
     /// Whether the page's storage — `localStorage`, IndexedDB, cookies —
@@ -269,12 +283,12 @@ pub const WindowStyle = struct {
     /// below the titlebar, the sidebar bootstrap script — follows from this
     /// and not from which of the two spans was asked for.
     pub fn hasWebMaterial(self: WindowStyle) bool {
-        return self.web_sidebar_material or self.web_window_material;
+        return self.web_sidebar_material or self.web_window_material or self.vibrancy != null;
     }
 
     /// The shape of that material.
     pub fn webMaterialSpan(self: WindowStyle) WebMaterialSpan {
-        if (self.web_window_material) return .window;
+        if (self.web_window_material or self.vibrancy != null) return .window;
         if (self.web_sidebar_material) return .sidebar;
         return .none;
     }
@@ -496,6 +510,25 @@ fn setViewAppearance(view: objc.id, name: []const u8) void {
     }
 }
 
+fn createWindowGlassEffectView(frame: NSRect, corner_radius: f64) objc.id {
+    const NSGlassEffectView = getClass("NSGlassEffectView");
+    if (NSGlassEffectView == null) return null;
+
+    const alloc = msgSend0(NSGlassEffectView, "alloc");
+    const view = msgSend1Rect(alloc, "initWithFrame:", frame);
+    if (view == null) return null;
+
+    msgSendVoid1(view, "setAutoresizingMask:", @as(c_ulong, 2 | 16));
+    if (msgSendBool1Sel(view, "respondsToSelector:", sel("setStyle:"))) {
+        _ = msgSend1(view, "setStyle:", @as(c_long, 0)); // NSGlassEffectViewStyleRegular
+    }
+    if (corner_radius > 0 and msgSendBool1Sel(view, "respondsToSelector:", sel("setCornerRadius:"))) {
+        msgSendVoid1(view, "setCornerRadius:", corner_radius);
+    }
+
+    return view;
+}
+
 fn createSidebarVisualEffectView(frame: NSRect, corner_radius: f64) objc.id {
     const NSVisualEffectView = getClass("NSVisualEffectView");
     if (NSVisualEffectView == null) return null;
@@ -629,7 +662,7 @@ fn createWebContentSurface(frame: NSRect, sidebar_width: u32) objc.id {
 ///   - `.window` covers everything and paints nothing. It carries no tint, so
 ///     the page paints both surfaces with its own translucent tokens while the
 ///     material inherits the window's appearance.
-fn createWebMaterialBackdrop(window: objc.id, frame: NSRect, span: WebMaterialSpan, sidebar_width: u32, material_opacity: f64) objc.id {
+fn createWebMaterialBackdrop(window: objc.id, frame: NSRect, span: WebMaterialSpan, sidebar_width: u32, material_opacity: f64, vibrancy: ?WindowVibrancy, corner_radius: f64) objc.id {
     const NSView = getClass("NSView");
     const container_alloc = msgSend0(NSView, "alloc");
     const container = msgSend1Rect(container_alloc, "initWithFrame:", frame);
@@ -672,10 +705,29 @@ fn createWebMaterialBackdrop(window: objc.id, frame: NSRect, span: WebMaterialSp
         }
     }
 
-    const material = createSidebarVisualEffectView(materialFrame, 0.0);
+    var uses_glass = false;
+    const material = if (full_window and vibrancy == .glass) blk: {
+        if (createWindowGlassEffectView(materialFrame, corner_radius)) |glass| {
+            uses_glass = true;
+            break :blk glass;
+        }
+        const fallback = createSidebarVisualEffectView(materialFrame, 0.0);
+        if (fallback != null) _ = msgSend1(fallback, "setMaterial:", WindowVibrancy.glass.appKitMaterial());
+        break :blk fallback;
+    } else blk: {
+        const effect = createSidebarVisualEffectView(materialFrame, 0.0);
+        if (effect != null and full_window) {
+            if (vibrancy) |chosen| _ = msgSend1(effect, "setMaterial:", chosen.appKitMaterial());
+        }
+        break :blk effect;
+    };
+
     if (material != null) {
         msgSendVoid1(material, "setAutoresizingMask:", materialResize);
-        if (slot) |state| state.material_view = material;
+        if (slot) |state| {
+            state.material_view = material;
+            state.uses_glass_content = uses_glass;
+        }
         _ = msgSend1(container, "addSubview:", material);
     }
 
@@ -1419,10 +1471,18 @@ pub fn createWindowWithStyle(title: []const u8, width: u32, height: u32, html: ?
         msgSendVoid1(webview, "setAutoresizingMask:", @as(c_ulong, 2 | 16));
 
         if (style.hasWebMaterial()) {
-            const materialContainer = createWebMaterialBackdrop(window, webviewFrame, style.webMaterialSpan(), style.web_sidebar_width, style.web_sidebar_material_opacity);
+            const materialContainer = createWebMaterialBackdrop(window, webviewFrame, style.webMaterialSpan(), style.web_sidebar_width, style.web_sidebar_material_opacity, style.vibrancy, style.corner_radius);
             if (materialContainer != null) {
-                _ = msgSend1(materialContainer, "addSubview:", webview);
+                const slot = webMaterialSlot(window, false);
+                if (slot != null and slot.?.uses_glass_content and msgSendBool1Sel(slot.?.material_view, "respondsToSelector:", sel("setContentView:"))) {
+                    _ = msgSend1(slot.?.material_view, "setContentView:", webview);
+                } else {
+                    _ = msgSend1(materialContainer, "addSubview:", webview);
+                }
                 _ = msgSend1(window, "setContentView:", materialContainer);
+                if (style.frameless) {
+                    _ = msgSend1(window, "setHasShadow:", @as(c_int, 1));
+                }
             } else {
                 _ = msgSend1(window, "setContentView:", webview);
             }
@@ -1435,7 +1495,7 @@ pub fn createWindowWithStyle(title: []const u8, width: u32, height: u32, html: ?
             // Store webview and window references globally
             if (webview) |wv| {
                 setGlobalWebView(wv);
-                if (style.hasWebMaterial() and style.web_chrome_controls) {
+                if (style.hasWebMaterial() and style.web_chrome_controls and !style.frameless) {
                     addWebSidebarChromeControls(window, wv);
                 }
                 // Also set references for tray menu actions
@@ -1480,6 +1540,9 @@ pub fn createWindowWithStyle(title: []const u8, width: u32, height: u32, html: ?
     // Benchmark windows inject no Craft JavaScript, so there is nobody to tell.
     if (style.corner_radius > 0) {
         makeWindowTranslucent(window);
+        if (style.webMaterialSpan() == .window) {
+            setWebMaterialCornerRadius(window, style.corner_radius);
+        }
         setWebContentCornerRadius(window, style.corner_radius);
     }
     if (!style.benchmark) observeWindowChrome(window);

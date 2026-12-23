@@ -125,6 +125,8 @@ pub const ColorPicker = components.ColorPicker;
 ///
 /// Named rather than anonymous so `minimal.zig` can name it on macOS, where
 /// this branch of the `if` is not the one taken, and check the two agree.
+pub const WindowVibrancy = @import("window_vibrancy.zig").WindowVibrancy;
+
 pub const PortableWindowStyle = struct {
     frameless: bool = false,
     transparent: bool = false,
@@ -147,6 +149,7 @@ pub const PortableWindowStyle = struct {
     native_sidebar: bool = false,
     web_sidebar_material: bool = false,
     web_window_material: bool = false,
+    vibrancy: ?@import("window_vibrancy.zig").WindowVibrancy = null,
     web_sidebar_width: u32 = 286,
     web_sidebar_material_opacity: f64 = 0.78,
     benchmark: bool = false,
