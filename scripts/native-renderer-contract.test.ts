@@ -6027,8 +6027,8 @@ describe('animated transform, cornerRadius, and staying-view opacity in craft.an
 
     expect(macRuntime).toContain('"animation"')
     expect(macRuntime).toContain('case "RENDER", "MUTATE", "ANIMATE_NEXT":')
-    expect(macRuntime).toContain('case "ANIMATE_NEXT":\n            scene?.renderer.beginAnimatedChange(payload)')
-    expect(macRuntime).toContain('self.scene?.renderer.finishActiveAnimation()')
+    expect(macRuntime).toContain('case "ANIMATE_NEXT":\n            drawingScene?.renderer.beginAnimatedChange(payload)')
+    expect(macRuntime).toContain('self.drawingScene?.renderer.finishActiveAnimation()')
     expect(macRenderer).toContain('struct CraftMacAnimationSpec')
     expect(macRenderer).toContain('func beginAnimatedChange(_ payload: [String: Any], reduceMotion: Bool? = nil)')
     expect(macRenderer).toContain('func commitAnimatedChange()')
