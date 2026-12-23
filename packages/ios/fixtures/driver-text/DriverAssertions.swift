@@ -229,7 +229,8 @@ extension DriverTests {
         _ = app.otherElements["TopBrowserBar"].waitForExistence(timeout: 5)
         let autoDeadline = Date().addingTimeInterval(1.5)
         while Date() < autoDeadline {
-            let viewport = scrollViewport()
+            // One snapshot for all the chrome, so a bar leaving mid-read is not resolved.
+            let viewport = (try? app.snapshot()).flatMap { scrollViewport(in: $0) }?.content ?? .zero
             XCTAssertFalse(viewport.isEmpty)
             if identified("order-status").isHittable { break }
             Thread.sleep(forTimeInterval: 0.1)
@@ -241,6 +242,9 @@ extension DriverTests {
         // 2. Manual Close: tap Safari's Close button, immediately query
         // presentedScopes() across detachment, then verify native confirmation.
         run("scrollto Open manual-close Safari")
+        // scrollto stops once its target shows; the status above the button
+        // has to be on screen too, as it is for the automatic dismissal.
+        run("scrollto Your order was updated.")
         run("tapid open-manual-safari")
         run("expectexact Close | 10")
         run("tapexact Close")

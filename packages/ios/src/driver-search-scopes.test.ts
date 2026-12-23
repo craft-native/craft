@@ -70,7 +70,7 @@ class XCUIElement {
 }
 let app = XCUIElement()
 var liveWebLabel: String?
-func webViewContains(_ label: String) -> Bool {
+func remoteBrowserContains(_ label: String) -> Bool {
     guard let liveWebLabel else { fatalError("unexpected web query") }
     return label == liveWebLabel
 }

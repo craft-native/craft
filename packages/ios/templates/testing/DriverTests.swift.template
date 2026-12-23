@@ -183,8 +183,13 @@ final class DriverTests: XCTestCase {
         }
     }
 
-    func webViewContains(_ label: String) -> Bool {
-        app.webViews.containing(NSPredicate(format: "label == %@", label)).firstMatch.exists
+    /// Safari's page and its own chrome (Close, the toolbar) are remote: the
+    /// app snapshot can omit both, so only a live query finds either (#649).
+    func remoteBrowserContains(_ label: String) -> Bool {
+        let predicate = NSPredicate(format: "label == %@", label)
+        return app.webViews.containing(predicate).firstMatch.exists
+            || app.otherElements["TopBrowserBar"].buttons.matching(predicate).firstMatch.exists
+            || app.toolbars["BottomBrowserToolbar"].buttons.matching(predicate).firstMatch.exists
     }
 
     /// Where a label is looked for, in order: the topmost presented alert,
@@ -211,9 +216,9 @@ final class DriverTests: XCTestCase {
             }
             collect(snapshot)
             // Safari can omit its entire remote tree from the app snapshot.
-            // Require a live web descendant with this exact label before
+            // Require a live browser element with this exact label before
             // searching the app. Never go behind a presented dialog.
-            guard found || (!hasAlert && !hasSheet && webViewContains(label)) else { return [] }
+            guard found || (!hasAlert && !hasSheet && remoteBrowserContains(label)) else { return [] }
         }
         let alerts = hasAlert ? app.alerts.allElementsBoundByIndex.filter { $0.exists } : []
         let sheets = hasSheet ? app.sheets.allElementsBoundByIndex.filter { $0.exists } : []
