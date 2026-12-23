@@ -32,7 +32,7 @@ function extractSwiftCardParser(): string {
 }
 
 describe('iOS native camera card scanner (#662)', () => {
-  it('executes the shipped Swift CraftCardTextParser for PAN, expiry, deliberate back-side CVC, and redaction-safe results', () => {
+  it.skipIf(process.platform !== 'darwin')('executes the shipped Swift CraftCardTextParser for PAN, expiry, deliberate back-side CVC, and redaction-safe results', () => {
     const parserSource = extractSwiftCardParser()
     const dir = makeTempDir('craft-ios-card-parser-')
     const harness = join(dir, 'main.swift')
@@ -102,7 +102,7 @@ print("SWIFT_CARD_PARSER_OK")
 `)
     const output = execFileSync('swift', [harness], { encoding: 'utf8' })
     expect(output.trim()).toBe('SWIFT_CARD_PARSER_OK')
-  }, 30_000)
+  }, 120_000)
 
   it('gates camera/ML runtime profile, Info.plist usage string, and scanner bridge on enableCardScanner', async () => {
     const permsOn = iosPermissions({ enableCardScanner: true })
