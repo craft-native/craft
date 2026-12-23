@@ -688,6 +688,7 @@ pub const WindowBridge = struct {
             .titlebar_hidden = json_utils.getBool(json_data, "titlebarHidden") orelse false,
             .web_sidebar_material = json_utils.getBool(json_data, "webSidebarMaterial") orelse false,
             .web_window_material = json_utils.getBool(json_data, "webWindowMaterial") orelse false,
+            .vibrancy = if (json_utils.getString(json_data, "vibrancy")) |v| @import("window_vibrancy.zig").WindowVibrancy.parse(v) else null,
             .web_sidebar_width = json_utils.getInt(u32, json_data, "webSidebarWidth") orelse 286,
             .web_sidebar_material_opacity = json_utils.getFloat(f64, json_data, "webSidebarMaterialOpacity") orelse 0.78,
             // Craft's own row beside the window buttons — the sidebar toggle

@@ -644,6 +644,7 @@ fn windowStyle(options: cli.WindowOptions, dev_tools: bool) craft.WindowStyle {
         .frame_autosave = options.frame_autosave,
         .web_sidebar_material = options.web_sidebar_material,
         .web_window_material = options.web_window_material,
+        .vibrancy = if (options.vibrancy) |v| craft.WindowVibrancy.parse(v) else null,
         .web_sidebar_width = options.web_sidebar_width,
         .web_sidebar_material_opacity = options.web_sidebar_material_opacity,
         .web_chrome_controls = options.web_chrome_controls,

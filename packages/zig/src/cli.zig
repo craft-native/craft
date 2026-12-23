@@ -1,6 +1,33 @@
 const std = @import("std");
 const builtin = @import("builtin");
 
+pub fn parseVibrancyName(name: []const u8) ?[]const u8 {
+    const names = [_][]const u8{
+        "glass",
+        "appearance-based",
+        "light",
+        "dark",
+        "titlebar",
+        "selection",
+        "menu",
+        "popover",
+        "sidebar",
+        "header",
+        "sheet",
+        "window",
+        "hud",
+        "fullscreen-ui",
+        "tooltip",
+        "content",
+        "under-window",
+        "under-page",
+    };
+    for (names) |entry| {
+        if (std.mem.eql(u8, name, entry)) return entry;
+    }
+    return null;
+}
+
 pub const WindowOptions = struct {
     backend_executable: ?[]const u8 = null,
     url: ?[]const u8 = null,
@@ -49,6 +76,10 @@ pub const WindowOptions = struct {
     // and with no opaque surface beside it. Wins over web_sidebar_material when
     // both are given.
     web_window_material: bool = false,
+    /// Native macOS window backdrop material (`glass` for Liquid Glass on
+    /// macOS 26+ with HUD fallback, or an AppKit `NSVisualEffectMaterial` name).
+    /// Setting this implies `web_window_material`. Always a static literal.
+    vibrancy: ?[]const u8 = null,
     web_sidebar_width: u32 = 286,
     web_sidebar_material_opacity: f64 = 0.78,
     /// Whether Craft draws the sidebar toggle and history arrows itself. Off
@@ -248,6 +279,8 @@ const BundleConfig = struct {
     titlebarHidden: ?bool = null,
     persistentStorage: ?bool = null,
     webSidebarMaterial: ?bool = null,
+    webWindowMaterial: ?bool = null,
+    vibrancy: ?[]const u8 = null,
     webSidebarWidth: ?u32 = null,
     webChromeControls: ?bool = null,
     headless: ?bool = null,
@@ -396,6 +429,13 @@ fn applyScalarConfig(cfg: BundleConfig, options: *WindowOptions) void {
     if (cfg.titlebarHidden) |v| options.titlebar_hidden = v;
     if (cfg.persistentStorage) |v| options.persistent_storage = v;
     if (cfg.webSidebarMaterial) |v| options.web_sidebar_material = v;
+    if (cfg.webWindowMaterial) |v| options.web_window_material = v;
+    if (cfg.vibrancy) |v| {
+        if (parseVibrancyName(v)) |material| {
+            options.vibrancy = material;
+            options.web_window_material = true;
+        }
+    }
     if (cfg.webSidebarWidth) |v| options.web_sidebar_width = v;
     if (cfg.webChromeControls) |v| options.web_chrome_controls = v;
     if (cfg.headless) |v| options.headless = v;
@@ -758,6 +798,12 @@ pub fn parseArgs(allocator: std.mem.Allocator, args: []const [:0]const u8) !Wind
         } else if (std.mem.eql(u8, arg, "--web-sidebar-material")) {
             options.web_sidebar_material = true;
         } else if (std.mem.eql(u8, arg, "--web-window-material")) {
+            options.web_window_material = true;
+        } else if (std.mem.eql(u8, arg, "--vibrancy")) {
+            i += 1;
+            if (i >= args.len) return CliError.MissingValue;
+            const material = parseVibrancyName(args[i]) orelse return CliError.InvalidArgument;
+            options.vibrancy = material;
             options.web_window_material = true;
         } else if (std.mem.eql(u8, arg, "--web-sidebar-width")) {
             i += 1;
@@ -1228,6 +1274,28 @@ test "bundle corner radius is independent of private WebKit transparency" {
     applyScalarConfig(parsed.value, &options);
     try std.testing.expectEqual(@as(f64, 12), options.corner_radius);
     try std.testing.expect(!options.transparent and options.frameless);
+}
+
+test "bundle vibrancy enables full-window material and parses glass" {
+    const parsed = try std.json.parseFromSlice(BundleConfig, std.testing.allocator, "{\"vibrancy\":\"glass\",\"cornerRadius\":12,\"frameless\":true,\"transparent\":true}", .{});
+    defer parsed.deinit();
+    var options = WindowOptions{};
+    applyScalarConfig(parsed.value, &options);
+    try std.testing.expectEqualStrings("glass", options.vibrancy.?);
+    try std.testing.expect(options.web_window_material and options.transparent and options.frameless);
+    try std.testing.expectEqual(@as(f64, 12), options.corner_radius);
+}
+
+test "--vibrancy sets window vibrancy and rejects unknown materials" {
+    const a = std.testing.allocator;
+    var args = [_][:0]const u8{ "craft", "--vibrancy", "glass" };
+    var options = try parseArgs(a, &args);
+    defer freeOptionStrings(a, &options);
+    try std.testing.expectEqualStrings("glass", options.vibrancy.?);
+    try std.testing.expect(options.web_window_material);
+
+    var bad = [_][:0]const u8{ "craft", "--vibrancy", "not-a-material" };
+    try std.testing.expectError(CliError.InvalidArgument, parseArgs(a, &bad));
 }
 
 test "external webviews require a web URL and a valid store name" {
