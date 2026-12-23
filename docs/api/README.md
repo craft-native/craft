@@ -31,6 +31,7 @@ complete native message surface, see the [Bridge API](../BRIDGE_API.md).
 - [Secure Storage API](./mobile/secure-storage.md) - Keychain/Keystore storage
 - [Session API](./mobile/session.md) - The signed-in account and its changes (`craft.session`)
 - [Background API](./mobile/background.md) - Silent pushes, scheduled refresh and `complete(ok, id)`
+- [Card Scanner API](../features/card-scanner.md) - On-device camera payment-card entry with expiry and deliberate back-side CVC capture
 - [Android Automotive WebView Profile](../features/android-automotive-profile.md) - Zero-GMS AOSP geolocation, persistent dock insets, and custom Kotlin bridge extensions
 
 ## Platform-Specific APIs
@@ -38,6 +39,10 @@ complete native message surface, see the [Bridge API](../BRIDGE_API.md).
 ### iOS
 
 - [Live Activities API](./ios/live-activities.md)
+
+### macOS
+
+- [Hybrid Native AppKit Settings & Popup Menus](../features/macos-hybrid-native.md) - Native `NSMenu` popups and declarative AppKit Settings windows in `craft-runtime` WebView apps
 
 ## UI & Styling
 

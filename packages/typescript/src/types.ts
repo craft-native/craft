@@ -2666,7 +2666,11 @@ export interface IOSConfig {
     carPlay?: boolean
     accessWifi?: boolean
     nfc?: boolean
+    /** Enable on-device camera payment-card scanning (`craft.cardScanner`) (#662) */
+    cardScanner?: boolean
   }
+  /** Enable on-device camera payment-card scanning (`craft.cardScanner`) (#662) */
+  enableCardScanner?: boolean
   /**
    * Custom entitlements as plist key/value pairs. Values must be one of the
    * primitive plist types — booleans, strings, numbers, or arrays of those.
@@ -2721,6 +2725,8 @@ export interface AndroidConfig {
   respectSystemBars?: boolean
   /** Custom Kotlin bridge extensions registered in WebView builds (#680) */
   bridgeExtensions?: AndroidBridgeExtensionConfig[]
+  /** Enable on-device camera payment-card scanning (`craft.cardScanner`) (#662) */
+  enableCardScanner?: boolean
   /** Supported screen sizes */
   screenSizes?: ('small' | 'normal' | 'large' | 'xlarge')[]
   /** Screen orientations */

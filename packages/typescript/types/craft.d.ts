@@ -1274,6 +1274,51 @@ export interface CraftBridge {
    * (for example read-only vehicle telemetry or MediaSession readers) (#680).
    */
   extensions?: CraftBridgeExtensions;
+
+  /**
+   * On-device camera payment-card entry capability (`enableCardScanner`) (#662).
+   * Recognizes card number, expiry, and (when explicitly requested and supported)
+   * deliberate back-side printed CVC without storing or charging the card.
+   */
+  cardScanner?: CraftCardScanner;
+}
+
+/** Field recognized on device by `craft.cardScanner` (#662). */
+export type CraftCardScannerField = 'number' | 'expiry' | 'cvc';
+
+/** Support descriptor returned by `craft.cardScanner.isSupported()` (#662). */
+export interface CraftCardScannerSupport {
+  supported: boolean;
+  fields: CraftCardScannerField[];
+  supportsBackSideCvc: boolean;
+  reason?: string;
+}
+
+/** Options accepted by `craft.cardScanner.scan(options)` (#662). */
+export interface CraftCardScanOptions {
+  captureCvc?: boolean;
+  allowManualFallback?: boolean;
+  title?: string;
+  backSidePrompt?: string;
+  signal?: AbortSignal;
+}
+
+/** Normalized payment-card scan result returned by `craft.cardScanner.scan()` (#662). */
+export interface CraftCardScanResult {
+  cancelled: boolean;
+  number?: string;
+  expiryMonth?: number;
+  expiryYear?: number;
+  cvc?: string;
+  capturedFields: CraftCardScannerField[];
+  partial: boolean;
+  manualFallback?: boolean;
+}
+
+/** Native camera payment-card scanner bridge (`window.craft.cardScanner`) (#662). */
+export interface CraftCardScanner {
+  isSupported(): Promise<CraftCardScannerSupport>;
+  scan(options?: CraftCardScanOptions): Promise<CraftCardScanResult>;
 }
 
 /** Android geolocation backend mode for WebView builds (#680). */
@@ -1923,6 +1968,8 @@ export interface CraftCapabilities {
   speechRecognition: boolean;
   share: boolean;
   camera: boolean;
+  /** On-device camera payment-card scanning through `craft.cardScanner` (`enableCardScanner`) (#662). */
+  cardScanner?: boolean;
   biometric: boolean;
   /** Native platform wallet pass presentation and lookup (`enableWallet`). */
   wallet?: boolean;

@@ -175,13 +175,16 @@ describe('Type Definitions', () => {
         deviceFamily: [1, 2],
         orientations: ['portrait'],
         capabilities: {
-          pushNotifications: true
+          pushNotifications: true,
+          cardScanner: true,
         },
+        enableCardScanner: true,
         entitlements: {}
       }
 
       expect(config.bundleId).toBe('com.example.app')
       expect(config.deviceFamily).toContain(1)
+      expect(config.enableCardScanner).toBe(true)
     })
 
     it('should define Android configuration', () => {
@@ -218,11 +221,13 @@ describe('Type Definitions', () => {
         edgeToEdge: false,
         respectSystemBars: true,
         bridgeExtensions: [extension],
+        enableCardScanner: true,
       }
 
       expect(config.locationProvider).toBe('aosp')
       expect(config.edgeToEdge).toBe(false)
       expect(config.respectSystemBars).toBe(true)
+      expect(config.enableCardScanner).toBe(true)
       expect(config.bridgeExtensions?.[0]?.name).toBe('carTelemetry')
 
       expect(buildAndroidInitConfig()).toBeUndefined()
