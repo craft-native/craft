@@ -1281,6 +1281,135 @@ export interface CraftBridge {
    * deliberate back-side printed CVC without storing or charging the card.
    */
   cardScanner?: CraftCardScanner;
+
+  /**
+   * Native macOS popup/context menus and application menubar controls (#679).
+   */
+  menu?: CraftMenuBridge;
+
+  /**
+   * Native macOS Settings trigger (`Cmd+,`) and declarative AppKit Settings windows (#679).
+   */
+  settings?: CraftSettingsBridge;
+}
+
+/** Menu item accepted by `window.craft.menu.popup(...)` (#679). */
+export interface CraftPopupMenuItem {
+  id?: string;
+  label?: string;
+  title?: string;
+  type?: 'standard' | 'separator' | 'submenu';
+  separator?: boolean;
+  checked?: boolean;
+  disabled?: boolean;
+  enabled?: boolean;
+  icon?: string;
+  symbol?: string;
+  shortcut?: string;
+  submenu?: CraftPopupMenuItem[];
+}
+
+/** Options accepted by `window.craft.menu.popup(...)` (#679). */
+export interface CraftPopupMenuOptions {
+  items: CraftPopupMenuItem[];
+  x?: number;
+  y?: number;
+  selectedId?: string;
+  positioning?: 'popup' | 'context';
+  minWidth?: number;
+  targetId?: string;
+  targetType?: string;
+}
+
+/** Native menu bridge on `window.craft.menu` (#679). */
+export interface CraftMenuBridge {
+  /** Display a native popup or context menu (`NSMenu`) and resolve with the chosen item ID or `null`. */
+  popup(options: CraftPopupMenuOptions): Promise<string | null>;
+  onAction?(callback: (detail: { itemId?: string; action?: string; id?: string }) => void): () => void;
+}
+
+/** Presentation style for `window.craft.settings.openNative(...)` (#679). */
+export type CraftNativeSettingsStyle = 'preference' | 'sidebar';
+
+/** AppKit control kinds supported in `window.craft.settings.openNative(...)` (#679). */
+export type CraftNativeSettingsControlKind =
+  | 'switch'
+  | 'toggle'
+  | 'checkbox'
+  | 'popup'
+  | 'select'
+  | 'text'
+  | 'textField'
+  | 'segmented'
+  | 'slider'
+  | 'color'
+  | 'colorWell'
+  | 'button'
+  | 'help'
+  | 'helpButton'
+  | 'separator'
+  | 'section'
+  | 'label';
+
+export type CraftNativeSettingsOption =
+  | string
+  | { value: string; label: string };
+
+export interface CraftNativeSettingsField {
+  key?: string;
+  id?: string;
+  kind: CraftNativeSettingsControlKind;
+  label?: string;
+  description?: string;
+  placeholder?: string;
+  value?: string | number | boolean;
+  min?: number;
+  max?: number;
+  options?: CraftNativeSettingsOption[];
+  disabled?: boolean;
+  prefKey?: string;
+}
+
+export interface CraftNativeSettingsPane {
+  id: string;
+  title: string;
+  symbol?: string;
+  width?: number;
+  height?: number;
+  fields: CraftNativeSettingsField[];
+}
+
+export interface CraftNativeSettingsOptions {
+  name?: string;
+  title?: string;
+  style?: CraftNativeSettingsStyle;
+  width?: number;
+  height?: number;
+  selectedPane?: string;
+  panes: CraftNativeSettingsPane[];
+}
+
+export interface CraftNativeSettingsChangeEvent {
+  window: string;
+  pane: string;
+  key: string;
+  prefKey?: string;
+  value: string | number | boolean;
+}
+
+export interface CraftNativeSettingsCloseEvent {
+  window: string;
+}
+
+/** Native settings bridge on `window.craft.settings` (#679). */
+export interface CraftSettingsBridge {
+  onOpen(handler: (detail: { source: string }) => void): () => void;
+  open(source?: string): Promise<void>;
+  openNative(options: CraftNativeSettingsOptions): Promise<{ name: string; pane: string; opened: boolean }>;
+  updateNative(options: { name?: string; selectedPane?: string }): Promise<{ updated: boolean }>;
+  closeNative(name?: string | null): Promise<{ closed: boolean }>;
+  onChange(handler: (detail: CraftNativeSettingsChangeEvent) => void): () => void;
+  onClose(handler: (detail: CraftNativeSettingsCloseEvent) => void): () => void;
 }
 
 /** Field recognized on device by `craft.cardScanner` (#662). */
