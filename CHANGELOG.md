@@ -1,5 +1,19 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.603...v0.0.604)
+
+## 🚀 Features
+
+- **ios**: fold a full launch logo to its mark and hold it for the start screen ([9423cbf](https://github.com/craft-native/craft/commit/9423cbf)) _(by glennmichael123)_
+
+## 🧪 Tests
+
+- **ios**: expect the splash capability in the native renderer contract ([153a973](https://github.com/craft-native/craft/commit/153a973)) _(by glennmichael123)_
+
+## Contributors
+
+- _glennmichael123_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.602...v0.0.603)
 
 ## 🚀 Features
