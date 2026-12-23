@@ -194,6 +194,20 @@ fun main() {
         check(!CraftResumableDownload.sameOrigin(URL("https://api.example.test/a"), URL("http://api.example.test/b")))
         check(!CraftResumableDownload.sameOrigin(URL("https://api.example.test/a"), URL("https://api.example.test:8443/b")))
 
+        // 7. Stopping mid-transfer keeps the opened part file, and stopping during a redirect aborts before the next hop.
+        val stoppedPart = File(tempDir, "stopped.part")
+        val stoppedRes = CraftResumableDownload().fetch("\$baseA/same-target", emptyMap(), stoppedPart) { true }
+        check(stoppedRes == CraftResumableDownload.Fetched.Stopped) { "stopped transfer returned \$stoppedRes" }
+        check(stoppedPart.exists()) { "stopped transfer must keep its part file" }
+
+        var redirectChecks = 0
+        val stoppedRedirect = CraftResumableDownload().fetch("\$baseA/same-start", emptyMap(), File(tempDir, "redir-stop.part")) {
+            redirectChecks += 1
+            true
+        }
+        check(stoppedRedirect == CraftResumableDownload.Fetched.Stopped) { "stopped redirect returned \$stoppedRedirect" }
+        check(redirectChecks == 1) { "expected redirect loop to abort at hop 1, checks=\$redirectChecks" }
+
         println("PASS CraftResumableDownload security")
     } finally {
         serverA.stop(0)

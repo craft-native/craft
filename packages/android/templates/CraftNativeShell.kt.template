@@ -2670,7 +2670,7 @@ internal class CraftResumableDownload(
         var status = 0
         try {
             for (hop in 0..MAX_REDIRECTS) {
-                if (stopped()) return Fetched.Stopped
+                if (hop > 0 && stopped()) return Fetched.Stopped
                 val connection = open(currentUrl.toString())
                 connection.connectTimeout = 30_000
                 connection.readTimeout = 60_000

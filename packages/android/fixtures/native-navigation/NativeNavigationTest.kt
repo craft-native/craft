@@ -5047,10 +5047,15 @@ class NativeNavigationTest {
                     recordImeTrace("$label:second-back-for-modal ${readImeState().describe()}")
                     deliverBack()
                     expected += "|request-outer"
-                    awaitEvents(expected)
+                    val modalDeadline = SystemClock.uptimeMillis() + 5_000
+                    while (events() != expected && SystemClock.uptimeMillis() < modalDeadline) SystemClock.sleep(30)
+                    assertEquals("$label: second Back asked modal to close (${traceSummary()})", expected, events())
                 }
 
                 verifyKeyboardBackThenModal("dispatcher-back", assumeSoftKeyboard = true) { back() }
+                // Re-render the modal open to acknowledge the first onRequestClose and
+                // clear CraftNativeModalView.closeRequested before the KEYCODE_BACK pass (#655).
+                draw(inner = false)
                 verifyKeyboardBackThenModal("system-keycode-back", assumeSoftKeyboard = false) {
                     instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
                 }
