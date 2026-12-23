@@ -1265,7 +1265,8 @@
       enabled: item.enabled !== undefined ? Boolean(item.enabled) : (item.disabled !== undefined ? !item.disabled : true),
       checked: item.checked !== undefined ? Boolean(item.checked) : (positioning === 'popup' && selectedId != null && id === String(selectedId)),
     }
-    if (item.icon) out.icon = String(item.icon)
+    const icon = item.icon || item.symbol
+    if (icon) out.icon = String(icon)
     if (item.shortcut) out.shortcut = String(item.shortcut)
     if (out.type === 'submenu') {
       out.submenu = item.submenu.map(function (sub) { return _popupMenuItem(sub, 'context', null) })
@@ -1290,15 +1291,21 @@
       const selectedId = o.selectedId != null ? String(o.selectedId) : null
       const items = Array.isArray(o.items) ? o.items.map(function (item) { return _popupMenuItem(item, positioning, selectedId) }) : []
       if (!items.length) return Promise.resolve(null)
+      const hasX = typeof o.x === 'number' && Number.isFinite(o.x)
+      const hasY = typeof o.y === 'number' && Number.isFinite(o.y)
       const payload = {
         targetId: o.targetId != null ? String(o.targetId) : '',
         targetType: o.targetType != null ? String(o.targetType) : positioning,
-        x: typeof o.x === 'number' && Number.isFinite(o.x) ? o.x : 0,
-        y: typeof o.y === 'number' && Number.isFinite(o.y) ? o.y : 0,
+        x: hasX ? o.x : 0,
+        y: hasY ? o.y : 0,
         positioning: positioning,
         items: items,
       }
+      if (!hasX && !hasY) payload.useCursorPosition = true
       if (selectedId != null) payload.selectedId = selectedId
+      if (typeof o.minWidth === 'number' && Number.isFinite(o.minWidth) && o.minWidth > 0) {
+        payload.minWidth = o.minWidth
+      }
       return _req('nativeUI', 'showContextMenu', _stringify(payload)).then(function (r) {
         if (r && typeof r === 'object' && r.id != null) return String(r.id)
         if (typeof r === 'string' && r.length > 0) return r

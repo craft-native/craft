@@ -369,6 +369,16 @@ pub const NativeUIBridge = struct {
         };
     }
 
+    fn optionalNumber(object: std.json.ObjectMap, name: []const u8) !?f64 {
+        const value = object.get(name) orelse return null;
+        return switch (value) {
+            .integer => |integer| @floatFromInt(integer),
+            .float => |float| float,
+            .null => null,
+            else => error.InvalidFieldType,
+        };
+    }
+
     fn fileItem(object: std.json.ObjectMap) !NativeFileBrowser.FileItem {
         return .{
             .id = try requiredString(object, "id"),
@@ -1007,10 +1017,12 @@ pub const NativeUIBridge = struct {
         const selected_id = try optionalString(root, "selectedId");
         const positioning = try optionalString(root, "positioning") orelse "context";
         const is_popup_positioning = std.mem.eql(u8, positioning, "popup");
+        const min_width = try optionalNumber(root, "minWidth");
 
-        // Get position
-        const x = try requiredNumber(root, "x");
-        const y = try requiredNumber(root, "y");
+        // Get position (useCursorPosition anchors at the live mouse pointer; otherwise x/y are required)
+        const use_cursor_position = try optionalBool(root, "useCursorPosition") orelse false;
+        const x = if (use_cursor_position) (try optionalNumber(root, "x") orelse 0) else try requiredNumber(root, "x");
+        const y = if (use_cursor_position) (try optionalNumber(root, "y") orelse 0) else try requiredNumber(root, "y");
 
         // Parse menu items
         const items_json = try requiredArray(root, "items");
@@ -1025,10 +1037,11 @@ pub const NativeUIBridge = struct {
         for (items_json) |item_json| {
             const item_obj = try objectValue(item_json);
             const item_type_str = try optionalString(item_obj, "type") orelse "standard";
+            const is_separator = (try optionalBool(item_obj, "separator") orelse false) or std.mem.eql(u8, item_type_str, "separator");
 
-            const item_type: context_menu.MenuItemType = if (std.mem.eql(u8, item_type_str, "separator"))
+            const item_type: context_menu.MenuItemType = if (is_separator)
                 .separator
-            else if (std.mem.eql(u8, item_type_str, "submenu"))
+            else if (std.mem.eql(u8, item_type_str, "submenu") or item_obj.get("submenu") != null)
                 .submenu
             else
                 .standard;
@@ -1042,7 +1055,8 @@ pub const NativeUIBridge = struct {
                     for (try arrayValue(submenu_json)) |sub_item_json| {
                         const sub_obj = try objectValue(sub_item_json);
                         const sub_type_str = try optionalString(sub_obj, "type") orelse "standard";
-                        const sub_type: context_menu.MenuItemType = if (std.mem.eql(u8, sub_type_str, "separator"))
+                        const sub_is_separator = (try optionalBool(sub_obj, "separator") orelse false) or std.mem.eql(u8, sub_type_str, "separator");
+                        const sub_type: context_menu.MenuItemType = if (sub_is_separator)
                             .separator
                         else
                             .standard;
@@ -1053,7 +1067,7 @@ pub const NativeUIBridge = struct {
                         try submenu_list.append(self.allocator, .{
                             .id = sub_id,
                             .title = sub_title,
-                            .icon = try optionalString(sub_obj, "icon"),
+                            .icon = try optionalString(sub_obj, "icon") orelse try optionalString(sub_obj, "symbol"),
                             .shortcut = try optionalString(sub_obj, "shortcut"),
                             .enabled = sub_enabled,
                             .checked = try optionalBool(sub_obj, "checked") orelse false,
@@ -1085,7 +1099,7 @@ pub const NativeUIBridge = struct {
             try items.append(self.allocator, .{
                 .id = item_id,
                 .title = item_title,
-                .icon = try optionalString(item_obj, "icon"),
+                .icon = try optionalString(item_obj, "icon") orelse try optionalString(item_obj, "symbol"),
                 .shortcut = try optionalString(item_obj, "shortcut"),
                 .enabled = item_enabled,
                 .checked = item_checked,
@@ -1137,6 +1151,7 @@ pub const NativeUIBridge = struct {
         errdefer delegate.deinit();
         const menu = try context_menu.createMenu(self.allocator, "", items.items, delegate);
         defer _ = macos.msgSend0(menu, "release");
+        if (min_width) |mw| context_menu.setMinimumWidth(menu, mw);
 
         if (state.active_context_menu_delegate) |prev_delegate| prev_delegate.deinit();
         state.active_context_menu_delegate = delegate;
@@ -1144,7 +1159,10 @@ pub const NativeUIBridge = struct {
         // Page coordinates run down from the top. AppKit's run up from the
         // bottom unless the view is flipped, so an unflipped view would open
         // the menu mirrored about the middle of the window.
-        const point = pagePointInView(view, from_page, x, y);
+        const point = if (use_cursor_position)
+            cursorPointInView(view)
+        else
+            pagePointInView(view, from_page, x, y);
 
         // Show the menu. For popup positioning (NSPopUpButton behavior), align
         // the currently selected item directly over the anchor point.
@@ -1272,6 +1290,27 @@ fn pagePointInView(view: macos.objc.id, from_page: bool, x: f64, y: f64) macos.N
     if (!from_page or macos.msgSendBool(view, "isFlipped")) return .{ .x = x, .y = y };
     const height = macos.msgSendRect(view, "bounds").size.height;
     return .{ .x = x, .y = height - y };
+}
+
+fn cursorPointInView(view: macos.objc.id) macos.NSPoint {
+    const NSEvent = macos.getClass("NSEvent");
+    const get_mouse = @as(
+        *const fn (macos.objc.Class, macos.objc.SEL) callconv(.c) macos.NSPoint,
+        @ptrCast(&macos.objc.objc_msgSend),
+    );
+    const screen_pt = get_mouse(NSEvent, macos.sel("mouseLocation"));
+    const win = macos.msgSend0(view, "window");
+    if (win == @as(macos.objc.id, null)) return screen_pt;
+    const from_screen = @as(
+        *const fn (macos.objc.id, macos.objc.SEL, macos.NSPoint) callconv(.c) macos.NSPoint,
+        @ptrCast(&macos.objc.objc_msgSend),
+    );
+    const win_pt = from_screen(win, macos.sel("convertPointFromScreen:"), screen_pt);
+    const to_view = @as(
+        *const fn (macos.objc.id, macos.objc.SEL, macos.NSPoint, macos.objc.id) callconv(.c) macos.NSPoint,
+        @ptrCast(&macos.objc.objc_msgSend),
+    );
+    return to_view(view, macos.sel("convertPoint:fromView:"), win_pt, @as(macos.objc.id, null));
 }
 
 /// `{"id":…,"targetId":…,"targetType":…}`, with `id` null when the menu was

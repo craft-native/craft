@@ -529,6 +529,16 @@ fn parseShortcut(shortcut: []const u8) ParsedShortcut {
     };
 }
 
+/// Set a minimum width on an NSMenu when a positive finite width is provided.
+pub fn setMinimumWidth(menu: objc.id, width: f64) void {
+    if (!(width > 0) or !std.math.isFinite(width)) return;
+    const setMinWidth = @as(
+        *const fn (objc.id, objc.SEL, f64) callconv(.c) void,
+        @ptrCast(&objc.objc_msgSend),
+    );
+    setMinWidth(menu, macos.sel("setMinimumWidth:"), width);
+}
+
 /// Show context menu at the given point in a view.
 pub fn showContextMenu(menu: objc.id, view: objc.id, point: macos.NSPoint) void {
     showPopupMenu(menu, view, point, @as(objc.id, null));

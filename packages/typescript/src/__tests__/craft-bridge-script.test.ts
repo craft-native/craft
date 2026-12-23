@@ -321,5 +321,36 @@ describe('craft-bridge.js', () => {
     expect(sent2).toHaveLength(2)
     window.__craftBridgeResult('showContextMenu', { id: null, targetId: '', targetType: 'context' }, sent2[1].i)
     await expect(dismissed).resolves.toBeNull()
+
+    // Supports symbol alias, minWidth, nested submenus, and omitted x/y cursor anchoring (#679)
+    const cursorMenu = window.craft.menu.popup({
+      positioning: 'context',
+      minWidth: 220,
+      items: [
+        { id: 'light', label: 'Light', symbol: 'sun.max', shortcut: 'cmd+1' },
+        {
+          id: 'more',
+          label: 'More',
+          submenu: [
+            { id: 'system', label: 'Match System', symbol: 'laptopcomputer', disabled: true },
+          ],
+        },
+      ],
+    })
+    const sent3 = posted.filter(m => m.t === 'nativeUI' && m.a === 'showContextMenu')
+    expect(sent3).toHaveLength(3)
+    const payload3 = JSON.parse(sent3[2].d)
+    expect(payload3.minWidth).toBe(220)
+    expect(payload3.useCursorPosition).toBe(true)
+    expect(payload3.items[0]).toMatchObject({ id: 'light', title: 'Light', icon: 'sun.max', shortcut: 'cmd+1' })
+    expect(payload3.items[1]).toMatchObject({ id: 'more', type: 'submenu' })
+    expect(payload3.items[1].submenu[0]).toMatchObject({
+      id: 'system',
+      title: 'Match System',
+      icon: 'laptopcomputer',
+      enabled: false,
+    })
+    window.__craftBridgeResult('showContextMenu', { id: 'light', targetId: '', targetType: 'context' }, sent3[2].i)
+    await expect(cursorMenu).resolves.toBe('light')
   })
 })
