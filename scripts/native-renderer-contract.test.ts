@@ -6128,6 +6128,8 @@ describe('hold-to-confirm press progress, gradient skeleton shimmer, and Android
     expect(android).toContain('internal class CraftNativeShimmerDrawable(private val target: View) : Drawable()')
     expect(android).toContain('applyNativeShimmer(control, props.opt("pulse"), props.opt("shimmer"))')
     expect(android).toContain('internal class CraftNativeHoldConfirmController(private val view: View)')
+    expect(android).toContain('private fun cancelAnimator()')
+    expect(android).toContain('if (animator === animation) resetImmediate()')
     expect(android).toContain('internal class CraftNativeHoldProgressDrawable(private val target: View) : Drawable()')
     expect(android).toContain('internal class CraftNativeSolidSwitch(context: Context) : View(context)')
     expect(android).toContain('val damping = 0.68')

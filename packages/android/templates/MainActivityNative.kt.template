@@ -2555,8 +2555,17 @@ internal class CraftNativeHoldConfirmController(private val view: View) {
         return false
     }
 
+    private fun cancelAnimator() {
+        val current = animator ?: return
+        animator = null
+        current.removeAllUpdateListeners()
+        current.removeAllListeners()
+        current.cancel()
+    }
+
     internal fun beginHold(x: Float, y: Float) {
-        animator?.cancel()
+        cancelAnimator()
+        if (confirmed) progress = 0f
         holding = true
         confirmed = false
         overlay.originX = x
@@ -2578,7 +2587,7 @@ internal class CraftNativeHoldConfirmController(private val view: View) {
             }
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: Animator) {
-                    if (holding && !confirmed && progress >= 0.999f) completeHold()
+                    if (animator === animation && holding && !confirmed && progress >= 0.999f) completeHold()
                 }
             })
             start()
@@ -2624,7 +2633,7 @@ internal class CraftNativeHoldConfirmController(private val view: View) {
     }
 
     private fun rollback(notifyCancel: Boolean) {
-        animator?.cancel()
+        cancelAnimator()
         if (notifyCancel) onCancel?.invoke()
         val start = progress
         if (start <= 0.001f || !ValueAnimator.areAnimatorsEnabled()) {
@@ -2639,16 +2648,19 @@ internal class CraftNativeHoldConfirmController(private val view: View) {
                 overlay.progress = progress
             }
             addListener(object : AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: Animator) = resetImmediate()
-                override fun onAnimationCancel(animation: Animator) = resetImmediate()
+                override fun onAnimationEnd(animation: Animator) {
+                    if (animator === animation) resetImmediate()
+                }
+                override fun onAnimationCancel(animation: Animator) {
+                    if (animator === animation) resetImmediate()
+                }
             })
             start()
         }
     }
 
     private fun resetImmediate() {
-        animator?.cancel()
-        animator = null
+        cancelAnimator()
         holding = false
         confirmed = false
         progress = 0f
