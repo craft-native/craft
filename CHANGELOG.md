@@ -1,5 +1,48 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.602...v0.0.603)
+
+## 🚀 Features
+
+- **sdk**: expose window vibrancy option in TypeScript SDK ([9e52d08](https://github.com/craft-native/craft/commit/9e52d08)) _(by Chris Breuer)_
+- **cli**: wire window vibrancy and webWindowMaterial options ([affc980](https://github.com/craft-native/craft/commit/affc980)) _(by Chris Breuer)_
+- **macos**: add native window vibrancy and Liquid Glass backdrop ([d95e562](https://github.com/craft-native/craft/commit/d95e562)) _(by Chris Breuer)_
+- **types**: declare window.craft.menu and window.craft.settings in craft-native/window (#679) ([3baa4ff](https://github.com/craft-native/craft/commit/3baa4ff)) _(by glennmichael123)_ ([#679](https://github.com/craft-native/craft/issues/679))
+- **sdk**: expose native AppKit settings and popupMenu normalization APIs (#679) ([fff3560](https://github.com/craft-native/craft/commit/fff3560)) _(by glennmichael123)_ ([#679](https://github.com/craft-native/craft/issues/679))
+- **card-scanner**: declare window.craft.cardScanner and config types and index feature docs (#662) ([ef080a1](https://github.com/craft-native/craft/commit/ef080a1)) _(by glennmichael123)_ ([#662](https://github.com/craft-native/craft/issues/662))
+- **android,cli**: type #680 automotive WebView extensions/capabilities and add --profile automotive ([52c2dc4](https://github.com/craft-native/craft/commit/52c2dc4)) _(by glennmichael123)_ ([#680](https://github.com/craft-native/craft/issues/680))
+
+## 🐛 Bug Fixes
+
+- **macos**: support symbol icons, minWidth, and cursor anchoring in craft.menu.popup (#679) ([614c534](https://github.com/craft-native/craft/commit/614c534)) _(by glennmichael123)_ ([#679](https://github.com/craft-native/craft/issues/679))
+- **ios**: find Safari's own chrome in the XCTest driver after the merge ([1f79f41](https://github.com/craft-native/craft/commit/1f79f41)) _(by glennmichael123)_ ([#649](https://github.com/craft-native/craft/issues/649))
+- **ios**: gate Swift CraftCardTextParser test to darwin runners ([c7fafeb](https://github.com/craft-native/craft/commit/c7fafeb)) _(by glennmichael123)_
+- **macos**: fix AppKit Swift compilation and SVG press event ordering ([a9a194e](https://github.com/craft-native/craft/commit/a9a194e)) _(by glennmichael123)_
+- **card-scanner**: forward AbortSignal to API_CANCEL on iOS and Android native shims (#662) ([e378a0c](https://github.com/craft-native/craft/commit/e378a0c)) _(by glennmichael123)_ ([#662](https://github.com/craft-native/craft/issues/662))
+- **android**: reset modal closeRequested before KEYCODE_BACK check (#655) and preserve resumable download part on stop ([2433f8a](https://github.com/craft-native/craft/commit/2433f8a)) _(by glennmichael123)_ ([#655](https://github.com/craft-native/craft/issues/655))
+- **android**: prevent re-entrant ValueAnimator cancel recursion in CraftNativeHoldConfirmController (#667) ([b29dbe5](https://github.com/craft-native/craft/commit/b29dbe5)) _(by glennmichael123)_ ([#667](https://github.com/craft-native/craft/issues/667))
+- **macos**: retry native session handshake on transient empty response ([852d247](https://github.com/craft-native/craft/commit/852d247)) _(by Chris Breuer)_
+- **macos**: decode SVG data URIs via NSImage fallback in CraftMacImageCache ([63ffed3](https://github.com/craft-native/craft/commit/63ffed3)) _(by Chris Breuer)_
+- **ios**: honour credentials: 'omit' in a native screen's fetch ([8719231](https://github.com/craft-native/craft/commit/8719231)) _(by Chris Breuer)_ ([hqorgs/mapshq#132](https://github.com/hqorgs/mapshq/issues/132))
+- **ios**: capture self explicitly in the notification service, which Swift 6.4 requires ([8621497](https://github.com/craft-native/craft/commit/8621497)) _(by Chris Breuer)_
+- **ci**: update WebView2 contract signature and sync desktop bridge support table ([e3d1c37](https://github.com/craft-native/craft/commit/e3d1c37)) _(by glennmichael123)_
+- **mobile**: deduplicate CraftNativePinches, preserve closeScreen cancel order, and update iOS pan test ([820117a](https://github.com/craft-native/craft/commit/820117a)) _(by glennmichael123)_
+- **sdk**: declare PERMISSION_ERROR, align popup test, and check atomic storage support before arity ([abe6459](https://github.com/craft-native/craft/commit/abe6459)) _(by glennmichael123)_
+- **zig**: link WebKitGTK and JavaScriptCoreGTK for Linux tray tests ([b5c6e02](https://github.com/craft-native/craft/commit/b5c6e02)) _(by glennmichael123)_
+
+## 📚 Documentation
+
+- **android**: document automotive WebView profile and add #680 type and CLI tests ([eb3739a](https://github.com/craft-native/craft/commit/eb3739a)) _(by glennmichael123)_ ([#680](https://github.com/craft-native/craft/issues/680))
+
+## 🧪 Tests
+
+- **android**: give JVM unit tests a real org.json ([925534b](https://github.com/craft-native/craft/commit/925534b)) _(by glennmichael123)_
+
+## Contributors
+
+- _Chris Breuer_
+- _glennmichael123_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.601...v0.0.602)
 
 ## 🚀 Features

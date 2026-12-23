@@ -16,7 +16,7 @@
     },
     "benchmarks": {
       "name": "craft-benchmarks",
-      "version": "0.0.602",
+      "version": "0.0.603",
       "dependencies": {
         "mitata": "^1.0.10",
       },
@@ -26,11 +26,11 @@
     },
     "packages/android": {
       "name": "@craft-native/android",
-      "version": "0.0.602",
+      "version": "0.0.603",
     },
     "packages/create-craft": {
       "name": "create-craft",
-      "version": "0.0.602",
+      "version": "0.0.603",
       "bin": {
         "create-craft": "./dist/cli.js",
       },
@@ -43,7 +43,7 @@
     },
     "packages/examples-ts": {
       "name": "craft-examples",
-      "version": "0.0.602",
+      "version": "0.0.603",
       "dependencies": {
         "craft-native": "workspace:*",
       },
@@ -53,18 +53,18 @@
     },
     "packages/ios": {
       "name": "@craft-native/ios",
-      "version": "0.0.602",
+      "version": "0.0.603",
       "bin": {
         "craft-ios": "dist/cli.js",
       },
     },
     "packages/macos": {
       "name": "@craft-native/macos",
-      "version": "0.0.602",
+      "version": "0.0.603",
     },
     "packages/react": {
       "name": "@craft-native/react",
-      "version": "0.0.602",
+      "version": "0.0.603",
       "dependencies": {
         "craft-native": "workspace:*",
       },
@@ -79,7 +79,7 @@
     },
     "packages/svelte": {
       "name": "@craft-native/svelte",
-      "version": "0.0.602",
+      "version": "0.0.603",
       "dependencies": {
         "craft-native": "workspace:*",
       },
@@ -93,7 +93,7 @@
     },
     "packages/ts-maps": {
       "name": "@craft-native/ts-maps",
-      "version": "0.0.602",
+      "version": "0.0.603",
       "dependencies": {
         "ts-maps": "^0.3.9",
       },
@@ -111,7 +111,7 @@
     },
     "packages/tvos": {
       "name": "@craft-native/tvos",
-      "version": "0.0.602",
+      "version": "0.0.603",
       "bin": {
         "craft-tvos": "./dist/cli.js",
       },
@@ -122,7 +122,7 @@
     },
     "packages/typescript": {
       "name": "craft-native",
-      "version": "0.0.602",
+      "version": "0.0.603",
       "bin": {
         "craft-sdk": "./dist/cli.js",
       },
@@ -135,7 +135,7 @@
     },
     "packages/vue": {
       "name": "@craft-native/vue",
-      "version": "0.0.602",
+      "version": "0.0.603",
       "dependencies": {
         "craft-native": "workspace:*",
       },
