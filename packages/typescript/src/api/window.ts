@@ -337,7 +337,7 @@ export interface WindowCreateOptions {
   /** Native toolbar definition (macOS `NSToolbar`) */
   toolbar?: WindowToolbarConfig
   /** Vibrancy effect (macOS) */
-  vibrancy?: 'appearance-based' | 'light' | 'dark' | 'titlebar' | 'selection' | 'menu' | 'popover' | 'sidebar' | 'header' | 'sheet' | 'window' | 'hud' | 'fullscreen-ui' | 'tooltip' | 'content' | 'under-window' | 'under-page'
+  vibrancy?: 'glass' | 'appearance-based' | 'light' | 'dark' | 'titlebar' | 'selection' | 'menu' | 'popover' | 'sidebar' | 'header' | 'sheet' | 'window' | 'hud' | 'fullscreen-ui' | 'tooltip' | 'content' | 'under-window' | 'under-page'
   /** Background material (Windows 11) */
   backgroundMaterial?: 'auto' | 'none' | 'mica' | 'acrylic' | 'tabbed'
   /** Native parent window: `main` means this page's own window, or use a named handle owned by this page. */

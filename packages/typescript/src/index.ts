@@ -607,7 +607,10 @@ export class CraftApp {
     // The window span wins when both are asked for, which is what the binary
     // does too — so the SDK never sends a pair the runtime would disambiguate
     // differently from the types.
-    if (window?.webWindowMaterial) {
+    if (window?.vibrancy) {
+      args.push('--vibrancy', window.vibrancy)
+    }
+    else if (window?.webWindowMaterial) {
       args.push('--web-window-material')
     }
     else if (window?.webSidebarMaterial) {

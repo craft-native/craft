@@ -269,6 +269,13 @@ export interface WindowOptions {
   webWindowMaterial?: boolean
 
   /**
+   * Native macOS window backdrop material (`'glass'` for Liquid Glass via
+   * `NSGlassEffectView` on macOS 26+ with HUD vibrancy fallback, or an AppKit
+   * `NSVisualEffectMaterial` name). Implies `webWindowMaterial`.
+   */
+  vibrancy?: 'glass' | 'appearance-based' | 'light' | 'dark' | 'titlebar' | 'selection' | 'menu' | 'popover' | 'sidebar' | 'header' | 'sheet' | 'window' | 'hud' | 'fullscreen-ui' | 'tooltip' | 'content' | 'under-window' | 'under-page'
+
+  /**
    * Use native macOS sidebar (Finder-style with vibrancy)
    * Creates a split view with NSOutlineView sidebar and WebView content
    * @default false
