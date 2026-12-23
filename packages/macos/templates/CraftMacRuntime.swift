@@ -631,7 +631,7 @@ final class CraftMacRuntime {
     /// before another screen takes over, so queued `held` work or late main-queue
     /// deliveries from this screen cannot mutate the replacement renderer (#673).
     func detachScene() {
-        self.scene?.renderer.finishActiveAnimation()
+        self.drawingScene?.renderer.finishActiveAnimation()
         self.scene = nil
         self.held.removeAll()
         self.drawn.removeAll()
@@ -660,9 +660,16 @@ final class CraftMacRuntime {
             guard scene.runtime === self else { return }
             work()
         } else {
-            held.append(work)
+            held.append { [weak self] in
+                guard let self, !self.isDisposed, self.drawingScene != nil else { return }
+                work()
+            }
         }
     }
+
+    /// The scene while this runtime is still the screen it shows. Prevents a replaced
+    /// screen from drawing into or driving Map/renderer calls on the next screen (#673).
+    private var drawingScene: CraftMacScene? { scene.flatMap { $0.runtime === self ? $0 : nil } }
 
     /// `CRAFT_JS_PROFILE=<file>`: sample this screen's JavaScript from the moment its bundle loads,
     /// for `CRAFT_JS_PROFILE_MS` milliseconds (5000, every `CRAFT_JS_PROFILE_INTERVAL_US`, 1000),
@@ -853,20 +860,20 @@ final class CraftMacRuntime {
         let payload = message["payload"] as? [String: Any] ?? [:]
         switch message["type"] as? String {
         case "ANIMATE_NEXT":
-            scene?.renderer.beginAnimatedChange(payload)
+            drawingScene?.renderer.beginAnimatedChange(payload)
         case "RENDER":
             guard let tree = payload["document"] as? [String: Any] else { return }
             CraftTrace.span("  native RENDER") {
                 document.replace(with: tree)
-                scene?.renderer.render(tree)
+                drawingScene?.renderer.render(tree)
             }
             if !hasDrawn { hasDrawn = true; let waiting = drawn; drawn.removeAll(); waiting.forEach { $0() } }
         case "MUTATE":
             do { try CraftTrace.span("  native MUTATE \((payload["mutations"] as? [Any])?.count ?? 0)", atLeast: 1) {
                 let result = try document.apply(payload)
                 // Drawn where it changed; the whole tree only when the batch reshaped it.
-                if result.requiresFullRender || scene?.renderer.update(result.affectedNodeIds, parentOf: document.parentId(of:), node: document.node) != true,
-                   let tree = result.document { scene?.renderer.render(tree) }
+                if result.requiresFullRender || drawingScene?.renderer.update(result.affectedNodeIds, parentOf: document.parentId(of:), node: document.node) != true,
+                   let tree = result.document { drawingScene?.renderer.render(tree) }
                 send("MUTATION_ACK", ["version": 1, "batchId": result.batchId, "revision": result.revision])
             } } catch let error as CraftNativeMutationFailure {
                 send("MUTATION_ERROR", ["version": 1, "batchId": payload["batchId"] ?? "", "code": error.code, "message": error.message])
@@ -1124,7 +1131,7 @@ final class CraftMacRuntime {
         case "Audio": CraftMacAudio.shared.perform(method, args: args, owner: self, answer: { [weak self] value in self?.answer(id, value) }, fail: { [weak self] code, message in self?.fail(id, code, message) })
         #endif
         #if CRAFT_MAPS
-        case "Map": CraftMacMapView.perform(method, options: options, renderer: scene?.renderer, answer: { [weak self] value in self?.answer(id, value) }, fail: { [weak self] code, message in self?.fail(id, code, message) })
+        case "Map": CraftMacMapView.perform(method, options: options, renderer: drawingScene?.renderer, answer: { [weak self] value in self?.answer(id, value) }, fail: { [weak self] code, message in self?.fail(id, code, message) })
         #endif
         case "Updater":
             CraftMacApplication.shared.updater(method) { [weak self] status, failure in
