@@ -110,9 +110,9 @@ final class CraftMacRuntime {
                 "The named Pressable was absent from the window accessibility tree")
         require(window.makeFirstResponder(options), "The Pressable could not take keyboard focus")
         require(options.focusRingType == .exterior, "Keyboard navigation lost the focus indicator")
-        let click = NSEvent.mouseEvent(with: .leftMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
+        let pointerClick = NSEvent.mouseEvent(with: .leftMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
             windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
-        options.mouseDown(with: click)
+        options.mouseDown(with: pointerClick)
         renderOptions()
         require(options.focusRingType == .none, "Pointer selection acquired a keyboard ring after rendering")
         let before = runtime.events.count

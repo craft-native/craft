@@ -658,21 +658,26 @@ final class CraftMacScene: NSObject, NSWindowDelegate {
         var customController: NSViewController?
         var cleanup: (() -> Void)?
         if let route = options["route"] as? String, !route.isEmpty, let app = application {
-            let childRuntime = CraftMacRuntime(
-                route: route,
-                params: options["params"] as? [String: Any] ?? [:],
-                bundle: app.bundle,
-                viewport: CGSize(width: width, height: height),
-                network: app.network
-            )
-            let childRenderer = CraftMacRenderer(runtime: childRuntime)
-            childRenderer.root.frame = CGRect(x: 0, y: 0, width: width, height: height)
-            childRenderer.window = window
+            var childOptions: [String: Any] = [
+                "width": Double(width),
+                "height": Double(height),
+                "panel": true,
+            ]
+            if let params = options["params"] as? [String: Any] { childOptions["params"] = params }
+            if let routeURL = options["routeURL"] as? String { childOptions["routeURL"] = routeURL }
+            let childScene = CraftMacScene(name: "popover:\(id)", route: route, options: childOptions, application: app)
+            childScene.window.delegate = nil
+            childScene.renderer.root.removeFromSuperview()
+            childScene.renderer.root.frame = CGRect(x: 0, y: 0, width: width, height: height)
+            childScene.renderer.window = window
             let vc = NSViewController()
-            vc.view = childRenderer.root
-            childRuntime.start()
+            vc.view = childScene.renderer.root
             customController = vc
-            cleanup = { childRuntime.dispose() }
+            cleanup = {
+                childScene.popoverController.closeAll()
+                childScene.runtime.dispose()
+                childScene.window.close()
+            }
         }
 
         _ = popoverController.show(

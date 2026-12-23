@@ -2199,7 +2199,9 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         }
         if pointerDragging, events["onPointerMove"] != nil {
             let local = convert(event.locationInWindow, from: nil)
-            fire("onPointerMove", pointerPayload(at: local, state: "changed"))
+            var movePayload = pointerPayload(for: event)
+            for (k, v) in pointerPayload(at: local, state: "changed") { movePayload[k] = v }
+            fire("onPointerMove", movePayload)
         }
         if (panCandidate || panActive), let start = panStartWindow {
             let loc = event.locationInWindow
@@ -2762,7 +2764,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             }
             nsBox.titleFont = font
             if nsBox.boxType == .custom {
-                nsBox.borderType = .lineBorder
+                nsBox.borderWidth = number(style["borderWidth"]) ?? 1
                 if let bg = style["backgroundColor"] { nsBox.fillColor = CraftMacColor.parse(bg, fallback: .clear) }
                 if let border = style["borderColor"] { nsBox.borderColor = CraftMacColor.parse(border, fallback: .separatorColor) }
                 if let radius = number(style["borderRadius"]) { nsBox.cornerRadius = radius }
@@ -2883,6 +2885,13 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         if isPressable { updatePressFocus(pointer: true) }
         downPoint = event.locationInWindow
         if style["pressStyle"] is [String: Any] { pressing = true; applyAppearance(animated: false) }
+        if events["onPointerMove"] != nil {
+            pointerDragging = true
+            let local = convert(event.locationInWindow, from: nil)
+            var movePayload = pointerPayload(for: event)
+            for (k, v) in pointerPayload(at: local, state: "began") { movePayload[k] = v }
+            fire("onPointerMove", movePayload)
+        }
         let trackingPan = isPanEnabled
         if let hold = holdConfirm {
             let local = convert(event.locationInWindow, from: nil)
@@ -2896,11 +2905,6 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             panActive = false
         } else if events["onPress"] != nil {
             if props["draggable"] as? Bool != true { fire("onPress", pointerPayload(for: event)) }
-        }
-        if events["onPointerMove"] != nil {
-            pointerDragging = true
-            let local = convert(event.locationInWindow, from: nil)
-            fire("onPointerMove", pointerPayload(at: local, state: "began"))
         }
         if holdConfirm == nil && !trackingPan && events["onPress"] == nil && events["onPointerMove"] == nil {
             super.mouseDown(with: event)
@@ -4129,11 +4133,6 @@ final class CraftMacSplit: NSSplitView, NSSplitViewDelegate {
             }
             settled()
         }
-    }
-
-    override func layout() {
-        if !placed { placeFirst() }
-        super.layout()
     }
 
     /// Collapses or expands pane `index` and reports it; the other panes take up or give the space.
