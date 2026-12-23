@@ -176,7 +176,7 @@ pub const Flags = std.EnumSet(Feature);
 /// Stored config keys whose present values Swift validates after overlaying
 /// the bundled object on its defaults. Missing and null values keep defaults.
 const string_keys = [_][]const u8{ "appName", "bundleId", "renderer", "backgroundColor", "healthKitBackgroundFrequency" };
-const extra_bool_keys = [_][]const u8{ "darkMode", "enableShakeGesture", "enableBarometer", "enablePedometer", "enableHealthKitBackground" };
+const extra_bool_keys = [_][]const u8{ "darkMode", "enableShakeGesture", "enableBarometer", "enablePedometer", "enableHealthKitBackground", "splashWaitsForReady" };
 const array_of_string_keys = [_][]const u8{ "associatedDomains", "trustedOrigins", "healthKitBackgroundTypes", "urlSchemes" };
 const optional_string_keys = [_][]const u8{ "appearance", "backgroundColorDark", "tintColor", "fontFamily", "headingFontFamily", "devServerURL", "nativeApp", "nativeScriptThread", "sessionTokenKey" };
 const optional_bool_keys = [_][]const u8{ "swipeNavigation", "limitNavigationsToAppBoundDomains", "allowsLinkPreview", "keyboardAccessory", "disableZoom" };
@@ -189,7 +189,7 @@ const optional_string_map_keys = [_][]const u8{ "nativeScreens", "shareStorage" 
 /// Swift route → parameter → strict `ParameterConstraint` objects.
 const optional_route_constraint_map_keys = [_][]const u8{"nativeScreenConstraints"};
 /// Swift `Codable` structs, whose fields are checked by `checkObject`.
-const optional_object_keys = [_]Nested{ .{ .key = "backgroundRefresh", .fields = &background_refresh_fields }, .{ .key = "crashReporting", .fields = &crash_reporting_fields }, .{ .key = "nativeGate", .fields = &native_gate_fields }, .{ .key = "tabBar", .fields = &tab_bar_fields }, .{ .key = "remoteSiteChooser", .fields = &remote_site_chooser_fields } };
+const optional_object_keys = [_]Nested{ .{ .key = "backgroundRefresh", .fields = &background_refresh_fields }, .{ .key = "crashReporting", .fields = &crash_reporting_fields }, .{ .key = "nativeGate", .fields = &native_gate_fields }, .{ .key = "tabBar", .fields = &tab_bar_fields }, .{ .key = "remoteSiteChooser", .fields = &remote_site_chooser_fields }, .{ .key = "splashLockup", .fields = &splash_lockup_fields } };
 /// Swift arrays of `Codable` structs. Every element is checked.
 const optional_array_of_object_keys = [_]Nested{ .{ .key = "tabs", .fields = &tab_fields }, .{ .key = "appShortcuts", .fields = &app_shortcut_fields }, .{ .key = "notificationCategories", .fields = &notification_category_fields } };
 
@@ -269,6 +269,13 @@ const remote_site_chooser_fields = [_]Field{
     .{ .name = "placeholder", .kind = .string, .required = false },
     .{ .name = "submitLabel", .kind = .string, .required = false },
     .{ .name = "switchLabel", .kind = .string, .required = false },
+};
+
+/// `CraftSplashLockup`: where a folding launch's mark and name sit in its full logo.
+const splash_lockup_fields = [_]Field{
+    .{ .name = "markX", .kind = .number, .required = false },
+    .{ .name = "markY", .kind = .number, .required = false },
+    .{ .name = "nameStart", .kind = .number, .required = false },
 };
 
 /// `CraftConfig.Tab`.
@@ -1181,6 +1188,29 @@ test "enableCardScanner and remoteSiteChooser mirror Swift decoding rules" {
         "{\"remoteSiteChooser\":{\"verifyPath\":\"/api/health\",\"expectedJson\":{\"bad\":null}}}",
         "{\"remoteSiteChooser\":{\"verifyPath\":\"/api/health\",\"expectedJson\":{\"bad\":[]}}}",
         "{\"remoteSiteChooser\":{\"verifyPath\":\"/api/health\",\"expectedJson\":{\"bad\":{}}}}",
+    }) |invalid| {
+        try testing.expectEqual(@as(usize, 0), parse(testing.allocator, invalid).count());
+    }
+}
+
+test "splashLockup and splashWaitsForReady mirror Swift decoding rules" {
+    inline for (.{
+        "{\"enableShare\":true,\"splashWaitsForReady\":true,\"splashLockup\":{\"markX\":12,\"markY\":8.5,\"nameStart\":48}}",
+        "{\"enableShare\":true,\"splashWaitsForReady\":false,\"splashLockup\":{}}",
+        "{\"enableShare\":true,\"splashWaitsForReady\":null,\"splashLockup\":null}",
+        "{\"enableShare\":true,\"splashLockup\":{\"markX\":null,\"markY\":0,\"nameStart\":null}}",
+    }) |valid| {
+        try testing.expect(parse(testing.allocator, valid).contains(.share));
+    }
+
+    inline for (.{
+        "{\"enableShare\":true,\"splashWaitsForReady\":\"true\"}",
+        "{\"enableShare\":true,\"splashWaitsForReady\":1}",
+        "{\"enableShare\":true,\"splashLockup\":[]}",
+        "{\"enableShare\":true,\"splashLockup\":\"logo.png\"}",
+        "{\"enableShare\":true,\"splashLockup\":{\"markX\":\"12\"}}",
+        "{\"enableShare\":true,\"splashLockup\":{\"markY\":true}}",
+        "{\"enableShare\":true,\"splashLockup\":{\"nameStart\":{}}}",
     }) |invalid| {
         try testing.expectEqual(@as(usize, 0), parse(testing.allocator, invalid).count());
     }
