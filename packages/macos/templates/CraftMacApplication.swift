@@ -1345,9 +1345,7 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
             // AppKit lays the title bar out again for the new appearance, after this returns.
             scene.placeTrafficLights()
             DispatchQueue.main.async { [weak scene] in scene?.placeTrafficLights() }
-            scene.runtime.evaluate("__stxNativeBridge.colorScheme = '\(scheme)';")
-            // The protocol's own message: the screen restyles its `dark:` classes and tells `craft.appearance.onChange`.
-            scene.runtime.send("APPEARANCE", ["colorScheme": scheme])
+            scene.runtime.announce(colorScheme: scheme)
             scene.window.effectiveAppearance.performAsCurrentDrawingAppearance {
                 for box in scene.renderer.boxes.values {
                     box.layer?.backgroundColor = CraftMacColor.parse(box.style["backgroundColor"], fallback: .clear).cgColor
@@ -1355,10 +1353,7 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
                 }
             }
         }
-        if let appRuntime {
-            appRuntime.evaluate("__stxNativeBridge.colorScheme = '\(scheme)';")
-            appRuntime.send("APPEARANCE", ["colorScheme": scheme])
-        }
+        appRuntime?.announce(colorScheme: scheme)
         broadcast("appearance")
     }
 

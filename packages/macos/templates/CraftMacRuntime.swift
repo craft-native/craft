@@ -336,9 +336,22 @@ final class CraftMacRuntime {
         self.routeURL = routeURL
         self.network = network
         self.headless = headless
+        announcedColorScheme = colorScheme
         self.sessionTokenKey = sessionTokenKey
         thread.begin()
         thread.run { self.setUp(params: params, colorScheme: colorScheme) }
+    }
+
+    /// The appearance the screen was last told of. Main thread only.
+    private var announcedColorScheme: String
+    /// Tells the screen of a new appearance: it restyles its `dark:` classes and tells
+    /// `craft.appearance.onChange`. AppKit also reports a change when an app is kept light or dark at
+    /// launch, or contrast changes, and a screen redrew all of itself for the appearance it already had.
+    func announce(colorScheme: String) {
+        guard colorScheme != announcedColorScheme else { return }
+        announcedColorScheme = colorScheme
+        evaluate("__stxNativeBridge.colorScheme = '\(colorScheme)';")
+        send("APPEARANCE", ["colorScheme": colorScheme])
     }
 
     private func setUp(params: [String: Any], colorScheme: String) {
