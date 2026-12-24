@@ -13,7 +13,7 @@
  *   bun run bench:native-mutations # Native STX update protocol only
  *   bun run bench:memory       # Memory (RSS) only
  */
-import { checkFrameworks, header } from './utils'
+import { checkFrameworks } from './utils'
 
 console.log('╔══════════════════════════════════════════════════════════════════════════╗')
 console.log('║  Desktop Framework Benchmark Suite — Hello World                       ║')
@@ -38,6 +38,7 @@ const benchmarks = [
   { name: 'Startup Time', file: 'startup.bench.ts' },
 ]
 
+let failed = 0
 for (const b of benchmarks) {
   console.log(`--- Running: ${b.name} ---\n`)
   const result = Bun.spawnSync({
@@ -47,8 +48,14 @@ for (const b of benchmarks) {
     stderr: 'inherit',
   })
   if (result.exitCode !== 0) {
-    console.log(`  Warning: ${b.name} exited with code ${result.exitCode}`)
+    failed += 1
+    console.error(`  Error: ${b.name} exited with code ${result.exitCode}`)
   }
+}
+
+if (failed > 0) {
+  console.error(`\n${failed} benchmark(s) failed.\n`)
+  process.exit(1)
 }
 
 console.log('╔══════════════════════════════════════════════════════════════════════════╗')

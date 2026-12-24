@@ -65,7 +65,7 @@ jobs:
         with:
           path: |
             ~/.cache/zig
-            packages/zig/zig-cache
+            packages/zig/.zig-cache
           key: size-${{ runner.os }}-zig-master-${{ hashFiles('packages/zig/build.zig') }}
           restore-keys: |
             size-${{ runner.os }}-zig-master-
@@ -109,9 +109,6 @@ jobs:
           elif [ "$SIZE" -gt "$WARN_BINARY_SIZE" ]; then
             echo "::warning::Binary size (${SIZE_MB}MB) is approaching the limit"
           fi
-
-      - name: First-party Zig dependencies
-        uses: ./.github/actions/first-party-zig-deps
 
       - name: Get baseline size (main branch)
         if: github.event_name == 'pull_request'

@@ -13,7 +13,7 @@
  * This is NOT a mitata benchmark (sizes are static measurements).
  * It reports a formatted comparison table.
  */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import {
@@ -43,26 +43,6 @@ interface SizeEntry {
 }
 
 const entries: SizeEntry[] = []
-
-function isShellWrapper(filePath: string): boolean {
-  try {
-    const headerBytes = readFileSync(filePath).subarray(0, 2)
-    return headerBytes.length >= 2 && headerBytes[0] === 0x23 && headerBytes[1] === 0x21
-  }
-  catch {
-    return false
-  }
-}
-
-function resolveCraftPath(craftBin: string | null): string | null {
-  if (!craftBin) return null
-  if (craftBin !== 'craft') return existsSync(craftBin) && !isShellWrapper(craftBin) ? craftBin : null
-  const which = Bun.spawnSync({ cmd: ['which', 'craft'], stdout: 'pipe' })
-  if (which.exitCode !== 0) return null
-  const resolved = new TextDecoder().decode(which.stdout).trim()
-  if (!resolved || !existsSync(resolved) || isShellWrapper(resolved)) return null
-  return resolved
-}
 
 async function measureBundledCraftAppAssets(): Promise<{ assetsSize: number; jsSize: number } | null> {
   const clientEntry = join(ROOT, 'packages/typescript/src/client.ts')
@@ -133,12 +113,14 @@ void win.setTitle('Hello World')
 // ---------------------------------------------------------------------------
 // Craft (bare binary + real bundled JS/TS app)
 // ---------------------------------------------------------------------------
-const craftPath = resolveCraftPath(findCraftBinary())
+const craftPath = findCraftBinary()
 if (craftPath) {
   const binSize = fileSize(craftPath)
-  const profileHint = binSize < 1_500_000
-    ? 'ReleaseSmall single native binary (Zig)'
-    : 'ReleaseSafe/default native binary (Zig; pass -Doptimize=ReleaseSmall for minimal size)'
+  const profileHint = binSize < 2_500_000
+    ? 'Lean native binary (-Djs-runtime=false, ReleaseSmall)'
+    : binSize < 12_000_000
+      ? 'ReleaseSmall native binary (includes default zig-js runtime; pass -Djs-runtime=false for ~1.1 MB lean build)'
+      : 'ReleaseSafe/ReleaseFast native binary (includes default zig-js runtime; pass -Doptimize=ReleaseSmall for smaller build)'
 
   entries.push({
     framework: 'Craft (bare binary)',
@@ -161,7 +143,18 @@ else {
   console.log('  Craft: binary not found (build with: cd packages/zig && zig build -Doptimize=ReleaseSmall)\n')
 }
 
-// Optional explicit ReleaseSafe / ReleaseSmall side-by-side binaries if built
+// Optional explicit lean / ReleaseSmall / ReleaseSafe side-by-side binaries if built
+const leanBin = join(ROOT, 'packages/zig/zig-out/bin/craft-lean')
+if (existsSync(leanBin)) {
+  const size = fileSize(leanBin)
+  entries.push({
+    framework: 'Craft (lean, no zig-js)',
+    binarySize: size,
+    bundleSize: size,
+    details: 'zig build -Doptimize=ReleaseSmall -Djs-runtime=false (stripped)',
+  })
+}
+
 const releaseSmallBin = join(ROOT, 'packages/zig/zig-out/bin/craft-small')
 if (existsSync(releaseSmallBin)) {
   const size = fileSize(releaseSmallBin)
@@ -169,7 +162,7 @@ if (existsSync(releaseSmallBin)) {
     framework: 'Craft (ReleaseSmall)',
     binarySize: size,
     bundleSize: size,
-    details: 'zig build -Doptimize=ReleaseSmall (stripped)',
+    details: 'zig build -Doptimize=ReleaseSmall (stripped, includes zig-js)',
   })
 }
 

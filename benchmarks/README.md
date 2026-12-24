@@ -42,9 +42,10 @@ Measured on Apple M3 Pro, macOS:
 
 | Build / Framework | Optimization Profile | Typical Binary / Distributable Size | Notes |
 |-------------------|----------------------|-------------------------------------|-------|
-| **Craft (`ReleaseSmall`)** | `zig build -Doptimize=ReleaseSmall` (stripped, `single_threaded`, `unwind_tables=none`) | ~1.0–1.8 MB (historical minimal profile: ~297 KB before full desktop bridge surface) | Minimal production binary; run `bun run bench:size` for exact size of current HEAD |
-| **Craft (`ReleaseSafe`)** | `zig build -Doptimize=ReleaseSafe` (default safe build) | ~3.0–5.5 MB | Includes runtime safety checks and richer diagnostics |
-| **Craft (bundled TS app)** | Native binary + `craft.json` + HTML + minified `craft-native/client` JS | Binary + ~5–25 KB tree-shaken JS | Real distributable JS/TS single-binary app |
+| **Craft (`ReleaseSmall`, lean)** | `zig build -Doptimize=ReleaseSmall -Djs-runtime=false` (stripped) | ~1.1 MB | Minimal production WebView/menubar binary without embedded `zig-js` |
+| **Craft (`ReleaseSmall`, default)** | `zig build -Doptimize=ReleaseSmall` (stripped) | ~10.65 MB | Includes Craft's first-party `zig-js` runtime (`-Djs-runtime=true`, default) |
+| **Craft (`ReleaseSafe`, default)** | `zig build -Doptimize=ReleaseSafe` (CI tracked) | ~13.9 MB | Includes runtime safety checks and `zig-js`; gated by `binary-size.yml` (<16 MB) |
+| **Craft (bundled TS app)** | Native binary + `craft.json` + HTML + minified `craft-native/client` JS | Binary + ~13 KB tree-shaken JS | Real distributable JS/TS single-binary app |
 | Tauri | `cargo build --release` | ~7.69 MB | Rust binary + frontend assets |
 | React Native macOS | Xcode Release | ~21.63 MB | React Native macOS `.app` bundle |
 | Electrobun | `electrobun build` | ~60.12 MB | 131 KB launcher + Bun runtime `.app` bundle |

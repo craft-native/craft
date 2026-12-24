@@ -51,7 +51,7 @@ jobs:
         with:
           path: |
             ~/.cache/zig
-            packages/zig/zig-cache
+            packages/zig/.zig-cache
           key: bench-${{ runner.os }}-zig-master-${{ hashFiles('packages/zig/build.zig') }}
           restore-keys: |
             bench-${{ runner.os }}-zig-master-

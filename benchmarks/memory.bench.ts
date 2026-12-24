@@ -104,7 +104,7 @@ const results: MemoryResult[] = []
 
 // --- Craft ---
 const craftBin = findCraftBinary()
-if (craftBin && craftBin !== 'craft') {
+if (craftBin) {
   const html = '<html><body><h1>Hello World</h1></body></html>'
   const samples: number[] = []
   for (let i = 0; i < SAMPLES; i++) {

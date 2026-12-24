@@ -46,7 +46,7 @@
     "run": "bun scripts/zig.ts --core build run",
     "run:demo": "bun scripts/zig.ts --core build run-demo",
     "create": "cd packages/create-craft && bun bin/cli.ts",
-    "clean": "rm -rf packages/zig/zig-cache packages/zig/zig-out && bun run clean:packages",
+    "clean": "rm -rf packages/zig/.zig-cache packages/zig/zig-cache packages/zig/zig-out && bun run clean:packages",
     "clean:packages": "rm -rf packages/*/dist packages/*/node_modules",
     "lint": "bun x --bun pickier .",
     "lint:fix": "bun x --bun pickier . --fix",

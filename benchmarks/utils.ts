@@ -1,7 +1,7 @@
 /**
  * Benchmark utilities for measuring real framework performance.
  */
-import { existsSync, readdirSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
 const ROOT = join(import.meta.dir, '..')
@@ -19,7 +19,18 @@ export interface FrameworkInfo {
   reason?: string
 }
 
-/** Locate the Craft native binary. */
+/** Return true when a candidate path is a shell/script wrapper rather than a native executable. */
+export function isShellWrapper(filePath: string): boolean {
+  try {
+    const headerBytes = readFileSync(filePath).subarray(0, 2)
+    return headerBytes.length >= 2 && headerBytes[0] === 0x23 && headerBytes[1] === 0x21
+  }
+  catch {
+    return false
+  }
+}
+
+/** Locate the Craft native binary, skipping JS/shell CLI wrappers on PATH. */
 export function findCraftBinary(): string | null {
   const candidates = [
     join(ROOT, 'packages/zig/zig-out/bin/craft'),
@@ -30,13 +41,17 @@ export function findCraftBinary(): string | null {
     if (p === 'craft') {
       try {
         const res = Bun.spawnSync({ cmd: ['which', 'craft'], stdout: 'pipe' })
-        if (res.exitCode === 0) return 'craft'
+        if (res.exitCode !== 0) continue
+        const resolved = new TextDecoder().decode(res.stdout).trim()
+        if (resolved && existsSync(resolved) && !isShellWrapper(resolved)) {
+          return resolved
+        }
       }
       catch {
         continue
       }
     }
-else if (existsSync(p)) {
+    else if (existsSync(p) && !isShellWrapper(p)) {
       return p
     }
   }
