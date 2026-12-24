@@ -117,7 +117,9 @@ export async function buildMacOSNative(options: MacOSNativeBuildOptions): Promis
   await run(['swiftc', ...appleTargetArgs, '-Osize', '-whole-module-optimization', '-lto=llvm-thin', '-swift-version', '5', '-I', join(engine.source, 'include'), '-framework', 'Cocoa', ...featureFlags,
     join(templates, 'CraftMacRuntime.swift'), join(templates, 'CraftMacRenderer.swift'), join(templates, 'CraftMacApplication.swift'), mutation,
     bridge, dispatch, engine.library, layoutLibrary,
+    // The renderer finds these by name while it runs, which the linker cannot see: unnamed here, they are stripped.
     '-Xlinker', '-u', '-Xlinker', '_craft_native_flex_row_justified',
+    '-Xlinker', '-u', '-Xlinker', '_craft_native_grid_v2',
     '-Xlinker', '-dead_strip', '-o', executable])
   await run(['xcrun', 'strip', '-x', executable])
   await assertZigJsEngine(executable)
