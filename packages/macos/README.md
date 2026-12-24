@@ -542,7 +542,8 @@ await buildMacOSNative({ outdir: 'dist/native', nativeBundle: 'dist/native-scree
   for a move the screen made. A controlled `region` set without `animated`
   jumps and reports nothing, as before.
 - **Sources.** `styleUrl` and `vectorTiles` replace Apple's map with vector
-  tiles that Craft decodes and draws (`CraftVectorTiles.swift`): fills, lines,
+  tiles that Craft decodes and draws (`CraftVectorTiles.swift`, shared with
+  the iOS host): fills, lines,
   circles and text. Layers it does not draw (icons, patterns, raster, hillshade)
   are named once through `onError` with `UNSUPPORTED_STYLE`. Apple's map stays
   until the style has loaded, or when it fails with `STYLE_LOAD_FAILED`.

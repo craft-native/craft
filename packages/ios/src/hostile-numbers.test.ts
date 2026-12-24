@@ -23,6 +23,7 @@ import { createTempDir, removeTempDir } from '../../typescript/src/temp-dir'
 const templates = join(import.meta.dir, '../templates')
 const screen = readFileSync(join(templates, 'CraftNativeScreen.swift'), 'utf8')
 const flatList = readFileSync(join(templates, 'CraftNativeFlatList.swift'), 'utf8')
+const vectorMap = readFileSync(join(templates, 'CraftVectorMap.swift'), 'utf8')
 const fixture = readFileSync(join(import.meta.dir, '../fixtures/native-screen/HostileNumbersUnitTests.swift'), 'utf8')
 
 function listed(name: string): string[] {
@@ -33,7 +34,7 @@ function listed(name: string): string[] {
 }
 
 function read(pattern: RegExp): string[] {
-  return [...new Set([...`${screen}\n${flatList}`.matchAll(pattern)].map(match => match[1]!))].sort()
+  return [...new Set([...`${screen}\n${flatList}\n${vectorMap}`.matchAll(pattern)].map(match => match[1]!))].sort()
 }
 
 test('the fixture draws every prop the host reads', () => {

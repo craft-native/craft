@@ -13,6 +13,6 @@ test('the host keeps every layout function the renderer looks up by name', () =>
 })
 
 test('the native hosts never ask Foundation whether a number is a boolean', () => {
-  const sources = [join(templates, 'CraftMacRenderer.swift'), join(templates, 'CraftMacMap.swift'), join(templates, 'CraftVectorTiles.swift'), join(import.meta.dir, '../../ios/templates/CraftNativeScreen.swift')]
+  const sources = [join(templates, 'CraftMacRenderer.swift'), join(templates, 'CraftMacMap.swift'), join(import.meta.dir, '../../ios/templates/CraftVectorTiles.swift'), join(import.meta.dir, '../../ios/templates/CraftVectorMap.swift'), join(import.meta.dir, '../../ios/templates/CraftNativeScreen.swift')]
   for (const source of sources) expect(readFileSync(source, 'utf8')).not.toMatch(/as\? NSNumber, !\([^)]* is Bool\)/)
 })

@@ -1015,9 +1015,26 @@ writeFileSync(join(dir, 'ios-permissions.json'), JSON.stringify({ version: 1, ma
     expect(renderPermissionSource(actions, {})).toContain('#if false\n        // #622')
   })
 
-  it('refuses vector sources on MapKit and sends requestHeaders with raster tiles (craft#621)', () => {
+  it('draws vector sources itself in a build with maps, and sends requestHeaders with every tile (craft#682, craft#621)', async () => {
     const source = readFileSync(join(import.meta.dir, '..', 'templates', 'CraftNativeScreen.swift'), 'utf8')
-    expect(source).toContain('reportError("UNSUPPORTED_SOURCE", Self.vectorRefusal, url: vector)')
+    expect(source).not.toContain('UNSUPPORTED_SOURCE", Self.vectorRefusal')
+    expect(source).toContain('typealias CraftMapTiles = CraftCachedTileOverlay')
+    expect(source).toContain('vectorSource.configure(props, headers: Self.requestHeaders(props["requestHeaders"]).headers,')
+    expect(source).toContain('if configuredProps["vectorTiles"] != nil { configureVectorTiles(configuredProps) }')
+    expect(source).toContain('vectorSource.clear()')
+    // The two files the macOS host shares are in an app with maps, and in no other.
+    const output = mkdtempSync(join(tmpdir(), 'craft-ios-vector-'))
+    try {
+      for (const enableMaps of [true, false]) {
+        const app = join(output, String(enableMaps))
+        await init({ name: 'Vector', bundleId: 'org.example.vector', output: app, config: { appName: 'Vector', bundleId: 'org.example.vector', renderer: 'native', enableMaps } })
+        for (const file of ['CraftVectorTiles.swift', 'CraftVectorMap.swift']) {
+          expect(existsSync(join(app, 'Sources', file))).toBe(enableMaps)
+          if (enableMaps) expect(readFileSync(join(app, 'Sources', file), 'utf8')).toContain('#if CRAFT_MAPS || true\n')
+        }
+      }
+    }
+    finally { rmSync(output, { recursive: true, force: true }) }
     expect(source).toContain('for (name, value) in headers {\n            request.setValue(value, forHTTPHeaderField: name)\n            sentNames.insert(name.lowercased())\n        }')
     expect(source).toContain('overlay.onFailure = { [weak self] reason in self?.reportError("TILE_LOAD_FAILED", reason, url: next) }')
     expect(source).toContain('guard let self, let handler = self.nonEmptyHandler(events["onError"]) else { return }')

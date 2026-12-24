@@ -46,12 +46,12 @@ test.skipIf(process.platform !== 'darwin')('shows tabs in a WebView through real
 
 test.skipIf(process.platform !== 'darwin')('draws Map with markers, lines and polygons and moves its camera when built with maps', async () => {
   const executable = join(sharedTemp, 'map-checks')
-  await runCommand(['swiftc', '-swift-version', '5', '-D', 'CRAFT_MAPS', '-framework', 'Cocoa', '-framework', 'MapKit', '-framework', 'CoreLocation', 'packages/macos/templates/CraftMacRenderer.swift', 'packages/macos/templates/CraftVectorTiles.swift', 'packages/macos/templates/CraftMacMap.swift', 'packages/macos/fixtures/MapChecks.swift', '-Xlinker', '-force_load', '-Xlinker', sharedLayoutLibrary, '-Xlinker', '-export_dynamic', '-o', executable])
+  await runCommand(['swiftc', '-swift-version', '5', '-D', 'CRAFT_MAPS', '-framework', 'Cocoa', '-framework', 'MapKit', '-framework', 'CoreLocation', 'packages/macos/templates/CraftMacRenderer.swift', 'packages/ios/templates/CraftVectorTiles.swift', 'packages/ios/templates/CraftVectorMap.swift', 'packages/macos/templates/CraftMacMap.swift', 'packages/macos/fixtures/MapChecks.swift', '-Xlinker', '-force_load', '-Xlinker', sharedLayoutLibrary, '-Xlinker', '-export_dynamic', '-o', executable])
   expect(await runCommand([executable])).toContain('PASS native maps')
 }, 180_000)
 
 test.skipIf(process.platform !== 'darwin')('decodes vector tiles, reads a style and draws it', async () => {
   const executable = join(sharedTemp, 'vector-checks')
-  await runCommand(['swiftc', '-swift-version', '5', '-parse-as-library', '-D', 'CRAFT_MAPS', 'packages/macos/templates/CraftVectorTiles.swift', 'packages/macos/fixtures/VectorChecks.swift', '-o', executable])
+  await runCommand(['swiftc', '-swift-version', '5', '-parse-as-library', '-D', 'CRAFT_MAPS', 'packages/ios/templates/CraftVectorTiles.swift', 'packages/macos/fixtures/VectorChecks.swift', '-o', executable])
   expect(await runCommand([executable])).toContain('PASS vector tiles')
 }, 120_000)
