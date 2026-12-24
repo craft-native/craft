@@ -1,5 +1,42 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.605...v0.0.606)
+
+## 🚀 Features
+
+- **benchmarks**: add compiled Kotlin CraftNativeMutation benchmark ([326b6b7](https://github.com/craft-native/craft/commit/326b6b7)) _(by glennmichael123)_
+- **benchmarks**: add compiled Zig native_layout benchmark and update results ([94c1697](https://github.com/craft-native/craft/commit/94c1697)) _(by glennmichael123)_
+- **benchmarks**: add compiled Swift and AppKit native renderer benchmark ([5d33ac9](https://github.com/craft-native/craft/commit/5d33ac9)) _(by glennmichael123)_
+
+## 🐛 Bug Fixes
+
+- **macos**: draw SVG sharp on a Retina display again ([4b2aebf](https://github.com/craft-native/craft/commit/4b2aebf)) _(by Chris Breuer)_
+- **macos**: give a box with no size no corner radius ([bfabf8b](https://github.com/craft-native/craft/commit/bfabf8b)) _(by Chris Breuer)_
+- **macos**: show a Picker's items, as iOS and Android do (#681) ([1183f68](https://github.com/craft-native/craft/commit/1183f68)) _(by Chris)_ ([#681](https://github.com/craft-native/craft/issues/681))
+- **benchmarks**: fix Craft binary detection, failure propagation, and CI Zig cache paths ([b2e13a2](https://github.com/craft-native/craft/commit/b2e13a2)) _(by glennmichael123)_
+
+## ⚡ Performance Improvements
+
+- **android**: add field-level CoW, single-slot staging, and O(1) reachability in CraftNativeMutation ([4b51731](https://github.com/craft-native/craft/commit/4b51731)) _(by glennmichael123)_
+- **zig**: use stack scratch buffers and closed-form flex solver in native_layout ([ac49aef](https://github.com/craft-native/craft/commit/ac49aef)) _(by glennmichael123)_
+- **android**: eliminate O(N^2) loops and patch-validation allocations in CraftNativeMutation ([8da638f](https://github.com/craft-native/craft/commit/8da638f)) _(by glennmichael123)_
+- **native,macos**: fix StagedNodes CoW copy, AppKit layout boundaries, and WKUserScript caching ([9cef54c](https://github.com/craft-native/craft/commit/9cef54c)) _(by glennmichael123)_
+- **native**: eliminate O(N) scans and subtree copies on targeted updates ([78c0314](https://github.com/craft-native/craft/commit/78c0314)) _(by glennmichael123)_
+
+## 🤖 Continuous Integration
+
+- **release**: re-run jobs that never got a runner ([3c6b998](https://github.com/craft-native/craft/commit/3c6b998)) _(by Chris Breuer)_
+
+## 🧹 Chores
+
+- **ts-maps**: upgrade ts-maps to ^0.7.5 and enforce strict consumer typecheck (#585) ([da6ed53](https://github.com/craft-native/craft/commit/da6ed53)) _(by glennmichael123)_ ([#585](https://github.com/craft-native/craft/issues/585))
+
+## Contributors
+
+- _Chris_
+- _Chris Breuer_
+- _glennmichael123_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.604...v0.0.605)
 
 ## 🚀 Features
