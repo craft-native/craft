@@ -443,6 +443,7 @@ final class CraftMacRuntime {
             node("filter", "Checkbox", props: ["checked": true]),
             node("secret", "TextInput", props: ["type": "password", "controlSize": "large", "accessibilityLabel": "Password"]),
             node("members", "Picker", props: ["options": [["value": "1", "label": "Sam"], ["value": "2", "label": "Sam"]], "value": "2"]),
+            node("period", "Picker", props: ["items": [["value": "this", "label": "This period"], ["value": "last", "label": "Last period"], ["value": 30, "label": "Last 30 days", "disabled": true]], "selectedValue": "last"]),
         ], props: ["appearance": "dark"]))
         let disabledAction = renderer.boxes["disabledAction"]!.control as! NSButton
         require(!disabledAction.isEnabled && disabledAction.bezelColor == nil, "A disabled action kept its accent fill")
@@ -450,6 +451,9 @@ final class CraftMacRuntime {
         require(!filter.isBordered && filter.state == .on, "Checkbox received a push button border")
         let members = renderer.boxes["members"]!.control as! NSPopUpButton
         require(members.numberOfItems == 2 && members.indexOfSelectedItem == 1, "A duplicate name hid a picker option")
+        let period = renderer.boxes["period"]!.control as! NSPopUpButton
+        require(period.itemTitles == ["This period", "Last period", "Last 30 days"] && period.titleOfSelectedItem == "Last period", "A picker did not show its items or their selection")
+        require(period.item(at: 0)?.isEnabled == true && period.item(at: 2)?.isEnabled == false, "A picker offered a disabled item")
         require(renderer.boxes["secret"]!.control?.accessibilityLabel() == "Password", "Secure input lost its accessible name")
         let large = renderer.boxes["sections"]!.control as! NSSegmentedControl
         require(large.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua, "Native controls did not inherit the dark surface")
