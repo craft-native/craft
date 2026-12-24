@@ -191,7 +191,10 @@ struct TileWriter {
         require(try placed(along, [[CGPoint(x: 10, y: 100), CGPoint(x: 60, y: 100)]], name: "Main Street").isEmpty, "A name is longer than its street")
         require(try placed(along, [[CGPoint(x: 200, y: 100), CGPoint(x: 250, y: 100), CGPoint(x: 250, y: 200)]], name: "Main Street Bend").isEmpty, "A name goes round a corner")
         // It ends upside down though no two letters are far apart.
-        let bend = (0...40).map { CGPoint(x: 250 + 45 * cos(Double($0) / 40 * 4.2 - 3.4), y: 250 + 45 * sin(Double($0) / 40 * 4.2 - 3.4)) }
+        let bend = (0...40).map { (step: Int) -> CGPoint in
+            let angle: Double = Double(step) / 40 * 4.2 - 3.4
+            return CGPoint(x: 250 + 45 * cos(angle), y: 250 + 45 * sin(angle))
+        }
         require(try placed(#""text-size":12,"symbol-placement":"line","text-max-angle":45"#, [bend], name: "Lincoln Tunnel Approach Loop").isEmpty, "A name is drawn upside down")
         let image = try render(#"{"id":"p","type":"symbol","source":"s","source-layer":"place","layout":{"text-field":["get","name"],"text-size":24},"paint":{"text-color":"black","text-halo-color":"rgb(0,255,0)","text-halo-width":2}}"#)
         let pixels = (380..<512).flatMap { x in (110..<146).map { pixel(image, x, $0) } }
