@@ -1420,6 +1420,7 @@ pub fn createWindowWithStyle(title: []const u8, width: u32, height: u32, html: ?
             // document-start user script, so the HTML loads unmodified.
             try loadHTMLInWebView(webview, h);
         }
+        startup_timing.mark(.load_started);
     }
 
     // Cosmetic and lazily-needed setup, now overlapping the fetch.

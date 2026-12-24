@@ -10072,10 +10072,7 @@ class MainActivity : AppCompatActivity() {
                 var owner = target
                 while (true) {
                     val parentId = screen.mutations.parentId(owner) ?: break
-                    val parentNode = screen.mutations.node(parentId) ?: break
-                    if (parentNode.optJSONObject("props")?.has("data-stx-component-wrapper") != true) break
-                    val children = parentNode.optJSONArray("children") ?: break
-                    if (children.length() != 1 || parentNode.optJSONArray("children")?.optJSONObject(0)?.optString("type")?.equals("Modal", ignoreCase = true) == true) break
+                    if (!screen.mutations.isSingleNonModalComponentWrapper(parentId)) break
                     owner = parentId
                 }
                 return owner

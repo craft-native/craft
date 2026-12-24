@@ -6473,3 +6473,35 @@ describe('macOS hybrid native AppKit Settings windows and native popup menus in 
     expect(guide).toContain('Option B')
   })
 })
+
+describe('targeted native mutation O(1) hot paths and benchmark cache hygiene', () => {
+  it('avoids full-tree scans and parent subtree materialization during targeted mutations across Android, iOS, and macOS', () => {
+    const androidMutation = readFileSync(join(root, 'packages/android/templates/CraftNativeMutation.kt.template'), 'utf8')
+    const androidActivity = readFileSync(join(root, 'packages/android/templates/MainActivityNative.kt.template'), 'utf8')
+    const iosScreen = readFileSync(join(root, 'packages/ios/templates/CraftNativeScreen.swift'), 'utf8')
+    const macRenderer = readFileSync(join(root, 'packages/macos/templates/CraftMacRenderer.swift'), 'utf8')
+    const zigMacos = readFileSync(join(root, 'packages/zig/src/macos.zig'), 'utf8')
+    const benchmarksWorkflow = readFileSync(join(root, '.github/workflows/benchmarks.yml'), 'utf8')
+    const binarySizeWorkflow = readFileSync(join(root, '.github/workflows/binary-size.yml'), 'utf8')
+
+    expect(androidMutation).toContain('fun isSingleNonModalComponentWrapper(id: String): Boolean')
+    expect(androidActivity).toContain('if (!screen.mutations.isSingleNonModalComponentWrapper(parentId)) break')
+
+    expect(iosScreen).toContain('private var renderedNodesByProtocolID: [String: RenderedNode] = [:]')
+    expect(iosScreen).toContain('return renderedNodesByProtocolID[id]')
+    expect(iosScreen).toContain('unindexRenderedNodes(previous)')
+    expect(iosScreen).toContain('indexRenderedNodes(next)')
+
+    expect(macRenderer).toContain('private var liveRegionIds = Set<String>()')
+    expect(macRenderer).toContain('guard !liveRegionIds.isEmpty || !liveRegionSnapshots.isEmpty else { return }')
+    expect(macRenderer).toContain('var targetSet = Set<String>()')
+    expect(macRenderer).toContain('if let parentBox = view as? CraftMacBox, targetSet.contains(parentBox.id)')
+
+    expect(zigMacos).toContain('try loadHTMLInWebView(webview, h);\n        }\n        startup_timing.mark(.load_started);')
+
+    expect(benchmarksWorkflow).toContain('packages/zig/.zig-cache')
+    expect(benchmarksWorkflow).not.toContain('packages/zig/zig-cache')
+    expect(binarySizeWorkflow).toContain('packages/zig/.zig-cache')
+    expect(binarySizeWorkflow).not.toContain('packages/zig/zig-cache')
+  })
+})

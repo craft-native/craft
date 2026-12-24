@@ -246,6 +246,18 @@ class CraftNativeMutationDocument {
     /** The committed parent used to redraw a child that has no native view. */
     fun parentId(id: String): String? = nodes[id]?.parent
 
+    /** O(1) check used by targeted updates without materializing the parent's subtree. */
+    fun isSingleNonModalComponentWrapper(id: String): Boolean {
+        val node = nodes[id] ?: return false
+        if (!node.props.has("data-stx-component-wrapper")) return false
+        if (node.text.size + node.children.size != 1) return false
+        if (node.children.size == 1) {
+            val onlyChild = nodes[node.children[0]] ?: return false
+            if (onlyChild.type.equals("Modal", ignoreCase = true)) return false
+        }
+        return true
+    }
+
     private fun createNode(
         operation: JSONObject,
         nodes: StagedNodes,

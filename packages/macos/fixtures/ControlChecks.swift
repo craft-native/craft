@@ -56,6 +56,7 @@ final class CraftMacRuntime {
         buttonTitleChecks(renderer, window)
         pressableChecks(renderer, runtime, window)
         liveRegionChecks(renderer, window)
+        targetedUpdatePerfChecks(renderer)
         formChecks(renderer, runtime)
         tableChecks(renderer, runtime, window)
         splitChecks(renderer, runtime, window)
@@ -1175,6 +1176,59 @@ final class CraftMacRuntime {
 
         renderer.render(node("root", "View", ["flexGrow": 1], []))
         _ = window
+    }
+
+    static func targetedUpdatePerfChecks(_ renderer: CraftMacRenderer) {
+        let rowCount = 400
+        var rows: [Any] = []
+        rows.reserveCapacity(rowCount)
+        var parents: [String: String] = ["list-root": "perf-root"]
+        for index in 0..<rowCount {
+            let rowId = "row-\(index)"
+            let labelId = "row-\(index)-label"
+            parents[rowId] = "list-root"
+            parents[labelId] = rowId
+            rows.append(node(rowId, "View", ["height": 24, "flexDirection": "row"], [
+                node(labelId, "Text", ["height": 20], props: ["text": "Row \(index)"]),
+            ]))
+        }
+        renderer.render(node("perf-root", "View", ["flexGrow": 1, "flexDirection": "column"], [
+            node("list-root", "View", ["flexDirection": "column"], rows),
+        ]))
+
+        // Batch containing duplicate ids and both an ancestor + its descendant must deduplicate cleanly.
+        let updatedRow10 = node("row-10", "View", ["height": 24, "flexDirection": "row"], [
+            node("row-10-label", "Text", ["height": 20], props: ["text": "Row 10 patched"]),
+        ])
+        let updatedLabel20 = node("row-20-label", "Text", ["height": 20], props: ["text": "Row 20 patched"])
+        let deduped = renderer.update(
+            ["row-10-label", "row-10", "row-10-label", "row-20-label", "row-20-label"],
+            parentOf: { parents[$0] },
+            node: { id in
+                if id == "row-10" { return updatedRow10 }
+                if id == "row-20-label" { return updatedLabel20 }
+                return nil
+            }
+        )
+        require(deduped, "Batch targeted update with duplicate/ancestor ids fell back to full render")
+        require((renderer.boxes["row-10-label"]?.control as? NSTextField)?.stringValue == "Row 10 patched",
+                "Ancestor targeted update did not update descendant label")
+        require((renderer.boxes["row-20-label"]?.control as? NSTextField)?.stringValue == "Row 20 patched",
+                "Sibling targeted update did not update label")
+
+        // Repeated single-leaf targeted updates on a 400-row tree must stay fast without live-region traversal.
+        let start = CFAbsoluteTimeGetCurrent()
+        for step in 0..<50 {
+            let labelNode = node("row-399-label", "Text", ["height": 20], props: ["text": "Tick \(step)"])
+            let ok = renderer.update(["row-399-label"], parentOf: { parents[$0] }, node: { $0 == "row-399-label" ? labelNode : nil })
+            require(ok, "Single-leaf targeted update fell back to full render at step \(step)")
+        }
+        let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000
+        require((renderer.boxes["row-399-label"]?.control as? NSTextField)?.stringValue == "Tick 49",
+                "Single-leaf targeted update did not apply final text")
+        require(elapsedMs < 2000, "50 single-leaf targeted updates took too long: \(elapsedMs)ms")
+
+        renderer.render(node("root", "View", ["flexGrow": 1], []))
     }
 
     static func appKitControlsChecks(_ renderer: CraftMacRenderer, _ runtime: CraftMacRuntime, _ window: NSWindow) {

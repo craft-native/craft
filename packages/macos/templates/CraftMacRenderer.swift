@@ -5395,6 +5395,8 @@ final class CraftMacRenderer {
     /// Last observed visible text per live-region node id so VoiceOver announces
     /// only genuine visible changes and never initial, duplicate, hidden, or stale text (#669).
     private var liveRegionSnapshots: [String: String] = [:]
+    /// Tracked live-region box ids so targeted updates skip full-tree traversal when none exist.
+    private var liveRegionIds = Set<String>()
     /// Optional observer used by tests to capture announcements without requiring VoiceOver.
     var liveRegionAnnouncer: ((String, NSAccessibilityPriorityLevel) -> Void)?
     /// Boxes whose nodes went away: hidden at once, and taken out of the window once the batch is drawn.
@@ -5420,6 +5422,7 @@ final class CraftMacRenderer {
             transaction.removedSnapshots[ObjectIdentifier(box)] = image
         }
         box.teardown()
+        liveRegionIds.remove(box.id)
         liveRegionSnapshots.removeValue(forKey: box.id)
         guard box.superview != nil else { return }
         box.isHidden = true
@@ -5884,6 +5887,11 @@ final class CraftMacRenderer {
         // A list that starts or stops asking for a table is drawn by a new box of the other kind.
         if box.isTable != CraftMacBox.wantsTable(kind, props) { release(box); discard(box); box = CraftMacBox(id: id, kind: kind, renderer: self, props: props) }
         boxes[id] = box; box.configure(node)
+        if Self.liveRegionPriority(for: box) != nil {
+            liveRegionIds.insert(id)
+        } else {
+            liveRegionIds.remove(id)
+        }
         return box
     }
 
@@ -5934,6 +5942,7 @@ final class CraftMacRenderer {
     func update(_ ids: [String], parentOf: (String) -> String?, node nodeFor: (String) -> [String: Any]?) -> Bool {
         guard !boxes.isEmpty else { return false }
         var targets: [String] = []
+        var targetSet = Set<String>()
         let top = root.boxes.first?.id
         for id in ids {
             var current: String? = id
@@ -5942,12 +5951,19 @@ final class CraftMacRenderer {
             // removal marked the parent it left, which is drawn instead, discarding its box. Declining here
             // redrew the whole window for any batch that dropped a row it had also updated.
             guard let target = current, target == top || parentOf(target) != nil else { continue }
-            if !targets.contains(target) { targets.append(target) }
+            if targetSet.insert(target).inserted { targets.append(target) }
         }
         // A target inside another is drawn with it.
         let chosen = targets.filter { target in
             guard let box = boxes[target] else { return false }
-            return !targets.contains { other in other != target && boxes[other].map { box.isDescendant(of: $0) } == true }
+            var ancestor: NSView? = box.superview
+            while let view = ancestor {
+                if let parentBox = view as? CraftMacBox, targetSet.contains(parentBox.id) {
+                    return false
+                }
+                ancestor = view.superview
+            }
+            return true
         }
         CATransaction.begin(); CATransaction.setDisableActions(true)
         var modals: [CraftMacBox] = []
@@ -6004,6 +6020,7 @@ final class CraftMacRenderer {
         var ids = Set<String>()
         collectIds(box, into: &ids)
         for id in ids {
+            liveRegionIds.remove(id)
             liveRegionSnapshots.removeValue(forKey: id)
             guard let gone = boxes.removeValue(forKey: id) else { continue }
             gone.teardown()
@@ -6203,6 +6220,7 @@ final class CraftMacRenderer {
     /// Evaluates visible `accessibilityLiveRegion` nodes after both full renders
     /// and targeted updates, announcing only changed visible non-input text (#669).
     private func processLiveRegions() {
+        guard !liveRegionIds.isEmpty || !liveRegionSnapshots.isEmpty else { return }
         var ordered: [(CraftMacBox, LiveRegionPriority)] = []
         for top in root.boxes {
             collectLiveRegions(from: top, into: &ordered)

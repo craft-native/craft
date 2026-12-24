@@ -9453,6 +9453,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
     // retain the previous render by that ID when the new parent has no local
     // identity entry for it.
     private var previousNodesByProtocolID: [String: RenderedNode] = [:]
+    private var renderedNodesByProtocolID: [String: RenderedNode] = [:]
     private var adoptedPreviousProtocolIDs = Set<String>()
 
     private let config: CraftConfig
@@ -10018,6 +10019,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         rootStack.removeArrangedSubview(root.view)
         root.view.removeFromSuperview()
         renderedRoot = nil
+        renderedNodesByProtocolID.removeAll()
         flatListRows.removeAll()
         flatListRecycled.removeAll()
         flatListOwners.removeAll()
@@ -13176,7 +13178,9 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
             // its parent's to swap in: a targeted update only redraws in
             // place, and the new view was made and never attached.
             guard canReuseView(document, previous: previous) else { return false }
+            unindexRenderedNodes(previous)
             let next = reconcile(document, identity: previous.identity, path: target, previous: previous, inheritedFontFamily: previous.inheritedFontFamily)
+            indexRenderedNodes(next)
             // A style patch is applied in place, layout included: the parent
             // reads the node's new layout style on its next pass.
             CraftNativeFlexLayout.invalidateAncestors(of: next.view)
@@ -13209,7 +13213,10 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
     }
 
     private func renderedNode(_ id: String, below node: RenderedNode? = nil) -> RenderedNode? {
-        guard let node = node ?? renderedRoot else { return nil }
+        if node == nil {
+            return renderedNodesByProtocolID[id]
+        }
+        guard let node else { return nil }
         if node.protocolId == id { return node }
         for child in node.children {
             if let match = renderedNode(id, below: child) { return match }
@@ -13262,6 +13269,8 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         rootStack.setViewportChild(next.view, fillsHeight: rootStyle["height"] == nil)
         rootStack.invalidateMeasurements()
         renderedRoot = next
+        renderedNodesByProtocolID.removeAll(keepingCapacity: true)
+        indexRenderedNodes(next)
         rootIsSafeAreaView = next.type == "SafeAreaView"
         updateKeyboardAvoidingViews()
         syncGlobalKeyboardSafeArea()
@@ -13273,6 +13282,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
     private func clearRenderedTree() {
         if let root = renderedRoot { detach(root, from: rootStack) }
         renderedRoot = nil
+        renderedNodesByProtocolID.removeAll(keepingCapacity: true)
         trackedTopScrollView = nil
         trackedBottomScrollView = nil
         setContentScrollView(nil, for: [.top, .bottom])
@@ -14611,6 +14621,20 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         guard let node else { return }
         if let id = node.protocolId, !id.isEmpty { previousNodesByProtocolID[id] = node }
         node.children.forEach { indexPreviousNodes($0) }
+    }
+
+    private func indexRenderedNodes(_ node: RenderedNode?) {
+        guard let node else { return }
+        if let id = node.protocolId, !id.isEmpty { renderedNodesByProtocolID[id] = node }
+        for child in node.children { indexRenderedNodes(child) }
+    }
+
+    private func unindexRenderedNodes(_ node: RenderedNode?) {
+        guard let node else { return }
+        if let id = node.protocolId, !id.isEmpty, renderedNodesByProtocolID[id] === node {
+            renderedNodesByProtocolID.removeValue(forKey: id)
+        }
+        for child in node.children { unindexRenderedNodes(child) }
     }
 
     private func forgetHandlers(_ node: RenderedNode, preservingInputDrafts: Bool = false) {
