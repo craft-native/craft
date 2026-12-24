@@ -1,5 +1,30 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.604...v0.0.605)
+
+## 🚀 Features
+
+- **macos**: wrap rows that ask for flex-wrap ([e2cb03f](https://github.com/craft-native/craft/commit/e2cb03f)) _(by Chris Breuer)_
+
+## 🐛 Bug Fixes
+
+- **macos**: keep the content of a pill styled before it had a size ([5c26c28](https://github.com/craft-native/craft/commit/5c26c28)) _(by Chris Breuer)_
+- **macos**: drop the fill of a disabled primary button so its title reads ([4cd25b7](https://github.com/craft-native/craft/commit/4cd25b7)) _(by Chris Breuer)_
+- **macos**: tell a screen of an appearance only when it changes ([6d3a92c](https://github.com/craft-native/craft/commit/6d3a92c)) _(by Chris Breuer)_
+- **macos**: keep a horizontal strip under the title bar in its own frame ([1805c02](https://github.com/craft-native/craft/commit/1805c02)) _(by Chris Breuer)_
+- **macos**: keep the grid solver when the host is stripped ([09fd007](https://github.com/craft-native/craft/commit/09fd007)) _(by Chris Breuer)_
+- **native**: read a decoded 0 or 1 as a number, not a boolean ([82626b4](https://github.com/craft-native/craft/commit/82626b4)) _(by Chris Breuer)_
+- **macos**: prepare the first screen in the app's saved appearance ([888b56f](https://github.com/craft-native/craft/commit/888b56f)) _(by Chris Breuer)_
+- **macos**: keep a filled primary button's title color in an inactive window ([4de5314](https://github.com/craft-native/craft/commit/4de5314)) _(by Chris Breuer)_
+- **tests**: expect drawingScene renderer guards in macOS animation contract ([89a4f8c](https://github.com/craft-native/craft/commit/89a4f8c)) _(by glennmichael123)_
+- **zig**: mirror splashLockup and splashWaitsForReady in iOS config validator ([09a826e](https://github.com/craft-native/craft/commit/09a826e)) _(by glennmichael123)_
+- **macos**: route renderer and Map calls through drawingScene in CraftMacRuntime (#673) ([f07db57](https://github.com/craft-native/craft/commit/f07db57)) _(by glennmichael123)_ ([#673](https://github.com/craft-native/craft/issues/673), [#675](https://github.com/craft-native/craft/issues/675))
+
+## Contributors
+
+- _Chris Breuer_
+- _glennmichael123_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.603...v0.0.604)
 
 ## 🚀 Features
