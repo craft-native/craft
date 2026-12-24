@@ -541,11 +541,13 @@ await buildMacOSNative({ outdir: 'dist/native', nativeBundle: 'dist/native-scree
   where `source` is `user` for a person's drag, scroll, pinch or keys and `api`
   for a move the screen made. A controlled `region` set without `animated`
   jumps and reports nothing, as before.
-- **Sources.** MapKit draws raster tiles only: `styleUrl` and `vectorTiles`
-  are refused with `onError({ code: 'UNSUPPORTED_SOURCE', message, url })`
-  and the map keeps its basemap. `requestHeaders` go with a raster
-  `tileOverlay`'s requests to its own host, and a tile host that answers with
-  an error fires `onError` with `TILE_LOAD_FAILED`. The support matrix for
+- **Sources.** `styleUrl` and `vectorTiles` replace Apple's map with vector
+  tiles that Craft decodes and draws (`CraftVectorTiles.swift`): fills, lines,
+  circles and text. Layers it does not draw (icons, patterns, raster, hillshade)
+  are named once through `onError` with `UNSUPPORTED_STYLE`. Apple's map stays
+  until the style has loaded, or when it fails with `STYLE_LOAD_FAILED`.
+  `requestHeaders` go only to the hosts the map's own props name, and a tile host
+  that answers with an error fires `TILE_LOAD_FAILED`. The support matrix for
   every platform is in [docs/guides/native-stx.md](../../docs/guides/native-stx.md).
 - **Animated camera.** `animated` on the map animates a `region` change or the
   fit. The `Map` module (capability `mapCamera`) moves a mounted map by node id:

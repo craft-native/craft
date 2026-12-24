@@ -423,14 +423,23 @@ loaded style's own sources' attribution, and stays on the map.
 |---|---|---|---|---|
 | `basemap` presets | yes | yes | yes | yes |
 | raster `tileOverlay` | yes | yes | yes | yes |
-| `styleUrl` | refused | refused | yes | refused |
-| `vectorTiles` | refused | refused | yes | refused |
-| `requestHeaders` | raster tiles | raster tiles | style, tiles and TileJSON | raster tiles |
+| `styleUrl` | refused | yes, see below | yes | refused |
+| `vectorTiles` | refused | yes, see below | yes | refused |
+| `requestHeaders` | raster tiles | raster tiles, style, tiles and TileJSON | style, tiles and TileJSON | raster tiles |
 
 Refused means the map keeps drawing its basemap and fires `onError` with
 `code: 'UNSUPPORTED_SOURCE'` and a message naming the way forward: a raster
-`tileOverlay`, or an Android build with `mapProvider: 'maplibre'`. MapKit and
-Google Maps draw raster tiles only.
+`tileOverlay`, or an Android build with `mapProvider: 'maplibre'`.
+
+On macOS Craft decodes the vector tiles and draws them itself, and MapKit shows
+the result under the map's own markers, lines and camera. It draws a style's
+`background`, `fill`, `line`, `circle` and `symbol` text layers with their
+filters, expressions and zoom functions, in the system font at the style's
+weight and slant; `fill-extrusion` is drawn flat. It does not draw icons,
+patterns, or `raster`, `hillshade` and `heatmap` layers, and text turns with the
+map. What it cannot draw is left out and named once through `onError` with
+`UNSUPPORTED_STYLE`; the rest of the style is drawn. Apple's map stays until the
+style has loaded, and stays when it does not.
 
 `requestHeaders` (`{ Authorization: 'Bearer …' }`) is for a tile host that
 wants a key. It is sent only to the hosts the map's own sources name (its
@@ -442,9 +451,11 @@ are not set by a map. Refused headers are dropped and reported.
 `onError({ code, message, url })` fires once for each distinct problem:
 `UNSUPPORTED_SOURCE`, `INVALID_SOURCE` (a `styleUrl` or `vectorTiles` URL that
 is not https, or a template without `{z}`, `{x}` and `{y}`), `INVALID_HEADERS`,
-`STYLE_LOAD_FAILED` (MapLibre could not load the style; the message carries its
-reason) and `TILE_LOAD_FAILED` (a raster tile host answered with an error or
-could not be reached; a 404 is the edge of a tileset and is not reported).
+`UNSUPPORTED_STYLE` (macOS: layers of the style that are not drawn),
+`STYLE_LOAD_FAILED` (the style or its TileJSON could not be loaded or read; the
+message carries the reason) and `TILE_LOAD_FAILED` (a tile host answered with an
+error or could not be reached, or on macOS a vector tile could not be read; a
+404 is the edge of a tileset and is not reported).
 `KeyboardAvoidingView` responds to the native keyboard/IME inset. Its
 `behavior` may be `padding`, `position`, or `height`, and
 `keyboardVerticalOffset` subtracts from the overlap on both hosts.

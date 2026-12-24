@@ -71,7 +71,7 @@ export function macosFeatureSwiftFlags(options: Pick<MacOSNativeBuildOptions, 'w
   if (options.notifications) flags.push('-D', 'CRAFT_NOTIFICATIONS', '-framework', 'UserNotifications')
   if (options.webkit) flags.push('-D', 'CRAFT_WEBKIT', '-framework', 'WebKit', join(templates, 'CraftMacWebView.swift'))
   if (options.updater) flags.push('-D', 'CRAFT_UPDATER', join(templates, 'CraftMacUpdater.swift'))
-  if (options.maps) flags.push('-D', 'CRAFT_MAPS', '-framework', 'MapKit', '-framework', 'CoreLocation', join(templates, 'CraftMacMap.swift'))
+  if (options.maps) flags.push('-D', 'CRAFT_MAPS', '-framework', 'MapKit', '-framework', 'CoreLocation', join(templates, 'CraftVectorTiles.swift'), join(templates, 'CraftMacMap.swift'))
   if (options.testDriver) flags.push('-D', 'CRAFT_TEST_DRIVER')
   return flags
 }
