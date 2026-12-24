@@ -1,5 +1,27 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.607...v0.0.608)
+
+## 🚀 Features
+
+- **macos**: play keyframe timelines for many views on one clock ([ff0eeb7](https://github.com/craft-native/craft/commit/ff0eeb7)) _(by Chris Breuer)_
+
+## 🐛 Bug Fixes
+
+- **macos**: keep negative insets on absolute views ([8535200](https://github.com/craft-native/craft/commit/8535200)) _(by Chris Breuer)_
+
+## ⚡ Performance Improvements
+
+- **macos**: ask for the display's full rate in a timeline ([617f786](https://github.com/craft-native/craft/commit/617f786)) _(by Chris Breuer)_
+
+## 📚 Documentation
+
+- describe craft.animation.play ([d682b12](https://github.com/craft-native/craft/commit/d682b12)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.606...v0.0.607)
 
 ## 🐛 Bug Fixes
