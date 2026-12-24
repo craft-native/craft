@@ -87,6 +87,7 @@ Craft's minimal envelope is **1.4x** faster than Electrobun, **1.5x** faster tha
 | **Bundle Size** | `size.bench.ts` | Bare binary (`ReleaseSmall` vs `ReleaseSafe`) + bundled JS/TS Craft app (`craft.json` + `craft-native/client`) + competitors | `fs.statSync` + `Bun.build --minify` + recursive `dirSize` |
 | **IPC Overhead** | `ipc.bench.ts` | JSON serialization with each framework's message format | mitata micro-benchmark |
 | **Native mutations** | `native-mutations.bench.ts` | Full-tree `RENDER` vs one-node `MUTATE` bridge work | JSON parsing + retained-tree reconciliation |
+| **Compiled native engine** | `native-renderer.bench.ts` | Real Swift `CraftNativeMutationDocument` + AppKit `CraftMacRenderer` + Zig layout ABI (macOS) | `swiftc -O` + `zig build-lib -O ReleaseFast` |
 | **Memory** | `memory.bench.ts` | RSS of entire process tree after 3s stabilization | `ps -o rss=` across all child PIDs |
 | **Startup** | `startup.bench.ts` | Cold-start time for bare window creation (`--benchmark`) and full navigation/first-paint load (`--benchmark-load`) | `performance.now()` across 10 iterations |
 | **Binary load** | `binary-load-ab.ts` | Process spawn, dynamic linking and argument parsing — **not** window startup | p50 of interleaved A/B runs of two binaries on one machine |
@@ -97,6 +98,7 @@ Craft's minimal envelope is **1.4x** faster than Electrobun, **1.5x** faster tha
 bun run bench:size      # Bundle/binary size comparison (bare + bundled JS/TS app)
 bun run bench:ipc       # IPC protocol micro-benchmarks
 bun run bench:native-mutations # Native STX full-tree vs mutation updates
+bun run bench:native-renderer  # Compiled Swift mutation engine + AppKit renderer (macOS)
 bun run bench:memory    # Process memory (RSS)
 bun run bench:startup   # Startup time (--benchmark and --benchmark-load)
 bun run bench:load --base <binary> --head <binary>   # A/B binary load time
