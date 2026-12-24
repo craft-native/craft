@@ -159,6 +159,15 @@ bun add craft-native
 Map coordinates are finite and range-checked at the native boundary; invalid
 points and pole-crossing regions are ignored on iOS just as on Android.
 
+### Your own vector map
+
+`styleUrl` (a MapLibre or Mapbox style JSON) or `vectorTiles` (a TileJSON or tile
+templates) replaces Apple's map. MapKit takes pictures only, so Craft decodes the
+vector tiles and draws them itself (`CraftVectorTiles.swift`, shared with the macOS
+host), under the map's own markers, lines and camera. Apple's map stays until the
+style has loaded, or when it fails. What it draws, and where `requestHeaders` are
+sent, is in the [Native STX guide](../../docs/guides/native-stx.md#map-sources-request-headers-and-errors).
+
 ### Moving the camera
 
 With maps compiled in (`enableMaps` or `enableGeolocation`) the host advertises

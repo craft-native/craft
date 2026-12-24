@@ -156,6 +156,19 @@ final class CraftMacRuntime {
         require(wait { map.vectorOverlay != nil && map.vectorOverlay !== drawn } && map.attribution.stringValue == "© Tiles" && map.vectorOverlay!.style.layers.contains { $0.id == "road" }, "vectorTiles did not draw the plain style")
         renderer.render(screen(fit: true))
         require(map.vectorOverlay == nil && map.attribution.isHidden, "A removed style stayed")
+        // Over a basemap's topography, which lies above the labels, and still under the screen's own lines.
+        renderer.render(screen(fit: true, extra: vector.merging(["basemap": "outdoors"]) { $1 }))
+        require(wait { map.vectorOverlay != nil }, "A vector style over a basemap was not loaded")
+        let above = map.overlays(in: .aboveLabels)
+        require(above.count > 2 && above[0] is CraftMacCachedTileOverlay && above[1] === map.vectorOverlay, "The basemap's topography covers the vector style: \(above)")
+        require(map.attribution.stringValue == "© Example", "The basemap's credit shows for a style: \(map.attribution.stringValue)")
+        // A style that does not load gives the map back, with the credit of what shows then.
+        serve("/gone.json", Data("[]".utf8))
+        renderer.render(screen(fit: true, extra: ["basemap": "outdoors", "styleUrl": host + "/gone.json"]))
+        require(wait { map.vectorOverlay == nil } && !map.attribution.isHidden && map.attribution.stringValue != "© Example", "A style that failed left its credit: \(map.attribution.stringValue)")
+        renderer.render(screen(fit: true, extra: vector))
+        require(wait { map.vectorOverlay != nil } && map.overlays(in: .aboveRoads).first === map.vectorOverlay, "The style stayed above the labels without a basemap")
+        renderer.render(screen(fit: true))
         // Refused before anything is asked for, once for each problem.
         for (extra, code, url) in [
             (["styleUrl": "http://vector.example.test/style.json"], "INVALID_SOURCE", "http://vector.example.test/style.json"),

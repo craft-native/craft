@@ -423,15 +423,15 @@ loaded style's own sources' attribution, and stays on the map.
 |---|---|---|---|---|
 | `basemap` presets | yes | yes | yes | yes |
 | raster `tileOverlay` | yes | yes | yes | yes |
-| `styleUrl` | refused | yes, see below | yes | refused |
-| `vectorTiles` | refused | yes, see below | yes | refused |
-| `requestHeaders` | raster tiles | raster tiles, style, tiles and TileJSON | style, tiles and TileJSON | raster tiles |
+| `styleUrl` | yes, see below | yes, see below | yes | refused |
+| `vectorTiles` | yes, see below | yes, see below | yes | refused |
+| `requestHeaders` | raster tiles, style, tiles and TileJSON | raster tiles, style, tiles and TileJSON | style, tiles and TileJSON | raster tiles |
 
 Refused means the map keeps drawing its basemap and fires `onError` with
 `code: 'UNSUPPORTED_SOURCE'` and a message naming the way forward: a raster
 `tileOverlay`, or an Android build with `mapProvider: 'maplibre'`.
 
-On macOS Craft decodes the vector tiles and draws them itself, and MapKit shows
+On iOS and macOS Craft decodes the vector tiles and draws them itself, and MapKit shows
 the result under the map's own markers, lines and camera. It draws a style's
 `background`, `fill`, `line`, `circle` and `symbol` text layers with their
 filters, expressions and zoom functions, in the system font at the style's
@@ -451,10 +451,10 @@ are not set by a map. Refused headers are dropped and reported.
 `onError({ code, message, url })` fires once for each distinct problem:
 `UNSUPPORTED_SOURCE`, `INVALID_SOURCE` (a `styleUrl` or `vectorTiles` URL that
 is not https, or a template without `{z}`, `{x}` and `{y}`), `INVALID_HEADERS`,
-`UNSUPPORTED_STYLE` (macOS: layers of the style that are not drawn),
+`UNSUPPORTED_STYLE` (iOS and macOS: layers of the style that are not drawn),
 `STYLE_LOAD_FAILED` (the style or its TileJSON could not be loaded or read; the
 message carries the reason) and `TILE_LOAD_FAILED` (a tile host answered with an
-error or could not be reached, or on macOS a vector tile could not be read; a
+error or could not be reached, or on iOS and macOS a vector tile could not be read; a
 404 is the edge of a tileset and is not reported).
 `KeyboardAvoidingView` responds to the native keyboard/IME inset. Its
 `behavior` may be `padding`, `position`, or `height`, and

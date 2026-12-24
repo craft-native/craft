@@ -70,7 +70,8 @@ await Bun.$`bun ${resolve(root, 'scripts/tsc.ts')} ${resolve(root, '../macos/src
 await cp(resolve(root, '../macos/templates'), resolve(dist, 'macos/templates'), { recursive: true, filter: excludeDsStore })
 await cp(resolve(root, '../tvos/templates'), resolve(dist, 'tvos/templates'), { recursive: true, filter: excludeDsStore })
 await cp(resolve(root, '../zig/src/native_layout.zig'), resolve(dist, 'macos/templates/native_layout.zig'))
-await cp(resolve(root, '../ios/templates/CraftNativeMutation.swift'), resolve(dist, 'macos/templates/CraftNativeMutation.swift'))
+for (const shared of ['CraftNativeMutation.swift', 'CraftVectorTiles.swift', 'CraftVectorMap.swift'])
+  await cp(resolve(root, '../ios/templates', shared), resolve(dist, 'macos/templates', shared))
 
 // Runtime data assets used by packaging, scaffolding, and mobile testing.
 await cp(resolve(root, 'assets'), resolve(dist, 'assets'), { recursive: true, filter: excludeDsStore })

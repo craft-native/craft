@@ -4,7 +4,7 @@ import { matchNativePath, normalizeNativePath, nativeRouteConstraintProblems, ro
 export { matchNativePath, normalizeNativePath } from '../../typescript/src/native-routing.js'
 export type { NativePathMatch, NativeParameterConstraint, NativeRouteConstraints } from '../../typescript/src/native-routing.js'
 import { gzipSync } from 'node:zlib'
-import { iosPermissionMask, iosPermissions, renderPermissionSource, usesNativeScreens, verifyInstalledProfile, verifyRuntimeProfile, withAppRuntime, writeInstalledProfile } from './runtime-profile.js'
+import { iosFeatures, iosPermissionMask, iosPermissions, renderPermissionSource, usesNativeScreens, verifyInstalledProfile, verifyRuntimeProfile, withAppRuntime, writeInstalledProfile } from './runtime-profile.js'
 /**
  * Craft iOS Builder
  *
@@ -1876,6 +1876,10 @@ function writeShell(output: string, config: CraftConfig): void {
   const hasNative = usesNativeScreens(config)
   syncOptionalSource(hasNative, join(output, 'Sources', 'CraftNativeScreen.swift'), 'CraftNativeScreen.swift')
   syncOptionalSource(hasNative, join(output, 'Sources', 'CraftNativeFlatList.swift'), 'CraftNativeFlatList.swift')
+  // The Map node's vector tiles, drawn by the same two files on macOS.
+  const hasNativeMaps = hasNative && iosFeatures(config).includes('maps')
+  for (const file of ['CraftVectorTiles.swift', 'CraftVectorMap.swift'])
+    syncOptionalSource(hasNativeMaps, join(output, 'Sources', file), file)
   writeSource(join(output, 'Sources', 'CraftNativeActions.swift'), readFileSync(join(TEMPLATES_DIR, 'CraftNativeActions.swift'), 'utf8'))
   syncOptionalSource(hasNative, join(output, 'Sources', 'CraftNativePedometer.swift'), 'CraftNativePedometer.swift')
   syncOptionalSource(Boolean(config.enableHealthKit), join(output, 'Sources', 'CraftHealthBackground.swift'), 'CraftHealthBackground.swift')

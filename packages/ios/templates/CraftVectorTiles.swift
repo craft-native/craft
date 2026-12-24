@@ -1,4 +1,4 @@
-#if CRAFT_MAPS
+#if CRAFT_MAPS || CRAFT_FEATURE_MAPS
 import CoreGraphics
 import CoreText
 import Foundation

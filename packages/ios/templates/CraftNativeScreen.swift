@@ -2031,15 +2031,21 @@ final class CraftCachedTileOverlay: MKTileOverlay {
     var onFailure: ((String) -> Void)?
 
     override func loadTile(at path: MKTileOverlayPath, result: @escaping (Data?, Error?) -> Void) {
-        var request = URLRequest(url: url(forTilePath: path), cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 20)
+        Self.fetch(url(forTilePath: path), headers: headers, onFailure: onFailure, result: result)
+    }
+
+    /// One tile, style or TileJSON through the shared cache. `onFailure` hears why it failed, on the main queue; a
+    /// missing one (404, 204) is the edge of the tileset, an error to `result` alone.
+    @discardableResult
+    static func fetch(_ url: URL, headers: [String: String], policy: URLRequest.CachePolicy = .returnCacheDataElseLoad, onFailure failed: ((String) -> Void)?, result: @escaping (Data?, Error?) -> Void) -> URLSessionDataTask {
+        var request = URLRequest(url: url, cachePolicy: policy, timeoutInterval: 20)
         var sentNames = Set<String>()
         for (name, value) in headers {
             request.setValue(value, forHTTPHeaderField: name)
             sentNames.insert(name.lowercased())
         }
-        let failed = onFailure
-        let task = Self.session.dataTask(with: request)
-        Self.tileDelegate.register(task: task, maxBytes: CraftTileOverlayDelegate.maxTileBytes, sentHeaderNames: sentNames) { data, response, error, tooLarge, redirectBlocked in
+        let task = session.dataTask(with: request)
+        tileDelegate.register(task: task, maxBytes: CraftTileOverlayDelegate.maxTileBytes, sentHeaderNames: sentNames) { data, response, error, tooLarge, redirectBlocked in
             if tooLarge {
                 DispatchQueue.main.async { failed?("A tile exceeded the 8 MiB limit") }
                 result(nil, URLError(.dataLengthExceedsMaximum))
@@ -2050,18 +2056,22 @@ final class CraftCachedTileOverlay: MKTileOverlay {
                 result(nil, URLError(.noPermissionsToReadFile))
                 return
             }
-            if let status = (response as? HTTPURLResponse)?.statusCode, !(200..<300).contains(status) {
+            if let status = (response as? HTTPURLResponse)?.statusCode, !(200..<300).contains(status) || status == 204 {
                 // A missing tile is the edge of the tileset, not a failure.
                 if status != 404 && status != 204 { DispatchQueue.main.async { failed?("The tile host answered \(status)") } }
-                result(nil, error ?? URLError(.badServerResponse))
+                result(nil, error ?? URLError(status == 404 || status == 204 ? .fileDoesNotExist : .badServerResponse))
                 return
             }
             if let error, (error as? URLError)?.code != .cancelled { DispatchQueue.main.async { failed?("A tile did not load: \(error.localizedDescription)") } }
             result(data, error)
         }
         task.resume()
+        return task
     }
 }
+
+/// What the shared vector map (`CraftVectorMap.swift`) loads its style and tiles through.
+typealias CraftMapTiles = CraftCachedTileOverlay
 
 /// The basemaps a `Map` names with `basemap`, drawn the best way each
 /// platform can: Apple's vector map (with real terrain from iOS 16) for
@@ -2116,12 +2126,15 @@ private final class CraftNativeMapView: MKMapView, MKMapViewDelegate {
     var onMapPress: ((CLLocationCoordinate2D) -> Void)?
     /// `{ code, message, url? }` when a source cannot be drawn or its tiles fail (craft#621).
     var onError: (([String: Any]) -> Void)?
-    private var reportedErrorKey: String?
+    private var reportedErrors: Set<String> = []
+    private var configuredProps: [String: Any] = [:]
+    private var tileCredit = ""
+    private lazy var vectorSource = CraftVectorMapSource(map: self, report: { [weak self] in self?.reportError($0, $1, url: $2) }, changed: { [weak self] in self?.showCredit() })
     private var tileHeaders: [String: String] = [:]
     private func reportError(_ code: String, _ message: String, url: String? = nil) {
         let key = "\(code)|\(url ?? "")|\(message)"
-        guard key != reportedErrorKey else { return }
-        reportedErrorKey = key
+        // Two problems can take turns, so remembering the last alone would report both on every render.
+        guard reportedErrors.count < 256, reportedErrors.insert(key).inserted else { return }
         var event: [String: Any] = ["code": code, "message": message]
         if let url { event["url"] = url }
         onError?(event)
@@ -2216,27 +2229,27 @@ private final class CraftNativeMapView: MKMapView, MKMapViewDelegate {
         super.traitCollectionDidChange(previousTraitCollection)
         guard previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle else { return }
         refreshThemeDefaults()
+        if configuredProps["vectorTiles"] != nil { configureVectorTiles(configuredProps) }
     }
 
     func configure(props: [String: Any], children: [Any], markerHandler: @escaping (String) -> Void) {
         delegate = self
         onMarkerTap = markerHandler
+        configuredProps = props
         isScrollEnabled = props["scrollEnabled"] as? Bool ?? true
         isZoomEnabled = props["zoomEnabled"] as? Bool ?? true
         isRotateEnabled = props["rotateEnabled"] as? Bool ?? false
         isPitchEnabled = props["pitchEnabled"] as? Bool ?? true
+        let (headers, problem) = Self.requestHeaders(props["requestHeaders"])
+        if let problem { reportError("INVALID_HEADERS", problem) }
         if let basemap = (props["basemap"] as? String).flatMap({ CraftBasemap(rawValue: $0.lowercased()) }) {
             applyBasemap(basemap)
         } else {
             appliedBasemap = nil
             mapType = Self.mapType(props["mapType"] as? String)
-            let (headers, problem) = Self.requestHeaders(props["requestHeaders"])
-            if let problem { reportError("INVALID_HEADERS", problem) }
             configureTiles(props["tileOverlay"] as? [String: Any], headers: headers)
         }
-        if let vector = (props["styleUrl"] as? String).flatMap({ $0.isEmpty ? nil : $0 }) ?? ((props["vectorTiles"] as? [String: Any]).map { $0["url"] as? String ?? "vectorTiles" }) {
-            reportError("UNSUPPORTED_SOURCE", Self.vectorRefusal, url: vector)
-        }
+        configureVectorTiles(props)
         showsCompass = props["showsCompass"] as? Bool ?? false
         showsScale = props["showsScale"] as? Bool ?? false
         authoredPitch = Self.numeric(props["cameraPitch"])
@@ -2515,8 +2528,10 @@ private final class CraftNativeMapView: MKMapView, MKMapViewDelegate {
             self.tileOverlay = nil
         }
         tileTemplate = nil
-        tileAttribution.text = nil
-        tileAttribution.isHidden = true
+        vectorSource.clear()
+        configuredProps = [:]
+        tileCredit = ""
+        showCredit()
     }
 
     deinit {
@@ -2577,8 +2592,23 @@ private final class CraftNativeMapView: MKMapView, MKMapViewDelegate {
                 insertOverlay(overlay, at: 0, level: replacesMap ? .aboveRoads : .aboveLabels)
             }
         }
-        tileAttribution.text = next == nil ? nil : credit
-        tileAttribution.isHidden = next == nil
+        tileCredit = next == nil ? "" : credit
+        showCredit()
+    }
+
+    /// `styleUrl` or `vectorTiles` (craft#682), in place of Apple's map and any raster tiles.
+    private func configureVectorTiles(_ props: [String: Any]) {
+        vectorSource.configure(props, headers: Self.requestHeaders(props["requestHeaders"]).headers,
+                               dark: traitCollection.userInterfaceStyle == .dark,
+                               raster: tileOverlay.map { ($0, !tileReplacesMap) })
+        showCredit()
+    }
+    /// The vector source's credit while it is drawn (the `attribution` prop, or else what its style says), otherwise the raster tiles'.
+    private func showCredit() {
+        let authored = configuredProps["attribution"] as? String ?? ""
+        let credit = vectorSource.overlay == nil ? tileCredit : authored.isEmpty ? vectorSource.credit : authored
+        tileAttribution.text = credit
+        tileAttribution.isHidden = credit.isEmpty
     }
 
     private func applyCameraOrientation() {
@@ -3111,8 +3141,6 @@ private final class CraftNativeMapView: MKMapView, MKMapViewDelegate {
         }
         return (headers, dropped.isEmpty ? nil : "requestHeaders refused: \(dropped.sorted().joined(separator: ", ")). Names are HTTP tokens, values printable ASCII on one line, and Host, Cookie and framing headers are not set by a map.")
     }
-    /// MapKit draws raster tiles only: a vector style or tileset is refused with what to do instead (craft#621).
-    static let vectorRefusal = "MapKit cannot draw a vector style or vector tiles. Give a raster tileOverlay (https, {z}/{x}/{y}, with its attribution), or show this map on Android built with mapProvider: 'maplibre'."
 
     #if CRAFT_PERMISSION_LOCATION
     private static let permissionProbe = CLLocationManager()

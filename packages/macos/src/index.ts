@@ -64,6 +64,12 @@ export interface MacOSNativeBuildOptions {
   testDriver?: boolean
 }
 
+/** A Swift file the iOS and macOS hosts share: in the iOS templates of a checkout, beside the macOS ones in the package. */
+export function sharedSwiftSource(name: string, templates: string): string {
+  const checkout = join(templates, '../../ios/templates', name)
+  return existsSync(checkout) ? checkout : join(templates, name)
+}
+
 export function macosFeatureSwiftFlags(options: Pick<MacOSNativeBuildOptions, 'webkit' | 'updater' | 'media' | 'audio' | 'notifications' | 'maps' | 'testDriver'>, templates: string): string[] {
   const flags: string[] = []
   if (options.media) flags.push('-D', 'CRAFT_MEDIA', '-framework', 'AVKit')
@@ -71,7 +77,7 @@ export function macosFeatureSwiftFlags(options: Pick<MacOSNativeBuildOptions, 'w
   if (options.notifications) flags.push('-D', 'CRAFT_NOTIFICATIONS', '-framework', 'UserNotifications')
   if (options.webkit) flags.push('-D', 'CRAFT_WEBKIT', '-framework', 'WebKit', join(templates, 'CraftMacWebView.swift'))
   if (options.updater) flags.push('-D', 'CRAFT_UPDATER', join(templates, 'CraftMacUpdater.swift'))
-  if (options.maps) flags.push('-D', 'CRAFT_MAPS', '-framework', 'MapKit', '-framework', 'CoreLocation', join(templates, 'CraftVectorTiles.swift'), join(templates, 'CraftMacMap.swift'))
+  if (options.maps) flags.push('-D', 'CRAFT_MAPS', '-framework', 'MapKit', '-framework', 'CoreLocation', sharedSwiftSource('CraftVectorTiles.swift', templates), sharedSwiftSource('CraftVectorMap.swift', templates), join(templates, 'CraftMacMap.swift'))
   if (options.testDriver) flags.push('-D', 'CRAFT_TEST_DRIVER')
   return flags
 }
@@ -84,8 +90,7 @@ export async function buildMacOSNative(options: MacOSNativeBuildOptions): Promis
   const sourceRoot = join(import.meta.dir, '../..')
   const layout = existsSync(join(sourceRoot, 'zig/src/native_layout.zig'))
     ? join(sourceRoot, 'zig/src/native_layout.zig') : join(templates, 'native_layout.zig')
-  const mutation = existsSync(join(sourceRoot, 'ios/templates/CraftNativeMutation.swift'))
-    ? join(sourceRoot, 'ios/templates/CraftNativeMutation.swift') : join(templates, 'CraftNativeMutation.swift')
+  const mutation = sharedSwiftSource('CraftNativeMutation.swift', templates)
   if (!existsSync(options.nativeBundle)) throw new Error(`Native STX bundle not found: ${options.nativeBundle}`)
   const minimum = options.minimumSystemVersion
   if (minimum !== undefined && !/^\d+(?:\.\d+){0,2}$/.test(minimum))
