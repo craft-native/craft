@@ -338,7 +338,8 @@ final class CraftMacFlow: NSView {
         // AppKit can lay out this inner flow after its owning box. Component
         // scopes must preserve the root's allocation on that later pass too.
         if componentScope, boxes.count == 1, boxes[0].kind != "Modal", boxes[0].superview === self {
-            boxes[0].frame = CGRect(origin: .zero, size: size)
+            let nextFrame = CGRect(origin: .zero, size: size)
+            if boxes[0].frame != nextFrame { boxes[0].frame = nextFrame }
             return
         }
         let horizontal = style["flexDirection"] as? String == "row"
@@ -391,7 +392,7 @@ final class CraftMacFlow: NSView {
             )
             if let (rects, _) = CraftMacGrid.layout(container: containerInput, colTracks: colTracks, rowTracks: rowTracks, cells: cells) {
                 for (index, box) in visible.enumerated() where index < rects.count {
-                    box.frame = rects[index]
+                    if box.frame != rects[index] { box.frame = rects[index] }
                 }
                 placeAbsolute(in: size)
                 return
@@ -423,7 +424,8 @@ final class CraftMacFlow: NSView {
                     let alignment = box.layoutStyle["alignSelf"] as? String ?? style["alignItems"] as? String ?? "stretch"
                     let cross = min(available, dimension(box.layoutStyle["height"], base: available) ?? (alignment == "stretch" ? available : box.measure(width: frame.0, stretch: true).height))
                     let offset = margins.start + (alignment == "center" ? (available - cross) / 2 : alignment == "flex-end" ? available - cross : 0)
-                    box.frame = CGRect(x: left + frame.1, y: top + lineTop + offset, width: frame.0, height: cross)
+                    let nextFrame = CGRect(x: left + frame.1, y: top + lineTop + offset, width: frame.0, height: cross)
+                    if box.frame != nextFrame { box.frame = nextFrame }
                 }
             }
             placeAbsolute(in: size)
@@ -440,8 +442,9 @@ final class CraftMacFlow: NSView {
             let offset = margins.start + (alignment == "center" ? (crossAvailable - cross) / 2 : alignment == "flex-end" ? crossAvailable - cross : 0)
             // No layout pass of its own: a child whose size changed is marked for layout, and AppKit lays it out
             // after this one returns, in the same pass. Asking here walked its subtree again for every ancestor.
-            box.frame = horizontal ? CGRect(x: left + frames[index].1, y: top + offset, width: frames[index].0, height: cross)
+            let nextFrame = horizontal ? CGRect(x: left + frames[index].1, y: top + offset, width: frames[index].0, height: cross)
                 : CGRect(x: left + offset, y: top + frames[index].1, width: cross, height: frames[index].0)
+            if box.frame != nextFrame { box.frame = nextFrame }
         }
         placeAbsolute(in: size)
     }
@@ -452,7 +455,8 @@ final class CraftMacFlow: NSView {
             let above = dimension(box.layoutStyle["top"], base: size.height), below = dimension(box.layoutStyle["bottom"], base: size.height)
             let width = dimension(box.layoutStyle["width"], base: size.width) ?? (leading != nil && trailing != nil ? max(0, size.width - leading! - trailing!) : measured.width)
             let height = dimension(box.layoutStyle["height"], base: size.height) ?? (above != nil && below != nil ? max(0, size.height - above! - below!) : measured.height)
-            box.frame = CGRect(x: (leading ?? (trailing.map { size.width - $0 - width } ?? 0)), y: (above ?? (below.map { size.height - $0 - height } ?? 0)), width: width, height: height)
+            let nextFrame = CGRect(x: (leading ?? (trailing.map { size.width - $0 - width } ?? 0)), y: (above ?? (below.map { size.height - $0 - height } ?? 0)), width: width, height: height)
+            if box.frame != nextFrame { box.frame = nextFrame }
         }
     }
     private var wraps: Bool { (style["flexWrap"] as? String)?.hasPrefix("wrap") == true }
@@ -1055,6 +1059,27 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
     private var measured: [MeasureKey: CGSize] = [:]
     /// What this box measured is stale: it or something inside it changed (CraftMacRenderer.update).
     func forgetMeasurements() { measured.removeAll(keepingCapacity: true); controlSize = nil; mergedLayoutStyle = nil }
+    /// Re-measures this container at its previously cached keys after a descendant changed.
+    /// Returns true when every cached outer size stays identical so ancestors need not re-layout.
+    func revalidateCachedMeasurements() -> Bool {
+        guard let flow, control === flow, componentRoot == nil,
+              bounds.width > 0, bounds.height > 0,
+              measuredGeneration == CraftMacBox.measureGeneration,
+              !measured.isEmpty else {
+            forgetMeasurements()
+            return false
+        }
+        let snapshot = measured
+        forgetMeasurements()
+        measuredGeneration = CraftMacBox.measureGeneration
+        for (key, previous) in snapshot {
+            let current = measure(width: key.width, stretch: key.stretch)
+            if abs(current.width - previous.width) > 0.01 || abs(current.height - previous.height) > 0.01 {
+                return false
+            }
+        }
+        return true
+    }
     private var measuredGeneration = -1
     /// A control's own size (a button, a switch, a picker), asked once rather than at every width the box is
     /// measured at: a button answers through SwiftUI's layout on current macOS. Forgotten with the measurements.
@@ -2467,6 +2492,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         if isHidden { return .zero }
         if let child = componentRoot { return child.measure(width: width, stretch: stretch) }
         let specifiedWidth = dimension(style["width"], base: width)
+        let specifiedHeight = dimension(style["height"], base: 1000)
         let limit = min(specifiedWidth ?? width, dimension(style["maxWidth"], base: width) ?? width)
         var size = CGSize(width: limit, height: 0)
         if let text = control as? NSTextField, kind == "Text" {
@@ -2556,15 +2582,26 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
                 size = natural; size.width = max(24, size.width); size.height = max(26, size.height)
             }
         }
-        else if let flow { size = flow.fitting(width: limit, stretchChildren: false) }
+        else if let flow {
+            let knownWidth = specifiedWidth ?? (stretch ? limit : nil)
+            if let knownWidth, let specifiedHeight {
+                size = CGSize(width: knownWidth, height: specifiedHeight)
+            } else if let knownWidth {
+                let isColumn = style["flexDirection"] as? String != "row"
+                size = CGSize(width: knownWidth, height: flow.fitting(width: knownWidth, stretchChildren: isColumn).height)
+            } else {
+                size = flow.fitting(width: limit, stretchChildren: false)
+            }
+        }
         size.width = specifiedWidth ?? (flow != nil && stretch ? limit : min(limit, size.width))
         if let maximum = dimension(style["maxWidth"], base: width) { size.width = min(size.width, maximum) }
         // A naturally sized column can be narrower than its measurement limit.
         // Measure its wrapped children again at the width it will actually get.
-        if let flow, !(control is NSScrollView), !(control is NSBox), style["flexDirection"] as? String != "row" {
+        if let flow, !(control is NSScrollView), !(control is NSBox), style["flexDirection"] as? String != "row",
+           specifiedWidth == nil, !stretch, specifiedHeight == nil {
             size.height = flow.fitting(width: size.width).height
         }
-        size.height = dimension(style["height"], base: 1000) ?? size.height
+        size.height = specifiedHeight ?? size.height
         size.width = max(size.width, dimension(style["minWidth"], base: width) ?? 0)
         size.height = max(size.height, dimension(style["minHeight"], base: 1000) ?? 0)
         if let maxHeight = dimension(style["maxHeight"], base: 1000) { size.height = min(size.height, maxHeight) }
@@ -5969,6 +6006,9 @@ final class CraftMacRenderer {
         var modals: [CraftMacBox] = []
         var touchedSplits: [CraftMacSplit] = []
         var seenSplits = Set<ObjectIdentifier>()
+        var layoutRoots: [NSView] = []
+        var seenLayoutRoots = Set<ObjectIdentifier>()
+        var needsFullLayout = animationTransaction != nil
         for target in chosen {
             guard let box = boxes[target], box.window === window, sheets[target] == nil, box.kind != "Modal",
                   let node = nodeFor(target), (node["type"] as? String ?? "View") == box.kind else {
@@ -5995,17 +6035,39 @@ final class CraftMacRenderer {
             if let pane = box.superview as? CraftMacSplitPane, let split = pane.superview as? CraftMacSplit,
                seenSplits.insert(ObjectIdentifier(split)).inserted {
                 touchedSplits.append(split)
+                needsFullLayout = true
             }
             var above: NSView? = box.superview
+            var boundary: NSView? = nil
             while let view = above {
-                (view as? CraftMacBox)?.forgetMeasurements()
+                if let ancestor = view as? CraftMacBox {
+                    if !needsFullLayout, !targetSet.contains(ancestor.id), ancestor.revalidateCachedMeasurements() {
+                        ancestor.needsLayout = true
+                        boundary = ancestor
+                        break
+                    }
+                    ancestor.forgetMeasurements()
+                }
                 view.needsLayout = true
                 above = view.superview
             }
+            if let boundary {
+                if seenLayoutRoots.insert(ObjectIdentifier(boundary)).inserted {
+                    layoutRoots.append(boundary)
+                }
+            } else {
+                needsFullLayout = true
+            }
         }
         for split in touchedSplits { split.syncPaneRules() }
-        root.needsLayout = true
-        root.layoutSubtreeIfNeeded()
+        if needsFullLayout {
+            root.needsLayout = true
+            root.layoutSubtreeIfNeeded()
+        } else {
+            for view in layoutRoots {
+                view.layoutSubtreeIfNeeded()
+            }
+        }
         synchronizeSheets(modals)
         processLiveRegions()
         if let window { NSAccessibility.post(element: window, notification: .layoutChanged) }
@@ -6096,7 +6158,9 @@ final class CraftMacRenderer {
         for (id, box) in boxes where !retained.contains(id) {
             discard(box); boxes.removeValue(forKey: id)
         }
-        box.frame = root.bounds; box.layoutSubtreeIfNeeded(); root.layoutBoxes(in: root.bounds.size)
+        root.layoutBoxes(in: root.bounds.size)
+        box.needsLayout = true
+        box.layoutSubtreeIfNeeded()
         synchronizeSheets(boxes.values.filter { $0.kind == "Modal" })
         for (box, origin, bottom, positionKey, target) in scrolls {
             guard let scroll = box.control as? NSScrollView, box.kind != "TextInput",
@@ -6109,7 +6173,7 @@ final class CraftMacRenderer {
             let y = (bottom || changed) && box.props["autoScrollBottom"] as? Bool == true ? maxY : min(maxY, max(0, origin.y))
             scroll.contentView.scroll(to: CGPoint(x: x, y: y)); scroll.reflectScrolledClipView(scroll.contentView)
         }
-        root.needsLayout = true
+        root.needsLayout = false
         processLiveRegions()
         if let window { NSAccessibility.post(element: window, notification: .layoutChanged) }
         CATransaction.commit()

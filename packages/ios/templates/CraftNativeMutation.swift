@@ -57,7 +57,7 @@ final class CraftNativeMutationDocument {
 
     /// Copy-on-write overlay over committed nodes so unchanged nodes are not copied.
     private final class StagedNodes {
-        private let base: [String: Node]
+        private var base: [String: Node]
         private var overrides: [String: Node] = [:]
         private var removed: Set<String> = []
         private(set) var count: Int
@@ -94,6 +94,10 @@ final class CraftNativeMutationDocument {
         }
 
         func commit(into target: inout [String: Node], version: Int) {
+            // Release our reference to `target`'s backing storage before mutating
+            // `target`; otherwise Swift CoW sees refcount == 2 and copies the
+            // entire N-node dictionary on every single mutation.
+            base = [:]
             for id in removed { target.removeValue(forKey: id) }
             for (id, var node) in overrides {
                 node.version = version
@@ -299,6 +303,8 @@ final class CraftNativeMutationDocument {
         if makeRoot { rootId = id }
     }
 
+    private static let allowedPatchFields: Set<String> = ["props", "style", "events", "children", "text"]
+
     private func updateNode(_ operation: [String: Any], nodes: StagedNodes) throws {
         let id = try requiredId(operation, name: "updateNode")
         guard var node = nodes[id] else {
@@ -307,14 +313,14 @@ final class CraftNativeMutationDocument {
         guard let patch = operation["patch"] as? [String: Any] else {
             throw CraftNativeMutationFailure("INVALID_PATCH", "updateNode.patch must be an object")
         }
-        let allowed = Set(["props", "style", "events", "children", "text"])
-        if let unknown = patch.keys.sorted().first(where: { !allowed.contains($0) }) {
+        if patch.keys.contains(where: { !Self.allowedPatchFields.contains($0) }) {
+            let unknown = patch.keys.sorted().first(where: { !Self.allowedPatchFields.contains($0) })!
             throw CraftNativeMutationFailure("INVALID_PATCH", "unsupported patch field \(unknown)")
         }
-        if patch.keys.contains("props") { mergePatch(patch["props"], into: &node.props) }
-        if patch.keys.contains("style") { mergePatch(patch["style"], into: &node.style) }
-        if patch.keys.contains("events") { mergePatch(patch["events"], into: &node.events) }
-        if patch.keys.contains("children") || patch.keys.contains("text") {
+        if let propsPatch = patch["props"] { mergePatch(propsPatch, into: &node.props) }
+        if let stylePatch = patch["style"] { mergePatch(stylePatch, into: &node.style) }
+        if let eventsPatch = patch["events"] { mergePatch(eventsPatch, into: &node.events) }
+        if patch["children"] != nil || patch["text"] != nil {
             node.text = try textChildren(patch["children"] ?? patch["text"])
             node.textPositions = nil
         }
@@ -430,9 +436,10 @@ final class CraftNativeMutationDocument {
         }
         let removedChildIds = parent.children.filter { !kept.contains($0) }
         for oldChildId in removedChildIds {
-            for descendant in descendants(of: oldChildId, nodes: nodes).union([oldChildId]) {
+            for descendant in descendants(of: oldChildId, nodes: nodes) {
                 nodes.removeValue(forKey: descendant)
             }
+            nodes.removeValue(forKey: oldChildId)
         }
         parent.children = childIds
         nodes[parentId] = parent
@@ -458,7 +465,8 @@ final class CraftNativeMutationDocument {
             parent.children.removeAll { $0 == id }
             nodes[parentId] = parent
         }
-        for descendant in descendants(of: id, nodes: nodes).union([id]) { nodes.removeValue(forKey: descendant) }
+        for descendant in descendants(of: id, nodes: nodes) { nodes.removeValue(forKey: descendant) }
+        nodes.removeValue(forKey: id)
         if rootId == id { rootId = nil }
     }
 
@@ -508,7 +516,7 @@ final class CraftNativeMutationDocument {
     private static let containerTypeKeys = Set(containerTypes.map { $0.lowercased() })
 
     private func acceptsChildren(_ type: String) -> Bool {
-        Self.containerTypeKeys.contains(type.lowercased())
+        Self.containerTypes.contains(type) || Self.containerTypeKeys.contains(type.lowercased())
     }
 
     /// O(depth) zero-allocation cycle check walking parent pointers upward.
@@ -557,8 +565,17 @@ final class CraftNativeMutationDocument {
             "events": node.events,
         ]
         if let key = node.key { value["key"] = key }
+        if node.children.isEmpty {
+            value["children"] = node.text as [Any]
+            return value
+        }
         let children: [Any] = node.children.compactMap { materialize($0, nodes: nodes) }
+        if node.text.isEmpty {
+            value["children"] = children
+            return value
+        }
         var content: [Any] = []
+        content.reserveCapacity(children.count + node.text.count)
         var textIndex = 0
         for index in 0...children.count {
             while textIndex < node.text.count,
@@ -580,15 +597,20 @@ final class CraftNativeMutationDocument {
     ) -> String {
         let props = dictionary(value["props"])
         let explicit = (value["id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-        let key = ([value["key"], props["key"], props["testID"]].compactMap { $0 as? String }.first)
+        let key = (value["key"] as? String) ?? (props["key"] as? String) ?? (props["testID"] as? String)
         var id = explicit ?? key.map { "\(parent ?? "root")/key:\($0)" } ?? preferredId
         if nodes[id] != nil { id = "\(preferredId)#\(nodes.count)" }
         let children = value["children"] as? [Any] ?? []
+        var text: [String] = []
         var textPositions: [Int] = []
-        var childCount = 0
-        for child in children {
-            if child is String { textPositions.append(childCount) }
-            else if child is [String: Any] { childCount += 1 }
+        var childNodes: [(Int, [String: Any])] = []
+        for (index, child) in children.enumerated() {
+            if let str = child as? String {
+                textPositions.append(childNodes.count)
+                text.append(str)
+            } else if let dict = child as? [String: Any] {
+                childNodes.append((index, dict))
+            }
         }
         nodes[id] = Node(
             id: id,
@@ -597,16 +619,19 @@ final class CraftNativeMutationDocument {
             props: props,
             style: dictionary(value["style"]),
             events: dictionary(value["events"]),
-            text: children.compactMap { $0 as? String },
+            text: text,
             textPositions: textPositions,
             children: [],
             parent: parent
         )
-        let childIds = children.enumerated().compactMap { index, child -> String? in
-            guard let child = child as? [String: Any] else { return nil }
-            return importNode(child, preferredId: "\(id)/index:\(index)", parent: id, nodes: &nodes)
+        if !childNodes.isEmpty {
+            var childIds: [String] = []
+            childIds.reserveCapacity(childNodes.count)
+            for (index, child) in childNodes {
+                childIds.append(importNode(child, preferredId: "\(id)/index:\(index)", parent: id, nodes: &nodes))
+            }
+            nodes[id]?.children = childIds
         }
-        nodes[id]?.children = childIds
         return id
     }
 

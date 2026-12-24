@@ -6479,6 +6479,7 @@ describe('targeted native mutation O(1) hot paths and benchmark cache hygiene', 
     const androidMutation = readFileSync(join(root, 'packages/android/templates/CraftNativeMutation.kt.template'), 'utf8')
     const androidActivity = readFileSync(join(root, 'packages/android/templates/MainActivityNative.kt.template'), 'utf8')
     const iosScreen = readFileSync(join(root, 'packages/ios/templates/CraftNativeScreen.swift'), 'utf8')
+    const iosMutation = readFileSync(join(root, 'packages/ios/templates/CraftNativeMutation.swift'), 'utf8')
     const macRenderer = readFileSync(join(root, 'packages/macos/templates/CraftMacRenderer.swift'), 'utf8')
     const zigMacos = readFileSync(join(root, 'packages/zig/src/macos.zig'), 'utf8')
     const benchmarksWorkflow = readFileSync(join(root, '.github/workflows/benchmarks.yml'), 'utf8')
@@ -6486,6 +6487,9 @@ describe('targeted native mutation O(1) hot paths and benchmark cache hygiene', 
 
     expect(androidMutation).toContain('fun isSingleNonModalComponentWrapper(id: String): Boolean')
     expect(androidActivity).toContain('if (!screen.mutations.isSingleNonModalComponentWrapper(parentId)) break')
+
+    expect(iosMutation).toContain('private static let allowedPatchFields: Set<String>')
+    expect(iosMutation).toContain('base = [:]')
 
     expect(iosScreen).toContain('private var renderedNodesByProtocolID: [String: RenderedNode] = [:]')
     expect(iosScreen).toContain('return renderedNodesByProtocolID[id]')
@@ -6496,8 +6500,11 @@ describe('targeted native mutation O(1) hot paths and benchmark cache hygiene', 
     expect(macRenderer).toContain('guard !liveRegionIds.isEmpty || !liveRegionSnapshots.isEmpty else { return }')
     expect(macRenderer).toContain('var targetSet = Set<String>()')
     expect(macRenderer).toContain('if let parentBox = view as? CraftMacBox, targetSet.contains(parentBox.id)')
+    expect(macRenderer).toContain('func revalidateCachedMeasurements() -> Bool')
+    expect(macRenderer).toContain('if box.frame != nextFrame { box.frame = nextFrame }')
 
     expect(zigMacos).toContain('try loadHTMLInWebView(webview, h);\n        }\n        startup_timing.mark(.load_started);')
+    expect(zigMacos).toContain('fn addCachedUserScriptSource(')
 
     expect(benchmarksWorkflow).toContain('packages/zig/.zig-cache')
     expect(benchmarksWorkflow).not.toContain('packages/zig/zig-cache')

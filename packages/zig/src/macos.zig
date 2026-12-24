@@ -5384,23 +5384,45 @@ pub const CraftScripts = struct {
     window_controls: window_chrome.State,
 };
 
-/// Add one source string to a content controller as an at-document-start,
-/// main-frame-only user script.
-fn addUserScriptSource(userContentController: objc.id, source: []const u8) void {
-    if (source.len == 0) return;
+/// Cached immutable WKUserScript instances for static embedded bridge bundles so
+/// secondary windows, popovers, and settings panes skip UTF-8 -> UTF-16 NSString
+/// conversion and WKUserScript allocation on every window open.
+var cached_tray_polling_user_script: objc.id = null;
+var cached_bridge_user_script: objc.id = null;
+var cached_native_ui_user_script: objc.id = null;
+var cached_gestures_user_script: objc.id = null;
+var cached_sidebar_bootstrap_user_script: objc.id = null;
+
+fn createUserScript(source: []const u8) objc.id {
     const WKUserScript = getClass("WKUserScript");
     const source_str = createNSString(source);
-    const script = msgSend3(
+    return msgSend3(
         msgSend0(WKUserScript, "alloc"),
         "initWithSource:injectionTime:forMainFrameOnly:",
         source_str,
         @as(c_long, 0), // WKUserScriptInjectionTimeAtDocumentStart
         @as(c_int, 1), // main frame only
     );
+}
+
+/// Add one source string to a content controller as an at-document-start,
+/// main-frame-only user script.
+fn addUserScriptSource(userContentController: objc.id, source: []const u8) void {
+    if (source.len == 0) return;
+    const script = createUserScript(source);
     _ = msgSend1(userContentController, "addUserScript:", script);
     // The content controller retains installed user scripts. Balance the
     // creator retain so its eventual teardown can reclaim each script.
     msgSendVoid0(script, "release");
+}
+
+/// Add a static embedded source string using a process-lifetime cached WKUserScript.
+fn addCachedUserScriptSource(userContentController: objc.id, slot: *objc.id, source: []const u8) void {
+    if (source.len == 0) return;
+    if (slot.* == null) {
+        slot.* = createUserScript(source);
+    }
+    _ = msgSend1(userContentController, "addUserScript:", slot.*);
 }
 
 /// Install Craft's JS into a content controller.
@@ -5425,9 +5447,9 @@ fn addUserScriptSource(userContentController: objc.id, source: []const u8) void 
 /// half-built `window.craft`.
 pub fn injectCraftScripts(userContentController: objc.id, scripts: CraftScripts) void {
     if (scripts.full_bridge) {
-        addUserScriptSource(userContentController, "window.__craftEnableTrayPolling = true;");
+        addCachedUserScriptSource(userContentController, &cached_tray_polling_user_script, "window.__craftEnableTrayPolling = true;");
     }
-    addUserScriptSource(userContentController, getCraftBridgeScriptMinimal());
+    addCachedUserScriptSource(userContentController, &cached_bridge_user_script, getCraftBridgeScriptMinimal());
 
     // Before anything that might render: a page that knows the platform drew
     // the window buttons does not draw its own, and one that knows where they
@@ -5438,16 +5460,16 @@ pub fn injectCraftScripts(userContentController: objc.id, scripts: CraftScripts)
     } else |_| {}
 
     if (scripts.native_ui)
-        addUserScriptSource(userContentController, getNativeUIScript());
+        addCachedUserScriptSource(userContentController, &cached_native_ui_user_script, getNativeUIScript());
 
     if (scripts.gestures) {
-        addUserScriptSource(userContentController, getGesturesScript());
+        addCachedUserScriptSource(userContentController, &cached_gestures_user_script, getGesturesScript());
         installScrollGestureMonitor();
     }
     installDragRegionMonitor();
 
     if (scripts.sidebar_bootstrap)
-        addUserScriptSource(userContentController, getNativeSidebarBootstrapScript());
+        addCachedUserScriptSource(userContentController, &cached_sidebar_bootstrap_user_script, getNativeSidebarBootstrapScript());
 
     switch (scripts.web_material) {
         .none => {},
