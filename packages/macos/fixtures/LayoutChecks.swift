@@ -795,12 +795,13 @@ final class CraftMacRuntime {
         animRenderer.root.layoutSubtreeIfNeeded()
         let svgBox = animRenderer.boxes["svgRing"]!
         let macSvg = svgBox.control as! CraftMacSvgView
-        require(macSvg.layer is CraftMacSvgLayer, "CraftMacSvgView must use CraftMacSvgLayer backing layer")
+        require(macSvg.layer != nil && !(macSvg.layer is CraftMacSvgLayer), "A drawing must keep the layer AppKit makes for it, or it is soft on a Retina display")
+        require(macSvg.strokeClock == nil, "A drawing at rest runs a stroke clock")
         require(close(macSvg.currentStrokeDashoffsets()["ring"] ?? -1, 120), "Initial macOS SVG strokeDashoffset mismatch")
 
         animRenderer.beginAnimatedChange(["duration": 0.4, "curve": "spring", "bounce": 0.15], reduceMotion: false)
         animRenderer.render(node("root", "View", ["flexGrow": 1], [svgRingNode(dashOffset: 0)]))
-        require(macSvg.layer?.animation(forKey: "craft.change.craftStrokeProgress") is CASpringAnimation,
+        require(macSvg.strokeClock?.animation(forKey: "craft.change.craftStrokeProgress") is CASpringAnimation,
                 "macOS craft.animation.next() did not spring-animate SVG craftStrokeProgress")
         macSvg.transitionProgressOverride = 0.5
         require(close(macSvg.effectiveStrokeDashoffset(for: "ring", target: 0), 60),
@@ -809,10 +810,10 @@ final class CraftMacRuntime {
 
         // Reduce Motion suppresses SVG strokeDashoffset animation and cleans prior state.
         animRenderer.beginAnimatedChange(["duration": 0.3, "curve": "spring"], reduceMotion: true)
-        require(macSvg.transitionFromDashoffsets == nil && macSvg.layer?.animation(forKey: "craft.change.craftStrokeProgress") == nil,
+        require(macSvg.transitionFromDashoffsets == nil && macSvg.strokeClock?.animation(forKey: "craft.change.craftStrokeProgress") == nil,
                 "macOS interrupting SVG transition did not clear prior state")
         animRenderer.render(node("root", "View", ["flexGrow": 1], [svgRingNode(dashOffset: 90)]))
-        require(macSvg.layer?.animation(forKey: "craft.change.craftStrokeProgress") == nil,
+        require(macSvg.strokeClock?.animation(forKey: "craft.change.craftStrokeProgress") == nil,
                 "macOS Reduce Motion added SVG strokeDashoffset animation")
 
         // Multi-stage keyframes: hostile sanitization + in-place targeted CAKeyframeAnimation + anchorPoint centering.
@@ -861,7 +862,7 @@ final class CraftMacRuntime {
             ],
         ], reduceMotion: false)
         animRenderer.commitAnimatedChange()
-        require(macSvg2.layer?.animation(forKey: "craft.change.craftStrokeProgress") is CABasicAnimation
+        require(macSvg2.strokeClock?.animation(forKey: "craft.change.craftStrokeProgress") is CABasicAnimation
                 && macSvg2.transitionKeyframeDashoffsets == [100, 20, 0],
                 "macOS targeted multi-stage SVG strokeDashoffset keyframes failed")
         macSvg2.transitionProgressOverride = 0.75

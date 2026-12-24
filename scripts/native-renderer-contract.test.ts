@@ -6059,7 +6059,7 @@ describe('animated transform, cornerRadius, and staying-view opacity in craft.an
     expect(android).toContain('private const val PROP_SVG_DASHOFFSETS = "craft:surface:svgDashoffsets"')
 
     expect(macRenderer).toContain('final class CraftMacSvgLayer: CALayer')
-    expect(macRenderer).toContain('override func makeBackingLayer() -> CALayer { CraftMacSvgLayer() }')
+    expect(macRenderer).not.toContain('override func makeBackingLayer() -> CALayer { CraftMacSvgLayer() }')
     expect(macRenderer).toContain('static func parseDashArray(_ raw: Any?) -> [CGFloat]?')
     expect(macRenderer).toContain('static func scalarKeyframe(_ props: [String: Any], attribute: String, at elapsed: CFTimeInterval) -> CGFloat?')
     expect(macRenderer).toContain('struct CraftMacAnimationKeyframe')

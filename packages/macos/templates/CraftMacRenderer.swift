@@ -4772,10 +4772,14 @@ final class CraftMacTable: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
 /// An `Svg` node and the shapes under it (stx svg.ts), drawn as the iOS host's CraftNativeSvgView draws
 /// them. The compiler reduces every shape (path data, line, rect, circle, ellipse, polyline, polygon) to one
 /// flat list of absolute commands in viewBox units, its `geometry`: 0 move, 1 line, 2 cubic, 3 quadratic, 4 close.
-/// Custom `CALayer` backing `CraftMacSvgView` so `craft.animation.next()` can
-/// drive Core Animation transitions of SVG `strokeDashoffset` on macOS (#664).
+/// The clock of a `strokeDashoffset` transition (#664): `craft.animation.next()` animates its progress, and each frame of that
+/// redraws the drawing. It paints nothing and never backs the view: AppKit keeps only the layers it makes itself at the
+/// screen's scale and on its pixels, and a drawing in any other is stretched and soft.
 final class CraftMacSvgLayer: CALayer {
     @NSManaged var craftStrokeProgress: CGFloat
+    weak var view: CraftMacSvgView?
+
+    override func display() { view?.needsDisplay = true }
 
     override init() {
         super.init()
@@ -4815,7 +4819,17 @@ final class CraftMacSvgView: NSView {
     /// Deterministic progress override for unit-testing mid-flight rendering.
     var transitionProgressOverride: CGFloat?
 
-    override func makeBackingLayer() -> CALayer { CraftMacSvgLayer() }
+    /// Present while a stroke transition runs.
+    private(set) var strokeClock: CraftMacSvgLayer?
+    func startStrokeClock() -> CraftMacSvgLayer {
+        if let strokeClock { return strokeClock }
+        let clock = CraftMacSvgLayer()
+        clock.view = self
+        clock.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
+        layer?.addSublayer(clock)
+        strokeClock = clock
+        return clock
+    }
 
     private func hitShapes() -> [(id: String, path: CGPath, evenOdd: Bool)] {
         if let cached = cachedHitShapes { return cached }
@@ -4873,7 +4887,7 @@ final class CraftMacSvgView: NSView {
         transitionFromDashoffsets = nil
         transitionKeyframeDashoffsets = nil
         transitionKeyframeTimes = nil
-        (layer as? CraftMacSvgLayer)?.craftStrokeProgress = 1
+        strokeClock?.removeFromSuperlayer(); strokeClock = nil
         needsDisplay = true
     }
 
@@ -5001,7 +5015,7 @@ final class CraftMacSvgView: NSView {
     }
 
     func effectiveStrokeDashoffset(for key: String, target: CGFloat) -> CGFloat {
-        let progress = transitionProgressOverride ?? (layer?.presentation() as? CraftMacSvgLayer)?.craftStrokeProgress ?? 1
+        let progress = transitionProgressOverride ?? strokeClock?.presentation()?.craftStrokeProgress ?? 1
         if let frames = transitionKeyframeDashoffsets, frames.count >= 2 {
             let clamped = min(1, max(0, progress))
             let times = transitionKeyframeTimes ?? frames.indices.map { CGFloat($0) / CGFloat(frames.count - 1) }
@@ -5708,7 +5722,7 @@ final class CraftMacRenderer {
                     handledOpacity = true
                 }
             }
-            if (explicitTarget || strokeChanged), let svg = box.control as? CraftMacSvgView, let svgLayer = svg.layer as? CraftMacSvgLayer {
+            if (explicitTarget || strokeChanged), let svg = box.control as? CraftMacSvgView {
                 let stages = spec.keyframes.compactMap { frame -> (CGFloat, CGFloat)? in
                     guard let dash = frame.strokeDashoffset else { return nil }
                     return (frame.offset, dash)
@@ -5717,8 +5731,7 @@ final class CraftMacRenderer {
                     svg.transitionFromDashoffsets = nil
                     svg.transitionKeyframeDashoffsets = stages.map(\.1)
                     svg.transitionKeyframeTimes = normalizedKeyTimes(stages.map(\.0)).map { CGFloat($0.doubleValue) }
-                    svgLayer.craftStrokeProgress = 1
-                    animate(svgLayer, "craftStrokeProgress", from: CGFloat(0), to: CGFloat(1), spring: false)
+                    animate(svg.startStrokeClock(), "craftStrokeProgress", from: CGFloat(0), to: CGFloat(1), spring: false)
                     svg.needsDisplay = true
                     running.cleanup.append { [weak svg] in svg?.clearStrokeTransition() }
                     handledStroke = true
@@ -5875,12 +5888,11 @@ final class CraftMacRenderer {
             if let before = record.borderColor, let now = layer.borderColor, before != now {
                 animate(layer, "borderColor", from: before, to: now, spring: false)
             }
-            if strokeChanged, !keyframed.stroke, let svg = stays.control as? CraftMacSvgView, let svgLayer = svg.layer as? CraftMacSvgLayer {
+            if strokeChanged, !keyframed.stroke, let svg = stays.control as? CraftMacSvgView {
                 svg.transitionKeyframeDashoffsets = nil
                 svg.transitionKeyframeTimes = nil
                 svg.transitionFromDashoffsets = record.svgStrokeDashoffsets
-                svgLayer.craftStrokeProgress = 1
-                animate(svgLayer, "craftStrokeProgress", from: CGFloat(0), to: CGFloat(1))
+                animate(svg.startStrokeClock(), "craftStrokeProgress", from: CGFloat(0), to: CGFloat(1))
                 svg.needsDisplay = true
                 running.cleanup.append { [weak svg] in svg?.clearStrokeTransition() }
             }
