@@ -63,6 +63,7 @@ final class CraftMacRuntime {
         suggestionChecks(renderer, runtime, window)
         titleBarStripChecks(runtime)
         decodedNumberChecks(renderer)
+        wrappingChecks(renderer)
         require(runtime.errors.isEmpty, "The renderer reported an unsupported control: \(runtime.errors)")
         print("PASS native drawings, segmented controls, sliders and date pickers, tables, split views, suggestions")
     }
@@ -81,6 +82,25 @@ final class CraftMacRuntime {
         require(filling == renderer.root.bounds.size, "A decoded flex: 1 did not fill its parent: \(filling)")
         require(abs(half.width - filling.width / 2) < 1 && half.height == filling.height, "Two decoded flex: 1 children did not share a row: \(half)")
         require(craftNativeNumber(NSNumber(value: true)) == nil && craftNativeNumber(NSNumber(value: 1)) == 1, "A boolean and the number 1 were not told apart")
+    }
+
+    /// `flex-wrap`: what does not fit goes to a new line, and the row is as tall as its lines.
+    static func wrappingChecks(_ renderer: CraftMacRenderer) {
+        func chip(_ id: String, _ height: CGFloat = 20) -> [String: Any] { node(id, "View", ["width": 60, "height": height]) }
+        func row(_ id: String, _ style: [String: Any], _ children: [Any]) -> [String: Any] {
+            node(id, "View", ["flexDirection": "row", "flexWrap": "wrap", "gap": 10].merging(style) { _, new in new }, children)
+        }
+        renderer.render(node("root", "View", ["flexGrow": 1, "flexDirection": "column", "alignItems": "flex-start"], [
+            row("chips", ["width": 200, "alignItems": "center"], [chip("w0"), chip("w1", 30), chip("w2"), chip("w3")]),
+            node("after", "View", ["width": 10, "height": 10]),
+            row("fits", ["width": 200, "height": 50, "alignItems": "center"], [chip("f0"), chip("f1")]),
+        ]))
+        renderer.root.window?.layoutIfNeeded(); renderer.root.layoutSubtreeIfNeeded()
+        func frame(_ id: String) -> CGRect { renderer.boxes[id]!.frame }
+        require(frame("w2") == CGRect(x: 140, y: 5, width: 60, height: 20), "The first line of a wrapping row is wrong: \(frame("w2"))")
+        require(frame("w3") == CGRect(x: 0, y: 40, width: 60, height: 20), "A child that does not fit did not wrap: \(frame("w3"))")
+        require(frame("chips").height == 60 && frame("after").minY == 60, "A wrapping row is not as tall as its lines: \(frame("chips"))")
+        require(frame("f1") == CGRect(x: 70, y: 15, width: 60, height: 20), "One line did not center in its row: \(frame("f1"))")
     }
 
     /// A strip of tabs beside the traffic lights: AppKit must not inset it by the title bar it sits under.

@@ -198,6 +198,47 @@ enum CraftMacFlex {
         precondition(status == 0, "Shared native layout rejected finite dimensions")
         return zip(widths, positions).map { (CGFloat($0), CGFloat($1)) }
     }
+
+    private struct LineItem { var basis: Float; var start: Float; var end: Float }
+    typealias LineBreaks = @convention(c) (Float, Float, UInt32, UnsafeRawPointer, Int, UnsafeMutableRawPointer) -> Int32
+    static let lineBreaks: LineBreaks = {
+        guard let address = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "craft_native_flex_line_breaks") else { fatalError("Craft's shared native layout library is missing") }
+        return unsafeBitCast(address, to: LineBreaks.self)
+    }()
+    typealias LineDistribution = @convention(c) (Float, Float, UInt32, UnsafeRawPointer, Int, UnsafeMutableRawPointer, UnsafeMutableRawPointer) -> Int32
+    static let lineDistribution: LineDistribution = {
+        guard let address = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "craft_native_flex_line_distribution") else { fatalError("Craft's shared native layout library is missing") }
+        return unsafeBitCast(address, to: LineDistribution.self)
+    }()
+    /// The items of each line of a wrapping row.
+    static func lines(_ items: [Item], available: CGFloat, gap: CGFloat) -> [Range<Int>] {
+        guard !items.isEmpty else { return [] }
+        let input = items.map { item -> LineItem in
+            let capped = item.max.isNaN ? item.basis : Swift.min(item.basis, item.max)
+            return LineItem(basis: item.min.isNaN ? capped : Swift.max(capped, item.min), start: item.start, end: item.end)
+        }
+        var ids = [Int32](repeating: 0, count: input.count)
+        _ = input.withUnsafeBufferPointer { from in ids.withUnsafeMutableBufferPointer { to in
+            lineBreaks(Float(available), Float(gap), 1, UnsafeRawPointer(from.baseAddress!), input.count, UnsafeMutableRawPointer(to.baseAddress!))
+        } }
+        var ranges: [Range<Int>] = []
+        for index in ids.indices {
+            if index == 0 || ids[index] != ids[index - 1] { ranges.append(index..<index + 1) }
+            else { ranges[ranges.count - 1] = ranges[ranges.count - 1].lowerBound..<index + 1 }
+        }
+        return ranges
+    }
+    /// Where each line of a wrapping row starts, and how tall it is.
+    static func distribute(_ heights: [CGFloat], available: CGFloat, gap: CGFloat, alignment: String) -> [(CGFloat, CGFloat)] {
+        guard !heights.isEmpty else { return [] }
+        let code: UInt32 = ["flex-start": 0, "center": 1, "flex-end": 2, "space-between": 3, "space-around": 4, "stretch": 5, "space-evenly": 6][alignment] ?? 0
+        let input = heights.map(Float.init)
+        var offsets = [Float](repeating: 0, count: input.count), sizes = offsets
+        _ = input.withUnsafeBufferPointer { from in offsets.withUnsafeMutableBufferPointer { starts in sizes.withUnsafeMutableBufferPointer { ends in
+            lineDistribution(Float(available), Float(gap), code, UnsafeRawPointer(from.baseAddress!), input.count, UnsafeMutableRawPointer(starts.baseAddress!), UnsafeMutableRawPointer(ends.baseAddress!))
+        } } }
+        return zip(offsets, sizes).map { (CGFloat($0), CGFloat($1)) }
+    }
 }
 
 final class CraftMacScrollView: NSScrollView {
@@ -352,14 +393,7 @@ final class CraftMacFlow: NSView {
                 for (index, box) in visible.enumerated() where index < rects.count {
                     box.frame = rects[index]
                 }
-                for box in boxes where !box.isHidden && box.kind != "Modal" && box.layoutStyle["position"] as? String == "absolute" {
-                    let measured = box.measure(width: size.width)
-                    let leading = dimension(box.layoutStyle["left"], base: size.width), trailing = dimension(box.layoutStyle["right"], base: size.width)
-                    let above = dimension(box.layoutStyle["top"], base: size.height), below = dimension(box.layoutStyle["bottom"], base: size.height)
-                    let width = dimension(box.layoutStyle["width"], base: size.width) ?? (leading != nil && trailing != nil ? max(0, size.width - leading! - trailing!) : measured.width)
-                    let height = dimension(box.layoutStyle["height"], base: size.height) ?? (above != nil && below != nil ? max(0, size.height - above! - below!) : measured.height)
-                    box.frame = CGRect(x: (leading ?? (trailing.map { size.width - $0 - width } ?? 0)), y: (above ?? (below.map { size.height - $0 - height } ?? 0)), width: width, height: height)
-                }
+                placeAbsolute(in: size)
                 return
             }
         }
@@ -375,16 +409,25 @@ final class CraftMacFlow: NSView {
             let margins = crossMargins(box)
             return box.measure(width: horizontal ? inner.width : max(0, inner.width - margins.start - margins.end), stretch: !horizontal && alignment == "stretch")
         }
-        let items = visible.enumerated().map { index, box -> CraftMacFlex.Item in
-            let main = horizontal ? sizes[index].width : sizes[index].height
-            let layout = box.layoutStyle
-            let flex = flexMetrics(layout, base: horizontal ? inner.width : inner.height, natural: main)
-            let minimum = dimension(layout[horizontal ? "minWidth" : "minHeight"], base: horizontal ? inner.width : inner.height)
-            let maximum = dimension(layout[horizontal ? "maxWidth" : "maxHeight"], base: horizontal ? inner.width : inner.height)
-            let margin = number(layout["margin"]) ?? 0
-            let start = number(layout[horizontal ? "marginLeft" : "marginTop"]) ?? number(layout[horizontal ? "marginHorizontal" : "marginVertical"]) ?? margin
-            let end = number(layout[horizontal ? "marginRight" : "marginBottom"]) ?? number(layout[horizontal ? "marginHorizontal" : "marginVertical"]) ?? margin
-            return .init(basis: Float(flex.basis), grow: Float(flex.grow), shrink: Float(flex.shrink), min: minimum.map(Float.init) ?? .nan, max: maximum.map(Float.init) ?? .nan, start: Float(start), end: Float(end))
+        let items = visible.enumerated().map { index, box in
+            Self.flexItem(box, natural: horizontal ? sizes[index].width : sizes[index].height, base: horizontal ? inner.width : inner.height, horizontal: horizontal)
+        }
+        if horizontal && wraps {
+            let lines = wrappedLines(visible, items, available: inner.width, justify: style["justifyContent"] as? String ?? "flex-start")
+            // A single line fills the row, as it would without wrapping.
+            let placed = CraftMacFlex.distribute(lines.map(\.height), available: inner.height, gap: lineGap, alignment: lines.count == 1 ? "stretch" : style["alignContent"] as? String ?? "flex-start")
+            for (line, (lineTop, lineHeight)) in zip(lines, placed) {
+                for (index, frame) in zip(line.range, line.frames) {
+                    let box = visible[index], margins = crossMargins(box)
+                    let available = max(0, lineHeight - margins.start - margins.end)
+                    let alignment = box.layoutStyle["alignSelf"] as? String ?? style["alignItems"] as? String ?? "stretch"
+                    let cross = min(available, dimension(box.layoutStyle["height"], base: available) ?? (alignment == "stretch" ? available : box.measure(width: frame.0, stretch: true).height))
+                    let offset = margins.start + (alignment == "center" ? (available - cross) / 2 : alignment == "flex-end" ? available - cross : 0)
+                    box.frame = CGRect(x: left + frame.1, y: top + lineTop + offset, width: frame.0, height: cross)
+                }
+            }
+            placeAbsolute(in: size)
+            return
         }
         let frames = CraftMacFlex.layout(items, available: horizontal ? inner.width : inner.height, gap: gap, justify: style["justifyContent"] as? String ?? "flex-start")
         for (index, box) in visible.enumerated() {
@@ -400,6 +443,9 @@ final class CraftMacFlow: NSView {
             box.frame = horizontal ? CGRect(x: left + frames[index].1, y: top + offset, width: frames[index].0, height: cross)
                 : CGRect(x: left + offset, y: top + frames[index].1, width: cross, height: frames[index].0)
         }
+        placeAbsolute(in: size)
+    }
+    private func placeAbsolute(in size: CGSize) {
         for box in boxes where !box.isHidden && box.kind != "Modal" && box.layoutStyle["position"] as? String == "absolute" {
             let measured = box.measure(width: size.width)
             let leading = dimension(box.layoutStyle["left"], base: size.width), trailing = dimension(box.layoutStyle["right"], base: size.width)
@@ -407,6 +453,31 @@ final class CraftMacFlow: NSView {
             let width = dimension(box.layoutStyle["width"], base: size.width) ?? (leading != nil && trailing != nil ? max(0, size.width - leading! - trailing!) : measured.width)
             let height = dimension(box.layoutStyle["height"], base: size.height) ?? (above != nil && below != nil ? max(0, size.height - above! - below!) : measured.height)
             box.frame = CGRect(x: (leading ?? (trailing.map { size.width - $0 - width } ?? 0)), y: (above ?? (below.map { size.height - $0 - height } ?? 0)), width: width, height: height)
+        }
+    }
+    private var wraps: Bool { (style["flexWrap"] as? String)?.hasPrefix("wrap") == true }
+    private var lineGap: CGFloat { max(0, number(style["rowGap"]) ?? number(style["gap"]) ?? 0) }
+    private static func flexItem(_ box: CraftMacBox, natural: CGFloat, base: CGFloat, horizontal: Bool) -> CraftMacFlex.Item {
+        let layout = box.layoutStyle
+        let flex = flexMetrics(layout, base: base, natural: natural)
+        let minimum = dimension(layout[horizontal ? "minWidth" : "minHeight"], base: base)
+        let maximum = dimension(layout[horizontal ? "maxWidth" : "maxHeight"], base: base)
+        let margin = number(layout["margin"]) ?? 0
+        let start = number(layout[horizontal ? "marginLeft" : "marginTop"]) ?? number(layout[horizontal ? "marginHorizontal" : "marginVertical"]) ?? margin
+        let end = number(layout[horizontal ? "marginRight" : "marginBottom"]) ?? number(layout[horizontal ? "marginHorizontal" : "marginVertical"]) ?? margin
+        return .init(basis: Float(flex.basis), grow: Float(flex.grow), shrink: Float(flex.shrink), min: minimum.map(Float.init) ?? .nan, max: maximum.map(Float.init) ?? .nan, start: Float(start), end: Float(end))
+    }
+    /// The lines of a `flex-wrap` row: which children each holds, their widths and offsets, and its height.
+    private func wrappedLines(_ visible: [CraftMacBox], _ items: [CraftMacFlex.Item], available: CGFloat, justify: String) -> [(range: Range<Int>, frames: [(CGFloat, CGFloat)], height: CGFloat)] {
+        let gap = max(0, number(style["columnGap"]) ?? number(style["gap"]) ?? 0)
+        return CraftMacFlex.lines(items, available: available, gap: gap).map { range in
+            let frames = CraftMacFlex.layout(Array(items[range]), available: available, gap: gap, justify: justify)
+            let height = zip(range, frames).map { index, frame -> CGFloat in
+                let layout = visible[index].layoutStyle
+                let margin = number(layout["marginVertical"]) ?? number(layout["margin"]) ?? 0
+                return visible[index].measure(width: frame.0, stretch: true).height + (number(layout["marginTop"]) ?? margin) + (number(layout["marginBottom"]) ?? margin)
+            }.max() ?? 0
+            return (range, frames, height)
         }
     }
     func fitting(width: CGFloat, stretchChildren: Bool = true) -> CGSize {
@@ -420,6 +491,13 @@ final class CraftMacFlow: NSView {
             return box.measure(width: available, stretch: stretchChildren && style["flexDirection"] as? String != "row" && alignment == "stretch")
         }
         let gaps = CGFloat(max(0, sizes.count - 1)) * (number(style["gap"]) ?? 0)
+        if style["flexDirection"] as? String == "row", wraps {
+            let items = visible.enumerated().map { index, box in Self.flexItem(box, natural: sizes[index].width, base: available, horizontal: true) }
+            let lines = wrappedLines(visible, items, available: available, justify: "flex-start")
+            let widest = lines.map { line in line.range.last.map { CGFloat(items[$0].end) + (line.frames.last.map { $0.0 + $0.1 } ?? 0) } ?? 0 }.max() ?? 0
+            let height = lines.reduce(0) { $0 + $1.height } + CGFloat(max(0, lines.count - 1)) * lineGap
+            return CGSize(width: widest + horizontalPadding, height: height + verticalPadding)
+        }
         if style["flexDirection"] as? String == "row" {
             let items = visible.enumerated().map { index, box -> CraftMacFlex.Item in
                 let layout = box.layoutStyle

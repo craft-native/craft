@@ -120,6 +120,8 @@ export async function buildMacOSNative(options: MacOSNativeBuildOptions): Promis
     // The renderer finds these by name while it runs, which the linker cannot see: unnamed here, they are stripped.
     '-Xlinker', '-u', '-Xlinker', '_craft_native_flex_row_justified',
     '-Xlinker', '-u', '-Xlinker', '_craft_native_grid_v2',
+    '-Xlinker', '-u', '-Xlinker', '_craft_native_flex_line_breaks',
+    '-Xlinker', '-u', '-Xlinker', '_craft_native_flex_line_distribution',
     '-Xlinker', '-dead_strip', '-o', executable])
   await run(['xcrun', 'strip', '-x', executable])
   await assertZigJsEngine(executable)
