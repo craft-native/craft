@@ -15,6 +15,10 @@
  * - `reused=true` once that run succeeded;
  * - a failure as soon as any of its jobs fails, naming them, rather than
  *   after the slowest leg finishes;
+ * - a re-run of the jobs that never started, when they are all that is wrong:
+ *   GitHub cancels a job no runner has taken after about 15 minutes and fails
+ *   the run. That says nothing about the commit, yet it held v0.0.601 and
+ *   v0.0.605 back, both for want of a macOS runner;
  * - `reused=false` when there is no run to reuse - Main never ran the
  *   workflow on this commit (a path filter, a tag pushed on its own) or a
  *   newer commit superseded the pending run - and the release then runs the
@@ -37,15 +41,30 @@ export interface RunJob {
   name: string
   status: string
   conclusion: string | null
+  /** 0 or null until a runner takes the job. */
+  runner_id?: number | null
+  steps?: unknown[]
 }
 
 export type Decision =
   | { kind: 'wait', reason: string }
   | { kind: 'reused', run: number }
   | { kind: 'run', reason: string }
+  | { kind: 'rerun', run: number, attempt: number, jobs: string[] }
   | { kind: 'failed', run: number, jobs: string[] }
 
+/**
+ * Re-runs one gate may ask for. Each can take 15 minutes to come back without
+ * a runner, so ten leave the first run half of the job's 300 minutes.
+ */
+export const MAX_RERUNS = 10
+
 const FAILED = new Set(['failure', 'timed_out', 'startup_failure'])
+
+/** Cancelled before a runner took it. A job stopped while running (its own timeout, a person) has steps. */
+function neverStarted(job: RunJob): boolean {
+  return job.conclusion === 'cancelled' && !job.runner_id && job.steps?.length === 0
+}
 
 /**
  * What to do about one workflow on `sha`, given its push runs on main and the
@@ -62,13 +81,73 @@ export function decide(sha: string, runs: Run[], jobs: RunJob[], appeared: boole
   if (failed.length) return { kind: 'failed', run: run.id, jobs: failed }
   if (run.status !== 'completed') return { kind: 'wait', reason: `Main's run ${run.id} is ${run.status}` }
   if (run.conclusion === 'success') return { kind: 'reused', run: run.id }
-  if (run.conclusion !== null && FAILED.has(run.conclusion)) return { kind: 'failed', run: run.id, jobs: [] }
+  if (run.conclusion !== null && FAILED.has(run.conclusion)) {
+    const cancelled = jobs.filter(job => job.conclusion === 'cancelled')
+    const stopped = cancelled.filter(job => !neverStarted(job))
+    if (cancelled.length && !stopped.length) return { kind: 'rerun', run: run.id, attempt: run.run_attempt ?? 1, jobs: cancelled.map(job => job.name) }
+    return { kind: 'failed', run: run.id, jobs: stopped.map(job => job.name) }
+  }
   // Cancelled, skipped or neutral: nothing finished to reuse.
   return { kind: 'run', reason: `Main's run ${run.id} ended ${run.conclusion ?? 'without a conclusion'}` }
 }
 
-async function github<T>(path: string): Promise<T> {
+/** What `accept` needs from GitHub and the clock. */
+export interface Actions {
+  /** Recent push runs of the workflow on main. */
+  runs: () => Promise<Run[]>
+  /** The jobs of a run's latest attempt. */
+  jobs: (run: Run) => Promise<RunJob[]>
+  run: (id: number) => Promise<Run>
+  rerunFailed: (id: number) => Promise<void>
+  sleep: (ms: number) => Promise<void>
+  log: (line: string) => void
+}
+
+/**
+ * Wait until there is a verdict on `sha`, re-running jobs that never started.
+ * A returned `rerun` means those re-runs are used up.
+ */
+export async function accept(sha: string, actions: Actions): Promise<Exclude<Decision, { kind: 'wait' }>> {
+  // A push run is created within seconds of the push; three minutes covers a
+  // slow API without making the fallback wait long for a run that never comes.
+  const appearBy = Date.now() + 3 * 60_000
+  let last = ''
+  let reruns = 0
+  // The newest attempt already asked to run again. GitHub may go on showing it for a while.
+  let asked = 0
+  while (true) {
+    const runs = await actions.runs()
+    const newest = runs.filter(run => run.head_sha === sha && run.event === 'push').sort((a, b) => b.id - a.id)[0]
+    const decision = decide(sha, runs, newest ? await actions.jobs(newest) : [], Date.now() > appearBy)
+    if (decision.kind === 'rerun') {
+      if (decision.attempt > asked) {
+        if (reruns === MAX_RERUNS) return decision
+        try {
+          await actions.rerunFailed(decision.run)
+          reruns++
+          actions.log(`No runner took ${decision.jobs.join(', ')} in attempt ${decision.attempt} of run ${decision.run}; re-running (${reruns} of ${MAX_RERUNS})`)
+        }
+        catch (error) {
+          // Someone else may have re-run it first. Then theirs is the one to wait for.
+          const now = await actions.run(decision.run)
+          if (now.status === 'completed' && (now.run_attempt ?? 1) === decision.attempt) throw error
+          actions.log(`Run ${decision.run} is already running again`)
+        }
+        asked = decision.attempt
+      }
+    }
+    else if (decision.kind !== 'wait') { return decision }
+    else if (decision.reason !== last) {
+      actions.log(decision.reason)
+      last = decision.reason
+    }
+    await actions.sleep(60_000)
+  }
+}
+
+async function request(path: string, method = 'GET'): Promise<Response> {
   const response = await fetch(`https://api.github.com${path}`, {
+    method,
     headers: {
       'Accept': 'application/vnd.github+json',
       'Authorization': `Bearer ${process.env.GH_TOKEN}`,
@@ -76,8 +155,12 @@ async function github<T>(path: string): Promise<T> {
     },
     signal: AbortSignal.timeout(30_000),
   })
-  if (!response.ok) throw new Error(`GitHub ${path} answered ${response.status}: ${await response.text()}`)
-  return await response.json() as T
+  if (!response.ok) throw new Error(`GitHub ${method} ${path} answered ${response.status}: ${await response.text()}`)
+  return response
+}
+
+async function github<T>(path: string): Promise<T> {
+  return await (await request(path)).json() as T
 }
 
 async function main(): Promise<void> {
@@ -88,39 +171,31 @@ async function main(): Promise<void> {
   const output = (name: string, value: string): void => {
     if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `${name}=${value}\n`)
   }
-  // A push run is created within seconds of the push; three minutes covers a
-  // slow API without making the fallback wait long for a run that never comes.
-  const appearBy = Date.now() + 3 * 60_000
-  let last = ''
-  while (true) {
+  const decision = await accept(sha, {
     // Do not pass `head_sha` in the query string: GitHub omits `queued` runs
     // from `?head_sha=` until they transition to `in_progress`, causing the
     // release workflow to miss an already-queued Main push run and duplicate
     // the entire native suite. Filtering `head_sha` client-side sees all states.
-    const { workflow_runs: runs } = await github<{ workflow_runs: Run[] }>(`/repos/${repo}/actions/workflows/${workflow}/runs?event=push&branch=main&per_page=30`)
-    const newest = runs.filter(run => run.head_sha === sha && run.event === 'push').sort((a, b) => b.id - a.id)[0]
-    const jobs = newest
-      ? (await github<{ jobs: RunJob[] }>(`/repos/${repo}/actions/runs/${newest.id}/attempts/${newest.run_attempt ?? 1}/jobs?per_page=100`)).jobs
-      : []
-    const decision = decide(sha, runs, jobs, Date.now() > appearBy)
-    if (decision.kind === 'wait') {
-      if (decision.reason !== last) console.log(decision.reason)
-      last = decision.reason
-      await Bun.sleep(60_000)
-      continue
-    }
-    if (decision.kind === 'reused') {
-      console.log(`Reusing Main's successful run ${decision.run} of ${workflow} on ${sha}: https://github.com/${repo}/actions/runs/${decision.run}`)
-      output('reused', 'true')
-      return
-    }
-    if (decision.kind === 'run') {
-      console.log(`${decision.reason}; the release runs ${workflow} itself.`)
-      output('reused', 'false')
-      return
-    }
-    throw new Error(`Main's run ${decision.run} of ${workflow} on ${sha} failed${decision.jobs.length ? `: ${decision.jobs.join(', ')}` : ''}. Re-run its failed jobs (https://github.com/${repo}/actions/runs/${decision.run}), then this job.`)
+    runs: async () => (await github<{ workflow_runs: Run[] }>(`/repos/${repo}/actions/workflows/${workflow}/runs?event=push&branch=main&per_page=30`)).workflow_runs,
+    jobs: async run => (await github<{ jobs: RunJob[] }>(`/repos/${repo}/actions/runs/${run.id}/attempts/${run.run_attempt ?? 1}/jobs?per_page=100`)).jobs,
+    run: id => github<Run>(`/repos/${repo}/actions/runs/${id}`),
+    rerunFailed: async (id) => { await request(`/repos/${repo}/actions/runs/${id}/rerun-failed-jobs`, 'POST') },
+    sleep: ms => Bun.sleep(ms),
+    log: line => console.log(line),
+  })
+  if (decision.kind === 'reused') {
+    console.log(`Reusing Main's successful run ${decision.run} of ${workflow} on ${sha}: https://github.com/${repo}/actions/runs/${decision.run}`)
+    output('reused', 'true')
+    return
   }
+  if (decision.kind === 'run') {
+    console.log(`${decision.reason}; the release runs ${workflow} itself.`)
+    output('reused', 'false')
+    return
+  }
+  const link = `https://github.com/${repo}/actions/runs/${decision.run}`
+  if (decision.kind === 'rerun') throw new Error(`No runner took ${decision.jobs.join(', ')} of ${workflow} on ${sha} in ${MAX_RERUNS} re-runs. Nothing failed: re-run the jobs when GitHub has runners again (${link}), then this job.`)
+  throw new Error(`Main's run ${decision.run} of ${workflow} on ${sha} failed${decision.jobs.length ? `: ${decision.jobs.join(', ')}` : ''}. Re-run its failed jobs (${link}), then this job.`)
 }
 
 if (import.meta.main) await main()

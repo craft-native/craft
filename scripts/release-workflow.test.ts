@@ -677,6 +677,8 @@ test('tag publication requires the complete source and native acceptance workflo
     const reuse = (gate.steps ?? []).find(step => step.run?.includes('scripts/release-acceptance.ts'))
     expect(reuse?.run).toBe(`bun scripts/release-acceptance.ts ${file}`)
     expect((reuse?.env as Record<string, string>)?.RELEASE_SHA).toBe('${{ github.sha }}')
+    // It re-runs jobs that never got a runner, which takes `actions: write`.
+    expect(gate.permissions).toEqual({ contents: 'read', actions: 'write' })
     // With nothing to reuse, the release runs the complete suite on its tag.
     const suite = release.jobs[suiteName]
     expect(suite.uses).toBe(`./.github/workflows/${file}`)

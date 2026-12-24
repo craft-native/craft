@@ -36,9 +36,11 @@ jobs:
   # twice at once on the same SHA, both copies queueing for the same macOS
   # runners (scripts/release-acceptance.ts). So each gate first waits for
   # main's run on this SHA and reuses its verdict, failing as soon as one of
-  # its jobs fails. Only when there is nothing to reuse - main never ran the
-  # workflow on this commit, or a newer commit superseded the pending run -
-  # does the release run the suite itself, still against this tag.
+  # its jobs fails. A job that never got a runner did not fail: the gate
+  # re-runs those itself, a bounded number of times. Only when there is
+  # nothing to reuse - main never ran the workflow on this commit, or a newer
+  # commit superseded the pending run - does the release run the suite itself,
+  # still against this tag.
   source-acceptance:
     name: accept exact release source
     needs: validate-release
@@ -46,7 +48,7 @@ jobs:
     timeout-minutes: 300
     permissions:
       contents: read
-      actions: read
+      actions: write # to re-run jobs that never got a runner
     outputs:
       reused: ${{ steps.main.outputs.reused }}
     steps:
@@ -76,7 +78,7 @@ jobs:
     timeout-minutes: 300
     permissions:
       contents: read
-      actions: read
+      actions: write # to re-run jobs that never got a runner
     outputs:
       reused: ${{ steps.main.outputs.reused }}
     steps:
