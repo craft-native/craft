@@ -80,6 +80,18 @@ All four use JSON serialization — this measures the overhead of each framework
 
 Craft's minimal envelope is **1.4x** faster than Electrobun, **1.5x** faster than Tauri, and **1.6x** faster than Electron.
 
+### Compiled Native Engine & Shared Layout (Apple M2 Pro)
+
+Real compiled benchmarks of Craft's shipped Swift mutation engine (`CraftNativeMutation.swift`), AppKit renderer (`CraftMacRenderer.swift`), and shared Zig flexbox/grid solver (`native_layout.zig`):
+
+| Benchmark | Result (p50) | Notes |
+|-----------|-------------|-------|
+| `CraftNativeMutationDocument.apply(updateNode)` (1 of 5,000 rows) | **5.96 µs** | Flat O(1) across 100 / 1,000 / 5,000 rows (**3,317x** faster than full `replace`) |
+| `CraftMacRenderer.update` (1 of 1,000 rows, real AppKit) | **436.9 µs** | **179.4x** faster than full 1,000-row AppKit `render` (`78.4 ms`) |
+| `native_layout.zig` `craft_native_layout_tree_v5` (32 / 1,000 flex nodes) | **3.0 µs / 52.0 µs** | Stack scratch buffers (zero `mmap` syscalls) + closed-form flex fast-path |
+| `native_layout.zig` `craft_native_flex_row_justified` (1,000 items) | **10.0 µs** | Single-pass closed-form grow/shrink when unbounded |
+| `native_layout.zig` `craft_native_grid_v2` (64 / 256 cells, 4 cols) | **1.0 µs / 4.0 µs** | Stack-allocated 2D occupancy grid solver |
+
 ## What's Measured
 
 | Benchmark | File | What it measures | Method |
@@ -87,6 +99,7 @@ Craft's minimal envelope is **1.4x** faster than Electrobun, **1.5x** faster tha
 | **Bundle Size** | `size.bench.ts` | Bare binary (`ReleaseSmall` vs `ReleaseSafe`) + bundled JS/TS Craft app (`craft.json` + `craft-native/client`) + competitors | `fs.statSync` + `Bun.build --minify` + recursive `dirSize` |
 | **IPC Overhead** | `ipc.bench.ts` | JSON serialization with each framework's message format | mitata micro-benchmark |
 | **Native mutations** | `native-mutations.bench.ts` | Full-tree `RENDER` vs one-node `MUTATE` bridge work | JSON parsing + retained-tree reconciliation |
+| **Shared native layout** | `native-layout.bench.ts` | Real Zig `native_layout.zig` flex tree, flex row, and 2D CSS Grid C ABI | `zig build-exe -O ReleaseFast` |
 | **Compiled native engine** | `native-renderer.bench.ts` | Real Swift `CraftNativeMutationDocument` + AppKit `CraftMacRenderer` + Zig layout ABI (macOS) | `swiftc -O` + `zig build-lib -O ReleaseFast` |
 | **Memory** | `memory.bench.ts` | RSS of entire process tree after 3s stabilization | `ps -o rss=` across all child PIDs |
 | **Startup** | `startup.bench.ts` | Cold-start time for bare window creation (`--benchmark`) and full navigation/first-paint load (`--benchmark-load`) | `performance.now()` across 10 iterations |
@@ -98,6 +111,7 @@ Craft's minimal envelope is **1.4x** faster than Electrobun, **1.5x** faster tha
 bun run bench:size      # Bundle/binary size comparison (bare + bundled JS/TS app)
 bun run bench:ipc       # IPC protocol micro-benchmarks
 bun run bench:native-mutations # Native STX full-tree vs mutation updates
+bun run bench:native-layout    # Shared Zig native_layout.zig flexbox & grid solver
 bun run bench:native-renderer  # Compiled Swift mutation engine + AppKit renderer (macOS)
 bun run bench:memory    # Process memory (RSS)
 bun run bench:startup   # Startup time (--benchmark and --benchmark-load)
