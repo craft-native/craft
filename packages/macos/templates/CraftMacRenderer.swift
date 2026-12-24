@@ -451,8 +451,8 @@ final class CraftMacFlow: NSView {
     private func placeAbsolute(in size: CGSize) {
         for box in boxes where !box.isHidden && box.kind != "Modal" && box.layoutStyle["position"] as? String == "absolute" {
             let measured = box.measure(width: size.width)
-            let leading = dimension(box.layoutStyle["left"], base: size.width), trailing = dimension(box.layoutStyle["right"], base: size.width)
-            let above = dimension(box.layoutStyle["top"], base: size.height), below = dimension(box.layoutStyle["bottom"], base: size.height)
+            let leading = insetDistance(box.layoutStyle["left"], base: size.width), trailing = insetDistance(box.layoutStyle["right"], base: size.width)
+            let above = insetDistance(box.layoutStyle["top"], base: size.height), below = insetDistance(box.layoutStyle["bottom"], base: size.height)
             let width = dimension(box.layoutStyle["width"], base: size.width) ?? (leading != nil && trailing != nil ? max(0, size.width - leading! - trailing!) : measured.width)
             let height = dimension(box.layoutStyle["height"], base: size.height) ?? (above != nil && below != nil ? max(0, size.height - above! - below!) : measured.height)
             let nextFrame = CGRect(x: (leading ?? (trailing.map { size.width - $0 - width } ?? 0)), y: (above ?? (below.map { size.height - $0 - height } ?? 0)), width: width, height: height)
@@ -726,6 +726,12 @@ func flexMetrics(_ layout: [String: Any], base: CGFloat, natural: CGFloat) -> (g
 func dimension(_ value: Any?, base: CGFloat) -> CGFloat? {
     if let number = number(value), number.isFinite { return max(0, number) }
     if let text = value as? String, text.hasSuffix("%"), let percent = Double(text.dropLast()), percent.isFinite { return max(0, base * CGFloat(percent) / 100) }
+    return nil
+}
+/// `left`, `top`, `right` or `bottom`: a distance that may be negative, to reach outside the parent. A size may not.
+func insetDistance(_ value: Any?, base: CGFloat) -> CGFloat? {
+    if let number = number(value), number.isFinite { return number }
+    if let text = value as? String, text.hasSuffix("%"), let percent = Double(text.dropLast()), percent.isFinite { return base * CGFloat(percent) / 100 }
     return nil
 }
 func nativeText(_ node: [String: Any]) -> String {

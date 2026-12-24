@@ -871,6 +871,18 @@ final class CraftMacRuntime {
         macSvg2.transitionProgressOverride = nil
         animRenderer.finishActiveAnimation()
 
+        // An absolute view reaches outside its parent on any side. A size still may not be negative.
+        let outside = node("outside", "View", ["width": 100, "height": 50], [
+            node("outsideStart", "View", ["position": "absolute", "left": -4, "top": -2, "width": 20, "height": 10]),
+            node("outsideEnd", "View", ["position": "absolute", "right": -6, "bottom": "-10%", "width": 20, "height": 10]),
+            node("outsideWide", "View", ["position": "absolute", "left": -5, "right": -5, "top": 0, "height": -3]),
+        ])
+        animRenderer.render(node("root", "View", [:], [outside, heartNode, svgRingNode(dashOffset: 0)]))
+        animRenderer.root.layoutSubtreeIfNeeded()
+        require(animRenderer.boxes["outsideStart"]!.frame == CGRect(x: -4, y: -2, width: 20, height: 10), "a negative left and top must be kept")
+        require(animRenderer.boxes["outsideEnd"]!.frame == CGRect(x: 86, y: 45, width: 20, height: 10), "a negative right and bottom must be kept")
+        require(animRenderer.boxes["outsideWide"]!.frame == CGRect(x: -5, y: 0, width: 110, height: 0), "negative insets must widen a view, and a size must not go below zero")
+
         // craft.animation.play(timeline): every track on one clock, held at both ends, over the views as they are.
         var ended: [Bool] = []
         let timeline = CraftMacTimeline([
