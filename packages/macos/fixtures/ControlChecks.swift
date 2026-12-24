@@ -67,6 +67,7 @@ final class CraftMacRuntime {
         wrappingChecks(renderer)
         pillClipChecks(renderer)
         emptyPillChecks(renderer)
+        outlineClipChecks(renderer)
         require(runtime.errors.isEmpty, "The renderer reported an unsupported control: \(runtime.errors)")
         print("PASS native drawings, segmented controls, sliders and date pickers, tables, split views, suggestions")
     }
@@ -154,6 +155,25 @@ final class CraftMacRuntime {
         check("0%", 0, "on its first render")
         check("50%", 2, "after growing")
         check("0%", 0, "after emptying")
+    }
+
+    /// A ring is a shadow around a rounded box: the box must not clip it, on its first render or after a hover restyles it.
+    static func outlineClipChecks(_ renderer: CraftMacRenderer) {
+        let ring: [[String: Any]] = [["offsetX": 0, "offsetY": 0, "blurRadius": 0, "spreadDistance": 1, "color": "#ffffff"]]
+        renderer.render(node("root", "View", ["flexGrow": 1, "alignItems": "flex-start"], [
+            node("ringed", "View", ["width": 40, "height": 20, "borderRadius": 6, "boxShadow": ring], [node("ringed-child", "View", ["height": 20])]),
+            node("plain", "View", ["width": 40, "height": 20, "borderRadius": 6]),
+            node("hover-ring", "View", ["width": 40, "height": 20, "borderRadius": 6, "hoverStyle": ["boxShadow": ring]]),
+        ]))
+        renderer.root.window?.layoutIfNeeded(); renderer.root.layoutSubtreeIfNeeded()
+        for step in ["rendered", "styled again"] {
+            for id in ["ringed", "plain", "hover-ring"] {
+                let box = renderer.boxes[id]!
+                if step == "styled again" { box.applyAppearance(animated: false) }
+                require(box.layer?.masksToBounds == (id == "plain"), "\(id), \(step), \(id == "plain" ? "stopped clipping to its corners" : "clips the ring around it")")
+            }
+        }
+        require(renderer.boxes["ringed"]!.control?.layer?.masksToBounds == true, "A ringed box stopped clipping its content to its corners")
     }
 
     /// A strip of tabs beside the traffic lights: AppKit must not inset it by the title bar it sits under.

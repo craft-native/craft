@@ -1297,7 +1297,8 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         let hasStack = [style, style["hoverStyle"] as? [String: Any], style["pressStyle"] as? [String: Any]].contains {
             ($0?["boxShadow"] as? [[String: Any]])?.isEmpty == false
         }
-        if legacyShadow > 0 || hasStack {
+        drawsOutside = legacyShadow > 0 || hasStack
+        if drawsOutside {
             // Keep the content clipped independently of the outer shadows.
             layer?.masksToBounds = false; clipsToBounds = false
             if let inner = control, style["overflow"] as? String != "visible", (number(style["borderRadius"]) ?? 0) > 0 {
@@ -1823,6 +1824,14 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         return look
     }
 
+    /// Whether the box has a shadow or ring, now or on hover or press: it is drawn outside the box, so only the content is clipped.
+    private var drawsOutside = false
+    /// AppKit makes a view clip whenever its layer is given a corner radius, which cut the ring off a rounded box.
+    private func setCornerRadius(_ radius: CGFloat) {
+        layer?.cornerRadius = radius
+        if drawsOutside, clipsToBounds { clipsToBounds = false }
+    }
+
     private func resolvedCornerRadius(for look: [String: Any]) -> CGFloat {
         // A box with no width or height has no corners: Core Animation paints a radius left on it outside its bounds.
         min(max(0, number(look["borderRadius"]) ?? 0), max(0, min(bounds.width, bounds.height) / 2))
@@ -1832,7 +1841,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         guard let layer else { return }
         let target = resolvedCornerRadius(for: look)
         let from = (layer.presentation() ?? layer).cornerRadius
-        if layer.shadowOpacity == 0 {
+        if !drawsOutside {
             // From the radius as authored: a box styled before it has a size must still clip once it gets one.
             layer.masksToBounds = clipsToBounds || (number(look["borderRadius"]) ?? 0) > 0
         }
@@ -1857,7 +1866,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             }
         }
         CATransaction.begin(); CATransaction.setDisableActions(true)
-        layer.cornerRadius = target
+        setCornerRadius(target)
         gradient?.cornerRadius = target
         if let inner = control?.layer, inner.masksToBounds { inner.cornerRadius = target }
         if layer.shadowOpacity > 0, bounds.width > 0, bounds.height > 0 {
@@ -2622,7 +2631,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         // draws straight edge ticks along borders at `r = min(w, h) / 2`.
         let minEdge = min(bounds.width, bounds.height)
         let curve: CALayerCornerCurve = (minEdge > 0 && radius >= (minEdge / 2) - 0.5) ? .circular : .continuous
-        layer?.cornerRadius = radius
+        setCornerRadius(radius)
         layer?.cornerCurve = curve
         if (kind == "Text" || (kind == "TextInput" && (control as? NSTextField).map { !($0 is NSSearchField) && !$0.isBordered } == true)), let text = control as? NSTextField {
             let padding = textPadding
