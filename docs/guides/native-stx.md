@@ -536,6 +536,29 @@ its framework transitions plus `CraftNativeSurfaceTransition`, matched by
 (`strokeDashoffset`, `strokeWidth`, `opacity`, `strokeOpacity`, `fillOpacity`)
 on the UI thread.
 
+A choreographed scene (a launch transition, an intro) hands all of its motion
+over in one call. On macOS, where `craft.capabilities` includes
+`"animationTimeline"`, `craft.animation.play({ duration, tracks })` plays
+keyframes for many views on one clock, drawn by the system at the display's own
+rate even while the app is busy. A track names a view by `testID` or
+`transitionID` and moves its transform, `opacity`, `cornerRadius` and
+`backgroundColor`:
+
+```ts
+await craft.animation.play({
+  duration: 1.4,
+  tracks: [
+    { target: 'mark', keyframes: [{ offset: 0.5, translateX: 0 }, { offset: 1, translateX: 88 }] },
+    { target: 'title', keyframes: [{ offset: 0.5, opacity: 1 }, { offset: 1, opacity: 0 }] },
+  ],
+})
+```
+
+Values between keyframes are linear, two keyframes at one `offset` are a jump,
+and the last value holds until the view goes or another timeline takes it over.
+It resolves `true` when the timeline has ended, or `false` at once when no view
+has a track's target.
+
 Native screens have Web Audio: the standard `AudioContext` API, so code
 written for a page (synthesised music, breath tones, filtered noise) runs
 unchanged. On iOS (`CraftWebAudio.swift`) that is `AudioContext`
