@@ -1495,7 +1495,8 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             } else if let list = suggestions { list.close(); suggestions = nil }
         }
         if let picker = control as? NSPopUpButton {
-            let rawOptions = props["options"] as? [[String: Any]] ?? (node["children"] as? [[String: Any]] ?? []).map { child in
+            // `items` ({ label, value, disabled }) as on iOS and Android; `options` is the spelling macOS had first.
+            let rawOptions = props["items"] as? [[String: Any]] ?? props["options"] as? [[String: Any]] ?? (node["children"] as? [[String: Any]] ?? []).map { child in
                 ["value": (child["props"] as? [String: Any])?["value"] ?? nativeText(child), "label": nativeText(child)]
             }
             let old = picker.itemArray.map { $0.representedObject as? String ?? "" }
@@ -1510,6 +1511,9 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
                     picker.menu?.addItem(item)
                 }
             }
+            // AppKit enables every item that has an action to send unless the menu leaves that to its owner.
+            picker.menu?.autoenablesItems = false
+            for (index, option) in rawOptions.enumerated() { picker.item(at: index)?.isEnabled = option["disabled"] as? Bool != true }
             if let value = props["value"] ?? props["selectedValue"], let index = new.firstIndex(of: String(describing: value)) { picker.selectItem(at: index) }
             picker.isEnabled = props["disabled"] as? Bool != true
         }
