@@ -1009,6 +1009,14 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// The appearance to prepare the first screen in. NSApp does not exist yet, so the one the app was
+    /// left in, else the system's setting, stands in for AppKit's; launching checks it against AppKit's.
+    /// The system's alone drew an app kept light on a dark Mac twice: dark, then all of it again.
+    private var launchColorScheme: String {
+        guard preferredAppearance == "system" else { return preferredAppearance }
+        return UserDefaults.standard.string(forKey: "AppleInterfaceStyle") == "Dark" ? "dark" : "light"
+    }
+
     private func applyAppAppearance(_ preference: String) {
         switch preference {
         case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
@@ -1306,9 +1314,7 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
     /// launching take a few hundred milliseconds, most of them waiting, and the screen evaluates its
     /// bundle, mounts and sends its first requests meanwhile. Its tree is drawn when the window opens.
     func prepareMainScreen() {
-        // NSApp does not exist yet, so the system's setting stands in for AppKit's appearance;
-        // launching checks it against AppKit's.
-        preparedColorScheme = UserDefaults.standard.string(forKey: "AppleInterfaceStyle") == "Dark" ? "dark" : "light"
+        preparedColorScheme = launchColorScheme
         preparedMain = startScreen(route: initialRoute, options: mainOptions, viewport: CraftMacScene.contentSize(options: mainOptions, application: self, name: "main"), colorScheme: preparedColorScheme)
     }
     /// A menu command goes to the window it was chosen in (the key window), else the main one: with
