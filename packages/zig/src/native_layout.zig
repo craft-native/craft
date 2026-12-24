@@ -5,6 +5,11 @@
 //! leaving intrinsic measurement (especially text) to a platform callback.
 
 const std = @import("std");
+const builtin = @import("builtin");
+
+inline fn scratchAllocator() std.mem.Allocator {
+    return if (builtin.link_libc) std.heap.c_allocator else std.heap.page_allocator;
+}
 
 pub const Axis = enum {
     row,
@@ -345,6 +350,56 @@ pub const LayoutNodeInputV5 = extern struct {
 };
 
 const max_layout_nodes: usize = 65_536;
+const stack_layout_nodes: usize = 256;
+
+fn layoutTreeEntry(
+    comptime InputType: type,
+    comptime validateFn: anytype,
+    comptime styleFn: anytype,
+    viewport_width: f32,
+    viewport_height: f32,
+    nodes: [*]const InputType,
+    node_count: usize,
+    frames: [*]Frame,
+    frame_count: usize,
+) c_int {
+    if (node_count == 0 or node_count > max_layout_nodes or frame_count < node_count) return -1;
+
+    const input = nodes[0..node_count];
+    var visited_stack: [stack_layout_nodes]bool = undefined;
+    var tree_stack: [stack_layout_nodes]Node = undefined;
+    const use_stack = node_count <= stack_layout_nodes;
+    const alloc = scratchAllocator();
+
+    const visited = if (use_stack)
+        visited_stack[0..node_count]
+    else
+        alloc.alloc(bool, node_count) catch return -1;
+    defer if (!use_stack) alloc.free(visited);
+    @memset(visited, false);
+    if (!validateFn(input, 0, visited)) return -1;
+
+    const tree = if (use_stack)
+        tree_stack[0..node_count]
+    else
+        alloc.alloc(Node, node_count) catch return -1;
+    defer if (!use_stack) alloc.free(tree);
+    for (input, 0..) |item, index| {
+        const first = @as(usize, @intCast(item.first_child));
+        const count = @as(usize, @intCast(item.child_count));
+        tree[index] = .{
+            .style = styleFn(item.style),
+            .children = tree[first .. first + count],
+        };
+    }
+
+    const result = layout(
+        tree[0],
+        .{ .width = finiteNonNegative(viewport_width), .height = finiteNonNegative(viewport_height) },
+        frames[0..frame_count],
+    ) catch return -1;
+    return if (result == node_count) 0 else -1;
+}
 
 /// Resolve an entire native view tree using the same layout rules used by the
 /// host-neutral tests. Hosts may keep their platform measurement pass, flatten
@@ -360,31 +415,7 @@ pub export fn craft_native_layout_tree(
     frames: [*]Frame,
     frame_count: usize,
 ) callconv(.c) c_int {
-    if (node_count == 0 or node_count > max_layout_nodes or frame_count < node_count) return -1;
-
-    const input = nodes[0..node_count];
-    const visited = std.heap.page_allocator.alloc(bool, node_count) catch return -1;
-    defer std.heap.page_allocator.free(visited);
-    @memset(visited, false);
-    if (!validateLayoutTree(input, 0, visited)) return -1;
-
-    var tree = std.heap.page_allocator.alloc(Node, node_count) catch return -1;
-    defer std.heap.page_allocator.free(tree);
-    for (input, 0..) |item, index| {
-        const first = @as(usize, @intCast(item.first_child));
-        const count = @as(usize, @intCast(item.child_count));
-        tree[index] = .{
-            .style = layoutStyle(item.style),
-            .children = tree[first .. first + count],
-        };
-    }
-
-    const result = layout(
-        tree[0],
-        .{ .width = finiteNonNegative(viewport_width), .height = finiteNonNegative(viewport_height) },
-        frames[0..frame_count],
-    ) catch return -1;
-    return if (result == node_count) 0 else -1;
+    return layoutTreeEntry(LayoutNodeInput, validateLayoutTree, layoutStyle, viewport_width, viewport_height, nodes, node_count, frames, frame_count);
 }
 
 /// Versioned tree layout entry point with reverse main-axis support. Keep the
@@ -397,31 +428,7 @@ pub export fn craft_native_layout_tree_v2(
     frames: [*]Frame,
     frame_count: usize,
 ) callconv(.c) c_int {
-    if (node_count == 0 or node_count > max_layout_nodes or frame_count < node_count) return -1;
-
-    const input = nodes[0..node_count];
-    const visited = std.heap.page_allocator.alloc(bool, node_count) catch return -1;
-    defer std.heap.page_allocator.free(visited);
-    @memset(visited, false);
-    if (!validateLayoutTreeV2(input, 0, visited)) return -1;
-
-    var tree = std.heap.page_allocator.alloc(Node, node_count) catch return -1;
-    defer std.heap.page_allocator.free(tree);
-    for (input, 0..) |item, index| {
-        const first = @as(usize, @intCast(item.first_child));
-        const count = @as(usize, @intCast(item.child_count));
-        tree[index] = .{
-            .style = layoutStyleV2(item.style),
-            .children = tree[first .. first + count],
-        };
-    }
-
-    const result = layout(
-        tree[0],
-        .{ .width = finiteNonNegative(viewport_width), .height = finiteNonNegative(viewport_height) },
-        frames[0..frame_count],
-    ) catch return -1;
-    return if (result == node_count) 0 else -1;
+    return layoutTreeEntry(LayoutNodeInputV2, validateLayoutTreeV2, layoutStyleV2, viewport_width, viewport_height, nodes, node_count, frames, frame_count);
 }
 
 /// v3 tree layout entry point. It reuses the v2 payload shape but gives the
@@ -435,31 +442,7 @@ pub export fn craft_native_layout_tree_v3(
     frames: [*]Frame,
     frame_count: usize,
 ) callconv(.c) c_int {
-    if (node_count == 0 or node_count > max_layout_nodes or frame_count < node_count) return -1;
-
-    const input = nodes[0..node_count];
-    const visited = std.heap.page_allocator.alloc(bool, node_count) catch return -1;
-    defer std.heap.page_allocator.free(visited);
-    @memset(visited, false);
-    if (!validateLayoutTreeV2(input, 0, visited)) return -1;
-
-    var tree = std.heap.page_allocator.alloc(Node, node_count) catch return -1;
-    defer std.heap.page_allocator.free(tree);
-    for (input, 0..) |item, index| {
-        const first = @as(usize, @intCast(item.first_child));
-        const count = @as(usize, @intCast(item.child_count));
-        tree[index] = .{
-            .style = layoutStyleV3(item.style),
-            .children = tree[first .. first + count],
-        };
-    }
-
-    const result = layout(
-        tree[0],
-        .{ .width = finiteNonNegative(viewport_width), .height = finiteNonNegative(viewport_height) },
-        frames[0..frame_count],
-    ) catch return -1;
-    return if (result == node_count) 0 else -1;
+    return layoutTreeEntry(LayoutNodeInputV2, validateLayoutTreeV2, layoutStyleV3, viewport_width, viewport_height, nodes, node_count, frames, frame_count);
 }
 
 /// v4 tree layout entry point. It preserves v3's reverse/wrap-reverse bits
@@ -472,31 +455,7 @@ pub export fn craft_native_layout_tree_v4(
     frames: [*]Frame,
     frame_count: usize,
 ) callconv(.c) c_int {
-    if (node_count == 0 or node_count > max_layout_nodes or frame_count < node_count) return -1;
-
-    const input = nodes[0..node_count];
-    const visited = std.heap.page_allocator.alloc(bool, node_count) catch return -1;
-    defer std.heap.page_allocator.free(visited);
-    @memset(visited, false);
-    if (!validateLayoutTreeV4(input, 0, visited)) return -1;
-
-    var tree = std.heap.page_allocator.alloc(Node, node_count) catch return -1;
-    defer std.heap.page_allocator.free(tree);
-    for (input, 0..) |item, index| {
-        const first = @as(usize, @intCast(item.first_child));
-        const count = @as(usize, @intCast(item.child_count));
-        tree[index] = .{
-            .style = layoutStyleV4(item.style),
-            .children = tree[first .. first + count],
-        };
-    }
-
-    const result = layout(
-        tree[0],
-        .{ .width = finiteNonNegative(viewport_width), .height = finiteNonNegative(viewport_height) },
-        frames[0..frame_count],
-    ) catch return -1;
-    return if (result == node_count) 0 else -1;
+    return layoutTreeEntry(LayoutNodeInputV4, validateLayoutTreeV4, layoutStyleV4, viewport_width, viewport_height, nodes, node_count, frames, frame_count);
 }
 
 /// v5 tree layout entry point. It preserves v4's auto-row and reverse fields,
@@ -509,31 +468,7 @@ pub export fn craft_native_layout_tree_v5(
     frames: [*]Frame,
     frame_count: usize,
 ) callconv(.c) c_int {
-    if (node_count == 0 or node_count > max_layout_nodes or frame_count < node_count) return -1;
-
-    const input = nodes[0..node_count];
-    const visited = std.heap.page_allocator.alloc(bool, node_count) catch return -1;
-    defer std.heap.page_allocator.free(visited);
-    @memset(visited, false);
-    if (!validateLayoutTreeV5(input, 0, visited)) return -1;
-
-    var tree = std.heap.page_allocator.alloc(Node, node_count) catch return -1;
-    defer std.heap.page_allocator.free(tree);
-    for (input, 0..) |item, index| {
-        const first = @as(usize, @intCast(item.first_child));
-        const count = @as(usize, @intCast(item.child_count));
-        tree[index] = .{
-            .style = layoutStyleV5(item.style),
-            .children = tree[first .. first + count],
-        };
-    }
-
-    const result = layout(
-        tree[0],
-        .{ .width = finiteNonNegative(viewport_width), .height = finiteNonNegative(viewport_height) },
-        frames[0..frame_count],
-    ) catch return -1;
-    return if (result == node_count) 0 else -1;
+    return layoutTreeEntry(LayoutNodeInputV5, validateLayoutTreeV5, layoutStyleV5, viewport_width, viewport_height, nodes, node_count, frames, frame_count);
 }
 
 fn validateLayoutTree(input: []const LayoutNodeInput, index: usize, visited: []bool) bool {
@@ -1078,7 +1013,7 @@ fn craftNativeFlexRow(
         .shrink
     else
         .none;
-    const lambda = flexLambda(items[0..item_count], safe_available, safe_gap, mode);
+    const lambda = flexLambda(items[0..item_count], safe_available, safe_gap, free, grow_total, shrink_total, mode);
     var used = safe_gap * @as(f32, @floatFromInt(item_count - 1));
     for (items[0..item_count], 0..) |item, index| {
         const basis = finiteNonNegative(item.basis);
@@ -1142,8 +1077,37 @@ fn flexUsed(items: []const FlexItem, gap: f32, lambda: f32, mode: FlexMode) f32 
 /// close as possible to) the available line. This is equivalent to freezing
 /// bounded flex items one at a time, but does not allocate scratch buffers and
 /// therefore remains safe across the C ABI.
-fn flexLambda(items: []const FlexItem, available: f32, gap: f32, mode: FlexMode) f32 {
+fn flexLambda(
+    items: []const FlexItem,
+    available: f32,
+    gap: f32,
+    free: f32,
+    grow_total: f32,
+    shrink_total: f32,
+    mode: FlexMode,
+) f32 {
     if (mode == .none) return 0;
+
+    // Closed-form O(N) fast-path: when no item hits min/max bounds at the exact
+    // linear distribution scalar, return immediately instead of running 32+ binary-search passes.
+    const exact: f32 = switch (mode) {
+        .grow => free / grow_total,
+        .shrink => @min(@as(f32, 1), (-free) / shrink_total),
+        .none => 0,
+    };
+    if (std.math.isFinite(exact) and exact >= 0) {
+        var clamped = false;
+        for (items) |item| {
+            const basis = finiteNonNegative(item.basis);
+            const raw = flexRawSize(item, basis, exact, mode);
+            if (clampBounds(raw, item.min, item.max) != raw) {
+                clamped = true;
+                break;
+            }
+        }
+        if (!clamped) return exact;
+    }
+
     var low: f32 = 0;
     var high: f32 = if (mode == .shrink) 1 else 1;
     if (mode == .grow) {
@@ -1463,6 +1427,28 @@ fn resolveFlex(children: []const Node, direction: Axis, available: f32, gap: f32
         .none;
     if (mode == .none) return .{ .mode = .none, .lambda = 0, .direction = direction };
 
+    const exact: f32 = switch (mode) {
+        .grow => free / grow_total,
+        .shrink => @min(@as(f32, 1), (-free) / shrink_total),
+        .none => 0,
+    };
+    if (std.math.isFinite(exact) and exact >= 0) {
+        var clamped = false;
+        for (children) |child| {
+            const basis = childMainBasis(child, direction);
+            const raw = switch (mode) {
+                .grow => basis + exact * positiveGrow(child.style.flex_grow),
+                .shrink => basis - exact * positiveShrink(child.style.flex_shrink) * basis,
+                .none => basis,
+            };
+            if (clampMain(child, direction, raw) != raw) {
+                clamped = true;
+                break;
+            }
+        }
+        if (!clamped) return .{ .mode = mode, .lambda = exact, .direction = direction };
+    }
+
     var low: f32 = 0;
     var high: f32 = if (mode == .shrink) 1 else 1;
     if (mode == .grow) {
@@ -1499,8 +1485,14 @@ fn layoutGrid(
     const cell_width = available_width / @as(f32, @floatFromInt(column_count));
     const natural_rows = if (node.children.len == 0) 0 else (node.children.len + column_count - 1) / column_count;
     const row_count = @max(natural_rows, @as(usize, @intCast(node.style.grid_rows orelse 0)));
-    const row_heights = std.heap.page_allocator.alloc(f32, row_count) catch return error.FrameBufferTooSmall;
-    defer std.heap.page_allocator.free(row_heights);
+    var row_heights_stack: [64]f32 = undefined;
+    const use_stack = row_count <= row_heights_stack.len;
+    const alloc = scratchAllocator();
+    const row_heights = if (use_stack)
+        row_heights_stack[0..row_count]
+    else
+        alloc.alloc(f32, row_count) catch return error.FrameBufferTooSmall;
+    defer if (!use_stack) alloc.free(row_heights);
     for (0..row_count) |row| {
         var track = gridRowHeight(node, row, column_count);
         if (node.style.grid_rows != null) {

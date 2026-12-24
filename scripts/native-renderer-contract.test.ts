@@ -1030,7 +1030,8 @@ describe('native renderer component contract', () => {
     expect(nativeLayout).toContain('pub export fn craft_native_layout_tree_v3(')
     expect(nativeLayout).toContain('test "v2 tree layout mirrors reverse main-axis children"')
     expect(nativeLayout).toContain('test "v3 tree layout mirrors wrapped cross-axis lines"')
-    expect(nativeLayout).toContain('validateLayoutTree(input, 0, visited)')
+    expect(nativeLayout).toContain('layoutTreeEntry(LayoutNodeInput, validateLayoutTree, layoutStyle,')
+    expect(nativeLayout).toContain('if (!validateFn(input, 0, visited)) return -1')
     expect(nativeLayout).toContain('test "recurses across row and column axes without host concepts"')
     expect(nativeLayout).toContain('test "uses host-measured intrinsic dimensions in flex, wrap, and grid trees"')
     expect(nativeLayout).toContain('test "aligns baseline children from host measurements"')
@@ -6507,6 +6508,11 @@ describe('targeted native mutation O(1) hot paths and benchmark cache hygiene', 
 
     expect(zigMacos).toContain('try loadHTMLInWebView(webview, h);\n        }\n        startup_timing.mark(.load_started);')
     expect(zigMacos).toContain('fn addCachedUserScriptSource(')
+
+    const nativeLayout = readFileSync(join(root, 'packages/zig/src/native_layout.zig'), 'utf8')
+    expect(nativeLayout).toContain('const stack_layout_nodes: usize = 256;')
+    expect(nativeLayout).toContain('fn layoutTreeEntry(')
+    expect(nativeLayout).not.toContain('std.heap.page_allocator.alloc(')
 
     expect(benchmarksWorkflow).toContain('packages/zig/.zig-cache')
     expect(benchmarksWorkflow).not.toContain('packages/zig/zig-cache')
