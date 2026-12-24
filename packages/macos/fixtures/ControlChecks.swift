@@ -66,6 +66,7 @@ final class CraftMacRuntime {
         decodedNumberChecks(renderer)
         wrappingChecks(renderer)
         pillClipChecks(renderer)
+        emptyPillChecks(renderer)
         require(runtime.errors.isEmpty, "The renderer reported an unsupported control: \(runtime.errors)")
         print("PASS native drawings, segmented controls, sliders and date pickers, tables, split views, suggestions")
     }
@@ -128,6 +129,31 @@ final class CraftMacRuntime {
                 require(layer.cornerRadius <= half, "\(id) clips its content with a radius of \(layer.cornerRadius) in a box \(half * 2) tall")
             }
         }
+    }
+
+    /// The fill of a progress bar at 0%: a pill with no width has no corners to round. Core Animation paints a radius left on it
+    /// outside its bounds, which filled the whole track.
+    static func emptyPillChecks(_ renderer: CraftMacRenderer) {
+        func bar(_ width: String) -> [String: Any] {
+            node("root", "View", ["flexGrow": 1, "flexDirection": "column"], [
+                node("track", "View", ["height": 4, "borderRadius": 9999, "overflow": "hidden"], [
+                    node("fill", "View", ["width": width, "height": 4, "borderRadius": 9999, "backgroundColor": "#cf222e"]),
+                ]),
+            ])
+        }
+        func check(_ width: String, _ radius: CGFloat, _ moment: String) {
+            renderer.render(bar(width))
+            renderer.root.window?.layoutIfNeeded(); renderer.root.layoutSubtreeIfNeeded()
+            let fill = renderer.boxes["fill"]!
+            for step in ["laid out", "styled again"] {
+                if step == "styled again" { fill.applyAppearance(animated: false) }
+                require(fill.layer?.cornerRadius == radius, "A \(width) bar \(moment), \(step), has a radius of \(fill.layer?.cornerRadius ?? -1)")
+                require(fill.layer?.masksToBounds == true, "A \(width) bar \(moment), \(step), stopped clipping to its corners")
+            }
+        }
+        check("0%", 0, "on its first render")
+        check("50%", 2, "after growing")
+        check("0%", 0, "after emptying")
     }
 
     /// A strip of tabs beside the traffic lights: AppKit must not inset it by the title bar it sits under.

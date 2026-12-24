@@ -1824,9 +1824,8 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
     }
 
     private func resolvedCornerRadius(for look: [String: Any]) -> CGFloat {
-        let raw = max(0, number(look["borderRadius"]) ?? 0)
-        let limit = min(bounds.width, bounds.height) / 2
-        return limit > 0 ? min(raw, limit) : raw
+        // A box with no width or height has no corners: Core Animation paints a radius left on it outside its bounds.
+        min(max(0, number(look["borderRadius"]) ?? 0), max(0, min(bounds.width, bounds.height) / 2))
     }
 
     private func applyCornerRadius(_ look: [String: Any], _ duration: CFTimeInterval) {
@@ -1834,7 +1833,8 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         let target = resolvedCornerRadius(for: look)
         let from = (layer.presentation() ?? layer).cornerRadius
         if layer.shadowOpacity == 0 {
-            layer.masksToBounds = clipsToBounds || target > 0
+            // From the radius as authored: a box styled before it has a size must still clip once it gets one.
+            layer.masksToBounds = clipsToBounds || (number(look["borderRadius"]) ?? 0) > 0
         }
         if duration > 0, abs(from - target) > 0.01 {
             let animation = CABasicAnimation(keyPath: "cornerRadius")
