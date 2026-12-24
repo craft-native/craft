@@ -1,5 +1,15 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.606...v0.0.607)
+
+## 🐛 Bug Fixes
+
+- **macos**: stop a rounded box clipping its own ring and shadow ([b7ffc55](https://github.com/craft-native/craft/commit/b7ffc55)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.605...v0.0.606)
 
 ## 🚀 Features
