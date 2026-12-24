@@ -30,6 +30,7 @@ final class CraftMacRuntime {
     static func node(_ id: String, _ type: String = "View", _ style: [String: Any] = [:], _ children: [Any] = [], props: [String: Any] = [:], events: [String: String] = [:]) -> [String: Any] {
         ["id": id, "type": type, "style": style, "props": props, "children": children, "events": events]
     }
+    static func httpDate() -> String { let format = DateFormatter(); format.locale = Locale(identifier: "en_US_POSIX"); format.timeZone = TimeZone(identifier: "GMT"); format.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"; return format.string(from: Date()) }
     static func near(_ a: Double, _ b: Double, _ tolerance: Double) -> Bool { abs(a - b) <= tolerance }
     static func call(_ method: String, _ options: [String: Any], _ renderer: CraftMacRenderer) -> String? {
         var failure: String?
@@ -110,15 +111,66 @@ final class CraftMacRuntime {
         renderer.render(screen(fit: true))
         require(map.tileOverlayTemplate == nil, "A removed tile overlay stayed")
 
-        // A vector style or tileset is refused once, with what to do instead (#621); headers reach the tile overlay.
+        // A vector style is drawn in place of Apple's map (#682). Its files answer from the map's own cache here.
         runtime.events.removeAll()
-        renderer.render(screen(fit: true, extra: ["styleUrl": "https://tiles.example.test/style.json"]))
-        renderer.render(screen(fit: true, extra: ["styleUrl": "https://tiles.example.test/style.json"]))
-        let refusals = runtime.events.filter { $0.0 == "map-error" }
-        require(refusals.count == 1 && refusals[0].1["code"] as? String == "UNSUPPORTED_SOURCE" && refusals[0].1["url"] as? String == "https://tiles.example.test/style.json"
-            && (refusals[0].1["message"] as? String ?? "").contains("tileOverlay"), "A vector style was not refused once with a way forward: \(refusals.map { $0.1 })")
-        renderer.render(screen(fit: true, extra: ["vectorTiles": ["url": "https://tiles.example.test/tiles.json"]]))
-        require(runtime.events.last?.1["url"] as? String == "https://tiles.example.test/tiles.json", "vectorTiles was not refused")
+        let host = "https://vector.example.test"
+        func serve(_ path: String, _ body: Data) {
+            let url = URL(string: host + path)!, headers = ["Cache-Control": "max-age=86400", "Date": httpDate(), "Content-Type": "application/json"]
+            CraftMacCachedTileOverlay.session.configuration.urlCache?.storeCachedResponse(CachedURLResponse(response: HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: headers)!, data: body), for: URLRequest(url: url))
+        }
+        serve("/style.json", Data("""
+        {"version":8,"sources":{"base":{"type":"vector","url":"/tiles.json"}},"layers":[
+          {"id":"bg","type":"background","paint":{"background-color":"red"}},{"id":"hills","type":"hillshade","source":"base"},
+          {"id":"water","type":"fill","source":"base","source-layer":"water","paint":{"fill-color":"blue"}}]}
+        """.utf8))
+        serve("/tiles.json", Data(#"{"tiles":["\#(host)/{z}/{x}/{y}.pbf","\#(host)/{z}/{x}/{y}.pbf"],"maxzoom":3,"attribution":"&copy; <b>Example</b>"}"#.utf8))
+        // One layer, "water": a square over the top left quarter of tile 3/4/2.
+        let square: [UInt8] = [9, 0, 0, 26, 0x80, 0x20, 0, 0, 0x80, 0x20, 0xff, 0x1f, 0, 15], feature: [UInt8] = [24, 3, 34, UInt8(square.count)] + square
+        let layer: [UInt8] = [10, 5] + Array("water".utf8) + [18, UInt8(feature.count)] + feature + [40, 0x80, 0x20]
+        serve("/3/4/2.pbf", Data([26, UInt8(layer.count)] + layer))
+        let vector: [String: Any] = ["styleUrl": host + "/style.json", "requestHeaders": ["X-Key": "1"]]
+        renderer.render(screen(fit: true, extra: vector))
+        require(wait { map.vectorOverlay != nil }, "A vector style was not loaded: \(runtime.events)")
+        let drawn = map.vectorOverlay!
+        renderer.render(screen(fit: true, extra: vector))
+        settle()
+        require(map.vectorOverlay === drawn && map.overlays.first === drawn, "An unchanged style was loaded again, or covers the screen's own lines")
+        require(!map.attribution.isHidden && map.attribution.stringValue == "© Example", "The style's credit does not show: \(map.attribution.stringValue)")
+        // The map asks for tiles this host does not have as well; those failures are their own problem.
+        let notDrawn = runtime.events.filter { $0.0 == "map-error" && $0.1["code"] as? String != "TILE_LOAD_FAILED" }
+        require(notDrawn.count == 1 && notDrawn[0].1["code"] as? String == "UNSUPPORTED_STYLE" && (notDrawn[0].1["message"] as? String ?? "").contains("hills"), "A layer that is not drawn was not named once: \(notDrawn.map { $0.1 })")
+        require(drawn.headers(URL(string: host + "/3/4/2.pbf")!) == ["X-Key": "1"] && drawn.headers(URL(string: "https://fonts.example.test/x")!).isEmpty, "The headers go to the wrong hosts")
+        require(drawn.tileSize.width == 1024, "MapKit asks for tiles a zoom deeper than the style's")
+        // Zoom 4 is past the tileset's last: its tile is a quarter of 3/4/2, the one the square fills.
+        for (path, expected) in [(MKTileOverlayPath(x: 4, y: 2, z: 3, contentScaleFactor: 2), "half"), (MKTileOverlayPath(x: 8, y: 4, z: 4, contentScaleFactor: 1), "water"), (MKTileOverlayPath(x: 9, y: 5, z: 4, contentScaleFactor: 1), "land")] {
+            var tile: NSBitmapImageRep?, offMain = false
+            drawn.loadTile(at: path) { data, _ in let main = Thread.isMainThread, image = data.flatMap(NSBitmapImageRep.init(data:)); DispatchQueue.main.async { offMain = !main; tile = image } }
+            require(wait { tile != nil }, "The tile \(path) was not drawn")
+            let side = tile!.pixelsWide
+            func blue(_ x: Int, _ y: Int) -> Bool { (tile!.colorAt(x: x, y: y)?.blueComponent ?? 0) > 0.9 && (tile!.colorAt(x: x, y: y)?.redComponent ?? 1) < 0.1 }
+            require(side == Int(724 * path.contentScaleFactor) && offMain, "The tile is \(side) pixels wide, or was drawn on the main thread")
+            require(blue(side / 4, side / 4) == (expected != "land") && blue(side * 3 / 4, side * 3 / 4) == (expected == "water"), "The tile \(path) does not show \(expected)")
+        }
+        // Tiles without layers draw the plain style, and its credit goes when it does.
+        renderer.render(screen(fit: true, extra: ["vectorTiles": ["tiles": [host + "/{z}/{x}/{y}.pbf"], "attribution": "© Tiles"]]))
+        require(wait { map.vectorOverlay != nil && map.vectorOverlay !== drawn } && map.attribution.stringValue == "© Tiles" && map.vectorOverlay!.style.layers.contains { $0.id == "road" }, "vectorTiles did not draw the plain style")
+        renderer.render(screen(fit: true))
+        require(map.vectorOverlay == nil && map.attribution.isHidden, "A removed style stayed")
+        // Refused before anything is asked for, once for each problem.
+        for (extra, code, url) in [
+            (["styleUrl": "http://vector.example.test/style.json"], "INVALID_SOURCE", "http://vector.example.test/style.json"),
+            (["vectorTiles": ["tiles": [host + "/{z}/{x}.pbf"]]], "INVALID_SOURCE", host + "/{z}/{x}.pbf"),
+            (["vectorTiles": [String: Any]()], "INVALID_SOURCE", nil),
+        ] as [([String: Any], String, String?)] {
+            runtime.events.removeAll()
+            renderer.render(screen(fit: true, extra: extra)); renderer.render(screen(fit: true, extra: extra))
+            let problems = runtime.events.filter { $0.0 == "map-error" && $0.1["code"] as? String != "TILE_LOAD_FAILED" }
+            require(problems.count == 1 && problems[0].1["code"] as? String == code && problems[0].1["url"] as? String == url && map.vectorOverlay == nil, "\(extra) was not refused once: \(problems.map { $0.1 })")
+        }
+        serve("/broken.json", Data("[]".utf8)); runtime.events.removeAll()
+        renderer.render(screen(fit: true, extra: ["styleUrl": host + "/broken.json"]))
+        require(wait { runtime.events.contains { $0.1["code"] as? String == "STYLE_LOAD_FAILED" } } && map.vectorOverlay == nil, "A broken style was not reported")
+
         let credited: [String: Any] = ["urlTemplate": "https://tiles.example.test/{z}/{x}/{y}.png", "attribution": "© Example"]
         renderer.render(screen(fit: true, extra: ["tileOverlay": credited, "requestHeaders": ["Authorization": "Bearer abc", "X-Key": "1"]]))
         require(map.tileOverlayHeaders == ["Authorization": "Bearer abc", "X-Key": "1"], "requestHeaders did not reach the tile overlay: \(map.tileOverlayHeaders)")
