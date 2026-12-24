@@ -243,6 +243,154 @@ fun main() {
 }
 `)
   }, 180_000)
+
+  it('passes NativeMutationTest and field-level CoW / incremental reachability edge cases on real org.json', async () => {
+    const mutationSource = readFileSync(join(import.meta.dir, '../templates/CraftNativeMutation.kt.template'), 'utf8')
+      .replace(/^package \{\{PACKAGE_NAME\}\}\n/, '')
+    const nativeMutationTest = readFileSync(join(import.meta.dir, '../fixtures/native-navigation/NativeMutationTest.kt'), 'utf8')
+      .replace(/^package [^\n]+\n/, '')
+
+    await runKotlinFixture(`
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.fail
+import org.junit.Test
+
+${mutationSource.replace(/^import org\.json\.(?:JSONArray|JSONObject)\n/gm, '')}
+
+${nativeMutationTest.replace(/^import [^\n]+\n/gm, '')}
+
+fun main() {
+    val suite = NativeMutationTest()
+    suite.materializesTheCommittedRootWithoutAssumingItsProtocolId()
+    suite.appliesAllOperationsWithStableOrdering()
+    suite.preservesAuthoredKeysAcrossImportCreationUpdatesAndMoves()
+    suite.reparentsChildAcrossParentsAtomically()
+    suite.replacesKeyedListChildrenAtomically()
+    suite.reparentingRetainsThePopupSubtreeAndAuthoredKeys()
+    suite.rejectsWholeBatchWithDeterministicFailure()
+    suite.rejectsInvalidTreeShapesWithoutAdvancingRevision()
+    suite.keepsMapOverlayParentsAddressableForTargetedUpdates()
+
+    // Adversarial edge cases for single-slot staging, field-level CoW, and O(1) incremental reachability
+    val doc = CraftNativeMutationDocument()
+    doc.replace(JSONObject("""
+        {"id":"root","type":"View","props":{"role":"root"},"style":{"padding":4},"events":{"onLayout":"l"},"children":[
+          {"id":"mid","type":"View","props":{"tag":"mid"},"style":{"margin":2},"children":[
+            {"id":"a","type":"Text","props":{"text":"A"},"style":{"fontSize":12},"events":{"onPress":"pa"},"children":["A"]},
+            {"id":"b","type":"Text","props":{"text":"B"},"style":{"fontSize":14},"children":["B"]}
+          ]}
+        ]}
+    """.trimIndent()))
+
+    fun batch(rev: Int, ops: String) = JSONObject("""
+        {"version":1,"batchId":"edge-$rev","baseRevision":${'$'}{rev - 1},"revision":$rev,"operations":$ops}
+    """.trimIndent())
+
+    // 1. Field-level CoW rollback: mutate props, style, events, children across multiple ops then fail
+    val beforeA = doc.node("a")!!
+    var rolledBack = false
+    try {
+        doc.apply(batch(1, """[
+            {"op":"updateNode","id":"a","patch":{"props":{"text":"Mutated"}}},
+            {"op":"updateNode","id":"a","patch":{"style":{"fontSize":99},"events":{"onPress":"changed"},"children":["Mutated"]}},
+            {"op":"updateNode","id":"b","patch":{"props":{"text":"B2"}}},
+            {"op":"updateNode","id":"missing","patch":{"props":{}}}
+        ]"""))
+    } catch (e: CraftNativeMutationFailure) {
+        rolledBack = e.code == "UNKNOWN_NODE" && e.operationIndex == 3
+    }
+    check(rolledBack)
+    check(doc.node("a")!!.getJSONObject("props").getString("text") == "A")
+    check(doc.node("a")!!.getJSONObject("style").getInt("fontSize") == 12)
+    check(doc.node("a")!!.getJSONObject("events").getString("onPress") == "pa")
+    check(doc.node("a")!!.getJSONArray("children").getString(0) == "A")
+    check(beforeA.getJSONObject("props").getString("text") == "A")
+
+    // 2. Detached 2-node subtree (parent+child created and linked, but never attached to root)
+    var detachedSubtreeRejected = false
+    try {
+        doc.apply(batch(1, """[
+            {"op":"createNode","id":"orphan-p","node":{"type":"View"}},
+            {"op":"createNode","id":"orphan-c","node":{"type":"Text","text":"Hi"}},
+            {"op":"insertChild","parentId":"orphan-p","childId":"orphan-c","index":0}
+        ]"""))
+    } catch (e: CraftNativeMutationFailure) {
+        detachedSubtreeRejected = e.code == "INVALID_TREE" && e.operationIndex == null
+    }
+    check(detachedSubtreeRejected)
+    check(!doc.containsNode("orphan-p") && !doc.containsNode("orphan-c"))
+
+    // 3. Detached node + removeNode(root) must fail with MISSING_ROOT
+    var missingRootRejected = false
+    try {
+        doc.apply(batch(1, """[
+            {"op":"createNode","id":"orphan","node":{"type":"Text"}},
+            {"op":"removeNode","id":"root"}
+        ]"""))
+    } catch (e: CraftNativeMutationFailure) {
+        missingRootRejected = e.code == "MISSING_ROOT"
+    }
+    check(missingRootRejected)
+    check(doc.containsNode("root"))
+
+    // 4. replaceChildren cycle precedence: ancestor with non-null parent must fail with CYCLE (not NODE_ATTACHED)
+    doc.apply(batch(1, """[
+        {"op":"createNode","id":"leaf-container","node":{"type":"View"}},
+        {"op":"insertChild","parentId":"mid","childId":"leaf-container","index":2}
+    ]"""))
+    var cyclePrecedence = false
+    try {
+        doc.apply(batch(2, """[
+            {"op":"replaceChildren","parentId":"leaf-container","children":["mid"]}
+        ]"""))
+    } catch (e: CraftNativeMutationFailure) {
+        cyclePrecedence = e.code == "CYCLE" && e.operationIndex == 0
+    }
+    check(cyclePrecedence)
+
+    // 5. Remove + recreate same ID in one batch (attached succeeds; unattached fails with INVALID_TREE)
+    var reuseUnattachedFailed = false
+    try {
+        doc.apply(batch(2, """[
+            {"op":"removeNode","id":"b"},
+            {"op":"createNode","id":"b","node":{"type":"Text","text":"Detached B"}}
+        ]"""))
+    } catch (e: CraftNativeMutationFailure) {
+        reuseUnattachedFailed = e.code == "INVALID_TREE"
+    }
+    check(reuseUnattachedFailed)
+    check(doc.node("b")!!.getJSONArray("children").getString(0) == "B")
+
+    val vRootBefore = doc.nodeVersion("root")!!
+    val vMidBefore = doc.nodeVersion("mid")!!
+    doc.apply(batch(2, """[
+        {"op":"removeNode","id":"b"},
+        {"op":"createNode","id":"b","node":{"type":"Text","text":"Reborn B"}},
+        {"op":"replaceChildren","parentId":"mid","children":["b","a","leaf-container"]}
+    ]"""))
+    check(doc.node("b")!!.getJSONArray("children").getString(0) == "Reborn B")
+    check(doc.nodeVersion("root")!! > vRootBefore)
+    check(doc.nodeVersion("mid")!! > vMidBefore)
+    check(doc.nodeVersion("b")!! == doc.nodeVersion("root")!!)
+
+    // 6. Pure reorder + double replaceChildren in one batch + ancestor version bump on multi-sibling update
+    val vRootBefore3 = doc.nodeVersion("root")!!
+    doc.apply(batch(3, """[
+        {"op":"replaceChildren","parentId":"mid","children":["leaf-container","a","b"]},
+        {"op":"replaceChildren","parentId":"mid","children":["a","b"]}
+    ]"""))
+    check(!doc.containsNode("leaf-container"))
+    check(doc.nodeVersion("root")!! > vRootBefore3)
+    val midKids = doc.node("mid")!!.getJSONArray("children")
+    check(midKids.length() == 2 && midKids.getJSONObject(0).getString("id") == "a" && midKids.getJSONObject(1).getString("id") == "b")
+
+    println("PASS NativeMutationTest + adversarial CoW/reachability edge cases")
+}
+`, ['org.json:json:20240303', 'junit:junit:4.13.2'])
+  }, 180_000)
 })
 
 describe('Android minimalism', () => {

@@ -6489,6 +6489,9 @@ describe('targeted native mutation O(1) hot paths and benchmark cache hygiene', 
     expect(androidMutation).toContain('fun isSingleNonModalComponentWrapper(id: String): Boolean')
     expect(androidMutation).toContain('val ALLOWED_PATCH_FIELDS = setOf("props", "style", "events", "children", "text")')
     expect(androidMutation).toContain('if (!kept.add(childId)) fail("DUPLICATE_CHILD"')
+    expect(androidMutation).toContain('fun hasDetachedNodes(): Boolean')
+    expect(androidMutation).toContain('fun mutableProps(id: String, node: Node): JSONObject')
+    expect(androidMutation).toContain('private fun removeSubtree(id: String, nodes: StagedNodes)')
     expect(androidActivity).toContain('if (!screen.mutations.isSingleNonModalComponentWrapper(parentId)) break')
 
     expect(iosMutation).toContain('private static let allowedPatchFields: Set<String>')
