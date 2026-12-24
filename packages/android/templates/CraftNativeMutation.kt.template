@@ -144,7 +144,9 @@ class CraftNativeMutationDocument {
         val staged = StagedNodes(nodes)
         var candidateRoot = rootId
         val updatedNodeIds = mutableListOf<String>()
+        val updatedSet = HashSet<String>()
         val affectedNodeIds = mutableListOf<String>()
+        val affectedSet = HashSet<String>()
         var requiresFullRender = false
         // Only an operation that adds, moves or removes nodes can leave one unreachable.
         var reshaped = false
@@ -165,34 +167,34 @@ class CraftNativeMutationDocument {
                     "updateNode" -> {
                         updateNode(operation, staged)
                         operation.optString("id").let {
-                            if (it !in updatedNodeIds) updatedNodeIds.add(it)
-                            if (it !in affectedNodeIds) affectedNodeIds.add(it)
+                            if (updatedSet.add(it)) updatedNodeIds.add(it)
+                            if (affectedSet.add(it)) affectedNodeIds.add(it)
                         }
                     }
                     "insertChild" -> {
                         insertChild(operation, staged)
-                        operation.optString("parentId").takeIf { it !in affectedNodeIds }?.let { affectedNodeIds.add(it) }
+                        operation.optString("parentId").let { if (affectedSet.add(it)) affectedNodeIds.add(it) }
                     }
                     "moveChild" -> {
                         moveChild(operation, staged)
-                        operation.optString("parentId").takeIf { it !in affectedNodeIds }?.let { affectedNodeIds.add(it) }
+                        operation.optString("parentId").let { if (affectedSet.add(it)) affectedNodeIds.add(it) }
                     }
                     "reparentChild" -> {
                         val previousParent = reparentChild(operation, staged)
-                        operation.optString("parentId").takeIf { it !in affectedNodeIds }?.let { affectedNodeIds.add(it) }
-                        previousParent.takeIf { it !in affectedNodeIds }?.let { affectedNodeIds.add(it) }
+                        operation.optString("parentId").let { if (affectedSet.add(it)) affectedNodeIds.add(it) }
+                        if (affectedSet.add(previousParent)) affectedNodeIds.add(previousParent)
                         // A child crossing parents needs the committed tree to
                         // be reconciled so the host can move its existing view.
                         requiresFullRender = true
                     }
                     "replaceChildren" -> {
                         val parentId = replaceChildren(operation, staged)
-                        if (parentId !in affectedNodeIds) affectedNodeIds.add(parentId)
+                        if (affectedSet.add(parentId)) affectedNodeIds.add(parentId)
                     }
                     "removeNode" -> {
                         val parent = staged[operation.optString("id")]?.parent
                         if (parent == null) requiresFullRender = true
-                        else if (parent !in affectedNodeIds) affectedNodeIds.add(parent)
+                        else if (affectedSet.add(parent)) affectedNodeIds.add(parent)
                         candidateRoot = removeNode(operation, staged, candidateRoot)
                     }
                     else -> fail("UNKNOWN_OPERATION", "unsupported operation $name")
@@ -290,8 +292,14 @@ class CraftNativeMutationDocument {
         if (!nodes.containsKey(id)) fail("UNKNOWN_NODE", "node $id does not exist")
         val patch = operation.opt("patch") as? JSONObject
             ?: fail("INVALID_PATCH", "updateNode.patch must be an object")
-        val allowed = setOf("props", "style", "events", "children", "text")
-        val unknown = patch.keys().asSequence().filter { it !in allowed }.sorted().firstOrNull()
+        var unknown: String? = null
+        val keys = patch.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            if (key !in ALLOWED_PATCH_FIELDS && (unknown == null || key < unknown)) {
+                unknown = key
+            }
+        }
         if (unknown != null) fail("INVALID_PATCH", "unsupported patch field $unknown")
         val node = nodes.mutable(id) ?: fail("UNKNOWN_NODE", "node $id does not exist")
         if (patch.has("props")) mergePatch(node.props, patch.opt("props"))
@@ -365,13 +373,14 @@ class CraftNativeMutationDocument {
         if (!acceptsChildren(parentRead.type)) fail("INVALID_PARENT", "node $parentId cannot contain child nodes")
         val values = operation.optJSONArray("children")
             ?: fail("INVALID_CHILDREN", "replaceChildren.children must be an array")
-        val childIds = mutableListOf<String>()
+        val childIds = ArrayList<String>(values.length())
+        val kept = HashSet<String>(values.length())
         for (index in 0 until values.length()) {
             val childId = values.opt(index) as? String
             if (childId.isNullOrBlank()) {
                 fail("INVALID_CHILDREN", "replaceChildren.children must contain non-empty ids")
             }
-            if (childId in childIds) fail("DUPLICATE_CHILD", "child $childId appears more than once")
+            if (!kept.add(childId)) fail("DUPLICATE_CHILD", "child $childId appears more than once")
             val child = nodes[childId] ?: fail("UNKNOWN_NODE", "node $childId does not exist")
             if (childId == parentId || isAncestor(childId, parentId, nodes)) {
                 fail("CYCLE", "attaching node $childId would create a cycle")
@@ -382,9 +391,9 @@ class CraftNativeMutationDocument {
             childIds.add(childId)
         }
         val parent = nodes.mutable(parentId)!!
-        val kept = childIds.toHashSet()
         parent.children.filterNot { it in kept }.forEach { childId ->
-            (descendants(childId, nodes) + childId).forEach { nodes.remove(it) }
+            descendants(childId, nodes).forEach { nodes.remove(it) }
+            nodes.remove(childId)
         }
         parent.children = childIds
         childIds.forEach { childId ->
@@ -401,7 +410,8 @@ class CraftNativeMutationDocument {
         val id = requiredId(operation, "id", "removeNode")
         val node = nodes[id] ?: fail("UNKNOWN_NODE", "node $id does not exist")
         node.parent?.let { parentId -> nodes.mutable(parentId)?.children?.remove(id) }
-        (descendants(id, nodes) + id).forEach { nodes.remove(it) }
+        descendants(id, nodes).forEach { nodes.remove(it) }
+        nodes.remove(id)
         return if (root == id) null else root
     }
 
@@ -441,6 +451,7 @@ class CraftNativeMutationDocument {
     private fun acceptsChildren(type: String): Boolean = type in CONTAINER_TYPES
 
     private companion object {
+        val ALLOWED_PATCH_FIELDS = setOf("props", "style", "events", "children", "text")
         val CONTAINER_TYPES = setOf(
             "View", "SafeAreaView", "ScrollView", "KeyboardAvoidingView", "Modal", "Pressable",
             "TouchableOpacity", "TouchableHighlight", "ImageBackground", "FlatList", "SectionList",

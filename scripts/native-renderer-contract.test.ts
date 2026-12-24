@@ -6486,6 +6486,8 @@ describe('targeted native mutation O(1) hot paths and benchmark cache hygiene', 
     const binarySizeWorkflow = readFileSync(join(root, '.github/workflows/binary-size.yml'), 'utf8')
 
     expect(androidMutation).toContain('fun isSingleNonModalComponentWrapper(id: String): Boolean')
+    expect(androidMutation).toContain('val ALLOWED_PATCH_FIELDS = setOf("props", "style", "events", "children", "text")')
+    expect(androidMutation).toContain('if (!kept.add(childId)) fail("DUPLICATE_CHILD"')
     expect(androidActivity).toContain('if (!screen.mutations.isSingleNonModalComponentWrapper(parentId)) break')
 
     expect(iosMutation).toContain('private static let allowedPatchFields: Set<String>')
