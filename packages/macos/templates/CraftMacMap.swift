@@ -931,8 +931,7 @@ final class CraftMacMapView: MKMapView, MKMapViewDelegate {
     // MARK: Values
 
     static func numeric(_ value: Any?) -> Double? {
-        if value is Bool { return nil }
-        if let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() { let double = number.doubleValue; return double.isFinite ? double : nil }
+        if let number = craftNativeNumber(value) { let double = number.doubleValue; return double.isFinite ? double : nil }
         if let text = value as? String, let double = Double(text), double.isFinite { return double }
         return nil
     }

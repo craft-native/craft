@@ -61,8 +61,25 @@ final class CraftMacRuntime {
         splitChecks(renderer, runtime, window)
         appKitControlsChecks(renderer, runtime, window)
         suggestionChecks(renderer, runtime, window)
+        decodedNumberChecks(renderer)
         require(runtime.errors.isEmpty, "The renderer reported an unsupported control: \(runtime.errors)")
         print("PASS native drawings, segmented controls, sliders and date pickers, tables, split views, suggestions")
+    }
+
+    /// A screen's tree arrives as JSON, where 0 and 1 are numbers Foundation also calls booleans.
+    static func decodedNumberChecks(_ renderer: CraftMacRenderer) {
+        let tree = node("root", "View", ["flexGrow": 1, "flexDirection": "column"], [
+            node("filling", "View", ["flex": 1, "flexGrow": 1, "flexShrink": 1, "flexBasis": 0, "flexDirection": "row"], [
+                node("half-a", "View", ["flex": 1]), node("half-b", "View", ["flex": 1]),
+            ]),
+        ])
+        let decoded = try! JSONSerialization.jsonObject(with: try! JSONSerialization.data(withJSONObject: tree)) as! [String: Any]
+        renderer.render(decoded)
+        renderer.root.window?.layoutIfNeeded()
+        let filling = renderer.boxes["filling"]!.frame.size, half = renderer.boxes["half-b"]!.frame.size
+        require(filling == renderer.root.bounds.size, "A decoded flex: 1 did not fill its parent: \(filling)")
+        require(abs(half.width - filling.width / 2) < 1 && half.height == filling.height, "Two decoded flex: 1 children did not share a row: \(half)")
+        require(craftNativeNumber(NSNumber(value: true)) == nil && craftNativeNumber(NSNumber(value: 1)) == 1, "A boolean and the number 1 were not told apart")
     }
 
     static func pressableChecks(_ renderer: CraftMacRenderer, _ runtime: CraftMacRuntime, _ window: NSWindow) {

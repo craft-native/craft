@@ -134,7 +134,7 @@ enum CraftMacDates {
         return formatter
     }
     static func date(_ value: Any?) -> Date? {
-        if let number = value as? NSNumber, !(value is Bool) {
+        if let number = craftNativeNumber(value) {
             let milliseconds = number.doubleValue
             return milliseconds.isFinite ? Date(timeIntervalSince1970: milliseconds / 1000) : nil
         }
@@ -513,7 +513,7 @@ struct CraftMacTransformOrigin: Equatable {
 
     static func parsePerspective(_ raw: Any?) -> CGFloat? {
         let candidate: CGFloat?
-        if let n = raw as? NSNumber, !(raw is Bool) {
+        if let n = craftNativeNumber(raw) {
             candidate = CGFloat(truncating: n)
         } else if let text = (raw as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !text.isEmpty {
             let numeric = text.hasSuffix("px") ? String(text.dropLast(2)) : text
@@ -526,7 +526,7 @@ struct CraftMacTransformOrigin: Equatable {
     }
 
     static func parseAngle(_ raw: Any?) -> CGFloat? {
-        if let n = raw as? NSNumber, !(raw is Bool) {
+        if let n = craftNativeNumber(raw) {
             let value = CGFloat(truncating: n)
             return value.isFinite ? value : nil
         }
@@ -540,7 +540,7 @@ struct CraftMacTransformOrigin: Equatable {
     }
 
     private static func parseAxis(_ raw: Any, horizontal: Bool) -> Axis? {
-        if let n = raw as? NSNumber, !(raw is Bool) {
+        if let n = craftNativeNumber(raw) {
             let value = CGFloat(truncating: n)
             return value.isFinite ? .points(min(max(value, -33_554_432), 33_554_432)) : nil
         }
@@ -568,9 +568,15 @@ struct CraftMacTransformOrigin: Equatable {
     }
 }
 
+/// A JSON number, and never a boolean. Foundation answers `NSNumber(0/1) is Bool` with true, so that check
+/// also refused the 0 and 1 a screen sends (`flex: 1`, `flexBasis: 0`); Core Foundation tells them apart.
+func craftNativeNumber(_ value: Any?) -> NSNumber? {
+    guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+    return number
+}
 func number(_ value: Any?) -> CGFloat? { (value as? NSNumber).map { CGFloat(truncating: $0) } }
 func numericValue(_ value: Any?) -> CGFloat? {
-    if let n = value as? NSNumber, !(value is Bool) {
+    if let n = craftNativeNumber(value) {
         let v = CGFloat(truncating: n)
         return v.isFinite ? v : nil
     }
@@ -1847,7 +1853,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             }
             var hasThreeDimensional = threeDimensional.m34 != 0
             func finiteNumber(_ raw: Any?) -> CGFloat? {
-                guard let n = raw as? NSNumber, !(raw is Bool) else { return nil }
+                guard let n = craftNativeNumber(raw) else { return nil }
                 let value = CGFloat(truncating: n)
                 return value.isFinite ? min(max(value, -33_554_432), 33_554_432) : nil
             }
@@ -3067,7 +3073,7 @@ final class CraftMacHoldConfirmController {
     }
 
     static func parseDurationMs(_ raw: Any?, defaultMs: Double) -> Double {
-        guard let n = raw as? NSNumber, !(raw is Bool) else { return defaultMs }
+        guard let n = craftNativeNumber(raw) else { return defaultMs }
         let value = n.doubleValue
         guard value.isFinite, value > 0 else { return defaultMs }
         return min(max(value, 100), 10_000)
@@ -4755,7 +4761,7 @@ final class CraftMacSvgView: NSView {
     }
 
     private static func finiteNumber(_ raw: Any?) -> CGFloat? {
-        guard let n = raw as? NSNumber, !(raw is Bool) else { return nil }
+        guard let n = craftNativeNumber(raw) else { return nil }
         let value = CGFloat(truncating: n)
         return value.isFinite ? value : nil
     }
@@ -5141,7 +5147,7 @@ struct CraftMacAnimationKeyframe {
     }
 
     private static func finite(_ raw: Any?, min minValue: CGFloat, max maxValue: CGFloat) -> CGFloat? {
-        guard let n = raw as? NSNumber, !(raw is Bool) else { return nil }
+        guard let n = craftNativeNumber(raw) else { return nil }
         let value = CGFloat(truncating: n)
         guard value.isFinite else { return nil }
         return Swift.min(Swift.max(value, minValue), maxValue)
@@ -5190,7 +5196,7 @@ struct CraftMacAnimationSpec {
 
     init(_ payload: [String: Any]) {
         let asked: Double
-        if let raw = payload["duration"] as? NSNumber, !(payload["duration"] is Bool) {
+        if let raw = craftNativeNumber(payload["duration"]) {
             asked = raw.doubleValue
         } else {
             asked = 0.35
@@ -5199,7 +5205,7 @@ struct CraftMacAnimationSpec {
         let name = payload["curve"] as? String ?? "spring"
         curve = ["spring", "easeInOut", "linear"].contains(name) ? name : "spring"
         let springiness: Double
-        if let raw = payload["bounce"] as? NSNumber, !(payload["bounce"] is Bool) {
+        if let raw = craftNativeNumber(payload["bounce"]) {
             springiness = raw.doubleValue
         } else {
             springiness = 0

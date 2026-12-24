@@ -17215,7 +17215,7 @@ struct CraftNativeAnimationKeyframe {
     }
 
     private static func finite(_ raw: Any?, min minValue: CGFloat, max maxValue: CGFloat) -> CGFloat? {
-        guard let n = raw as? NSNumber, !(raw is Bool) else { return nil }
+        guard let n = craftNativeNumber(raw) else { return nil }
         let value = CGFloat(truncating: n)
         guard value.isFinite else { return nil }
         return Swift.min(Swift.max(value, minValue), maxValue)
@@ -17281,7 +17281,7 @@ struct CraftNativeAnimationSpec {
 
     init(_ payload: [String: Any]) {
         let asked: Double
-        if let raw = payload["duration"] as? NSNumber, !(payload["duration"] is Bool) {
+        if let raw = craftNativeNumber(payload["duration"]) {
             asked = raw.doubleValue
         } else {
             asked = 0.35
@@ -17290,7 +17290,7 @@ struct CraftNativeAnimationSpec {
         let name = payload["curve"] as? String ?? "spring"
         curve = ["spring", "easeInOut", "linear"].contains(name) ? name : "spring"
         let springiness: Double
-        if let raw = payload["bounce"] as? NSNumber, !(payload["bounce"] is Bool) {
+        if let raw = craftNativeNumber(payload["bounce"]) {
             springiness = raw.doubleValue
         } else {
             springiness = 0
