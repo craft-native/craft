@@ -1462,6 +1462,10 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         if let scroll = control as? CraftMacScrollView {
             let horiz = isHorizontalScroll
             scroll.horizontalOnly = horiz
+            // AppKit insets a scroll view under a transparent title bar by the bar's height. A strip that
+            // only scrolls sideways could never scroll that back, and its content hung below its own frame.
+            scroll.automaticallyAdjustsContentInsets = !horiz
+            if horiz { scroll.contentInsets = NSEdgeInsetsZero }
             let showH = (props["showsHorizontalScrollIndicator"] as? Bool) ?? false
             let showV = (props["showsVerticalScrollIndicator"] as? Bool) ?? true
             scroll.hasHorizontalScroller = (horiz || minimumDocumentWidth > 0) && showH

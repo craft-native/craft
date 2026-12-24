@@ -61,6 +61,7 @@ final class CraftMacRuntime {
         splitChecks(renderer, runtime, window)
         appKitControlsChecks(renderer, runtime, window)
         suggestionChecks(renderer, runtime, window)
+        titleBarStripChecks(runtime)
         decodedNumberChecks(renderer)
         require(runtime.errors.isEmpty, "The renderer reported an unsupported control: \(runtime.errors)")
         print("PASS native drawings, segmented controls, sliders and date pickers, tables, split views, suggestions")
@@ -80,6 +81,26 @@ final class CraftMacRuntime {
         require(filling == renderer.root.bounds.size, "A decoded flex: 1 did not fill its parent: \(filling)")
         require(abs(half.width - filling.width / 2) < 1 && half.height == filling.height, "Two decoded flex: 1 children did not share a row: \(half)")
         require(craftNativeNumber(NSNumber(value: true)) == nil && craftNativeNumber(NSNumber(value: 1)) == 1, "A boolean and the number 1 were not told apart")
+    }
+
+    /// A strip of tabs beside the traffic lights: AppKit must not inset it by the title bar it sits under.
+    static func titleBarStripChecks(_ runtime: CraftMacRuntime) {
+        let renderer = CraftMacRenderer(runtime: runtime)
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.titlebarAppearsTransparent = true
+        window.contentView = renderer.root; renderer.window = window
+        renderer.root.frame = CGRect(x: 0, y: 0, width: 400, height: 300)
+        renderer.render(node("root", "View", ["flexGrow": 1, "flexDirection": "column"], [
+            node("strip", "ScrollView", ["height": 42, "flexDirection": "row", "alignItems": "center"], (0..<8).map { index in
+                node("tab-\(index)", "View", ["width": 100, "height": 30], props: index == 7 ? ["testID": "last"] : [:])
+            }, props: ["horizontal": true, "scrollTarget": "last"]),
+        ]))
+        window.layoutIfNeeded()
+        let strip = renderer.boxes["strip"]!, last = renderer.boxes["tab-7"]!
+        let drawn = strip.convert(last.bounds, from: last)
+        require(window.contentLayoutRect.height < 300, "The strip check needs a window whose title bar covers its content")
+        require(abs(drawn.midY - 21) < 1, "A horizontal strip under the title bar drew its content at \(drawn), outside its own height")
+        require(drawn.maxX <= strip.bounds.width + 1, "A strip did not scroll to the tab it was asked to show")
     }
 
     static func pressableChecks(_ renderer: CraftMacRenderer, _ runtime: CraftMacRuntime, _ window: NSWindow) {
