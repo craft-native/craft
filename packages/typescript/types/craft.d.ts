@@ -567,6 +567,14 @@ export interface CraftBridge {
    */
   animation?: {
     next(options?: CraftAnimationNextOptions): void;
+    /**
+     * macOS native screens (the `animationTimeline` capability): play keyframes
+     * for many views on one clock, drawn by the system at the display's rate
+     * even while the app is busy. Resolves `true` when the timeline has ended,
+     * `false` when no view has a track's target. A property holds its last
+     * value until its view goes or another timeline takes it over.
+     */
+    play?(timeline: CraftAnimationTimeline): Promise<boolean>;
   };
 
   /**
@@ -3141,6 +3149,27 @@ export interface CraftAnimationNextOptions {
   transitionID?: string;
   /** Multi-stage UI-thread keyframes (`>= 2`, up to 32 stages). */
   keyframes?: readonly CraftAnimationKeyframe[];
+}
+
+/**
+ * One keyframe of a `craft.animation.play(timeline)` track. Values between two
+ * keyframes are linear; two keyframes at one `offset` are a jump.
+ */
+export interface CraftAnimationTimelineKeyframe extends Omit<CraftAnimationKeyframe, 'strokeDashoffset'> {
+  backgroundColor?: string;
+}
+
+/**
+ * What `craft.animation.play(timeline)` plays: up to 128 tracks of 2 to 256 keyframes.
+ */
+export interface CraftAnimationTimeline {
+  /** Duration in seconds, up to `30`. */
+  duration: number;
+  tracks: ReadonlyArray<{
+    /** The view's `testID` or `transitionID`. */
+    target: string;
+    keyframes: readonly CraftAnimationTimelineKeyframe[];
+  }>;
 }
 
 export {};

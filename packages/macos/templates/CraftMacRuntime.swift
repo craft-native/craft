@@ -236,7 +236,7 @@ final class CraftMacScriptThread: Thread {
 final class CraftMacRuntime {
     /// What this host offers a screen. `web` (tabs in a `<WebView>`) only in a build made with `webkit: true`.
     static var capabilities: [String] {
-        var list = ["desktop", "toolbar", "popover", "fontPanel", "statusItem", "globalShortcuts", "navigation", "browser", "share", "fetch", "eventStream", "webSocket", "storage", "secureStorage", "secureStorageSetIfAbsent", "snapshots", "crypto", "clipboard", "dialog", "linking", "haptics", "animation", "power", "window"]
+        var list = ["desktop", "toolbar", "popover", "fontPanel", "statusItem", "globalShortcuts", "navigation", "browser", "share", "fetch", "eventStream", "webSocket", "storage", "secureStorage", "secureStorageSetIfAbsent", "snapshots", "crypto", "clipboard", "dialog", "linking", "haptics", "animation", "animationTimeline", "power", "window"]
         #if CRAFT_AUDIO
         list.append("audio")
         #endif
@@ -1090,6 +1090,10 @@ final class CraftMacRuntime {
             default: fail(id, "UNKNOWN_ACTION", "Unsupported Clipboard method")
             }
         case "Haptics": NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default); answer(id)
+        case "Animation":
+            guard method == "play" else { fail(id, "UNKNOWN_ACTION", "Unsupported Animation method"); return }
+            guard let renderer = drawingScene?.renderer else { answer(id, false); return }
+            renderer.play(CraftMacTimeline(options)) { [weak self] ended in self?.answer(id, ended) }
         case "Dialog":
             guard method == "alert" || method == "confirm" else {
                 fail(id, "UNKNOWN_ACTION", "Unsupported Dialog method")

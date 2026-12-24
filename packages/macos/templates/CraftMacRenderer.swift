@@ -5263,6 +5263,8 @@ struct CraftMacAnimationKeyframe {
     let opacity: CGFloat?
     let cornerRadius: CGFloat?
     let strokeDashoffset: CGFloat?
+    /// Timelines only (`craft.animation.play`).
+    let backgroundColor: NSColor?
 
     var hasTransform: Bool {
         scale != nil || scaleX != nil || scaleY != nil
@@ -5305,9 +5307,9 @@ struct CraftMacAnimationKeyframe {
         return Swift.min(Swift.max(value, minValue), maxValue)
     }
 
-    static func parseList(_ raw: Any?) -> [CraftMacAnimationKeyframe] {
+    static func parseList(_ raw: Any?, limit: Int = 32) -> [CraftMacAnimationKeyframe] {
         guard let items = raw as? [[String: Any]], items.count >= 2 else { return [] }
-        let capped = Array(items.prefix(32))
+        let capped = Array(items.prefix(limit))
         let count = capped.count
         var result: [CraftMacAnimationKeyframe] = []
         var floor: CGFloat = 0
@@ -5328,10 +5330,43 @@ struct CraftMacAnimationKeyframe {
                 rotateY: CraftMacTransformOrigin.parseAngle(item["rotateY"]),
                 opacity: finite(item["opacity"], min: 0, max: 1),
                 cornerRadius: finite(item["cornerRadius"] ?? item["borderRadius"], min: 0, max: 100_000),
-                strokeDashoffset: finite(item["strokeDashoffset"], min: -33_554_432, max: 33_554_432)
+                strokeDashoffset: finite(item["strokeDashoffset"], min: -33_554_432, max: 33_554_432),
+                backgroundColor: item["backgroundColor"].map { CraftMacColor.parse($0, fallback: .clear) }
             ))
         }
         return result
+    }
+}
+
+/// What `craft.animation.play(timeline)` asked for: keyframes for any number of views, on one clock.
+struct CraftMacTimeline {
+    static let maxTracks = 128
+    static let maxKeyframes = 256
+    /// The Core Animation key each animated property of a timeline goes under.
+    static let key = "craft.timeline"
+
+    let duration: TimeInterval
+    let tracks: [(target: String, keyframes: [CraftMacAnimationKeyframe])]
+
+    init(_ payload: [String: Any]) {
+        let asked = craftNativeNumber(payload["duration"])?.doubleValue ?? 0
+        duration = asked.isFinite ? min(max(asked, 0), 30) : 0
+        tracks = (payload["tracks"] as? [[String: Any]] ?? []).prefix(Self.maxTracks).compactMap { track in
+            guard let target = (track["target"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !target.isEmpty else { return nil }
+            let keyframes = CraftMacAnimationKeyframe.parseList(track["keyframes"], limit: Self.maxKeyframes)
+            return keyframes.isEmpty ? nil : (target, keyframes)
+        }
+    }
+
+    /// One property's values. It holds its first before the first keyframe that names it, and its last after the last.
+    static func animation(_ keyPath: String, _ stages: [(offset: CGFloat, value: Any)]) -> CAKeyframeAnimation? {
+        guard let first = stages.first, let last = stages.last else { return nil }
+        let held = [(offset: CGFloat(0), value: first.value)] + stages + [(offset: CGFloat(1), value: last.value)]
+        let animation = CAKeyframeAnimation(keyPath: keyPath)
+        animation.values = held.map(\.value)
+        animation.keyTimes = held.map { NSNumber(value: Double($0.offset)) }
+        animation.calculationMode = .linear
+        return animation
     }
 }
 
@@ -5538,6 +5573,65 @@ final class CraftMacRenderer {
         animationTransaction = transaction
         let delay: TimeInterval = (transaction.spec.target != nil && transaction.spec.keyframes.count >= 2) ? 0.02 : 0.15
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: expiry)
+    }
+
+    /// `craft.animation.play(timeline)`: the window server plays every track from one start time, so views stay in step and
+    /// keep moving at the display's own rate while the app's threads are busy. A property holds its last value until its
+    /// view goes or another timeline takes it over. `finished` hears `false` at once when no view has a track's target.
+    func play(_ timeline: CraftMacTimeline, reduceMotion: Bool? = nil, finished: @escaping (Bool) -> Void) {
+        let reduced = reduceMotion ?? NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        var named: [String: [CraftMacBox]] = [:]
+        for box in boxes.values where box.isDescendant(of: root) {
+            let names = [box.id, box.props["testID"] as? String ?? box.props["testId"] as? String, box.props["transitionID"] as? String ?? box.props["transitionId"] as? String]
+            for name in Set(names.compactMap { $0 }) { named[name, default: []].append(box) }
+        }
+        // The frame it starts from goes up first: AppKit settles layer anchors as it commits, and a slow first draw
+        // must not use up the timeline's own time.
+        root.layoutSubtreeIfNeeded()
+        CATransaction.flush()
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        let start = CACurrentMediaTime()
+        var playing = false
+        for track in timeline.tracks {
+            for box in named[track.target] ?? [] {
+                guard let layer = box.layer else { continue }
+                for animation in animations(of: track.keyframes, for: box, reduced: reduced) {
+                    animation.beginTime = layer.convertTime(start, from: nil)
+                    animation.duration = max(timeline.duration, 0.001)
+                    animation.fillMode = .both
+                    animation.isRemovedOnCompletion = false
+                    layer.add(animation, forKey: "\(CraftMacTimeline.key).\(animation.keyPath ?? "")")
+                    playing = true
+                }
+            }
+        }
+        CATransaction.commit()
+        guard playing else { finished(false); return }
+        // Handed over now: work already queued on this thread would hold the first frame back.
+        CATransaction.flush()
+        DispatchQueue.main.asyncAfter(deadline: .now() + timeline.duration) { finished(true) }
+    }
+
+    private func animations(of keyframes: [CraftMacAnimationKeyframe], for box: CraftMacBox, reduced: Bool) -> [CAKeyframeAnimation] {
+        var result: [CAKeyframeAnimation?] = []
+        var moves = keyframes.filter(\.hasTransform)
+        if !moves.isEmpty, let layer = box.layer {
+            // Reduce Motion: where it ends up, without the way there.
+            if reduced, let last = moves.last { moves = [last] }
+            // Turned and scaled about the view's own origin, whatever point its layer is anchored by.
+            let size = box.bounds.size
+            let origin = CraftMacTransformOrigin.parse(box.appearanceStyle["transformOrigin"]).anchorPoint(for: size)
+            let dx = (origin.x - layer.anchorPoint.x) * size.width, dy = (origin.y - layer.anchorPoint.y) * size.height
+            let perspective = CraftMacTransformOrigin.parsePerspective(box.appearanceStyle["perspective"])
+            result.append(CraftMacTimeline.animation("transform", moves.map { frame in
+                let centred = CATransform3DConcat(CATransform3DMakeTranslation(-dx, -dy, 0), frame.buildTransform(perspective: perspective))
+                return (frame.offset, NSValue(caTransform3D: CATransform3DConcat(centred, CATransform3DMakeTranslation(dx, dy, 0))))
+            }))
+        }
+        result.append(CraftMacTimeline.animation("opacity", keyframes.compactMap { frame in frame.opacity.map { (frame.offset, NSNumber(value: Double($0))) } }))
+        result.append(CraftMacTimeline.animation("cornerRadius", keyframes.compactMap { frame in frame.cornerRadius.map { (frame.offset, NSNumber(value: Double($0))) } }))
+        result.append(CraftMacTimeline.animation("backgroundColor", keyframes.compactMap { frame in frame.backgroundColor.map { (frame.offset, $0.cgColor) } }))
+        return result.compactMap { $0 }
     }
 
     func commitAnimatedChange() {

@@ -623,6 +623,15 @@ native primitives on Core Animation:
   multi-stage `CAKeyframeAnimation` `keyframes` (2–32 stages). Reduce Motion
   (`NSWorkspace.shared.accessibilityDisplayShouldReduceMotion`) suppresses
   spring and keyframe motion cleanly.
+- **`craft.animation.play(timeline)`** (`"animationTimeline"`): keyframes for
+  many views on one clock, given to the window server in one call, so a
+  choreographed scene keeps the display's frame rate while the app is busy.
+  Each track names a `testID` or `transitionID` and moves `transform`,
+  `opacity`, `cornerRadius` and `backgroundColor`. Values between keyframes are
+  linear, two keyframes at one `offset` are a jump, and the last value holds
+  until the view goes or another timeline takes it over. The promise resolves
+  when the timeline has ended. With Reduce Motion, views go straight to where
+  they end up and only the fades play.
 - **Origin-aware 3D transforms:** `style.transformOrigin` adjusts
   `layer.anchorPoint` with frame/position compensation, and positive finite
   `perspective` sets `CATransform3D.m34 = -1 / perspective` for

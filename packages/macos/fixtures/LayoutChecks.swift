@@ -871,6 +871,49 @@ final class CraftMacRuntime {
         macSvg2.transitionProgressOverride = nil
         animRenderer.finishActiveAnimation()
 
+        // craft.animation.play(timeline): every track on one clock, held at both ends, over the views as they are.
+        var ended: [Bool] = []
+        let timeline = CraftMacTimeline([
+            "duration": 0.2,
+            "tracks": [
+                ["target": "liquid-heart", "keyframes": [
+                    ["offset": 0, "opacity": 1, "translateX": 0],
+                    ["offset": 0.5, "opacity": 1],
+                    ["offset": 0.5, "opacity": 0],
+                    ["offset": 1, "translateX": 40, "backgroundColor": "#112233"],
+                ]],
+                ["target": "progress-ring", "keyframes": [["offset": 0.25, "scale": 1], ["offset": 1, "scale": 2]]],
+                ["target": "nobody", "keyframes": [["opacity": 0], ["opacity": 1]]],
+                ["target": "liquid-heart", "keyframes": [["opacity": 0]]],
+            ],
+        ])
+        require(timeline.tracks.count == 3, "a timeline track needs a target and at least two keyframes")
+        CATransaction.flush()
+        let heartOpacity = heartBox.alphaValue, heartAnchor = heartBox.layer!.anchorPoint
+        animRenderer.play(timeline, reduceMotion: false) { ended.append($0) }
+        func played(_ box: CraftMacBox, _ keyPath: String) -> CAKeyframeAnimation? {
+            box.layer?.animation(forKey: "craft.timeline.\(keyPath)") as? CAKeyframeAnimation
+        }
+        let step = played(heartBox, "opacity"), slide = played(heartBox, "transform"), zoom = played(svgBox2, "transform")
+        require((step?.values as? [NSNumber])?.map(\.doubleValue) == [1, 1, 1, 0, 0] && step?.keyTimes?.map(\.doubleValue) == [0, 0, 0.5, 0.5, 1],
+                "a timeline property must jump at a repeated offset and hold its last value")
+        require((slide?.values as? [NSValue])?.map(\.caTransform3DValue.m41) == [0, 0, 40, 40], "a timeline must move its view by translateX")
+        require((played(heartBox, "backgroundColor")?.values?.count ?? 0) == 3, "a timeline must animate backgroundColor")
+        // Twice the size about the middle: the corner moves out by half the size, less what the anchor already moves it.
+        let ringSize = svgBox2.bounds.size, ringAnchor = svgBox2.layer!.anchorPoint
+        let doubled = (zoom?.values?.last as? NSValue)?.caTransform3DValue
+        require(doubled?.m11 == 2 && close(doubled?.m41 ?? 0, -(0.5 - ringAnchor.x) * ringSize.width), "a timeline must scale a view about its middle")
+        require([step, slide, zoom].allSatisfy { $0?.fillMode == .both && $0?.isRemovedOnCompletion == false && $0?.duration == 0.2 }
+                && step?.beginTime == slide?.beginTime && step?.beginTime == zoom?.beginTime, "timeline tracks must share one clock and hold their end")
+        require(heartBox.alphaValue == heartOpacity && heartBox.layer!.anchorPoint == heartAnchor, "a timeline must leave the views' own values alone")
+        animRenderer.play(CraftMacTimeline(["duration": 0.2, "tracks": [["target": "nobody", "keyframes": [["opacity": 0], ["opacity": 1]]]]])) { ended.append($0) }
+        require(ended == [false], "a timeline no view answers to must say so at once")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+        require(ended == [false, true], "a timeline must say when it has ended")
+        animRenderer.play(timeline, reduceMotion: true) { _ in }
+        require((played(heartBox, "transform")?.values as? [NSValue])?.map(\.caTransform3DValue.m41) == [40, 40, 40]
+                && (played(heartBox, "opacity")?.values?.count ?? 0) == 5, "Reduce Motion must drop a timeline's movement and keep its fades")
+
         // macOS #667: gradient skeleton shimmer, pulse, Reduce Motion/window pause,
         // and native UI-thread hold-to-confirm progress with rollback & 16pt slop cancel.
         require(CraftMacHoldConfirmController.parseMode(true) == .linear
