@@ -285,6 +285,25 @@ final class CraftMacRuntime {
         require(button.attributedTitle.string.isEmpty && button.image != nil, "An icon-only button gained a visual title")
         require(button.accessibilityLabel() == "Explore all nearby places", "The icon-only button lost its accessible name")
 
+        // A primary action with its own fill keeps a readable title when its window is not key, and dims it while disabled.
+        renderer.render(node("root", "View", ["flexGrow": 1, "flexDirection": "row"], [
+            node("filled-primary", "Button", ["color": "#ffffff", "backgroundColor": "#4a52d6"], props: ["variant": "primary", "title": "Open"]),
+            node("filled-disabled", "Button", ["color": "#ffffff", "backgroundColor": "#4a52d6"], props: ["variant": "primary", "title": "Create", "disabled": true]),
+            node("plain-primary", "Button", props: ["variant": "primary", "title": "Save"]),
+        ]))
+        require(renderer.root.window?.isKeyWindow != true, "The inactive title checks need a window that is not key")
+        func titleColor(_ id: String) -> NSColor? {
+            renderer.boxes[id]!.updateButtonTint()
+            return (renderer.boxes[id]!.control as! NSButton).attributedTitle.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+        }
+        let filledTitle = titleColor("filled-primary")!.usingColorSpace(.sRGB)!
+        require(filledTitle.redComponent > 0.99 && filledTitle.alphaComponent > 0.99, "A filled primary button lost its title color in an inactive window")
+        let dimmedTitle = titleColor("filled-disabled")!.usingColorSpace(.sRGB)!
+        require(dimmedTitle.redComponent > 0.99 && dimmedTitle.alphaComponent < 0.7, "A disabled filled primary button did not dim its title")
+        if renderer.root.window != nil {
+            require(titleColor("plain-primary") == .controlTextColor, "An unfilled primary button kept a light title without its accent bezel")
+        }
+
         // Native macOS circular `?` Help button (#677)
         renderer.render(node("root", "View", ["flexGrow": 1, "flexDirection": "row"], [
             node("help-variant", "Button", ["width": 24, "height": 24], props: ["variant": "help"]),

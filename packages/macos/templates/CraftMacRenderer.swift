@@ -1761,8 +1761,11 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
     func updateButtonTint() {
         guard let button = control as? NSButton, !(button is NSPopUpButton) else { return }
         let primary = props["variant"] as? String == "primary"
-        let inactive = primary && (window?.isKeyWindow == false || !button.isEnabled)
-        let tint = inactive ? NSColor.controlTextColor : CraftMacColor.parse(style["color"], fallback: primary ? .white : .controlAccentColor)
+        // A button with a fill of its own keeps it, and so keeps its title colour, dimmed while disabled.
+        let filled = style["backgroundColor"] != nil && CraftMacColor.parse(style["backgroundColor"], fallback: .clear).alphaComponent > 0
+        let inactive = primary && !filled && (window?.isKeyWindow == false || !button.isEnabled)
+        let title = CraftMacColor.parse(style["color"], fallback: primary ? .white : .controlAccentColor)
+        let tint = inactive ? NSColor.controlTextColor : primary && filled && !button.isEnabled ? title.withAlphaComponent(title.alphaComponent * 0.55) : title
         button.contentTintColor = tint
         guard kind == "Button" || kind == "Link", !button.title.isEmpty, primary || style["color"] != nil else { return }
         let paragraph = NSMutableParagraphStyle()
