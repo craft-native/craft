@@ -64,6 +64,7 @@ final class CraftMacRuntime {
         titleBarStripChecks(runtime)
         decodedNumberChecks(renderer)
         wrappingChecks(renderer)
+        pillClipChecks(renderer)
         require(runtime.errors.isEmpty, "The renderer reported an unsupported control: \(runtime.errors)")
         print("PASS native drawings, segmented controls, sliders and date pickers, tables, split views, suggestions")
     }
@@ -101,6 +102,31 @@ final class CraftMacRuntime {
         require(frame("w3") == CGRect(x: 0, y: 40, width: 60, height: 20), "A child that does not fit did not wrap: \(frame("w3"))")
         require(frame("chips").height == 60 && frame("after").minY == 60, "A wrapping row is not as tall as its lines: \(frame("chips"))")
         require(frame("f1") == CGRect(x: 70, y: 15, width: 60, height: 20), "One line did not center in its row: \(frame("f1"))")
+    }
+
+    /// `rounded-full` is a radius of 9999: once the pill has its size, no layer that clips it may keep more than half its height,
+    /// or Core Animation clips the pill's content away.
+    static func pillClipChecks(_ renderer: CraftMacRenderer) {
+        renderer.render(node("root", "View", ["flexGrow": 1, "flexDirection": "column", "alignItems": "flex-start"], [
+            node("pill", "View", ["height": 34, "borderRadius": 9999, "borderWidth": 1, "flexDirection": "row"], [
+                node("pill-button", "Button", ["width": 30, "height": 28, "borderRadius": 9999], props: ["variant": "toolbar", "symbol": "chevron.left", "iconOnly": true]),
+            ]),
+        ]))
+        // A first render styles a box before anything has laid it out.
+        for id in ["pill", "pill-button"] {
+            let box = renderer.boxes[id]!
+            box.control?.wantsLayer = true; box.control?.layer?.masksToBounds = true
+            box.frame = .zero; box.applyAppearance(animated: false)
+        }
+        renderer.root.needsLayout = true; renderer.boxes["root"]!.flow!.needsLayout = true; renderer.boxes["pill"]!.flow!.needsLayout = true
+        renderer.root.window?.layoutIfNeeded(); renderer.root.layoutSubtreeIfNeeded()
+        for id in ["pill", "pill-button"] {
+            let box = renderer.boxes[id]!, half = min(box.bounds.width, box.bounds.height) / 2
+            require(half > 0 && box.control?.layer?.masksToBounds == true, "The pill check needs \(id) laid out with a clipped control")
+            for layer in [box.layer, box.control?.layer].compactMap({ $0 }) where layer.masksToBounds {
+                require(layer.cornerRadius <= half, "\(id) clips its content with a radius of \(layer.cornerRadius) in a box \(half * 2) tall")
+            }
+        }
     }
 
     /// A strip of tabs beside the traffic lights: AppKit must not inset it by the title bar it sits under.

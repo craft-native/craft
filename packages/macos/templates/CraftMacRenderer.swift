@@ -2628,11 +2628,10 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         if let layer, layer.shadowOpacity > 0 {
             layer.shadowPath = CGPath(roundedRect: bounds, cornerWidth: radius, cornerHeight: radius, transform: nil)
         }
-        if (layer?.shadowOpacity ?? 0) > 0 || !boxShadows.isEmpty {
-            if let inner = control?.layer, inner.masksToBounds {
-                inner.cornerRadius = radius
-                inner.cornerCurve = curve
-            }
+        // Styled before it had a size, the inner clip still holds the radius as authored (9999 for a pill).
+        if let inner = control?.layer, inner.masksToBounds {
+            inner.cornerRadius = radius
+            inner.cornerCurve = curve
         }
         for (edge, border) in edgeBorders {
             let thickness = number(style["border\(edge)Width"]) ?? 0
