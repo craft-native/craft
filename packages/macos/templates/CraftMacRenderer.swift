@@ -5372,6 +5372,8 @@ struct CraftMacTimeline {
         animation.values = held.map(\.value)
         animation.keyTimes = held.map { NSNumber(value: Double($0.offset)) }
         animation.calculationMode = .linear
+        // Unasked, a display with a variable rate may play it at 24 frames a second.
+        if #available(macOS 12.0, *) { animation.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120) }
         return animation
     }
 }

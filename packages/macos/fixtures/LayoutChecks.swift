@@ -917,6 +917,9 @@ final class CraftMacRuntime {
         require(doubled?.m11 == 2 && close(doubled?.m41 ?? 0, -(0.5 - ringAnchor.x) * ringSize.width), "a timeline must scale a view about its middle")
         require([step, slide, zoom].allSatisfy { $0?.fillMode == .both && $0?.isRemovedOnCompletion == false && $0?.duration == 0.2 }
                 && step?.beginTime == slide?.beginTime && step?.beginTime == zoom?.beginTime, "timeline tracks must share one clock and hold their end")
+        if #available(macOS 12.0, *) {
+            require([step, slide, zoom].allSatisfy { $0?.preferredFrameRateRange.preferred == 120 }, "a timeline must ask for the display's full rate")
+        }
         require(heartBox.alphaValue == heartOpacity && heartBox.layer!.anchorPoint == heartAnchor, "a timeline must leave the views' own values alone")
         animRenderer.play(CraftMacTimeline(["duration": 0.2, "tracks": [["target": "nobody", "keyframes": [["opacity": 0], ["opacity": 1]]]]])) { ended.append($0) }
         require(ended == [false], "a timeline no view answers to must say so at once")
