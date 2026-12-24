@@ -1348,7 +1348,7 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
             scene.runtime.announce(colorScheme: scheme)
             scene.window.effectiveAppearance.performAsCurrentDrawingAppearance {
                 for box in scene.renderer.boxes.values {
-                    box.layer?.backgroundColor = CraftMacColor.parse(box.style["backgroundColor"], fallback: .clear).cgColor
+                    box.layer?.backgroundColor = box.fillColor.cgColor
                     box.layer?.borderColor = CraftMacColor.parse(box.style["borderColor"], fallback: .separatorColor).cgColor
                 }
             }

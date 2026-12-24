@@ -1844,16 +1844,23 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         CATransaction.commit()
     }
 
+    /// What the box is filled with. A disabled primary button gives its fill up, as the system's own does:
+    /// AppKit draws a disabled title in a dark grey of its own, which nobody could read on the fill.
+    var fillColor: NSColor {
+        if kind == "Button", props["variant"] as? String == "primary", props["disabled"] as? Bool == true { return .clear }
+        return CraftMacColor.parse(appearanceStyle["backgroundColor"], fallback: .clear)
+    }
+
     // AppKit removes the accent bezel when a window resigns key. A fixed light
     // title would then disappear against the inactive light-mode button.
     func updateButtonTint() {
         guard let button = control as? NSButton, !(button is NSPopUpButton) else { return }
         let primary = props["variant"] as? String == "primary"
-        // A button with a fill of its own keeps it, and so keeps its title colour, dimmed while disabled.
-        let filled = style["backgroundColor"] != nil && CraftMacColor.parse(style["backgroundColor"], fallback: .clear).alphaComponent > 0
+        // A button with a fill of its own keeps it, and so keeps its title colour, in a window that is not key.
+        let filled = fillColor.alphaComponent > 0
         let inactive = primary && !filled && (window?.isKeyWindow == false || !button.isEnabled)
         let title = CraftMacColor.parse(style["color"], fallback: primary ? .white : .controlAccentColor)
-        let tint = inactive ? NSColor.controlTextColor : primary && filled && !button.isEnabled ? title.withAlphaComponent(title.alphaComponent * 0.55) : title
+        let tint = inactive ? NSColor.controlTextColor : title
         button.contentTintColor = tint
         guard kind == "Button" || kind == "Link", !button.title.isEmpty, primary || style["color"] != nil else { return }
         let paragraph = NSMutableParagraphStyle()
@@ -1871,7 +1878,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         let rawDuration = allowTransition ? (number(style["transitionDuration"]) ?? 0) / 1000 : 0
         let duration: CFTimeInterval = rawDuration.isFinite && rawDuration > 0 ? min(Double(rawDuration), 10) : 0
         NSApp.effectiveAppearance.performAsCurrentDrawingAppearance {
-            ease("backgroundColor", to: CraftMacColor.parse(look["backgroundColor"], fallback: .clear).cgColor, duration)
+            ease("backgroundColor", to: fillColor.cgColor, duration)
             ease("borderColor", to: CraftMacColor.parse(look["borderColor"], fallback: .separatorColor).cgColor, duration)
             applyGradient(look, duration)
             let shadows = look["boxShadow"] as? [[String: Any]] ?? []

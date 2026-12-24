@@ -343,12 +343,13 @@ final class CraftMacRuntime {
         require(button.attributedTitle.string.isEmpty && button.image != nil, "An icon-only button gained a visual title")
         require(button.accessibilityLabel() == "Explore all nearby places", "The icon-only button lost its accessible name")
 
-        // A primary action with its own fill keeps a readable title when its window is not key, and dims it while disabled.
-        renderer.render(node("root", "View", ["flexGrow": 1, "flexDirection": "row"], [
+        // A primary action with its own fill keeps a readable title when its window is not key, and gives the fill up while disabled.
+        func primaryActions(createDisabled: Bool) -> [String: Any] { node("root", "View", ["flexGrow": 1, "flexDirection": "row"], [
             node("filled-primary", "Button", ["color": "#ffffff", "backgroundColor": "#4a52d6"], props: ["variant": "primary", "title": "Open"]),
-            node("filled-disabled", "Button", ["color": "#ffffff", "backgroundColor": "#4a52d6"], props: ["variant": "primary", "title": "Create", "disabled": true]),
+            node("filled-disabled", "Button", ["color": "#ffffff", "backgroundColor": "#4a52d6"], props: ["variant": "primary", "title": "Create", "disabled": createDisabled]),
             node("plain-primary", "Button", props: ["variant": "primary", "title": "Save"]),
-        ]))
+        ]) }
+        renderer.render(primaryActions(createDisabled: true))
         require(renderer.root.window?.isKeyWindow != true, "The inactive title checks need a window that is not key")
         func titleColor(_ id: String) -> NSColor? {
             renderer.boxes[id]!.updateButtonTint()
@@ -356,8 +357,12 @@ final class CraftMacRuntime {
         }
         let filledTitle = titleColor("filled-primary")!.usingColorSpace(.sRGB)!
         require(filledTitle.redComponent > 0.99 && filledTitle.alphaComponent > 0.99, "A filled primary button lost its title color in an inactive window")
-        let dimmedTitle = titleColor("filled-disabled")!.usingColorSpace(.sRGB)!
-        require(dimmedTitle.redComponent > 0.99 && dimmedTitle.alphaComponent < 0.7, "A disabled filled primary button did not dim its title")
+        func fill(_ id: String) -> CGFloat { renderer.boxes[id]!.layer?.backgroundColor?.alpha ?? 0 }
+        require(titleColor("filled-disabled") == .controlTextColor && fill("filled-disabled") == 0, "A disabled primary button kept a fill its title cannot be read on")
+        require(fill("filled-primary") == 1, "An enabled primary button lost its fill")
+        renderer.render(primaryActions(createDisabled: false))
+        require(titleColor("filled-disabled")!.usingColorSpace(.sRGB)!.redComponent > 0.99 && fill("filled-disabled") == 1, "Enabling a primary button did not restore its fill and title")
+        renderer.render(primaryActions(createDisabled: true))
         if renderer.root.window != nil {
             require(titleColor("plain-primary") == .controlTextColor, "An unfilled primary button kept a light title without its accent bezel")
         }
