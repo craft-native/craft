@@ -1480,7 +1480,9 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
                 button.image = nil
             }
             if button.image != nil { button.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: number(style["fontSize"]) ?? 16, weight: .regular) }
-            button.bezelColor = primary && button.isEnabled ? .controlAccentColor : nil
+            // The bezel covers the box, so a button with a fill of its own needs it in that colour, not the system's.
+            let fill = fillColor
+            button.bezelColor = !primary || !button.isEnabled ? nil : fill.alphaComponent > 0 ? fill : .controlAccentColor
             if variant == "danger" { button.contentTintColor = .systemRed }
         }
         if kind == "TextInput" {

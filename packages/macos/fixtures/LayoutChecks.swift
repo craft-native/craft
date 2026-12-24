@@ -1023,6 +1023,15 @@ final class CraftMacRuntime {
         animRenderer.render(node("root", "View", ["flexGrow": 1], [disabledHold]))
         require(holdBox.holdConfirm == nil, "macOS disabling hold-to-confirm Pressable did not detach holdConfirm")
 
+        // A primary button is drawn in its own fill, and in the system's accent only without one.
+        func primaryButton(_ style: [String: Any], disabled: Bool = false) -> NSColor? {
+            animRenderer.render(node("root", "View", ["flexGrow": 1], [node("brandButton", "Button", style, props: ["title": "New Issue", "variant": "primary", "disabled": disabled])]))
+            return (animRenderer.boxes["brandButton"]!.control as! NSButton).bezelColor
+        }
+        require(primaryButton(["backgroundColor": "#5e6ad2"]) == CraftMacColor.parse("#5e6ad2", fallback: .clear), "A primary button hid its own fill behind the system accent")
+        require(primaryButton([:]) == .controlAccentColor, "A primary button without a fill lost the system accent")
+        require(primaryButton(["backgroundColor": "#5e6ad2"], disabled: true) == nil, "A disabled primary button kept a coloured bezel")
+
         require(runtime.errors.isEmpty && gestureRuntime.errors.isEmpty && animRuntime.errors.isEmpty, "The renderer reported an unsupported control")
         print("PASS native component sizing, text limits, overlays, borders, toolbar actions, filtered scrolling, gradients, pointer styles, remembered measurements, in-place updates, one-pass nested layout, buttons, shared symbols, control sizes, top-down attachment and edge borders")
     }
