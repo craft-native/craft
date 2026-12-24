@@ -11,7 +11,10 @@
  *   bun run bench:size         # Bundle size only
  *   bun run bench:ipc          # IPC overhead only
  *   bun run bench:native-mutations # Native STX update protocol only
- *   bun run bench:memory       # Memory (RSS) only
+ *   bun run bench:native-layout    # Shared Zig native_layout.zig solver
+ *   bun run bench:native-android   # Compiled Kotlin CraftNativeMutation engine
+ *   bun run bench:native-renderer  # Compiled Swift + AppKit renderer (macOS)
+ *   bun run bench:memory           # Memory (RSS) only
  */
 import { checkFrameworks } from './utils'
 
@@ -35,6 +38,7 @@ const benchmarks = [
   { name: 'IPC Protocol Overhead', file: 'ipc.bench.ts' },
   { name: 'Native STX Updates', file: 'native-mutations.bench.ts' },
   { name: 'Shared Native Layout Engine (Zig)', file: 'native-layout.bench.ts' },
+  { name: 'Compiled Android Mutation Engine (Kotlin)', file: 'native-android.bench.ts' },
   { name: 'Compiled Native Engine (Swift + AppKit)', file: 'native-renderer.bench.ts' },
   { name: 'Process Memory (RSS)', file: 'memory.bench.ts' },
   { name: 'Startup Time', file: 'startup.bench.ts' },

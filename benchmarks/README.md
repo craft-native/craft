@@ -82,11 +82,14 @@ Craft's minimal envelope is **1.4x** faster than Electrobun, **1.5x** faster tha
 
 ### Compiled Native Engine & Shared Layout (Apple M2 Pro)
 
-Real compiled benchmarks of Craft's shipped Swift mutation engine (`CraftNativeMutation.swift`), AppKit renderer (`CraftMacRenderer.swift`), and shared Zig flexbox/grid solver (`native_layout.zig`):
+Real compiled benchmarks of Craft's shipped Swift mutation engine (`CraftNativeMutation.swift`), Android Kotlin mutation engine (`CraftNativeMutation.kt`), AppKit renderer (`CraftMacRenderer.swift`), and shared Zig flexbox/grid solver (`native_layout.zig`):
 
 | Benchmark | Result (p50) | Notes |
 |-----------|-------------|-------|
-| `CraftNativeMutationDocument.apply(updateNode)` (1 of 5,000 rows) | **5.96 µs** | Flat O(1) across 100 / 1,000 / 5,000 rows (**3,317x** faster than full `replace`) |
+| `CraftNativeMutationDocument.apply(updateNode)` (Swift, 1 of 5,000 rows) | **5.96 µs** | Flat O(1) across 100 / 1,000 / 5,000 rows (**3,317x** faster than full `replace`) |
+| `CraftNativeMutationDocument.apply(updateNode)` (Kotlin, 1 of 5,000 rows) | **0.21 µs** | Single-slot field-level CoW staging (**9,779x** faster than full `replace`) |
+| `CraftNativeMutationDocument.apply(create+insert+remove)` (Kotlin, 1,000 rows) | **5.42 µs** | O(1) incremental reachability tracking (**32.7x** faster than full-tree DFS) |
+| `CraftNativeMutationDocument.apply(replaceChildren)` (Kotlin, 1,000-row reorder) | **48.63 µs** | Zero-copy parent child swap + cached ancestor guard (**4.0x** faster) |
 | `CraftMacRenderer.update` (1 of 1,000 rows, real AppKit) | **436.9 µs** | **179.4x** faster than full 1,000-row AppKit `render` (`78.4 ms`) |
 | `native_layout.zig` `craft_native_layout_tree_v5` (32 / 1,000 flex nodes) | **3.0 µs / 52.0 µs** | Stack scratch buffers (zero `mmap` syscalls) + closed-form flex fast-path |
 | `native_layout.zig` `craft_native_flex_row_justified` (1,000 items) | **10.0 µs** | Single-pass closed-form grow/shrink when unbounded |
@@ -100,6 +103,7 @@ Real compiled benchmarks of Craft's shipped Swift mutation engine (`CraftNativeM
 | **IPC Overhead** | `ipc.bench.ts` | JSON serialization with each framework's message format | mitata micro-benchmark |
 | **Native mutations** | `native-mutations.bench.ts` | Full-tree `RENDER` vs one-node `MUTATE` bridge work | JSON parsing + retained-tree reconciliation |
 | **Shared native layout** | `native-layout.bench.ts` | Real Zig `native_layout.zig` flex tree, flex row, and 2D CSS Grid C ABI | `zig build-exe -O ReleaseFast` |
+| **Compiled Android mutation** | `native-android.bench.ts` | Real Kotlin `CraftNativeMutationDocument` (`replace`, `updateNode`, `replaceChildren`, `create+insert+remove`, wrapper checks) | Gradle + Kotlin compiler (`org.json`) |
 | **Compiled native engine** | `native-renderer.bench.ts` | Real Swift `CraftNativeMutationDocument` + AppKit `CraftMacRenderer` + Zig layout ABI (macOS) | `swiftc -O` + `zig build-lib -O ReleaseFast` |
 | **Memory** | `memory.bench.ts` | RSS of entire process tree after 3s stabilization | `ps -o rss=` across all child PIDs |
 | **Startup** | `startup.bench.ts` | Cold-start time for bare window creation (`--benchmark`) and full navigation/first-paint load (`--benchmark-load`) | `performance.now()` across 10 iterations |
@@ -112,6 +116,7 @@ bun run bench:size      # Bundle/binary size comparison (bare + bundled JS/TS ap
 bun run bench:ipc       # IPC protocol micro-benchmarks
 bun run bench:native-mutations # Native STX full-tree vs mutation updates
 bun run bench:native-layout    # Shared Zig native_layout.zig flexbox & grid solver
+bun run bench:native-android   # Compiled Kotlin CraftNativeMutation engine (Gradle)
 bun run bench:native-renderer  # Compiled Swift mutation engine + AppKit renderer (macOS)
 bun run bench:memory    # Process memory (RSS)
 bun run bench:startup   # Startup time (--benchmark and --benchmark-load)

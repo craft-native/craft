@@ -11,6 +11,7 @@
     "bench:ipc": "bun run ipc.bench.ts",
     "bench:native-mutations": "bun run native-mutations.bench.ts",
     "bench:native-layout": "bun run native-layout.bench.ts",
+    "bench:native-android": "bun run native-android.bench.ts",
     "bench:native-renderer": "bun run native-renderer.bench.ts",
     "bench:memory": "bun run memory.bench.ts",
     "bench:load": "bun run binary-load-ab.ts"
