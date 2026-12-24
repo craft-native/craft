@@ -95,7 +95,7 @@
       "name": "@craft-native/ts-maps",
       "version": "0.0.605",
       "dependencies": {
-        "ts-maps": "^0.3.9",
+        "ts-maps": "^0.7.5",
       },
       "devDependencies": {
         "@types/bun": "^1.2.0",
@@ -103,7 +103,7 @@
       },
       "peerDependencies": {
         "craft-native": ">=0.0.1",
-        "ts-maps": "^0.3.9",
+        "ts-maps": "^0.7.5",
       },
       "optionalPeers": [
         "craft-native",
@@ -537,7 +537,7 @@
 
     "ts-jpeg": ["ts-jpeg@0.3.1", "", {}, "sha512-KIGTJj4UIlkGoCFEofx8jHHQEkJfSLFJY0MHz60Mu4Scjrcj7K/0UJGCbL9QvfIaFGAOGdf0xNFpYSuzUpimwA=="],
 
-    "ts-maps": ["ts-maps@0.3.23", "", {}, "sha512-gWm67tTU0GRMKJ1FpgCu9D1GghUWkxL8jQe++F/jLOoCv3sU/mI4hIcsIz1ZMBN9GAc0tx3GfXsHM9Mb2gQcxg=="],
+    "ts-maps": ["ts-maps@0.7.5", "", {}, "sha512-ZADCrBqv9VS5VCONFn6yEVYbMhO4T9+E06VanHmVY8RgRi86uYXWTGQvryDJuRgBp+r2dpZYwrVqCZSaVR2yqw=="],
 
     "ts-pantry": ["ts-pantry@0.11.39", "", { "bin": { "ts-pantry": "./dist/bin/cli.js" } }, "sha512-rqq73VTqtkJ6J73o+yHQ4IHzFJ5XH0c52TWzjHJ+/l7Ut8KA+7S1ASpyYTSxqQPi1bxMvUg8A/kDmZp2AYey4A=="],
 

@@ -15,14 +15,10 @@ const tsc = join(root, 'packages/typescript/scripts/tsc.ts')
 // the adapter as npm would, installs it on its own outside the workspace, and
 // type-checks a consumer that names nothing but the adapter.
 //
-// `ts-maps`'s own published declarations carry three defects that no consumer
-// setting other than skipLibCheck hides. They are allowed here, and only
-// these, so that one appearing in the adapter's files or the consumer's still
-// fails, and a new one upstream is noticed.
-const upstreamDefects = [
-  /^node_modules\/ts-maps\/dist\/core-map\/geo\/projection\/Projection\.(Spherical)?Mercator\.d\.ts\(\d+,\d+\): error TS2304: Cannot find name 'ProjectionLike'\.$/,
-  /^node_modules\/ts-maps\/dist\/core-map\/pmtiles\/PMTiles\.d\.ts\(\d+,\d+\): error TS1221: Generators are not allowed in an ambient context\.$/,
-]
+// As of ts-maps@^0.7.5, all three strict bundler declaration defects tracked
+// in #585 (ProjectionLike and PMTiles ambient generator) are resolved, so a
+// strict `skipLibCheck: false` consumer must produce zero diagnostics.
+// (`nodenext` extensionless re-exports remain tracked upstream in #585.)
 
 const consumer = `
 import {
@@ -88,9 +84,9 @@ test('the packed maps adapter type-checks on its own, with ts-maps arriving as i
 
     writeFileSync(join(temp, 'consumer.ts'), consumer)
 
-    const strict = typeCheck(temp, false)
-    const ours = strict.filter(line => !upstreamDefects.some(defect => defect.test(line)))
-    expect(ours).toEqual([])
+    // Strict check with skipLibCheck: false must report zero diagnostics across
+    // both @craft-native/ts-maps and its transitive ts-maps@^0.7.5 declarations.
+    expect(typeCheck(temp, false)).toEqual([])
 
     // With skipLibCheck, as most consumers build, nothing is reported at all.
     expect(typeCheck(temp, true)).toEqual([])
