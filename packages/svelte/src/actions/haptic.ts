@@ -2,7 +2,12 @@ import { get } from 'svelte/store'
 import { triggerCraftHaptic } from '../craft-bridge.js'
 import { craft } from '../stores/craft.js'
 
-export function haptic(node: HTMLElement, type: string = 'selection') {
+export interface HapticActionReturn {
+  update(nextType?: string): void
+  destroy(): void
+}
+
+export function haptic(node: HTMLElement, type: string = 'selection'): HapticActionReturn {
   let currentType = type
 
   const handleClick = async () => {
@@ -19,10 +24,10 @@ export function haptic(node: HTMLElement, type: string = 'selection') {
   node.addEventListener('click', handleClick)
 
   return {
-    update(nextType: string = 'selection') {
+    update(nextType: string = 'selection'): void {
       currentType = nextType
     },
-    destroy() {
+    destroy(): void {
       node.removeEventListener('click', handleClick)
     },
   }
