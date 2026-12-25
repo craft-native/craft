@@ -1,5 +1,17 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.612...v0.0.613)
+
+## 🐛 Bug Fixes
+
+- **examples**: repair scripts a lint autofix broke ([4271e50](https://github.com/craft-native/craft/commit/4271e50)) _(by Chris Breuer)_
+- **android**: avoid NodeJS.Platform in exported resolveAndroidSdkPath signature ([7b40f39](https://github.com/craft-native/craft/commit/7b40f39)) _(by Chris)_
+
+## Contributors
+
+- _Chris_
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.611...v0.0.612)
 
 ## 🐛 Bug Fixes
