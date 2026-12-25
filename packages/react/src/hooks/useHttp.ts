@@ -15,10 +15,18 @@ export interface DownloadOptions {
   onProgress?: (progress: number) => void
 }
 
+export interface UseHttpReturn {
+  fetch: <T = any>(url: string, options?: HttpOptions) => Promise<T>
+  download: (url: string, path: string, options?: DownloadOptions) => Promise<void>
+  upload: (url: string, filePath: string, options?: HttpOptions & DownloadOptions) => Promise<unknown>
+  loading: boolean
+  error: Error | null
+}
+
 /**
  * Hook to make HTTP requests
  */
-export function useHttp() {
+export function useHttp(): UseHttpReturn {
   const { craft, isReady } = useCraft()
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<Error | null>(null)

@@ -23,10 +23,22 @@ function decodeBinaryPayload(result: unknown): Uint8Array {
   return new Uint8Array(0)
 }
 
+export interface UseFileSystemReturn {
+  readFile: (path: string, encoding?: 'utf8' | 'binary') => Promise<unknown>
+  writeFile: (path: string, data: string | Uint8Array, encoding?: 'utf8' | 'binary') => Promise<void>
+  readDir: (path: string) => Promise<unknown>
+  mkdir: (path: string, recursive?: boolean) => Promise<void>
+  remove: (path: string, recursive?: boolean) => Promise<void>
+  exists: (path: string) => Promise<boolean>
+  stat: (path: string) => Promise<unknown>
+  loading: boolean
+  error: Error | null
+}
+
 /**
  * Hook to interact with the file system
  */
-export function useFileSystem() {
+export function useFileSystem(): UseFileSystemReturn {
   const { craft, isReady } = useCraft()
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<Error | null>(null)
