@@ -469,7 +469,8 @@ launch. Screens change it at run time through `craft.desktop.statusItem` and
   under the item. With both, a left click opens the popover and a right click
   opens the menu. `show(id)` and `hide(id)` open and close the popover from a
   screen.
-- **Dismissal.** The popover closes on Escape and on a click outside it (in
+- **Dismissal.** The popover closes on Escape, also from a text field in it (an
+  open suggestions list closes first), and on a click outside it (in
   another app, or anything that takes its focus). `setPinned(id, true)`, or
   `pinned: true` in `popover`, keeps it open through both.
 - **Events.** Every screen hears `onClick`, `onRightClick`, `onPopoverShow` and

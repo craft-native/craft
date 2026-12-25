@@ -24,6 +24,11 @@ final class CraftMacRuntime {
     func send(_ type: String, _ payload: [String: Any], correlation: String? = nil) { sent.append((type, payload)) }
 }
 
+/// Stands in for a status item's popover panel, which closes on Escape.
+final class EscapeClosingWindow: NSWindow, CraftMacEscapeClosing {
+    var onEscape: (() -> Void)?
+}
+
 @main struct ControlChecks {
     static func require(_ condition: @autoclosure () -> Bool, _ message: String) {
         if !condition() { fatalError(message) }
@@ -62,6 +67,7 @@ final class CraftMacRuntime {
         splitChecks(renderer, runtime, window)
         appKitControlsChecks(renderer, runtime, window)
         suggestionChecks(renderer, runtime, window)
+        escapeChecks(renderer, runtime, window)
         titleBarStripChecks(runtime)
         decodedNumberChecks(renderer)
         wrappingChecks(renderer)
@@ -1145,6 +1151,38 @@ final class CraftMacRuntime {
         renderer.release(relContainer)
         require(relField.suggestions == nil && !relList.isShowing && relList.panel.parent == nil, "release() did not close suggestions")
         require(relImg.imageTask == nil && runtime.network.cleanedTaskIds.contains(pendingImgTaskId!), "release() did not cancel imageTask and clean redirect state")
+        renderer.render(node("root", "View", ["flexGrow": 1], []))
+    }
+
+    /// Escape in a text control closes the popover it is in; in any other window the screen hears it.
+    static func escapeChecks(_ renderer: CraftMacRenderer, _ runtime: CraftMacRuntime, _ window: NSWindow) {
+        renderer.render(node("root", "View", ["flexGrow": 1], [
+            node("esc-field", "TextInput", ["width": 220], props: ["value": "hauptstr 12"]),
+            node("esc-editor", "TextInput", ["width": 220, "height": 80], props: ["value": "note", "multiline": true]),
+        ]))
+        let field = renderer.boxes["esc-field"]!, editor = renderer.boxes["esc-editor"]!
+        let text = NSTextView()
+        let cancel = #selector(NSResponder.cancelOperation(_:))
+        func escapeBoth(_ place: String) {
+            require(field.control(field.control as! NSControl, textView: text, doCommandBy: cancel), "Escape in a field in \(place) was not handled")
+            editor.addSubview(text)
+            require(editor.textView(text, doCommandBy: cancel), "Escape in an editor in \(place) was not handled")
+            text.removeFromSuperview()
+        }
+        runtime.sent.removeAll()
+        escapeBoth("a window")
+        require(runtime.sent.count == 2 && runtime.sent.allSatisfy { ($0.1["detail"] as? [String: Any])?["id"] as? String == "escape" }, "The screen did not hear Escape: \(runtime.sent)")
+
+        let popover = EscapeClosingWindow(contentRect: window.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        popover.isReleasedWhenClosed = false
+        var closed = 0
+        popover.onEscape = { closed += 1 }
+        window.contentView = NSView(); popover.contentView = renderer.root
+        runtime.sent.removeAll()
+        escapeBoth("a popover")
+        require(closed == 2 && runtime.sent.isEmpty, "Escape in a text control did not close its popover: \(closed) \(runtime.sent)")
+        popover.contentView = NSView(); window.contentView = renderer.root
+        renderer.root.frame = CGRect(x: 0, y: 0, width: 400, height: 400)
         renderer.render(node("root", "View", ["flexGrow": 1], []))
     }
 

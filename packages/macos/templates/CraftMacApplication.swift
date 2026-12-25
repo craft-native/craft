@@ -13,7 +13,7 @@ import ServiceManagement
 
 /// A window that tells its screen when Escape reaches it unhandled: the screen hears it as the desktop
 /// command `escape` (close the open item, dismiss a sheet).
-final class CraftMacWindow: NSWindow {
+final class CraftMacWindow: NSWindow, CraftMacEscapeClosing {
     weak var runtime: CraftMacRuntime?
     /// A status item's popover panel: borderless, yet it takes the keyboard, and Escape closes it.
     var isPanel = false
