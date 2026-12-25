@@ -62,7 +62,7 @@ export function iosFeatures(config: Partial<CraftConfig>): IOSFeature[] {
     live_activities: config.enableLiveActivities,
     native_screens: usesNativeScreens(config),
     scheduled_workouts: config.enableScheduledWorkouts,
-    remote_site_chooser: Boolean(config.remoteSiteChooser),
+    remote_site_chooser: Boolean(config.remoteSiteChooser || config.remoteSiteSelection),
   }
   return iosFeatureNames.filter(name => enabled[name] === true)
 }

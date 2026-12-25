@@ -18,6 +18,7 @@ import {
   nativeSensorCapabilities,
   nativeRouteBundles,
   nativeRouteRuntime,
+  supportsRemoteSiteSelection,
   renderFeatureSettings,
   renderRuntimeSettings,
   resolveRuntimeDir,
@@ -4190,6 +4191,102 @@ describe('Craft iOS remote site chooser (#601)', () => {
       },
     })
     expect(readFileSync(join(higher, 'project.yml'), 'utf8')).toContain('iOS: "18.0"')
+  })
+
+  it('exports supportsRemoteSiteSelection and normalizes Stacks remoteSiteSelection config into remoteSiteChooser', async () => {
+    expect(supportsRemoteSiteSelection).toBe(true)
+
+    const output = createTempDir('craft-ios-site-selection-')
+    await init({
+      runtimeDir: null,
+      name: 'Postline',
+      bundleId: 'org.stacksjs.postline',
+      output,
+      config: {
+        renderer: 'web',
+        remoteSiteSelection: {
+          verificationPath: '/api/postline/workspace/connection',
+          expectedJSON: { product: 'postline', protocol: 1 },
+          startPath: '/composer',
+        },
+      },
+    })
+
+    expect(existsSync(join(output, 'Sources', 'CraftRemoteSiteChooser.swift'))).toBe(true)
+    expect(readFileSync(join(output, 'project.yml'), 'utf8')).toContain('iOS: "17.0"')
+    expect(readFileSync(join(output, 'Sources', 'PostlineApp.swift'), 'utf8')).toContain('CraftRemoteSiteShell(config: appState.config, chooser: chooser)')
+    const savedConfig = JSON.parse(readFileSync(join(output, 'craft.config.json'), 'utf8'))
+    expect(savedConfig.iosVersion).toBe('17.0')
+    expect(savedConfig.remoteSiteSelection).toBeUndefined()
+    expect(savedConfig.remoteSiteChooser).toEqual({
+      verifyPath: '/api/postline/workspace/connection',
+      expectedJson: { product: 'postline', protocol: 1 },
+      startPath: '/composer',
+    })
+
+    const both = createTempDir('craft-ios-site-selection-both-')
+    await expect(init({
+      runtimeDir: null,
+      name: 'Both',
+      bundleId: 'org.example.both',
+      output: both,
+      config: {
+        remoteSiteChooser: { verifyPath: '/api/check' },
+        remoteSiteSelection: { verificationPath: '/api/check' },
+      },
+    })).rejects.toThrow('Choose either remoteSiteChooser or remoteSiteSelection, not both')
+
+    const badPath = createTempDir('craft-ios-site-selection-bad-path-')
+    await expect(init({
+      runtimeDir: null,
+      name: 'BadSelPath',
+      bundleId: 'org.example.badselpath',
+      output: badPath,
+      config: {
+        remoteSiteSelection: { verificationPath: 'https://evil.example/check' },
+      },
+    })).rejects.toThrow('remoteSiteSelection.verificationPath')
+
+    const badJson = createTempDir('craft-ios-site-selection-bad-json-')
+    await expect(init({
+      runtimeDir: null,
+      name: 'BadSelJson',
+      bundleId: 'org.example.badseljson',
+      output: badJson,
+      config: {
+        remoteSiteSelection: {
+          verificationPath: '/api/check',
+          expectedJSON: { nested: null as unknown as string },
+        },
+      },
+    })).rejects.toThrow('remoteSiteSelection.expectedJSON.nested')
+
+    // build() also normalizes remoteSiteSelection if hand-edited into craft.config.json
+    const edited = createTempDir('craft-ios-site-selection-build-')
+    await init({
+      runtimeDir: null,
+      name: 'Edited',
+      bundleId: 'org.example.edited',
+      output: edited,
+      config: { renderer: 'web' },
+    })
+    const editedConfigPath = join(edited, 'craft.config.json')
+    const editedConfig = JSON.parse(readFileSync(editedConfigPath, 'utf8'))
+    editedConfig.remoteSiteSelection = {
+      verificationPath: '/api/postline/workspace/connection',
+      expectedJSON: { product: 'postline', protocol: 1 },
+      startPath: '/composer',
+    }
+    writeFileSync(editedConfigPath, JSON.stringify(editedConfig, null, 2))
+    await build({ output: edited, generateProject: false, runtimeDir: null })
+    const rebuiltConfig = JSON.parse(readFileSync(editedConfigPath, 'utf8'))
+    expect(rebuiltConfig.remoteSiteSelection).toBeUndefined()
+    expect(rebuiltConfig.remoteSiteChooser).toEqual({
+      verifyPath: '/api/postline/workspace/connection',
+      expectedJson: { product: 'postline', protocol: 1 },
+      startPath: '/composer',
+    })
+    expect(existsSync(join(edited, 'Sources', 'CraftRemoteSiteChooser.swift'))).toBe(true)
   })
 
   it('type-checks the generated arm64 iPhoneOS chooser shell and verifies origin/JSON rules in Swift', async () => {

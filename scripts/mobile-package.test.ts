@@ -26,7 +26,8 @@ for (const platform of ['android', 'ios']) {
       run(['tar', '-xzf', join(temp, 'package.tgz'), '--strip-components=1', '-C', installed])
       if (platform === 'ios') {
         writeFileSync(join(temp, 'runtime.mts'), `
-import { initSimulatorDriver } from '@craft-native/ios'
+import { initSimulatorDriver, supportsRemoteSiteSelection } from '@craft-native/ios'
+if (supportsRemoteSiteSelection !== true) throw new Error('expected supportsRemoteSiteSelection === true')
 initSimulatorDriver({ output: './driver', bundleId: 'org.example.consumer' })
 `)
         run([process.execPath, 'runtime.mts'])
@@ -53,14 +54,17 @@ const misspelled: CraftAndroidConfig = { ...enabled, enableLocalDatabse: true }
 void [notificationsOnly, disabled, native, invalidDatabase, invalidNotifications, misspelled]
 ` : ''}
 ${platform === 'ios' ? `
-import { initSimulatorDriver, serializeSimulatorSteps, createNativeMutationValidator, restoreShell } from '@craft-native/ios'
+import { initSimulatorDriver, serializeSimulatorSteps, createNativeMutationValidator, restoreShell, supportsRemoteSiteSelection, type CraftConfig, type RemoteSiteSelectionConfig } from '@craft-native/ios'
+const remoteSiteSupported: true = supportsRemoteSiteSelection
+const remoteSiteSelection: RemoteSiteSelectionConfig = { verificationPath: '/api/postline/workspace/connection', expectedJSON: { product: 'postline', protocol: 1 }, startPath: '/composer' }
+const siteConfig: Partial<CraftConfig> = { renderer: 'web', remoteSiteSelection }
 initSimulatorDriver({ output: '/tmp/driver', bundleId: 'org.example.consumer', tabs: ['Home'] })
 const script: string = serializeSimulatorSteps([{ command: 'launch' }, { command: 'expect', text: 'Home', seconds: 5 }])
 // @ts-expect-error unknown simulator command
 serializeSimulatorSteps([{ command: 'unknown' }])
 // @ts-expect-error seconds must be numeric
 serializeSimulatorSteps([{ command: 'wait', seconds: 'five' }])
-void [script, createNativeMutationValidator, restoreShell]
+void [remoteSiteSupported, siteConfig, script, createNativeMutationValidator, restoreShell]
 ` : ''}
 `)
       run([
@@ -74,3 +78,14 @@ void [script, createNativeMutationValidator, restoreShell]
     }
   }, 60_000)
 }
+
+test('craft-native/ios built entry exports supportsRemoteSiteSelection', async () => {
+  const sdkDir = join(root, 'packages', 'typescript')
+  const buildResult = Bun.spawnSync([process.execPath, 'run', 'build'], { cwd: sdkDir, stdout: 'pipe', stderr: 'pipe' })
+  expect(buildResult.exitCode, buildResult.stderr.toString()).toBe(0)
+  const mod = await import(join(sdkDir, 'dist/ios/src/index.js'))
+  expect(mod.supportsRemoteSiteSelection).toBe(true)
+  const dts = await Bun.file(join(sdkDir, 'dist/ios/src/index.d.ts')).text()
+  expect(dts).toContain('supportsRemoteSiteSelection')
+  expect(dts).toContain('RemoteSiteSelectionConfig')
+}, 60_000)

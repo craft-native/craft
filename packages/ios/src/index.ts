@@ -122,6 +122,30 @@ export interface RemoteSiteChooserConfig {
   switchLabel?: string
 }
 
+/**
+ * Alias for `RemoteSiteChooserConfig` matching Stacks's `ios.remoteSiteSelection`
+ * schema (`verificationPath` / `expectedJSON` / `startPath`). Normalized into
+ * `remoteSiteChooser` when generating `craft.config.json`.
+ */
+export interface RemoteSiteSelectionConfig {
+  /** Path queried on the user-entered HTTPS origin before opening it (e.g. '/api/postline/workspace/connection'). */
+  verificationPath: string
+  /** Key/value JSON fields required in the verification response body (e.g. { product: 'postline', protocol: 1 }). */
+  expectedJSON?: Record<string, string | number | boolean>
+  /** Path opened on the verified origin after validation succeeds (defaults to '/'). */
+  startPath?: string
+  /** Optional heading shown on the native chooser screen (defaults to the app name). */
+  title?: string
+  /** Optional short prompt shown below the heading. */
+  subtitle?: string
+  /** Optional placeholder for the HTTPS URL field. */
+  placeholder?: string
+  /** Optional label for the submit button (defaults to 'Continue'). */
+  submitLabel?: string
+  /** Optional label for the button that opens the site switcher (defaults to 'Switch Site'). */
+  switchLabel?: string
+}
+
 /** The full logo a folding launch starts from (`CraftConfig.splashLockup`). */
 export interface CraftSplashLockup {
   /** PNG (with `@2x`/`@3x` beside it), PDF or SVG, drawn at its own size in points. */
@@ -304,6 +328,12 @@ export interface CraftConfig {
    * bridge handlers.
    */
   remoteSiteChooser?: RemoteSiteChooserConfig
+  /**
+   * Stacks-compatible alias for `remoteSiteChooser` using `verificationPath`
+   * and `expectedJSON`. Normalized into `remoteSiteChooser` before writing
+   * `craft.config.json`.
+   */
+  remoteSiteSelection?: RemoteSiteSelectionConfig
   iosVersion?: string
   watchosVersion?: string
   teamId?: string
@@ -689,6 +719,13 @@ export const nativeRouteRuntime = true
  * out of the screens' code only when this is true.
  */
 export const nativeMessages = true
+
+/**
+ * The iOS builder supports first-launch remote site selection (`remoteSiteSelection` /
+ * `remoteSiteChooser`) with isolated iOS 17+ WebKit profiles. Stacks checks this flag
+ * before enabling `ios.remoteSiteSelection` in `config/mobile.ts`.
+ */
+export const supportsRemoteSiteSelection = true
 
 /**
  * Copy the compiled native bundle where the app loads it from: one file to
@@ -1133,6 +1170,42 @@ function ensureMinimumIOSVersion(current: string | undefined, minimum: string): 
   if (!cur) return minimum
   if (cur[0] < min[0] || (cur[0] === min[0] && cur[1] < min[1])) return minimum
   return current!
+}
+
+function normalizeRemoteSiteSelection(config: CraftConfig): boolean {
+  const selection = config.remoteSiteSelection
+  if (selection === undefined) return false
+  if (config.remoteSiteChooser !== undefined)
+    throw new Error('Choose either remoteSiteChooser or remoteSiteSelection, not both')
+  if (!selection || typeof selection !== 'object' || Array.isArray(selection))
+    throw new Error('remoteSiteSelection must be an object')
+  if (config.renderer === 'native')
+    throw new Error('remoteSiteSelection requires renderer: "web"')
+  if (typeof selection.verificationPath !== 'string' || !selection.verificationPath.startsWith('/') || selection.verificationPath.startsWith('//'))
+    throw new Error('remoteSiteSelection.verificationPath must be an absolute path starting with "/"')
+  if (selection.startPath !== undefined && (typeof selection.startPath !== 'string' || !selection.startPath.startsWith('/') || selection.startPath.startsWith('//')))
+    throw new Error('remoteSiteSelection.startPath must be an absolute path starting with "/"')
+  if (selection.expectedJSON !== undefined) {
+    if (!selection.expectedJSON || typeof selection.expectedJSON !== 'object' || Array.isArray(selection.expectedJSON))
+      throw new Error('remoteSiteSelection.expectedJSON must be a flat object of string, number, or boolean values')
+    for (const [key, value] of Object.entries(selection.expectedJSON)) {
+      if (typeof value !== 'string' && typeof value !== 'boolean' && !(typeof value === 'number' && Number.isFinite(value)))
+        throw new Error(`remoteSiteSelection.expectedJSON.${key} must be a string, finite number, or boolean`)
+    }
+  }
+  const chooser: RemoteSiteChooserConfig = {
+    verifyPath: selection.verificationPath,
+  }
+  if (selection.expectedJSON !== undefined) chooser.expectedJson = selection.expectedJSON
+  if (selection.startPath !== undefined) chooser.startPath = selection.startPath
+  if (selection.title !== undefined) chooser.title = selection.title
+  if (selection.subtitle !== undefined) chooser.subtitle = selection.subtitle
+  if (selection.placeholder !== undefined) chooser.placeholder = selection.placeholder
+  if (selection.submitLabel !== undefined) chooser.submitLabel = selection.submitLabel
+  if (selection.switchLabel !== undefined) chooser.switchLabel = selection.switchLabel
+  config.remoteSiteChooser = chooser
+  delete config.remoteSiteSelection
+  return true
 }
 
 function validateRemoteSiteChooser(config: CraftConfig): void {
@@ -2008,6 +2081,7 @@ export async function init(options: InitOptions): Promise<void> {
   }
   validateHealthKitBackground(config)
   validateNotificationAttachments(config)
+  normalizeRemoteSiteSelection(config)
   validateRemoteSiteChooser(config)
   if (config.remoteSiteChooser) {
     config.iosVersion = ensureMinimumIOSVersion(config.iosVersion, '17.0')
@@ -2214,6 +2288,12 @@ export async function build(options: BuildOptions): Promise<void> {
 
   const config: CraftConfig = JSON.parse(readFileSync(configPath, 'utf-8'))
   validateNotificationAttachments(config)
+  const normalizedSiteSelection = normalizeRemoteSiteSelection(config)
+  validateRemoteSiteChooser(config)
+  if (normalizedSiteSelection) {
+    config.iosVersion = ensureMinimumIOSVersion(config.iosVersion, '17.0')
+    writeFileSync(configPath, JSON.stringify(config, null, 2))
+  }
   if (config.renderer !== undefined && config.renderer !== 'web' && config.renderer !== 'native') {
     throw new Error(`Unknown iOS renderer: ${config.renderer}. Expected web or native.`)
   }
