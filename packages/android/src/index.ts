@@ -9,6 +9,7 @@ import { gzipSync } from 'node:zlib'
  */
 
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
 
 /** Store large native source assets compressed; the host decodes each once on demand. */
 export function compressNativeSources(target: string): void {
@@ -21,6 +22,53 @@ export function compressNativeSources(target: string): void {
   if (bytes.length < 1024 || (bytes[0] === 0x1f && bytes[1] === 0x8b)) return
   const packed = gzipSync(bytes, { level: 9 })
   if (packed.length < bytes.length) writeFileSync(target, packed)
+}
+
+/**
+ * Resolve the installed Android SDK directory from environment variables or
+ * standard OS install paths (e.g. `~/Library/Android/sdk` on macOS).
+ */
+export function resolveAndroidSdkPath(
+  env: Record<string, string | undefined> = process.env,
+  home: string = homedir(),
+  platform: NodeJS.Platform = process.platform,
+): string | undefined {
+  const candidates: string[] = []
+  for (const key of ['ANDROID_HOME', 'ANDROID_SDK_ROOT'] as const) {
+    const value = env[key]?.trim()
+    if (value) candidates.push(value)
+  }
+  if (platform === 'darwin') {
+    candidates.push(join(home, 'Library', 'Android', 'sdk'))
+  }
+  else if (platform === 'win32') {
+    const localAppData = env.LOCALAPPDATA?.trim() || join(home, 'AppData', 'Local')
+    candidates.push(join(localAppData, 'Android', 'Sdk'))
+  }
+  else {
+    candidates.push(join(home, 'Android', 'Sdk'))
+    candidates.push(join(home, 'Android', 'sdk'))
+  }
+  for (const candidate of candidates) {
+    if (candidate && existsSync(candidate))
+      return candidate
+  }
+  return undefined
+}
+
+/** Escape a path for Java `.properties` (`local.properties` `sdk.dir=`). */
+export function formatLocalPropertiesSdkDir(sdkPath: string): string {
+  return sdkPath.replace(/\\/g, '\\\\').replace(/:/g, '\\:')
+}
+
+function writeAndroidLocalProperties(output: string, sdkPath: string | undefined = resolveAndroidSdkPath()): void {
+  const target = join(output, 'local.properties')
+  if (sdkPath) {
+    writeFileSync(target, `sdk.dir=${formatLocalPropertiesSdkDir(sdkPath)}\n`)
+    return
+  }
+  if (!existsSync(target))
+    writeFileSync(target, '# SDK location will be set by Android Studio\n')
 }
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { $ } from 'bun'
@@ -2469,8 +2517,8 @@ android.enableR8.fullMode=true
 `
   writeFileSync(join(output, 'gradle.properties'), gradleProperties)
 
-  // Create local.properties placeholder
-  writeFileSync(join(output, 'local.properties'), '# SDK location will be set by Android Studio\n')
+  // Create local.properties with discovered SDK location when available
+  writeAndroidLocalProperties(output)
 
   // Create gradle wrapper properties
   const gradleWrapperProps = `distributionBase=GRADLE_USER_HOME
@@ -2790,8 +2838,18 @@ export async function build(options: BuildOptions): Promise<void> {
   if (release && !process.env.CRAFT_ANDROID_KEYSTORE)
     console.log('   CRAFT_ANDROID_KEYSTORE is not set: the release build is unsigned.')
 
+  // Ensure local.properties / environment locate the Android SDK when installed in standard paths
+  const sdkPath = resolveAndroidSdkPath()
+  const localPropsPath = join(output, 'local.properties')
+  const existingLocalProps = existsSync(localPropsPath) ? readFileSync(localPropsPath, 'utf-8') : ''
+  if (sdkPath && !/^\s*sdk\.dir\s*=/m.test(existingLocalProps))
+    writeAndroidLocalProperties(output, sdkPath)
+  const gradleEnv = sdkPath
+    ? { ...process.env, ANDROID_HOME: process.env.ANDROID_HOME || sdkPath, ANDROID_SDK_ROOT: process.env.ANDROID_SDK_ROOT || sdkPath }
+    : process.env
+
   try {
-    await $`cd ${output} && ./gradlew ${buildType}`
+    await $`cd ${output} && ./gradlew ${buildType}`.env(gradleEnv)
     const artifact = bundle
       ? `app/build/outputs/bundle/${variant.toLowerCase()}/app-${variant.toLowerCase()}.aab`
       : release

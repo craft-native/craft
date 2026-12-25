@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import { afterAll, describe, expect, it } from 'bun:test'
-import { androidSplashFiles, nativeSensorCapabilities, compressNativeSources, ANDROID_MIN_SDK, build, init, installRuntime, renderAndroidDeepLinks, renderAndroidPermissions, resolveRuntimeDir, runPostGenerateHook, syncAndroidWebAssets, syncNativeFonts } from './index'
+import { androidSplashFiles, nativeSensorCapabilities, compressNativeSources, ANDROID_MIN_SDK, build, formatLocalPropertiesSdkDir, init, installRuntime, renderAndroidDeepLinks, renderAndroidPermissions, resolveAndroidSdkPath, resolveRuntimeDir, runPostGenerateHook, syncAndroidWebAssets, syncNativeFonts } from './index'
 import { runKotlinFixture } from './testing'
 import { createTempDir, removeAllTempDirs } from '../../typescript/src/temp-dir'
 
@@ -36,6 +36,20 @@ describe('Craft Android builder', () => {
 
   it('advertises the sensors implemented by this builder for app capability validation', () => {
     expect(nativeSensorCapabilities).toEqual(['motionSensors', 'barometer', 'pedometer'])
+  })
+
+  it('discovers Android SDK from environment or platform default and formats local.properties', () => {
+    const fakeHome = createTempDir('craft-android-sdk-home-')
+    const macSdk = join(fakeHome, 'Library', 'Android', 'sdk')
+    const envSdk = join(fakeHome, 'custom-sdk')
+    mkdirSync(macSdk, { recursive: true })
+    mkdirSync(envSdk, { recursive: true })
+
+    expect(resolveAndroidSdkPath({ ANDROID_HOME: envSdk }, fakeHome, 'darwin')).toBe(envSdk)
+    expect(resolveAndroidSdkPath({ ANDROID_SDK_ROOT: envSdk }, fakeHome, 'darwin')).toBe(envSdk)
+    expect(resolveAndroidSdkPath({}, fakeHome, 'darwin')).toBe(macSdk)
+    expect(resolveAndroidSdkPath({}, join(fakeHome, 'missing'), 'linux')).toBeUndefined()
+    expect(formatLocalPropertiesSdkDir('C:\\Users\\chris\\Android\\Sdk')).toBe('C\\:\\\\Users\\\\chris\\\\Android\\\\Sdk')
   })
 
   it('preserves explicit native database and local notification opt-ins without enabling omitted capabilities', async () => {
