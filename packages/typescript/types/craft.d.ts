@@ -21,6 +21,9 @@ export interface CraftBridge {
     listWindows(): Promise<Array<{ id: number; name: string; ownerName: string; bounds: { x: number; y: number; width: number; height: number } }>>;
   };
 
+  /** macOS direct-download opt-in passive CGEventTap bridge for inline snippet expansion. */
+  keystrokeTap?: CraftKeystrokeTapBridge;
+
   /** Platform identifier: 'ios' | 'android' */
   platform: 'ios' | 'android';
 
@@ -3170,6 +3173,44 @@ export interface CraftAnimationTimeline {
     target: string;
     keyframes: readonly CraftAnimationTimelineKeyframe[];
   }>;
+}
+
+export interface CraftKeystrokeModifiers {
+  cmd?: boolean;
+  ctrl?: boolean;
+  alt?: boolean;
+  shift?: boolean;
+}
+
+export interface CraftKeystrokeEvent {
+  key: string;
+  keyCode?: number;
+  modifiers?: CraftKeystrokeModifiers;
+  synthetic?: boolean;
+  secureInput?: boolean;
+  timestamp?: number;
+}
+
+export interface CraftKeystrokeTapStartResult {
+  ok: boolean;
+  active?: boolean;
+  reason?: string;
+}
+
+export interface CraftKeystrokeTapStatus {
+  active: boolean;
+  available?: boolean;
+  sandboxed?: boolean;
+  accessibilityGranted?: boolean;
+  inputMonitoringGranted?: boolean;
+  secureInput?: boolean;
+}
+
+export interface CraftKeystrokeTapBridge {
+  start(): Promise<CraftKeystrokeTapStartResult>;
+  stop(): Promise<void>;
+  status(): Promise<CraftKeystrokeTapStatus>;
+  onKeystroke(callback: (event: CraftKeystrokeEvent) => void): () => void;
 }
 
 export {};

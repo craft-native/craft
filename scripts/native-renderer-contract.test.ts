@@ -6527,3 +6527,49 @@ describe('targeted native mutation O(1) hot paths and benchmark cache hygiene', 
     expect(binarySizeWorkflow).not.toContain('packages/zig/zig-cache')
   })
 })
+
+describe('macOS passive CGEventTap global keystroke tap contract (scout#38)', () => {
+  it('enforces App Sandbox gating, Secure Event Input redaction, listen-only tap, silent JS delivery, and clean teardown', () => {
+    const zigTap = readFileSync(join(root, 'packages/zig/src/macos_keystroke_tap.zig'), 'utf8')
+    const zigBridge = readFileSync(join(root, 'packages/zig/src/bridge_keystroke_tap.zig'), 'utf8')
+    const zigMacos = readFileSync(join(root, 'packages/zig/src/macos.zig'), 'utf8')
+    const zigCaps = readFileSync(join(root, 'packages/zig/src/capabilities.zig'), 'utf8')
+    const zigRegistry = readFileSync(join(root, 'packages/zig/src/capability_registry.zig'), 'utf8')
+    const bridgeJs = readFileSync(join(root, 'packages/zig/src/js/craft-bridge.js'), 'utf8')
+    const tsClient = readFileSync(join(root, 'packages/typescript/src/client.ts'), 'utf8')
+    const bridgeDts = readFileSync(join(root, 'packages/typescript/types/craft.d.ts'), 'utf8')
+
+    expect(zigTap).toContain('APP_SANDBOX_CONTAINER_ID')
+    expect(zigTap).toContain('IsSecureEventInputEnabled')
+    expect(zigTap).toContain('kCGEventTapOptionListenOnly')
+    expect(zigTap).toContain('CGEventTapCreate')
+    expect(zigTap).toContain('CGPreflightListenEventAccess')
+    expect(zigTap).toContain('AXIsProcessTrusted')
+    expect(zigTap).toContain('CFRunLoopRemoveSource')
+    expect(zigTap).toContain('CFMachPortInvalidate')
+    expect(zigTap).not.toContain('std.log')
+    expect(zigTap).not.toContain('std.debug.print')
+
+    expect(zigBridge).toContain('tryEvalJSSilent')
+    expect(zigBridge).toContain('capabilities.registerEmitter(.keystroke)')
+    expect(zigBridge).not.toContain('std.log')
+    expect(zigBridge).not.toContain('std.debug.print')
+
+    expect(zigMacos).toContain('pub fn tryEvalJSSilent(')
+    expect(zigMacos).toContain('msg_type, "keystrokeTap"')
+    expect(zigMacos).toContain('global_keystroke_tap_bridge')
+    expect(zigMacos).toContain('bridge.stopTap()')
+
+    expect(zigCaps).toContain('.keystroke => "craft:keystroke"')
+    expect(zigRegistry).toContain('.name = "keystrokeTap"')
+
+    expect(bridgeJs).toContain('window.craft.keystrokeTap = {')
+    expect(bridgeJs).toContain("_req('keystrokeTap', 'start')")
+    expect(bridgeJs).toContain("_req('keystrokeTap', 'stop')")
+    expect(bridgeJs).toContain("_req('keystrokeTap', 'status')")
+    expect(bridgeJs).toContain("_evt('craft:keystroke')")
+
+    expect(tsClient).toContain("export { keystrokeTap } from './api/keystroke-tap.js'")
+    expect(bridgeDts).toContain('keystrokeTap?: CraftKeystrokeTapBridge;')
+  })
+})

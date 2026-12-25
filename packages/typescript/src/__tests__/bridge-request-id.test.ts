@@ -638,3 +638,92 @@ it('correlates craft.menu.popup selections/dismissals and craft.settings.openNat
   expect(changes).toHaveLength(1)
   expect(h.errors).toHaveLength(0)
 })
+
+it('correlates craft.keystrokeTap start/stop/status requests, handles platform fallback, and delivers craft:keystroke', async () => {
+  const h = loadBridge()
+
+  const started = h.craft.keystrokeTap.start()
+  expect(h.sent[0]).toMatchObject({ t: 'keystrokeTap', a: 'start' })
+  h.reply('start', { ok: true, active: true }, h.sent[0].i!)
+  expect(await started).toEqual({ ok: true, active: true })
+
+  const st = h.craft.keystrokeTap.status()
+  expect(h.sent[1]).toMatchObject({ t: 'keystrokeTap', a: 'status' })
+  h.reply('status', {
+    active: true,
+    available: true,
+    sandboxed: false,
+    accessibilityGranted: true,
+    inputMonitoringGranted: true,
+    secureInput: false,
+  }, h.sent[1].i!)
+  expect(await st).toEqual({
+    active: true,
+    available: true,
+    sandboxed: false,
+    accessibilityGranted: true,
+    inputMonitoringGranted: true,
+    secureInput: false,
+  })
+
+  const stopped = h.craft.keystrokeTap.stop()
+  expect(h.sent[2]).toMatchObject({ t: 'keystrokeTap', a: 'stop' })
+  h.reply('stop', { ok: true, active: false }, h.sent[2].i!)
+  expect(await stopped).toBeUndefined()
+
+  // Non-macOS hosts reply PLATFORM_NOT_SUPPORTED; start/stop/status degrade cleanly.
+  const unsupportedStart = h.craft.keystrokeTap.start()
+  h.fail({ action: 'start', code: 'PLATFORM_NOT_SUPPORTED', message: 'not supported', id: h.sent[3].i! })
+  expect(await unsupportedStart).toEqual({
+    ok: false,
+    active: false,
+    reason: 'Global keystroke tap is only supported on macOS direct-download builds.',
+  })
+
+  const unsupportedStatus = h.craft.keystrokeTap.status()
+  h.fail({ action: 'status', code: 'PLATFORM_NOT_SUPPORTED', message: 'not supported', id: h.sent[4].i! })
+  expect(await unsupportedStatus).toEqual({
+    active: false,
+    available: false,
+    sandboxed: false,
+    accessibilityGranted: false,
+    inputMonitoringGranted: false,
+    secureInput: false,
+  })
+
+  const unsupportedStop = h.craft.keystrokeTap.stop()
+  h.fail({ action: 'stop', code: 'PLATFORM_NOT_SUPPORTED', message: 'not supported', id: h.sent[5].i! })
+  expect(await unsupportedStop).toBeUndefined()
+
+  // Capability policy denials still reject instead of being swallowed.
+  const denied = h.craft.keystrokeTap.start()
+  h.fail({ action: 'start', code: 'CAPABILITY_DISABLED', message: 'Capability is disabled', id: h.sent[6].i! })
+  await expect(denied).rejects.toMatchObject({ code: 'CAPABILITY_DISABLED' })
+
+  const evtListeners = new Map<string, Set<(e: { detail: unknown }) => void>>()
+  h.win.addEventListener = (name: string, fn: (e: { detail: unknown }) => void) => {
+    const bucket = evtListeners.get(name) ?? new Set()
+    bucket.add(fn)
+    evtListeners.set(name, bucket)
+  }
+  h.win.removeEventListener = (name: string, fn: (e: { detail: unknown }) => void) => {
+    evtListeners.get(name)?.delete(fn)
+  }
+
+  const events: unknown[] = []
+  const off = h.craft.keystrokeTap.onKeystroke((detail: unknown) => events.push(detail))
+  for (const fn of evtListeners.get('craft:keystroke') ?? []) {
+    fn({ detail: { key: ';', keyCode: 41, synthetic: false, secureInput: false } })
+    fn({ detail: { key: '', synthetic: false, secureInput: true } })
+  }
+  expect(events).toEqual([
+    { key: ';', keyCode: 41, synthetic: false, secureInput: false },
+    { key: '', synthetic: false, secureInput: true },
+  ])
+  off()
+  for (const fn of evtListeners.get('craft:keystroke') ?? []) {
+    fn({ detail: { key: 'a', keyCode: 0 } })
+  }
+  expect(events).toHaveLength(2)
+  expect(h.errors).toHaveLength(0)
+})
