@@ -1581,7 +1581,7 @@ final class CraftNativeRenderSurfaceView: UIView {
 #endif
 
 #if CRAFT_FEATURE_MEDIA
-private final class CraftNativeVideoView: UIView, AVPlayerViewControllerDelegate {
+internal final class CraftNativeVideoView: UIView, AVPlayerViewControllerDelegate {
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         craftPointerHitTest(point, with: event) { super.hitTest(point, with: event) }
     }
@@ -1589,6 +1589,9 @@ private final class CraftNativeVideoView: UIView, AVPlayerViewControllerDelegate
     private let playerController = AVPlayerViewController()
     private var player: AVPlayer?
     private var sourceURI = ""
+    private var sourceURL: URL?
+    private var isMuted = false
+    private var mediaResetObserver: NSObjectProtocol?
     private var endObserver: NSObjectProtocol?
     private var statusObservation: NSKeyValueObservation?
     private var playingObservation: NSKeyValueObservation?
@@ -1600,8 +1603,15 @@ private final class CraftNativeVideoView: UIView, AVPlayerViewControllerDelegate
     private var playIntent: Bool?
     private var userPaused = false
     private var ended = false
+    private var recovering = false
+    private var suppressNextPlayEvent = false
     /// This video holds a claim on the audio session (`CraftNativeSounds`).
     private var claimedSession = false
+    /// Exposed for `NativeAudioUnitTests` to verify media services reset recovery.
+    var playerForTesting: AVPlayer? { player }
+    var controllerPlayerForTesting: AVPlayer? { playerController.player }
+    var pendingSeekForTesting: Double? { pendingSeek }
+    var hasMediaResetObserverForTesting: Bool { mediaResetObserver != nil }
     /// The screen's handlers by event name (`onEnd`, `onPlay`, `onPause`,
     /// `onProgress`, `onLoadStart`, `onLoad`, `onLoadEnd`, `onError`), and how
     /// an event reaches them.
@@ -1622,6 +1632,7 @@ private final class CraftNativeVideoView: UIView, AVPlayerViewControllerDelegate
         playerController.view.accessibilityElementsHidden = true
         playerController.delegate = self
         playerController.allowsPictureInPicturePlayback = false
+        observeMediaReset()
     }
 
     required init?(coder: NSCoder) {
@@ -1630,6 +1641,44 @@ private final class CraftNativeVideoView: UIView, AVPlayerViewControllerDelegate
         addSubview(playerController.view)
         playerController.view.isAccessibilityElement = false
         playerController.view.accessibilityElementsHidden = true
+        observeMediaReset()
+    }
+
+    private func observeMediaReset() {
+        guard mediaResetObserver == nil else { return }
+        mediaResetObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.mediaServicesWereResetNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.handleMediaServicesReset()
+        }
+    }
+
+    /// The media server restarted, which orphans every AVFoundation playback
+    /// object the process holds. An orphaned `AVPlayer` can either fail its
+    /// item or silently stop responding to `play()` while still reporting
+    /// `.readyToPlay`. Rebuild the player and item for the retained URL,
+    /// restore mute/session/position, and resume only when playback was active.
+    /// Emits nothing on success and surfaces `onError` only if recovery fails.
+    private func handleMediaServicesReset() {
+        guard let oldPlayer = player, let url = sourceURL else { return }
+        let current = seconds(oldPlayer.currentTime())
+        let resumeTime = pendingSeek ?? (current > 0 ? current : nil)
+        let shouldResume = playIntent == true && !userPaused && !ended
+        let previouslyPlaying = wasPlaying == true
+        let muted = isMuted
+        detachPlayer()
+        recovering = true
+        suppressNextPlayEvent = shouldResume && previouslyPlaying
+        pendingSeek = resumeTime
+        let next = AVPlayer(url: url)
+        next.isMuted = muted
+        player = next
+        playerController.player = next
+        if !muted { claimSession() }
+        observe(next)
+        if shouldResume { next.play() }
     }
 
     override func layoutSubviews() {
@@ -1701,8 +1750,11 @@ private final class CraftNativeVideoView: UIView, AVPlayerViewControllerDelegate
         if uri != sourceURI {
             detachPlayer()
             sourceURI = uri
+            sourceURL = nil
             userPaused = false
             ended = false
+            recovering = false
+            suppressNextPlayEvent = false
             loops = false
             pendingSeek = requestedTime
             // The copy `craft.media.keep` put on the phone plays in place of
@@ -1720,6 +1772,7 @@ private final class CraftNativeVideoView: UIView, AVPlayerViewControllerDelegate
                 }
                 return
             }
+            sourceURL = url
             let next = AVPlayer(url: url)
             fire("onLoadStart")
             player = next
@@ -1728,6 +1781,7 @@ private final class CraftNativeVideoView: UIView, AVPlayerViewControllerDelegate
         }
         guard let player else { return }
         applyPendingSeek()
+        isMuted = muted
         player.isMuted = muted
         // A muted video makes no sound, so it leaves the session as it is.
         if muted { releaseSession() } else { claimSession() }
@@ -1782,10 +1836,19 @@ private final class CraftNativeVideoView: UIView, AVPlayerViewControllerDelegate
                     guard let self, self.player?.currentItem === item else { return }
                     switch item.status {
                     case .readyToPlay:
+                        let wasRecovering = self.recovering
+                        self.recovering = false
                         self.applyPendingSeek()
-                        self.fire("onLoad", ["duration": self.seconds(item.duration)])
-                        self.fire("onLoadEnd")
-                    case .failed: self.fire("onError", ["message": item.error?.localizedDescription ?? "The video could not be played"])
+                        if !wasRecovering {
+                            self.fire("onLoad", ["duration": self.seconds(item.duration)])
+                            self.fire("onLoadEnd")
+                        } else if self.playIntent == true && !self.userPaused && !self.ended {
+                            self.player?.play()
+                        }
+                    case .failed:
+                        self.recovering = false
+                        self.suppressNextPlayEvent = false
+                        self.fire("onError", ["message": item.error?.localizedDescription ?? "The video could not be played"])
                     default: break
                     }
                 }
@@ -1815,7 +1878,12 @@ private final class CraftNativeVideoView: UIView, AVPlayerViewControllerDelegate
                 if playing {
                     self.userPaused = false
                     self.ended = false
+                    if self.suppressNextPlayEvent {
+                        self.suppressNextPlayEvent = false
+                        return
+                    }
                 } else if self.playIntent == true {
+                    if self.recovering { return }
                     self.userPaused = true
                 }
                 self.fire(playing ? "onPlay" : "onPause")
@@ -1828,15 +1896,21 @@ private final class CraftNativeVideoView: UIView, AVPlayerViewControllerDelegate
     }
 
     func stop() {
+        if let observer = mediaResetObserver { NotificationCenter.default.removeObserver(observer) }
+        mediaResetObserver = nil
         detachPlayer()
         playerController.player = nil
         playerController.delegate = nil
         sourceURI = ""
+        sourceURL = nil
+        isMuted = false
         requestedTime = nil
         pendingSeek = nil
         playIntent = nil
         userPaused = false
         ended = false
+        recovering = false
+        suppressNextPlayEvent = false
         handlers.removeAll()
         emit = nil
         if playerController.parent != nil {

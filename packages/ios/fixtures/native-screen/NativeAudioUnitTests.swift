@@ -1,5 +1,6 @@
 import JavaScriptCore
 import AVFoundation
+import UIKit
 import XCTest
 @testable import NativeRender
 
@@ -251,6 +252,94 @@ final class NativeAudioUnitTests: XCTestCase {
         // And a reset arriving after the screen closed changes nothing.
         resetMediaServices()
         XCTAssertNil(live.engineForTesting)
+    }
+
+    /// A native `<Video>` rebuilds its AVPlayer and restores mute, seek, and
+    /// playback state on media services reset without double-firing `onError`
+    /// or re-emitting load events on recovery (#503).
+    func testMediaServicesResetRebuildsVideoPlayerAndPreservesPlaybackState() throws {
+        let file = try soundFile()
+        defer { try? FileManager.default.removeItem(at: file) }
+        let host = UIViewController()
+        let video = CraftNativeVideoView(host: host)
+        defer { video.stop() }
+        var fired: [String] = []
+        video.handlers = [
+            "onLoadStart": "loadStart",
+            "onLoad": "load",
+            "onLoadEnd": "loadEnd",
+            "onError": "error",
+            "onPlay": "play",
+            "onPause": "pause",
+        ]
+        video.emit = { handler, _ in fired.append(handler) }
+
+        video.configure(
+            source: file.absoluteString,
+            autoplay: true,
+            paused: false,
+            loop: true,
+            muted: false,
+            currentTime: 0.5,
+            controls: false,
+            resizeMode: "contain"
+        )
+        let original = try XCTUnwrap(video.playerForTesting)
+        XCTAssertTrue(video.controllerPlayerForTesting === original)
+        XCTAssertTrue(video.hasMediaResetObserverForTesting)
+        XCTAssertTrue(CraftNativeSounds.isPlaying)
+        fired.removeAll()
+
+        resetMediaServices()
+
+        let rebuilt = try XCTUnwrap(video.playerForTesting)
+        XCTAssertFalse(rebuilt === original, "an orphaned AVPlayer must be replaced after a media services reset")
+        XCTAssertTrue(video.controllerPlayerForTesting === rebuilt, "AVPlayerViewController must point at the rebuilt player")
+        XCTAssertFalse(rebuilt.isMuted)
+        XCTAssertEqual(video.pendingSeekForTesting ?? 0, 0.5, accuracy: 0.01)
+        XCTAssertTrue(CraftNativeSounds.isPlaying, "unmuted video must reclaim the audio session after reset")
+        XCTAssertFalse(fired.contains("error"), "reset recovery must not emit a spurious onError")
+        XCTAssertFalse(fired.contains("loadStart"), "reset recovery must not re-emit onLoadStart")
+
+        // A second reset still rebuilds cleanly (observer is registered once).
+        resetMediaServices()
+        let rebuiltAgain = try XCTUnwrap(video.playerForTesting)
+        XCTAssertFalse(rebuiltAgain === rebuilt)
+        XCTAssertTrue(video.controllerPlayerForTesting === rebuiltAgain)
+    }
+
+    /// A paused `<Video>` is rebuilt so a subsequent resume works, stays paused
+    /// across the reset, and `stop()` detaches the reset observer (#503).
+    func testMediaServicesResetKeepsPausedVideoPausedAndStopRemovesObserver() throws {
+        let file = try soundFile()
+        defer { try? FileManager.default.removeItem(at: file) }
+        let host = UIViewController()
+        let video = CraftNativeVideoView(host: host)
+        video.configure(
+            source: file.absoluteString,
+            autoplay: false,
+            paused: true,
+            loop: false,
+            muted: true,
+            currentTime: 1.0,
+            controls: false,
+            resizeMode: "cover"
+        )
+        let original = try XCTUnwrap(video.playerForTesting)
+
+        resetMediaServices()
+
+        let rebuilt = try XCTUnwrap(video.playerForTesting)
+        XCTAssertFalse(rebuilt === original)
+        XCTAssertTrue(rebuilt.isMuted)
+        XCTAssertEqual(rebuilt.rate, 0, "a paused video must stay paused after media services reset")
+
+        video.stop()
+        XCTAssertNil(video.playerForTesting)
+        XCTAssertFalse(video.hasMediaResetObserverForTesting)
+
+        resetMediaServices()
+        XCTAssertNil(video.playerForTesting, "a stopped video must ignore subsequent media services resets")
     }
 
     private func soundIds(_ service: CraftNativeSounds) throws -> [String] {
