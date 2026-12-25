@@ -1,4 +1,4 @@
-import { ref } from 'vue'
+import { ref, type Ref } from 'vue'
 import { tray, type MenuItem } from 'craft-native/tray'
 import { useCraft } from '../index.js'
 
@@ -11,7 +11,17 @@ export interface TrayMenuItem {
   submenu?: TrayMenuItem[]
 }
 
-export function useTray() {
+export interface UseTrayReturn {
+  isVisible: Ref<boolean>
+  create: (icon?: string, tooltip?: string) => Promise<void>
+  destroy: () => Promise<void>
+  setIcon: (icon: string) => Promise<void>
+  setTooltip: (tooltip: string) => Promise<void>
+  setMenu: (menu: TrayMenuItem[]) => Promise<void>
+  setTitle: (title: string) => Promise<void>
+}
+
+export function useTray(): UseTrayReturn {
   const { craft, isReady } = useCraft()
   const isVisible = ref(false)
 

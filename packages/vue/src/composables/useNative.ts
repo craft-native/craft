@@ -1,4 +1,4 @@
-import { computed, onMounted, onUnmounted, ref, shallowRef, type ShallowRef } from 'vue'
+import { computed, onMounted, onUnmounted, ref, shallowRef, type ComputedRef, type Ref, type ShallowRef } from 'vue'
 import { clipboard } from 'craft-native/clipboard'
 import { dialog } from 'craft-native/dialog'
 import { biometrics, network } from 'craft-native/mobile'
@@ -34,13 +34,19 @@ import {
   type SpeechRecognitionOptions,
   type ThemeAppearance,
   type VirtualListOptions,
+  type VirtualRange,
 } from 'craft-native/client'
 import { evaluateCapabilitySupport } from '../craft-bridge.js'
+
+export interface UseThemeReturn {
+  appearance: Ref<ThemeAppearance>
+  isDark: ComputedRef<boolean>
+}
 
 /**
  * Reactive OS light/dark theme composable across desktop, mobile, and browsers.
  */
-export function useTheme() {
+export function useTheme(): UseThemeReturn {
   const appearance = ref<ThemeAppearance>('light')
   const isDark = computed(() => appearance.value === 'dark')
   let off: (() => void) | null = null
@@ -65,10 +71,19 @@ export function useTheme() {
   return { appearance, isDark }
 }
 
+export interface UseClipboardReturn {
+  readText: () => Promise<string>
+  writeText: (text: string) => Promise<void>
+  readHTML: () => Promise<string>
+  writeHTML: (html: string) => Promise<void>
+  clear: () => Promise<void>
+  historySnapshot: (since?: number) => ReturnType<typeof clipboard.historySnapshot>
+}
+
 /**
  * Composable for native clipboard operations (with browser fallback).
  */
-export function useClipboard() {
+export function useClipboard(): UseClipboardReturn {
   return {
     readText: (): Promise<string> => clipboard.readText(),
     writeText: (text: string): Promise<void> => clipboard.writeText(text),
@@ -79,10 +94,23 @@ export function useClipboard() {
   }
 }
 
+export interface UseDialogReturn {
+  openFile: typeof dialog.openFile
+  openFolder: typeof dialog.openFolder
+  saveFile: typeof dialog.saveFile
+  showAlert: typeof dialog.showAlert
+  showConfirm: typeof dialog.showConfirm
+  showPrompt: typeof dialog.showPrompt
+  requestFolderAccess: typeof dialog.requestFolderAccess
+  grantedFolders: typeof dialog.grantedFolders
+  revokeFolderAccess: typeof dialog.revokeFolderAccess
+  showColorPicker: typeof dialog.showColorPicker
+}
+
 /**
  * Composable for native dialogs, file pickers, color picker, and folder access.
  */
-export function useDialog() {
+export function useDialog(): UseDialogReturn {
   return {
     openFile: dialog.openFile,
     openFolder: dialog.openFolder,
@@ -97,10 +125,15 @@ export function useDialog() {
   }
 }
 
+export interface UseDeepLinkReturn {
+  initialUrl: Ref<string | null>
+  lastUrl: Ref<string | null>
+}
+
 /**
  * Reactive deep-link composable across desktop and mobile.
  */
-export function useDeepLink(onUrl?: (url: string) => void) {
+export function useDeepLink(onUrl?: (url: string) => void): UseDeepLinkReturn {
   const initialUrl = ref<string | null>(null)
   const lastUrl = ref<string | null>(null)
   let off: (() => void) | null = null
@@ -138,7 +171,7 @@ export function useShortcut(
   accelerator: string,
   handler: (event: ShortcutEvent) => void,
   options?: ShortcutOptions,
-) {
+): void {
   let dispose: (() => Promise<void>) | null = null
   let unmounted = false
 
@@ -161,7 +194,7 @@ export function useShortcut(
 /**
  * Subscribe to native OS file drops scoped to the current component lifecycle.
  */
-export function useFileDrop(onDrop: (paths: string[]) => void) {
+export function useFileDrop(onDrop: (paths: string[]) => void): void {
   let off: (() => void) | null = null
 
   onMounted(() => {
@@ -174,10 +207,22 @@ export function useFileDrop(onDrop: (paths: string[]) => void) {
   })
 }
 
+export interface UsePrefsReturn {
+  get: typeof prefs.get
+  set: typeof prefs.set
+  delete: typeof prefs.delete
+  has: typeof prefs.has
+  keys: typeof prefs.keys
+  clear: typeof prefs.clear
+  info: typeof prefs.info
+  getJson: typeof prefs.getJson
+  setJson: typeof prefs.setJson
+}
+
 /**
  * Composable for native preferences (CFPreferences on macOS, localStorage in browsers).
  */
-export function usePrefs() {
+export function usePrefs(): UsePrefsReturn {
   return {
     get: prefs.get,
     set: prefs.set,
@@ -191,12 +236,18 @@ export function usePrefs() {
   }
 }
 
+export interface UseCapabilitiesReturn {
+  capabilities: Ref<CapabilitiesManifest | null>
+  supports: (path: string) => boolean
+  loading: Ref<boolean>
+}
+
 /**
  * Reactive host capability manifest composable.
  * `supports(path)` reads `capabilities.value` so Vue templates and computeds
  * re-evaluate automatically when capabilities resolve.
  */
-export function useCapabilities() {
+export function useCapabilities(): UseCapabilitiesReturn {
   const capabilities = ref<CapabilitiesManifest | null>(runtime.getCapabilitiesSync())
   const loading = ref(capabilities.value === null)
   let isActive = true
@@ -222,10 +273,16 @@ export function useCapabilities() {
   return { capabilities, supports, loading }
 }
 
+export interface UsePaymentsReturn {
+  capabilities: Ref<NativePaymentCapabilities>
+  loading: Ref<boolean>
+  presentSheet: (request: NativePaymentRequest) => ReturnType<typeof payments.presentSheet>
+}
+
 /**
  * Reactive native payments composable (Apple Pay / Google Pay / PaymentSheet).
  */
-export function usePayments() {
+export function usePayments(): UsePaymentsReturn {
   const capabilities = ref<NativePaymentCapabilities>({
     available: false,
     applePay: false,
@@ -256,10 +313,16 @@ export function usePayments() {
   return { capabilities, loading, presentSheet }
 }
 
+export interface UsePrinterReturn {
+  printTicket: (ticket: KitchenTicket, opts?: EscPosEncodeOptions & { printerHost?: string; printerPort?: number }) => ReturnType<typeof printer.printKitchenTicket>
+  encodeEscPos: typeof printer.encodeKitchenTicketEscPos
+  renderHtml: typeof printer.renderKitchenTicketHtml
+}
+
 /**
  * Composable for ESC/POS thermal receipt and AirPrint/Android Print tickets.
  */
-export function usePrinter() {
+export function usePrinter(): UsePrinterReturn {
   const printTicket = (ticket: KitchenTicket, opts?: EscPosEncodeOptions & { printerHost?: string; printerPort?: number }) =>
     printer.printKitchenTicket(ticket, opts)
 
@@ -270,10 +333,19 @@ export function usePrinter() {
   }
 }
 
+export interface UseViewportReturn {
+  metrics: Ref<ViewportMetrics>
+  formFactor: ComputedRef<ViewportMetrics['formFactor']>
+  sizeClass: ComputedRef<ViewportMetrics['sizeClass']>
+  orientation: ComputedRef<ViewportMetrics['orientation']>
+  isKeyboardVisible: ComputedRef<boolean>
+  keyboardHeight: ComputedRef<number>
+}
+
 /**
  * Reactive adaptive viewport composable across phones, tablets, and desktop windows.
  */
-export function useViewport() {
+export function useViewport(): UseViewportReturn {
   const metrics = ref<ViewportMetrics>(viewport.getMetrics())
   let off: (() => void) | null = null
 
@@ -299,10 +371,16 @@ export function useViewport() {
   }
 }
 
+export interface UseKeyboardReturn {
+  keyboard: Ref<KeyboardMetrics>
+  visible: ComputedRef<boolean>
+  height: ComputedRef<number>
+}
+
 /**
  * Reactive virtual keyboard composable for phones and tablets.
  */
-export function useKeyboard() {
+export function useKeyboard(): UseKeyboardReturn {
   const initial = viewport.getMetrics()
   const keyboard = ref<KeyboardMetrics>({
     visible: initial.isKeyboardVisible,
@@ -333,10 +411,16 @@ export function useKeyboard() {
   }
 }
 
+export interface UseNetworkReturn {
+  status: Ref<{ type: string; isConnected: boolean }>
+  isConnected: ComputedRef<boolean>
+  type: ComputedRef<string>
+}
+
 /**
  * Reactive network reachability composable across iOS, Android, desktop, and web.
  */
-export function useNetwork() {
+export function useNetwork(): UseNetworkReturn {
   const status = ref<{ type: string; isConnected: boolean }>({
     type: 'unknown',
     isConnected: typeof navigator === 'undefined' ? true : navigator.onLine,
@@ -367,10 +451,17 @@ export function useNetwork() {
   }
 }
 
+export interface UseBiometricsReturn {
+  available: Ref<boolean>
+  biometricType: Ref<string | null>
+  loading: Ref<boolean>
+  authenticate: (reason: string) => Promise<boolean>
+}
+
 /**
  * Unified Face ID / Touch ID / Fingerprint biometrics composable across iOS, Android, and macOS.
  */
-export function useBiometrics() {
+export function useBiometrics(): UseBiometricsReturn {
   const available = ref(false)
   const biometricType = ref<string | null>(null)
   const loading = ref(true)
@@ -399,10 +490,20 @@ export function useBiometrics() {
   return { available, biometricType, loading, authenticate }
 }
 
+export interface UseAudioReturn {
+  play: (path: string, opts?: Parameters<typeof audio.play>[1]) => Promise<boolean>
+  playSystemSound: (name: string) => Promise<boolean>
+  stop: () => Promise<void>
+  isPlaying: () => Promise<boolean>
+  startRecording: (path: string, opts?: Parameters<typeof audio.startRecording>[1]) => Promise<boolean>
+  stopRecording: () => Promise<void>
+  isRecording: () => Promise<boolean>
+}
+
 /**
  * Native audio playback and recording composable.
  */
-export function useAudio() {
+export function useAudio(): UseAudioReturn {
   return {
     play: (path: string, opts?: Parameters<typeof audio.play>[1]): Promise<boolean> => audio.play(path, opts),
     playSystemSound: (name: string): Promise<boolean> => audio.playSystemSound(name),
@@ -414,10 +515,18 @@ export function useAudio() {
   }
 }
 
+export interface UseFocusModeReturn {
+  getStatus: () => ReturnType<typeof focusMode.getStatus>
+  requestAuthorization: () => ReturnType<typeof focusMode.requestAuthorization>
+  setEnabled: (enabled: boolean, opts?: { shortcutName?: string; [key: string]: unknown }) => ReturnType<typeof focusMode.setEnabled>
+  runShortcut: (name: string) => ReturnType<typeof focusMode.runShortcut>
+  listShortcuts: () => ReturnType<typeof focusMode.listShortcuts>
+}
+
 /**
  * Native Focus / Do Not Disturb & Shortcuts composable.
  */
-export function useFocusMode() {
+export function useFocusMode(): UseFocusModeReturn {
   return {
     getStatus: () => focusMode.getStatus(),
     requestAuthorization: () => focusMode.requestAuthorization(),
@@ -427,10 +536,20 @@ export function useFocusMode() {
   }
 }
 
+export interface UseVirtualListReturn {
+  scrollTop: Ref<number>
+  viewportHeight: Ref<number>
+  range: ComputedRef<VirtualRange>
+  measureItem: (index: number, height: number) => boolean
+  setTotalCount: (count: number) => void
+  setColumns: (cols: number) => void
+  scrollToIndex: (index: number, align?: 'start' | 'center' | 'end' | 'auto') => number
+}
+
 /**
  * 120fps virtual list / adaptive grid composable for Vue 3.
  */
-export function useVirtualList(options: VirtualListOptions) {
+export function useVirtualList(options: VirtualListOptions): UseVirtualListReturn {
   const list = createVirtualList(options)
   const scrollTop = ref(0)
   const viewportHeight = ref(600)
@@ -471,12 +590,25 @@ export function useVirtualList(options: VirtualListOptions) {
   }
 }
 
+export interface UseNavigationReturn {
+  current: Ref<NavigationEntry>
+  stack: Ref<NavigationEntry[]>
+  canGoBack: ComputedRef<boolean>
+  push: NavigationStack['push']
+  pop: () => ReturnType<NavigationStack['pop']>
+  popToRoot: () => ReturnType<NavigationStack['popToRoot']>
+  replace: NavigationStack['replace']
+  reset: NavigationStack['reset']
+  matchRoute: NavigationStack['matchRoute']
+  onBeforePop: NavigationStack['onBeforePop']
+}
+
 /**
  * Cross-platform navigation stack composable with Android hardware back-button support.
  * Instantiates the underlying stack inside `onMounted` so SSR requests never attach
  * global listeners or timers during `setup()`.
  */
-export function useNavigation(options?: NavigationStackOptions) {
+export function useNavigation(options?: NavigationStackOptions): UseNavigationReturn {
   let nav: NavigationStack | null = null
   const initialEntry: NavigationEntry = {
     key: 'ssr-root',
@@ -527,11 +659,21 @@ export function useNavigation(options?: NavigationStackOptions) {
   }
 }
 
+export interface UseOfflineQueueReturn<TPayload = unknown> {
+  status: Ref<OfflineQueueStatus>
+  enqueue: OfflineQueue<TPayload>['enqueue']
+  flush: () => ReturnType<OfflineQueue<TPayload>['flush']>
+  getPending: () => ReturnType<OfflineQueue<TPayload>['getPending']>
+  pause: () => ReturnType<OfflineQueue<TPayload>['pause']>
+  resume: () => ReturnType<OfflineQueue<TPayload>['resume']>
+  clear: () => ReturnType<OfflineQueue<TPayload>['clear']>
+}
+
 /**
  * Offline-first persistent sync queue composable with automatic reconnect flushing.
  * Instantiates the queue inside `onMounted` so SSR requests never leak timers/listeners.
  */
-export function useOfflineQueue<TPayload = unknown>(options: OfflineQueueOptions<TPayload>) {
+export function useOfflineQueue<TPayload = unknown>(options: OfflineQueueOptions<TPayload>): UseOfflineQueueReturn<TPayload> {
   let queue: OfflineQueue<TPayload> | null = null
   const status = ref<OfflineQueueStatus>({
     pendingCount: 0,
@@ -643,10 +785,19 @@ export function useNativeStore<T>(optionsOrStore: NativeStoreOptions<T> | Native
   }
 }
 
+export interface UseSpeechRecognitionReturn {
+  available: Ref<boolean>
+  listening: Ref<boolean>
+  transcript: Ref<string>
+  isFinal: Ref<boolean>
+  start: (options?: SpeechRecognitionOptions) => Promise<unknown>
+  stop: () => Promise<void>
+}
+
 /**
  * On-device speech-to-text composable with live partial and final transcripts.
  */
-export function useSpeechRecognition() {
+export function useSpeechRecognition(): UseSpeechRecognitionReturn {
   const available = ref(false)
   const listening = ref(false)
   const transcript = ref('')

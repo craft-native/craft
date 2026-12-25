@@ -1,4 +1,4 @@
-import { ref, onMounted, onUnmounted, computed, watch } from 'vue'
+import { ref, onMounted, onUnmounted, computed, watch, type ComputedRef, type Ref } from 'vue'
 import type { CraftBindingsAPI as CraftAPI } from 'craft-native'
 import { runtime } from 'craft-native/runtime'
 import {
@@ -16,10 +16,17 @@ import {
   type PlatformInfo,
 } from './craft-bridge.js'
 
+export type { DeviceInfoResult, PlatformInfo } from './craft-bridge.js'
+
+export interface UseCraftReturn {
+  craft: Ref<CraftAPI | null>
+  isReady: Ref<boolean>
+}
+
 /**
  * Composable to access the Craft API
  */
-export function useCraft() {
+export function useCraft(): UseCraftReturn {
   const craft = ref<CraftAPI | null>(null)
   const isReady = ref(false)
   let unsubscribeReady: (() => void) | null = null
@@ -55,10 +62,16 @@ export function useCraft() {
   return { craft, isReady }
 }
 
+export interface UsePlatformReturn {
+  platform: Ref<PlatformInfo | null>
+  loading: Ref<boolean>
+  error: Ref<Error | null>
+}
+
 /**
  * Composable to get platform information
  */
-export function usePlatform() {
+export function usePlatform(): UsePlatformReturn {
   const { craft, isReady } = useCraft()
   const platform = ref<PlatformInfo | null>(null)
   const loading = ref(true)
@@ -93,10 +106,16 @@ export function usePlatform() {
   return { platform, loading, error }
 }
 
+export interface UseDeviceInfoReturn {
+  deviceInfo: Ref<DeviceInfoResult | null>
+  loading: Ref<boolean>
+  error: Ref<Error | null>
+}
+
 /**
  * Composable to get device information
  */
-export function useDeviceInfo() {
+export function useDeviceInfo(): UseDeviceInfoReturn {
   const { craft, isReady } = useCraft()
   const deviceInfo = ref<DeviceInfoResult | null>(null)
   const loading = ref(true)
@@ -131,10 +150,14 @@ export function useDeviceInfo() {
   return { deviceInfo, loading, error }
 }
 
+export interface UseToastReturn {
+  showToast: (message: string, duration?: 'short' | 'long') => Promise<void>
+}
+
 /**
  * Composable to show toast notifications
  */
-export function useToast() {
+export function useToast(): UseToastReturn {
   const { craft, isReady } = useCraft()
 
   const showToast = async (message: string, duration: 'short' | 'long' = 'short') => {
@@ -148,10 +171,14 @@ export function useToast() {
   return { showToast }
 }
 
+export interface UseHapticReturn {
+  haptic: (type?: string) => Promise<void>
+}
+
 /**
  * Composable to trigger haptic feedback
  */
-export function useHaptic() {
+export function useHaptic(): UseHapticReturn {
   const { craft, isReady } = useCraft()
 
   const haptic = async (type: string = 'selection') => {
@@ -165,10 +192,17 @@ export function useHaptic() {
   return { haptic }
 }
 
+export interface UsePermissionReturn {
+  granted: Ref<boolean | null>
+  request: () => Promise<void>
+  loading: Ref<boolean>
+  error: Ref<Error | null>
+}
+
 /**
  * Composable to request permissions
  */
-export function usePermission(permission: string) {
+export function usePermission(permission: string): UsePermissionReturn {
   const { craft, isReady } = useCraft()
   const granted = ref<boolean | null>(null)
   const loading = ref(false)
@@ -197,10 +231,14 @@ export function usePermission(permission: string) {
   return { granted, request, loading, error }
 }
 
+export interface UseCraftEventReturn {
+  unsubscribe: () => void
+}
+
 /**
  * Composable to listen to Craft events
  */
-export function useCraftEvent(event: string, callback: (...args: any[]) => void) {
+export function useCraftEvent(event: string, callback: (...args: any[]) => void): UseCraftEventReturn {
   const { craft, isReady } = useCraft()
   let off: (() => void) | null = null
 
@@ -221,10 +259,15 @@ export function useCraftEvent(event: string, callback: (...args: any[]) => void)
   return { unsubscribe }
 }
 
+export interface UseCraftInvokeReturn {
+  invoke: (method: string, params?: any) => Promise<unknown>
+  isReady: Ref<boolean>
+}
+
 /**
  * Composable to invoke Craft methods
  */
-export function useCraftInvoke() {
+export function useCraftInvoke(): UseCraftInvokeReturn {
   const { craft, isReady } = useCraft()
 
   const invoke = async (method: string, params?: any) => {
@@ -240,7 +283,7 @@ export function useCraftInvoke() {
 /**
  * Composable to check if running on mobile
  */
-export function useIsMobile() {
+export function useIsMobile(): ComputedRef<boolean> {
   const { platform } = usePlatform()
 
   const isMobile = computed(() => {
@@ -254,7 +297,7 @@ export function useIsMobile() {
 /**
  * Composable to check if running on desktop
  */
-export function useIsDesktop() {
+export function useIsDesktop(): ComputedRef<boolean> {
   const { platform } = usePlatform()
 
   const isDesktop = computed(() => {

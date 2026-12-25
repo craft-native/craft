@@ -1,8 +1,24 @@
-import { onMounted, onUnmounted, ref } from 'vue'
+import { onMounted, onUnmounted, ref, type Ref } from 'vue'
 import { windowManager } from 'craft-native/window-api'
 import { useCraft } from '../index.js'
 
-export function useWindow() {
+export interface UseWindowReturn {
+  isFullscreen: Ref<boolean>
+  isMaximized: Ref<boolean>
+  isMinimized: Ref<boolean>
+  setTitle: (title: string) => Promise<void>
+  setSize: (width: number, height: number) => Promise<void>
+  setPosition: (x: number, y: number) => Promise<void>
+  maximize: () => Promise<void>
+  minimize: () => Promise<void>
+  restore: () => Promise<void>
+  toggleFullscreen: () => Promise<void>
+  close: () => Promise<void>
+  center: () => Promise<void>
+  setAlwaysOnTop: (alwaysOnTop: boolean) => Promise<void>
+}
+
+export function useWindow(): UseWindowReturn {
   const { craft, isReady } = useCraft()
   const isFullscreen = ref(false)
   const isMaximized = ref(false)
