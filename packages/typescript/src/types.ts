@@ -1545,6 +1545,11 @@ export interface CraftBridgeAPI {
   shortcuts?: CraftGlobalShortcutsAPI
 
   /**
+   * Opt-in passive global keystroke tap (macOS direct-download builds only).
+   */
+  keystrokeTap?: CraftKeystrokeTapAPI
+
+  /**
    * A small scalar preference store (macOS: CFPreferences).
    */
   prefs?: CraftPreferencesAPI
@@ -2131,6 +2136,48 @@ export interface CraftGlobalShortcutsAPI {
    * requests and reject their own promise instead.) Returns an unsubscribe.
    */
   onError: (handler: (error: GlobalShortcutError) => void) => () => void
+}
+
+export interface CraftKeystrokeModifiers {
+  cmd?: boolean
+  ctrl?: boolean
+  alt?: boolean
+  shift?: boolean
+}
+
+export interface CraftKeystrokeEvent {
+  key: string
+  keyCode?: number
+  modifiers?: CraftKeystrokeModifiers
+  synthetic?: boolean
+  secureInput?: boolean
+  timestamp?: number
+}
+
+export interface CraftKeystrokeTapStartResult {
+  ok: boolean
+  active?: boolean
+  reason?: string
+}
+
+export interface CraftKeystrokeTapStatus {
+  active: boolean
+  available?: boolean
+  sandboxed?: boolean
+  accessibilityGranted?: boolean
+  inputMonitoringGranted?: boolean
+  secureInput?: boolean
+}
+
+/**
+ * Opt-in passive macOS `CGEventTap` bridge for low-latency inline snippet
+ * expansion on direct-download builds (unavailable in App Sandbox builds).
+ */
+export interface CraftKeystrokeTapAPI {
+  start: () => Promise<CraftKeystrokeTapStartResult>
+  stop: () => Promise<void>
+  status: () => Promise<CraftKeystrokeTapStatus>
+  onKeystroke: (handler: (event: CraftKeystrokeEvent) => void) => () => void
 }
 
 /**

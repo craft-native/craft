@@ -515,6 +515,16 @@ export type {
   ShortcutErrorEvent,
 } from './shortcuts.js'
 
+// Global Keystroke Tap API (macOS direct-download opt-in passive CGEventTap)
+export { keystrokeTap } from './keystroke-tap.js'
+export type {
+  KeystrokeModifiers,
+  NativeKeystrokeEvent,
+  KeystrokeTapStartResult,
+  KeystrokeTapStatus,
+  KeystrokeTapAPI,
+} from './keystroke-tap.js'
+
 // System Theme & Appearance API
 export { theme, getTheme, isDark, onThemeChange } from './theme.js'
 export type { ThemeAPI, ThemeAppearance, ThemeInfo } from './theme.js'

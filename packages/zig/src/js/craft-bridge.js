@@ -897,6 +897,49 @@
   }
 
   // -------------------------------------------------------------------------
+  // keystrokeTap - opt-in macOS direct-download passive CGEventTap bridge
+  // -------------------------------------------------------------------------
+  window.craft.keystrokeTap = {
+    start: function () {
+      return _req('keystrokeTap', 'start').catch(function (err) {
+        if (err && err.code === 'PLATFORM_NOT_SUPPORTED') {
+          return {
+            ok: false,
+            active: false,
+            reason: 'Global keystroke tap is only supported on macOS direct-download builds.',
+          }
+        }
+        throw err
+      })
+    },
+    stop: function () {
+      return _req('keystrokeTap', 'stop').then(
+        function () {},
+        function (err) {
+          if (err && err.code === 'PLATFORM_NOT_SUPPORTED') return
+          throw err
+        }
+      )
+    },
+    status: function () {
+      return _req('keystrokeTap', 'status').catch(function (err) {
+        if (err && err.code === 'PLATFORM_NOT_SUPPORTED') {
+          return {
+            active: false,
+            available: false,
+            sandboxed: false,
+            accessibilityGranted: false,
+            inputMonitoringGranted: false,
+            secureInput: false,
+          }
+        }
+        throw err
+      })
+    },
+    onKeystroke: _evt('craft:keystroke'),
+  }
+
+  // -------------------------------------------------------------------------
   // settings — the Cmd+, convention
   // -------------------------------------------------------------------------
   // craft's default App menu ships a Settings… item; this is where its click

@@ -187,6 +187,15 @@ export type {
   ShortcutErrorEvent,
 } from './api/shortcuts.js'
 
+export { keystrokeTap } from './api/keystroke-tap.js'
+export type {
+  KeystrokeModifiers,
+  NativeKeystrokeEvent,
+  KeystrokeTapStartResult,
+  KeystrokeTapStatus,
+  KeystrokeTapAPI,
+} from './api/keystroke-tap.js'
+
 export { theme, getTheme, isDark, onThemeChange } from './api/theme.js'
 export type { ThemeAPI, ThemeAppearance, ThemeInfo } from './api/theme.js'
 
