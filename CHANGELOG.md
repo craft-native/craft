@@ -1,5 +1,51 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.610...v0.0.611)
+
+## 🚀 Features
+
+- **native**: add native CoreText Terminal view with direct WS data plane and Bonjour discovery ([60d18ef](https://github.com/craft-native/craft/commit/60d18ef)) _(by Chris Breuer)_
+- **sdk**: expose window.craft.keystrokeTap and TS client API ([229aa02](https://github.com/craft-native/craft/commit/229aa02)) _(by glennmichael123)_
+- **macos**: wire keystrokeTap bridge, routing, and Zig tests ([40c507e](https://github.com/craft-native/craft/commit/40c507e)) _(by glennmichael123)_
+- **macos**: add passive CGEventTap keystroke tap module ([bc7fdca](https://github.com/craft-native/craft/commit/bc7fdca)) _(by glennmichael123)_
+- **ios**: draw vector tiles and style JSON in Map ([429e84c](https://github.com/craft-native/craft/commit/429e84c)) _(by Chris Breuer)_ ([#682](https://github.com/craft-native/craft/issues/682))
+- **macos**: draw vector tiles and style JSON in Map ([8fccf76](https://github.com/craft-native/craft/commit/8fccf76)) _(by Chris Breuer)_ ([#682](https://github.com/craft-native/craft/issues/682))
+- **vue**: enable isolatedDeclarations and add composable unit tests ([e190337](https://github.com/craft-native/craft/commit/e190337)) _(by glennmichael123)_
+- **react**: enable isolatedDeclarations and add bridge unit tests ([b03a4f9](https://github.com/craft-native/craft/commit/b03a4f9)) _(by glennmichael123)_
+- **svelte**: enable isolatedDeclarations and add store unit tests ([44913c9](https://github.com/craft-native/craft/commit/44913c9)) _(by glennmichael123)_
+- **ios**: export supportsRemoteSiteSelection and accept remoteSiteSelection config ([c315bf0](https://github.com/craft-native/craft/commit/c315bf0)) _(by glennmichael123)_
+
+## 🐛 Bug Fixes
+
+- **macos**: show whole button titles, the first table row and maxWidth ([d1af9d3](https://github.com/craft-native/craft/commit/d1af9d3)) _(by Chris Breuer)_ ([hqorgs/mapshq#265](https://github.com/hqorgs/mapshq/issues/265))
+- **macos**: Escape in a popover's text field closes the popover ([17e2795](https://github.com/craft-native/craft/commit/17e2795)) _(by Chris Breuer)_
+- **ios**: recover native Video player on media services reset (#503) ([6c5c76d](https://github.com/craft-native/craft/commit/6c5c76d)) _(by glennmichael123)_ ([#503](https://github.com/craft-native/craft/issues/503))
+
+## 🧪 Tests
+
+- **ios**: give the remote site chooser build its deadline ([ffd81d4](https://github.com/craft-native/craft/commit/ffd81d4)) _(by Chris Breuer)_
+- **keystrokeTap**: add bridge, SDK, and native contract tests ([8f48ae9](https://github.com/craft-native/craft/commit/8f48ae9)) _(by glennmichael123)_
+- **macos**: split an expression older Swift compilers give up on ([e32190d](https://github.com/craft-native/craft/commit/e32190d)) _(by Chris Breuer)_
+- **sdk,create-craft**: add CLI, virtual-list, timers, and theme tests ([49dc567](https://github.com/craft-native/craft/commit/49dc567)) _(by glennmichael123)_
+
+## 🤖 Continuous Integration
+
+- build the SDK before type checking its bindings ([96ee9c7](https://github.com/craft-native/craft/commit/96ee9c7)) _(by Chris Breuer)_
+
+## 🧹 Chores
+
+- **ts**: enforce isolatedDeclarations across all TS packages ([fbf5735](https://github.com/craft-native/craft/commit/fbf5735)) _(by glennmichael123)_
+- **vue**: annotate remaining composables for isolatedDeclarations ([1ff6a55](https://github.com/craft-native/craft/commit/1ff6a55)) _(by glennmichael123)_
+- **vue**: annotate db, fs, http, notification composable types ([102b93a](https://github.com/craft-native/craft/commit/102b93a)) _(by glennmichael123)_
+- **react**: annotate remaining hooks for isolatedDeclarations ([d2eb5bc](https://github.com/craft-native/craft/commit/d2eb5bc)) _(by glennmichael123)_
+- **react**: annotate db, fs, http, notification hook return types ([f0e335a](https://github.com/craft-native/craft/commit/f0e335a)) _(by glennmichael123)_
+- **svelte**: annotate action and API return types for isolatedDeclarations ([cf01067](https://github.com/craft-native/craft/commit/cf01067)) _(by glennmichael123)_
+
+## Contributors
+
+- _Chris Breuer_
+- _glennmichael123_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.609...v0.0.610)
 
 ## 🧪 Tests
