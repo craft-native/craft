@@ -1,5 +1,16 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.611...v0.0.612)
+
+## 🐛 Bug Fixes
+
+- **ios**: wire CraftNativeTerminalView events via renderer send and register Terminal in hostile-numbers fixture ([2cd5736](https://github.com/craft-native/craft/commit/2cd5736)) _(by Chris)_
+- **android**: discover installed Android SDK path for local.properties and Gradle builds ([e5333f1](https://github.com/craft-native/craft/commit/e5333f1)) _(by Chris)_
+
+## Contributors
+
+- _Chris_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.610...v0.0.611)
 
 ## 🚀 Features
