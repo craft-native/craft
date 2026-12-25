@@ -1032,6 +1032,28 @@ final class CraftMacRuntime {
         require(primaryButton([:]) == .controlAccentColor, "A primary button without a fill lost the system accent")
         require(primaryButton(["backgroundColor": "#5e6ad2"], disabled: true) == nil, "A disabled primary button kept a coloured bezel")
 
+        // A push button is wide enough for its title, and its bezel (not the margin macOS 15 keeps around it) fills its box.
+        for title in ["Sign Out", "Refresh", "Copy as curl"] {
+            animRenderer.render(node("root", "View", ["flexGrow": 1, "alignItems": "flex-start"], [node("titled", "Button", [:], props: ["title": title])]))
+            animRenderer.root.layoutSubtreeIfNeeded()
+            let box = animRenderer.boxes["titled"]!, button = box.control as! NSButton
+            let needed = (title as NSString).size(withAttributes: [.font: button.font!]).width, shown = button.cell!.titleRect(forBounds: button.bounds).width
+            require(shown >= needed - 0.5, "\"\(title)\" needs \(needed) points and its button shows \(shown)")
+            let bezel = button.alignmentRect(forFrame: button.frame)
+            require(close(bezel.minX, 0) && close(bezel.maxX, box.bounds.width), "\"\(title)\" drew its bezel at \(bezel) in a box \(box.bounds.width) points wide")
+        }
+
+        // `maxWidth` and `maxHeight` limit a child that fills the cross axis, and centring uses the limited size.
+        func crossFrame(_ parent: [String: Any], _ child: [String: Any]) -> CGRect {
+            animRenderer.render(node("root", "View", ["flexGrow": 1], [node("frame", "View", parent.merging(["width": 300, "height": 200]) { a, _ in a }, [node("limited", "View", child)])]))
+            animRenderer.root.layoutSubtreeIfNeeded()
+            return animRenderer.boxes["limited"]!.frame
+        }
+        require(crossFrame(["alignItems": "center"], ["width": "100%", "maxWidth": 100, "height": 20]) == CGRect(x: 100, y: 0, width: 100, height: 20), "A centred full-width child ignored its maxWidth")
+        require(crossFrame([:], ["maxWidth": 100, "height": 20]) == CGRect(x: 0, y: 0, width: 100, height: 20), "A stretched child ignored its maxWidth")
+        require(crossFrame(["flexDirection": "row"], ["width": 20, "maxHeight": 50]) == CGRect(x: 0, y: 0, width: 20, height: 50), "A stretched child ignored its maxHeight")
+        require(crossFrame(["alignItems": "flex-start"], ["width": 20, "minWidth": 60, "height": 20]).width == 60, "A child ignored its minWidth")
+
         require(runtime.errors.isEmpty && gestureRuntime.errors.isEmpty && animRuntime.errors.isEmpty, "The renderer reported an unsupported control")
         print("PASS native component sizing, text limits, overlays, borders, toolbar actions, filtered scrolling, gradients, pointer styles, remembered measurements, in-place updates, one-pass nested layout, buttons, shared symbols, control sizes, top-down attachment and edge borders")
     }

@@ -422,7 +422,7 @@ final class CraftMacFlow: NSView {
                     let box = visible[index], margins = crossMargins(box)
                     let available = max(0, lineHeight - margins.start - margins.end)
                     let alignment = box.layoutStyle["alignSelf"] as? String ?? style["alignItems"] as? String ?? "stretch"
-                    let cross = min(available, dimension(box.layoutStyle["height"], base: available) ?? (alignment == "stretch" ? available : box.measure(width: frame.0, stretch: true).height))
+                    let cross = Self.crossLimited(box, dimension(box.layoutStyle["height"], base: available) ?? (alignment == "stretch" ? available : box.measure(width: frame.0, stretch: true).height), available: available, horizontal: true)
                     let offset = margins.start + (alignment == "center" ? (available - cross) / 2 : alignment == "flex-end" ? available - cross : 0)
                     let nextFrame = CGRect(x: left + frame.1, y: top + lineTop + offset, width: frame.0, height: cross)
                     if box.frame != nextFrame { box.frame = nextFrame }
@@ -438,7 +438,7 @@ final class CraftMacFlow: NSView {
             let crossExplicit = dimension(box.layoutStyle[horizontal ? "height" : "width"], base: crossAvailable)
             let alignment = box.layoutStyle["alignSelf"] as? String ?? style["alignItems"] as? String ?? "stretch"
             let measured = horizontal ? box.measure(width: frames[index].0, stretch: true) : sizes[index]
-            let cross = min(crossAvailable, crossExplicit ?? (alignment == "stretch" ? crossAvailable : (horizontal ? measured.height : measured.width)))
+            let cross = Self.crossLimited(box, crossExplicit ?? (alignment == "stretch" ? crossAvailable : (horizontal ? measured.height : measured.width)), available: crossAvailable, horizontal: horizontal)
             let offset = margins.start + (alignment == "center" ? (crossAvailable - cross) / 2 : alignment == "flex-end" ? crossAvailable - cross : 0)
             // No layout pass of its own: a child whose size changed is marked for layout, and AppKit lays it out
             // after this one returns, in the same pass. Asking here walked its subtree again for every ancestor.
@@ -458,6 +458,14 @@ final class CraftMacFlow: NSView {
             let nextFrame = CGRect(x: (leading ?? (trailing.map { size.width - $0 - width } ?? 0)), y: (above ?? (below.map { size.height - $0 - height } ?? 0)), width: width, height: height)
             if box.frame != nextFrame { box.frame = nextFrame }
         }
+    }
+    /// A child's size across the flex direction, within its own minimum and maximum: `w-full max-w-md` is as wide
+    /// as its parent up to the maximum, and is then aligned at that size.
+    private static func crossLimited(_ box: CraftMacBox, _ size: CGFloat, available: CGFloat, horizontal: Bool) -> CGFloat {
+        let layout = box.layoutStyle
+        let maximum = dimension(layout[horizontal ? "maxHeight" : "maxWidth"], base: available) ?? .infinity
+        let minimum = dimension(layout[horizontal ? "minHeight" : "minWidth"], base: available) ?? 0
+        return min(available, max(minimum, min(maximum, size)))
     }
     private var wraps: Bool { (style["flexWrap"] as? String)?.hasPrefix("wrap") == true }
     private var lineGap: CGFloat { max(0, number(style["rowGap"]) ?? number(style["gap"]) ?? 0) }
@@ -2666,6 +2674,10 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
                 }
             }
             text.frame = CGRect(x: padding.left, y: y, width: contentWidth, height: fieldHeight)
+        } else if let button = control as? NSButton {
+            // A button's natural size is its bezel's. macOS 15 keeps a margin around the bezel inside the button's
+            // frame, so a frame the size of the box would leave the title that much less room.
+            button.frame = button.frame(forAlignmentRect: bounds)
         } else { control?.frame = bounds }
         material?.frame = bounds
         // A visual effect view ignores its layer's corner radius; a stretchable mask rounds it (as the tray popover does).
@@ -2759,9 +2771,11 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         guard let key = position["key"] as? Int, key != appliedScrollPositionKey else { return }
         let clip = scroll.contentView
         let maxX = max(0, (scroll.documentView?.frame.width ?? 0) - scroll.contentSize.width)
-        let maxY = max(0, (scroll.documentView?.frame.height ?? 0) - scroll.contentSize.height)
+        // As `onScroll` reports it: content at rest is above 0 by what covers its top.
+        let minY = -clip.contentInsets.top
+        let maxY = max(minY, (scroll.documentView?.frame.height ?? 0) + clip.contentInsets.bottom - clip.bounds.height)
         let targetX = number(position["x"]).map { min(maxX, max(0, $0)) } ?? clip.bounds.minX
-        let targetY = number(position["y"]).map { min(maxY, max(0, $0)) } ?? clip.bounds.minY
+        let targetY = number(position["y"]).map { min(maxY, max(minY, $0)) } ?? clip.bounds.minY
         guard targetX.isFinite, targetY.isFinite else { return }
         appliedScrollPositionKey = key
         clip.scroll(to: CGPoint(x: targetX, y: targetY))
@@ -6283,7 +6297,9 @@ final class CraftMacRenderer {
         for box in boxes.values { if let scroll = box.control as? NSScrollView, box.kind != "Sidebar" {
             let bounds = scroll.contentView.bounds
             let bottom = bounds.maxY >= (scroll.documentView?.bounds.height ?? 0) - 8
-            scrolls.append((box, bounds.origin, bottom, box.appliedScrollPositionKey, box.appliedScrollTarget))
+            // Kept as the distance from the top: what covers the top (a table's column titles, a title bar) is an
+            // inset, and content at rest starts that far above 0.
+            scrolls.append((box, CGPoint(x: bounds.minX, y: bounds.minY + scroll.contentView.contentInsets.top), bottom, box.appliedScrollPositionKey, box.appliedScrollTarget))
         } }
         // The top box joins the window before its children are made (see reconcileChildren).
         let box = configured(document, retained: &retained)
@@ -6305,9 +6321,10 @@ final class CraftMacRenderer {
             let key = box.props["scrollKey"] as? String ?? ""
             let changed = key != box.scrollKey; box.scrollKey = key
             let maxX = max(0, (scroll.documentView?.frame.width ?? 0) - scroll.contentSize.width)
-            let maxY = max(0, (scroll.documentView?.frame.height ?? 0) - scroll.contentSize.height)
+            let clip = scroll.contentView, minY = -clip.contentInsets.top
+            let maxY = max(minY, (scroll.documentView?.frame.height ?? 0) + clip.contentInsets.bottom - clip.bounds.height)
             let x = min(maxX, max(0, origin.x))
-            let y = (bottom || changed) && box.props["autoScrollBottom"] as? Bool == true ? maxY : min(maxY, max(0, origin.y))
+            let y = (bottom || changed) && box.props["autoScrollBottom"] as? Bool == true ? maxY : min(maxY, max(minY, minY + origin.y))
             scroll.contentView.scroll(to: CGPoint(x: x, y: y)); scroll.reflectScrolledClipView(scroll.contentView)
         }
         root.needsLayout = false

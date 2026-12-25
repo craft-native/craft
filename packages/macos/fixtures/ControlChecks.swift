@@ -731,10 +731,23 @@ final class EscapeClosingWindow: NSWindow, CraftMacEscapeClosing {
         columned.table.layoutSubtreeIfNeeded(); columned.table.displayIfNeeded()
         require(columned.table.headerView != nil && columned.table.tableColumns.map(\.title) == ["Name", "Requests"] && columned.table.tableColumns[1].minWidth == 60, "Columns were not built")
         require(!columned.table.allowsMultipleSelection, "Single selection allowed several rows")
-        require((columned.live["used2"]?.control as? NSTextField)?.stringValue == "6", "A cell was not drawn in its column")
-        columned.table.sortDescriptors = [NSSortDescriptor(key: "used", ascending: false)]
+        // The first row starts below the column titles, whether the table already had its rows or was made with them.
+        func firstRowGap(_ list: CraftMacTable) -> CGFloat {
+            renderer.root.layoutSubtreeIfNeeded(); window.layoutIfNeeded(); list.layoutSubtreeIfNeeded()
+            let header = list.table.headerView!
+            return list.convert(list.table.rect(ofRow: 0), from: list.table).minY - list.convert(header.bounds, from: header).maxY
+        }
+        require(firstRowGap(columned) >= 0, "Column titles added to a table covered its first row by \(-firstRowGap(columned)) points")
+        renderer.render(node("root", "View", ["flexGrow": 1], []))
+        renderer.render(list(Array(0..<5), columns: true, mode: "single"))
+        let made = renderer.boxes["keys"]!.control as! CraftMacTable
+        require(made !== columned && firstRowGap(made) >= 0, "A new table's column titles covered its first row by \(-firstRowGap(made)) points")
+        renderer.render(list(Array(0..<5), columns: true, mode: "single"))
+        require(firstRowGap(made) >= 0, "Rendering a table again put its first row under the column titles")
+        require((made.live["used2"]?.control as? NSTextField)?.stringValue == "6", "A cell was not drawn in its column")
+        made.table.sortDescriptors = [NSSortDescriptor(key: "used", ascending: false)]
         require(runtime.events.last?.0 == "sort" && runtime.events.last?.1["key"] as? String == "used" && runtime.events.last?.1["ascending"] as? Bool == false, "A header click did not fire onSortChange")
-        columned.contextMenu(row: 3, at: .zero)
+        made.contextMenu(row: 3, at: .zero)
         require(runtime.events.last?.0 == "menu" && runtime.events.last?.1["key"] as? String == "k3", "A row's context menu did not reach the screen")
 
         // Rows that go take their selection with them, and the screen is told which keys went.
