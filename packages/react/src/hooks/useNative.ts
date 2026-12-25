@@ -55,10 +55,15 @@ const SSR_DEFAULT_VIEWPORT: ViewportMetrics = {
   windowControls: null,
 }
 
+export interface UseThemeReturn {
+  appearance: ThemeAppearance
+  isDark: boolean
+}
+
 /**
  * Subscribe to the OS light/dark theme across desktop, mobile, and browsers.
  */
-export function useTheme() {
+export function useTheme(): UseThemeReturn {
   const [appearance, setAppearance] = useState<ThemeAppearance>('light')
 
   useEffect(() => {
@@ -81,10 +86,19 @@ export function useTheme() {
   }
 }
 
+export interface UseClipboardReturn {
+  readText: () => ReturnType<typeof clipboard.readText>
+  writeText: (text: string) => ReturnType<typeof clipboard.writeText>
+  readHTML: () => ReturnType<typeof clipboard.readHTML>
+  writeHTML: (html: string) => ReturnType<typeof clipboard.writeHTML>
+  clear: () => ReturnType<typeof clipboard.clear>
+  historySnapshot: (since?: number) => ReturnType<typeof clipboard.historySnapshot>
+}
+
 /**
  * Read and write system clipboard contents (with automatic browser fallback).
  */
-export function useClipboard() {
+export function useClipboard(): UseClipboardReturn {
   const readText = useCallback(() => clipboard.readText(), [])
   const writeText = useCallback((text: string) => clipboard.writeText(text), [])
   const readHTML = useCallback(() => clipboard.readHTML(), [])
@@ -102,10 +116,23 @@ export function useClipboard() {
   }
 }
 
+export interface UseDialogReturn {
+  openFile: typeof dialog.openFile
+  openFolder: typeof dialog.openFolder
+  saveFile: typeof dialog.saveFile
+  showAlert: typeof dialog.showAlert
+  showConfirm: typeof dialog.showConfirm
+  showPrompt: typeof dialog.showPrompt
+  requestFolderAccess: typeof dialog.requestFolderAccess
+  grantedFolders: typeof dialog.grantedFolders
+  revokeFolderAccess: typeof dialog.revokeFolderAccess
+  showColorPicker: typeof dialog.showColorPicker
+}
+
 /**
  * Open native file pickers, alerts, confirms, prompts, color picker, and folder access dialogs.
  */
-export function useDialog() {
+export function useDialog(): UseDialogReturn {
   return useMemo(
     () => ({
       openFile: dialog.openFile,
@@ -123,10 +150,15 @@ export function useDialog() {
   )
 }
 
+export interface UseDeepLinkReturn {
+  initialUrl: string | null
+  lastUrl: string | null
+}
+
 /**
  * Listen for incoming custom URL scheme / universal deep links across desktop and mobile.
  */
-export function useDeepLink(onUrl?: (url: string) => void) {
+export function useDeepLink(onUrl?: (url: string) => void): UseDeepLinkReturn {
   const [initialUrl, setInitialUrl] = useState<string | null>(null)
   const [lastUrl, setLastUrl] = useState<string | null>(null)
   const cbRef = useRef(onUrl)
@@ -168,7 +200,7 @@ export function useShortcut(
   accelerator: string,
   handler: (event: ShortcutEvent) => void,
   options?: ShortcutOptions & { enabled?: boolean },
-) {
+): void {
   const handlerRef = useRef(handler)
   useEffect(() => {
     handlerRef.current = handler
@@ -207,7 +239,7 @@ export function useShortcut(
 /**
  * Subscribe to native OS file drops onto the Craft window.
  */
-export function useFileDrop(onDrop: (paths: string[]) => void) {
+export function useFileDrop(onDrop: (paths: string[]) => void): void {
   const cbRef = useRef(onDrop)
   useEffect(() => {
     cbRef.current = onDrop
@@ -220,10 +252,22 @@ export function useFileDrop(onDrop: (paths: string[]) => void) {
   }, [])
 }
 
+export interface UsePrefsReturn {
+  get: typeof prefs.get
+  set: typeof prefs.set
+  delete: typeof prefs.delete
+  has: typeof prefs.has
+  keys: typeof prefs.keys
+  clear: typeof prefs.clear
+  info: typeof prefs.info
+  getJson: typeof prefs.getJson
+  setJson: typeof prefs.setJson
+}
+
 /**
  * Access native OS preferences (CFPreferences on macOS, localStorage in browsers).
  */
-export function usePrefs() {
+export function usePrefs(): UsePrefsReturn {
   return useMemo(
     () => ({
       get: prefs.get,
@@ -240,10 +284,16 @@ export function usePrefs() {
   )
 }
 
+export interface UseCapabilitiesReturn {
+  capabilities: CapabilitiesManifest | null
+  supports: (path: string) => boolean
+  loading: boolean
+}
+
 /**
  * Inspect the host's live capability manifest and query feature availability.
  */
-export function useCapabilities() {
+export function useCapabilities(): UseCapabilitiesReturn {
   const [capabilities, setCapabilities] = useState<CapabilitiesManifest | null>(null)
   const [loading, setLoading] = useState(true)
 
@@ -274,10 +324,16 @@ export function useCapabilities() {
   return { capabilities, supports, loading }
 }
 
+export interface UsePaymentsReturn {
+  capabilities: NativePaymentCapabilities
+  loading: boolean
+  presentSheet: (request: NativePaymentRequest) => ReturnType<typeof payments.presentSheet>
+}
+
 /**
  * Inspect native Apple Pay / Google Pay / PaymentSheet availability and present checkout sheets.
  */
-export function usePayments() {
+export function usePayments(): UsePaymentsReturn {
   const [capabilities, setCapabilities] = useState<NativePaymentCapabilities>({
     available: false,
     applePay: false,
@@ -306,10 +362,16 @@ export function usePayments() {
   return { capabilities, loading, presentSheet }
 }
 
+export interface UsePrinterReturn {
+  printTicket: (ticket: KitchenTicket, opts?: EscPosEncodeOptions & { printerHost?: string; printerPort?: number }) => ReturnType<typeof printer.printKitchenTicket>
+  encodeEscPos: typeof printer.encodeKitchenTicketEscPos
+  renderHtml: typeof printer.renderKitchenTicketHtml
+}
+
 /**
  * Print ESC/POS thermal kitchen tickets or render HTML receipts via OS print dialogs.
  */
-export function usePrinter() {
+export function usePrinter(): UsePrinterReturn {
   const printTicket = useCallback(
     (ticket: KitchenTicket, opts?: EscPosEncodeOptions & { printerHost?: string; printerPort?: number }) =>
       printer.printKitchenTicket(ticket, opts),
@@ -356,10 +418,15 @@ export function useKeyboard(): KeyboardMetrics {
   return keyboard
 }
 
+export interface UseNetworkReturn {
+  type: string
+  isConnected: boolean
+}
+
 /**
  * Live network connectivity status across iOS, Android, desktop, and web.
  */
-export function useNetwork() {
+export function useNetwork(): UseNetworkReturn {
   const [status, setStatus] = useState<{ type: string; isConnected: boolean }>({
     type: 'unknown',
     isConnected: true,
@@ -385,10 +452,17 @@ export function useNetwork() {
   return status
 }
 
+export interface UseBiometricsReturn {
+  available: boolean
+  biometricType: string | null
+  loading: boolean
+  authenticate: (reason: string) => ReturnType<typeof biometrics.authenticate>
+}
+
 /**
  * Unified Face ID / Touch ID / Fingerprint biometrics hook across iOS, Android, and macOS.
  */
-export function useBiometrics() {
+export function useBiometrics(): UseBiometricsReturn {
   const [available, setAvailable] = useState(false)
   const [biometricType, setBiometricType] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
@@ -415,10 +489,20 @@ export function useBiometrics() {
   return { available, biometricType, loading, authenticate }
 }
 
+export interface UseAudioReturn {
+  play: typeof audio.play
+  playSystemSound: typeof audio.playSystemSound
+  stop: typeof audio.stop
+  isPlaying: typeof audio.isPlaying
+  startRecording: typeof audio.startRecording
+  stopRecording: typeof audio.stopRecording
+  isRecording: typeof audio.isRecording
+}
+
 /**
  * Native audio playback and recording hook.
  */
-export function useAudio() {
+export function useAudio(): UseAudioReturn {
   return useMemo(
     () => ({
       play: audio.play,
@@ -433,10 +517,18 @@ export function useAudio() {
   )
 }
 
+export interface UseFocusModeReturn {
+  getStatus: typeof focusMode.getStatus
+  requestAuthorization: typeof focusMode.requestAuthorization
+  setEnabled: typeof focusMode.setEnabled
+  runShortcut: typeof focusMode.runShortcut
+  listShortcuts: typeof focusMode.listShortcuts
+}
+
 /**
  * Native Focus / Do Not Disturb & Shortcuts hook.
  */
-export function useFocusMode() {
+export function useFocusMode(): UseFocusModeReturn {
   return useMemo(
     () => ({
       getStatus: focusMode.getStatus,
@@ -495,12 +587,25 @@ export function useVirtualList(options: VirtualListOptions & { scrollTop: number
   return { ...range, measureItem, scrollToIndex }
 }
 
+export interface UseNavigationReturn {
+  current: NavigationEntry
+  stack: NavigationEntry[]
+  canGoBack: boolean
+  push: NavigationStack['push']
+  pop: () => ReturnType<NavigationStack['pop']>
+  popToRoot: () => ReturnType<NavigationStack['popToRoot']>
+  replace: NavigationStack['replace']
+  reset: NavigationStack['reset']
+  matchRoute: NavigationStack['matchRoute']
+  onBeforePop: (guard: BeforePopGuard) => ReturnType<NavigationStack['onBeforePop']>
+}
+
 /**
  * Cross-platform navigation stack hook with Android hardware back-button support.
  * Defers stack creation & global listener attachment to `useEffect` so SSR and
  * React 18 concurrent renders never leak listeners.
  */
-export function useNavigation(options?: NavigationStackOptions) {
+export function useNavigation(options?: NavigationStackOptions): UseNavigationReturn {
   const optionsRef = useRef(options)
   optionsRef.current = options
 
@@ -580,12 +685,22 @@ export function useNavigation(options?: NavigationStackOptions) {
   }
 }
 
+export interface UseOfflineQueueReturn<TPayload = unknown> {
+  status: OfflineQueueStatus
+  enqueue: OfflineQueue<TPayload>['enqueue']
+  flush: () => ReturnType<OfflineQueue<TPayload>['flush']>
+  getPending: () => ReturnType<OfflineQueue<TPayload>['getPending']>
+  pause: () => ReturnType<OfflineQueue<TPayload>['pause']>
+  resume: () => ReturnType<OfflineQueue<TPayload>['resume']>
+  clear: () => ReturnType<OfflineQueue<TPayload>['clear']>
+}
+
 /**
  * Offline-first persistent sync queue hook with automatic reconnect flushing.
  * Defers queue instantiation & network listener attachment to `useEffect` so
  * SSR and React 18 concurrent renders never leak timers or listeners.
  */
-export function useOfflineQueue<TPayload = unknown>(options: OfflineQueueOptions<TPayload>) {
+export function useOfflineQueue<TPayload = unknown>(options: OfflineQueueOptions<TPayload>): UseOfflineQueueReturn<TPayload> {
   const optionsRef = useRef(options)
   optionsRef.current = options
 
@@ -648,13 +763,23 @@ function isNativeStoreInstance<T>(value: NativeStoreOptions<T> | NativeStore<T>)
   return typeof (value as NativeStore<T>).get === 'function' && typeof (value as NativeStore<T>).subscribe === 'function'
 }
 
+export interface UseNativeStoreReturn<T> {
+  state: T
+  set: (next: T) => void
+  update: (updater: (current: T) => T) => void
+  patch: (partial: Partial<T>) => void
+  reset: () => void
+  flush: () => void
+  store: NativeStore<T> | null
+}
+
 /**
  * Reactive persisted native state store hook with cross-window sync.
  * Pass either a shared `NativeStore<T>` instance or `NativeStoreOptions<T>`.
  * Defers owned store instantiation & cross-window listener attachment to
  * `useEffect` so SSR and React 18 concurrent renders stay pure and leak-free.
  */
-export function useNativeStore<T>(optionsOrStore: NativeStoreOptions<T> | NativeStore<T>) {
+export function useNativeStore<T>(optionsOrStore: NativeStoreOptions<T> | NativeStore<T>): UseNativeStoreReturn<T> {
   const externalStore = isNativeStoreInstance(optionsOrStore) ? optionsOrStore : null
   const optionsRef = useRef<NativeStoreOptions<T> | null>(externalStore ? null : (optionsOrStore as NativeStoreOptions<T>))
   if (!externalStore) {
@@ -720,10 +845,19 @@ export function useNativeStore<T>(optionsOrStore: NativeStoreOptions<T> | Native
   }
 }
 
+export interface UseSpeechRecognitionReturn {
+  available: boolean
+  listening: boolean
+  transcript: string
+  isFinal: boolean
+  start: (options?: SpeechRecognitionOptions) => ReturnType<typeof speechRecognition.start>
+  stop: () => Promise<void>
+}
+
 /**
  * On-device speech-to-text hook with live partial and final transcripts.
  */
-export function useSpeechRecognition() {
+export function useSpeechRecognition(): UseSpeechRecognitionReturn {
   const [available, setAvailable] = useState(false)
   const [listening, setListening] = useState(false)
   const [transcript, setTranscript] = useState('')

@@ -11,10 +11,20 @@ export interface TrayMenuItem {
   submenu?: TrayMenuItem[]
 }
 
+export interface UseTrayReturn {
+  isVisible: boolean
+  create: (icon?: string, tooltip?: string) => Promise<void>
+  destroy: () => Promise<void>
+  setIcon: (icon: string) => Promise<void>
+  setTooltip: (tooltip: string) => Promise<void>
+  setMenu: (menu: TrayMenuItem[]) => Promise<void>
+  setTitle: (title: string) => Promise<void>
+}
+
 /**
  * Hook to manage system tray icon
  */
-export function useTray() {
+export function useTray(): UseTrayReturn {
   const { craft, isReady } = useCraft()
   const [isVisible, setIsVisible] = useState(false)
 
