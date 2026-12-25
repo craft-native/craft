@@ -24,7 +24,7 @@ function decodeBinaryPayload(result: unknown): Uint8Array {
 }
 
 export const filesystem = {
-  async readFile(path: string, encoding: 'utf8' | 'binary' = 'utf8') {
+  async readFile(path: string, encoding: 'utf8' | 'binary' = 'utf8'): Promise<unknown> {
     const _$craft = get(craft)
     if (!_$craft) throw new Error('Craft not ready')
     const nativeFs = typeof window !== 'undefined' ? (window.craft?.fs as NativeFsWithBinary | undefined) : undefined
@@ -44,7 +44,7 @@ export const filesystem = {
     return result
   },
 
-  async writeFile(path: string, data: string | Uint8Array, encoding: 'utf8' | 'binary' = 'utf8') {
+  async writeFile(path: string, data: string | Uint8Array, encoding: 'utf8' | 'binary' = 'utf8'): Promise<void> {
     const _$craft = get(craft)
     if (!_$craft) throw new Error('Craft not ready')
     const nativeFs = typeof window !== 'undefined' ? (window.craft?.fs as NativeFsWithBinary | undefined) : undefined
@@ -69,7 +69,7 @@ export const filesystem = {
     }
   },
 
-  async readDir(path: string) {
+  async readDir(path: string): Promise<unknown> {
     const _$craft = get(craft)
     if (!_$craft) throw new Error('Craft not ready')
     const nativeFs = typeof window !== 'undefined' ? window.craft?.fs : undefined
@@ -82,7 +82,7 @@ export const filesystem = {
     return result
   },
 
-  async mkdir(path: string, recursive = false) {
+  async mkdir(path: string, recursive = false): Promise<void> {
     const _$craft = get(craft)
     if (!_$craft) throw new Error('Craft not ready')
     const nativeFs = typeof window !== 'undefined' ? (window.craft?.fs as NativeFsWithBinary | undefined) : undefined
@@ -94,7 +94,7 @@ export const filesystem = {
     }
   },
 
-  async remove(path: string, recursive = false) {
+  async remove(path: string, recursive = false): Promise<void> {
     const _$craft = get(craft)
     if (!_$craft) throw new Error('Craft not ready')
     if (recursive) {
@@ -111,7 +111,7 @@ export const filesystem = {
     }
   },
 
-  async exists(path: string) {
+  async exists(path: string): Promise<boolean> {
     const _$craft = get(craft)
     if (!_$craft) throw new Error('Craft not ready')
     const nativeFs = typeof window !== 'undefined' ? window.craft?.fs : undefined
@@ -124,7 +124,7 @@ export const filesystem = {
     return Boolean(result)
   },
 
-  async stat(path: string) {
+  async stat(path: string): Promise<unknown> {
     const _$craft = get(craft)
     if (!_$craft) throw new Error('Craft not ready')
     return await runtime.invoke('fs.stat', { path })

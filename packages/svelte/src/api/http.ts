@@ -22,7 +22,7 @@ export const http = {
     return await runtime.invoke<T>('http.fetch', { url, ...cleanOptions })
   },
 
-  async download(url: string, path: string) {
+  async download(url: string, path: string): Promise<void> {
     const _$craft = get(craft)
     if (!_$craft) throw new Error('Craft not ready')
     if (typeof window !== 'undefined' && window.craft?.http?.download) {
@@ -32,7 +32,7 @@ export const http = {
     await runtime.invoke('http.download', { url, path })
   },
 
-  async upload(url: string, filePath: string, options: HttpOptions = {}) {
+  async upload(url: string, filePath: string, options: HttpOptions = {}): Promise<unknown> {
     const _$craft = get(craft)
     if (!_$craft) throw new Error('Craft not ready')
     const cleanOptions = stripFunctionProps(options as Record<string, unknown>)

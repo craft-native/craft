@@ -9,7 +9,12 @@ type NativeDbWithOpen = {
   query?: (sql: string, params?: unknown[]) => Promise<unknown[]>
 }
 
-export function createDatabase(dbPath: string) {
+export interface DatabaseClient {
+  execute(sql: string, params?: any[]): Promise<unknown>
+  query<T = any>(sql: string, params?: any[]): Promise<T[]>
+}
+
+export function createDatabase(dbPath: string): DatabaseClient {
   let openedPath: string | null = null
 
   const resolveDbMode = async (): Promise<'native-db' | 'invoke'> => {
@@ -32,7 +37,7 @@ export function createDatabase(dbPath: string) {
   }
 
   return {
-    async execute(sql: string, params: any[] = []) {
+    async execute(sql: string, params: any[] = []): Promise<unknown> {
       const _$craft = get(craft)
       if (!_$craft) throw new Error('Craft not ready')
       const mode = await resolveDbMode()
