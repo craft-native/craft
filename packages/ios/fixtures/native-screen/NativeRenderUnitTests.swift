@@ -4106,7 +4106,7 @@ final class NativeRenderUnitTests: XCTestCase {
             let control = try XCTUnwrap(scroll.refreshControl)
             control.beginRefreshing()
             control.sendActions(for: .valueChanged)
-            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            turnMainRunLoop { !control.isRefreshing }
             XCTAssertFalse(control.isRefreshing, "\(type) left an unanswered pull spinning")
             control.beginRefreshing()
             control.sendActions(for: .valueChanged)
@@ -8843,6 +8843,15 @@ final class RowSwipeRevealUnitTests: XCTestCase {
     }
 }
 
+/// Turns of the main run loop until `done`, or five seconds have passed. A
+/// fixed few milliseconds is not a turn: on a slow Mac the loop's time is up
+/// before it reaches the work it was given.
+@MainActor
+private func turnMainRunLoop(until done: () -> Bool) {
+    let deadline = Date().addingTimeInterval(5)
+    while !done(), Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.005)) }
+}
+
 @MainActor
 final class NativeAnimationNextUnitTests: XCTestCase {
     private func find(_ testID: String, in root: UIView) -> UIView? {
@@ -8883,9 +8892,10 @@ final class NativeAnimationNextUnitTests: XCTestCase {
         XCTAssertEqual(pill.alpha, 1.0, accuracy: 0.001)
 
         // Button-to-progress morph + scale + staying-view opacity change (#664).
-        host.beginAnimatedChange(["duration": 0.4, "curve": "spring", "bounce": 0.25])
+        // The longest there is, so a slow Mac still finds it running.
+        host.beginAnimatedChange(["duration": 1, "curve": "spring", "bounce": 0.25])
         host.render(cardDocument(width: 48, height: 48, radius: 24, opacity: 0.35, scale: 1.15))
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        turnMainRunLoop { pill.layer.animation(forKey: "craft.change.transform") != nil }
 
         let afterPill = try XCTUnwrap(find("anim-pill", in: host.view))
         XCTAssertTrue(pill === afterPill, "staying view must be reused across render")
@@ -8923,9 +8933,9 @@ final class NativeAnimationNextUnitTests: XCTestCase {
         RunLoop.main.run(until: Date().addingTimeInterval(0.02))
         let pill = try XCTUnwrap(find("anim-pill", in: host.view))
 
-        host.beginAnimatedChange(["duration": 0.35, "curve": "spring", "bounce": 0.2])
+        host.beginAnimatedChange(["duration": 1, "curve": "spring", "bounce": 0.2])
         host.render(cardDocument(width: 80, height: 80, radius: 16, opacity: 1.0, scale: 1.0))
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        turnMainRunLoop { pill.layer.animation(forKey: "craft.change.transform") != nil }
 
         XCTAssertTrue(pill.layer.animation(forKey: "craft.change.transform") is CASpringAnimation, "transform-only change must spring-animate")
         XCTAssertNil(pill.layer.animation(forKey: "craft.change.bounds.size"), "returning from a scaled transform must not double-animate bounds.size")
