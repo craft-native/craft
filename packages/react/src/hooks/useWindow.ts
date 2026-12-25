@@ -2,10 +2,26 @@ import { useState, useCallback, useEffect } from 'react'
 import { windowManager } from 'craft-native/window-api'
 import { useCraft } from '../index.js'
 
+export interface UseWindowReturn {
+  isFullscreen: boolean
+  isMaximized: boolean
+  isMinimized: boolean
+  setTitle: (title: string) => Promise<void>
+  setSize: (width: number, height: number) => Promise<void>
+  setPosition: (x: number, y: number) => Promise<void>
+  maximize: () => Promise<void>
+  minimize: () => Promise<void>
+  restore: () => Promise<void>
+  toggleFullscreen: () => Promise<void>
+  close: () => Promise<void>
+  center: () => Promise<void>
+  setAlwaysOnTop: (alwaysOnTop: boolean) => Promise<void>
+}
+
 /**
  * Hook to manage application window
  */
-export function useWindow() {
+export function useWindow(): UseWindowReturn {
   const { craft, isReady } = useCraft()
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [isMaximized, setIsMaximized] = useState(false)

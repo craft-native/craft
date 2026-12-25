@@ -16,11 +16,18 @@ import {
   type PlatformInfo,
 } from './craft-bridge.js'
 
+export type { DeviceInfoResult, PlatformInfo } from './craft-bridge.js'
+
+export interface UseCraftReturn {
+  craft: CraftAPI | null
+  isReady: boolean
+}
+
 /**
  * Hook to access the Craft API
  * @returns The Craft API object or null if not available
  */
-export function useCraft() {
+export function useCraft(): UseCraftReturn {
   const [craft, setCraft] = useState<CraftAPI | null>(null)
   const [isReady, setIsReady] = useState(false)
 
@@ -56,11 +63,17 @@ export function useCraft() {
   return { craft, isReady }
 }
 
+export interface UsePlatformReturn {
+  platform: PlatformInfo | null
+  loading: boolean
+  error: Error | null
+}
+
 /**
  * Hook to get platform information
  * @returns Platform information and loading state
  */
-export function usePlatform() {
+export function usePlatform(): UsePlatformReturn {
   const { craft, isReady } = useCraft()
   const [platform, setPlatform] = useState<PlatformInfo | null>(null)
   const [loading, setLoading] = useState(true)
@@ -97,11 +110,17 @@ export function usePlatform() {
   return { platform, loading, error }
 }
 
+export interface UseDeviceInfoReturn {
+  deviceInfo: DeviceInfoResult | null
+  loading: boolean
+  error: Error | null
+}
+
 /**
  * Hook to get device information
  * @returns Device information and loading state
  */
-export function useDeviceInfo() {
+export function useDeviceInfo(): UseDeviceInfoReturn {
   const { craft, isReady } = useCraft()
   const [deviceInfo, setDeviceInfo] = useState<DeviceInfoResult | null>(null)
   const [loading, setLoading] = useState(true)
@@ -138,11 +157,15 @@ export function useDeviceInfo() {
   return { deviceInfo, loading, error }
 }
 
+export interface UseToastReturn {
+  showToast: (message: string, duration?: 'short' | 'long') => Promise<void>
+}
+
 /**
  * Hook to show toast notifications
  * @returns Function to show toast
  */
-export function useToast() {
+export function useToast(): UseToastReturn {
   const { craft, isReady } = useCraft()
 
   const showToast = useCallback(
@@ -159,11 +182,15 @@ export function useToast() {
   return { showToast }
 }
 
+export interface UseHapticReturn {
+  haptic: (type?: string) => Promise<void>
+}
+
 /**
  * Hook to trigger haptic feedback
  * @returns Function to trigger haptic
  */
-export function useHaptic() {
+export function useHaptic(): UseHapticReturn {
   const { craft, isReady } = useCraft()
 
   const haptic = useCallback(
@@ -180,11 +207,18 @@ export function useHaptic() {
   return { haptic }
 }
 
+export interface UsePermissionReturn {
+  granted: boolean | null
+  request: () => Promise<void>
+  loading: boolean
+  error: Error | null
+}
+
 /**
  * Hook to request permissions
  * @returns Function to request permission and permission state
  */
-export function usePermission(permission: string) {
+export function usePermission(permission: string): UsePermissionReturn {
   const { craft, isReady } = useCraft()
   const [granted, setGranted] = useState<boolean | null>(null)
   const [loading, setLoading] = useState(false)
@@ -218,7 +252,7 @@ export function usePermission(permission: string) {
  * @param event Event name to listen to
  * @param callback Callback function
  */
-export function useCraftEvent(event: string, callback: (...args: any[]) => void) {
+export function useCraftEvent(event: string, callback: (...args: any[]) => void): void {
   const { craft, isReady } = useCraft()
   const callbackRef = useRef(callback)
 
@@ -234,11 +268,16 @@ export function useCraftEvent(event: string, callback: (...args: any[]) => void)
   }, [craft, isReady, event])
 }
 
+export interface UseCraftInvokeReturn {
+  invoke: (method: string, params?: any) => Promise<unknown>
+  isReady: boolean
+}
+
 /**
  * Hook to invoke Craft methods
  * @returns Function to invoke methods
  */
-export function useCraftInvoke() {
+export function useCraftInvoke(): UseCraftInvokeReturn {
   const { craft, isReady } = useCraft()
 
   const invoke = useCallback(
@@ -258,7 +297,7 @@ export function useCraftInvoke() {
  * Hook to check if running on mobile
  * @returns Whether running on mobile platform
  */
-export function useIsMobile() {
+export function useIsMobile(): boolean {
   const { platform } = usePlatform()
 
   return useMemo(() => {
@@ -271,7 +310,7 @@ export function useIsMobile() {
  * Hook to check if running on desktop
  * @returns Whether running on desktop platform
  */
-export function useIsDesktop() {
+export function useIsDesktop(): boolean {
   const { platform } = usePlatform()
 
   return useMemo(() => {
