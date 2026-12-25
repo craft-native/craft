@@ -3496,6 +3496,10 @@ describe('native renderer component contract', () => {
     // Web Audio is recovered instead, because its graph survives.
     expect(iosWebAudio).toContain('private func rebuildEngine()')
     expect(iosWebAudio).toContain('attachSource(context, format: format, to: engine)')
+    // Native <Video> rebuilds its AVPlayer and preserves playback state (#503).
+    expect(ios).toContain('private func handleMediaServicesReset()')
+    expect(ios).toContain('forName: AVAudioSession.mediaServicesWereResetNotification')
+    expect(ios).toContain('if let observer = mediaResetObserver { NotificationCenter.default.removeObserver(observer) }')
   })
 
   it('keeps iOS native media limits strict and finite', () => {

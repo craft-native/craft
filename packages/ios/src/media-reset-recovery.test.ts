@@ -34,6 +34,9 @@ const servicesFile = strip(readFileSync(join(import.meta.dir, '../templates/Craf
 const soundsAt = servicesFile.indexOf('final class CraftNativeSounds {')
 const services = servicesFile.slice(soundsAt, servicesFile.indexOf('\n// MARK:', soundsAt))
 const webAudio = strip(readFileSync(join(import.meta.dir, '../templates/CraftWebAudio.swift'), 'utf8'))
+const screenFile = strip(readFileSync(join(import.meta.dir, '../templates/CraftNativeScreen.swift'), 'utf8'))
+const videoAt = screenFile.indexOf('final class CraftNativeVideoView:')
+const videoView = screenFile.slice(videoAt, screenFile.indexOf('\n#endif', videoAt))
 const fixture = strip(readFileSync(join(import.meta.dir, '../fixtures/native-screen/NativeAudioUnitTests.swift'), 'utf8'))
 
 /** The body of `name`, from its `func` line to the matching close brace. */
@@ -115,4 +118,29 @@ test('the host tests exercise the reset on both services', () => {
   expect(engineTest).toContain('live.engineForTesting === engine')
   const afterReset = engineTest.slice(engineTest.indexOf('resetMediaServices()'))
   expect(afterReset, 'the rebuilt engine must be shown to render').toContain("page.evaluateScript(\"live.currentTime\").toDouble()")
+})
+
+test('CraftNativeVideoView observes media services reset, rebuilds AVPlayer without spurious onError, and cleans up on stop (#503)', () => {
+  expect(videoView).toContain('forName: AVAudioSession.mediaServicesWereResetNotification')
+  const register = body(videoView, 'private func observeMediaReset()')
+  expect(register, 'observer must only be registered once').toContain('guard mediaResetObserver == nil else { return }')
+  expect(register).toContain('self?.handleMediaServicesReset()')
+  expect(body(videoView, 'init(host: UIViewController)')).toContain('observeMediaReset()')
+
+  const reset = body(videoView, 'private func handleMediaServicesReset()')
+  expect(reset, 'must detach the orphaned player before rebuilding').toContain('detachPlayer()')
+  expect(reset, 'must build a fresh AVPlayer for the retained URL').toContain('let next = AVPlayer(url: url)')
+  expect(reset, 'must reattach the rebuilt player to AVPlayerViewController').toContain('playerController.player = next')
+  expect(reset, 'must reclaim the audio session when unmuted').toContain('if !muted { claimSession() }')
+  expect(reset, 'must re-observe status, end, timeControlStatus, and progress on the rebuilt player').toContain('observe(next)')
+  expect(reset, 'must not emit onError directly on reset notification').not.toContain('fire("onError"')
+
+  const stop = body(videoView, 'func stop()')
+  expect(stop, 'stop must remove the media reset observer').toContain('removeObserver(observer)')
+  expect(stop).toContain('mediaResetObserver = nil')
+
+  for (const name of [
+    'testMediaServicesResetRebuildsVideoPlayerAndPreservesPlaybackState',
+    'testMediaServicesResetKeepsPausedVideoPausedAndStopRemovesObserver',
+  ]) expect(fixture, `${name} must stay`).toContain(name)
 })
