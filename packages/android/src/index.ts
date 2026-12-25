@@ -31,7 +31,7 @@ export function compressNativeSources(target: string): void {
 export function resolveAndroidSdkPath(
   env: Record<string, string | undefined> = process.env,
   home: string = homedir(),
-  platform: NodeJS.Platform = process.platform,
+  platform: string = process.platform,
 ): string | undefined {
   const candidates: string[] = []
   for (const key of ['ANDROID_HOME', 'ANDROID_SDK_ROOT'] as const) {
