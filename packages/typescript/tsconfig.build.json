@@ -8,7 +8,7 @@
     "skipLibCheck": true,
     "rootDir": "src",
     "outDir": "dist",
-    "isolatedDeclarations": false
+    "isolatedDeclarations": true
   },
   "include": [
     "src"

@@ -42,7 +42,7 @@
     "test:native-lifecycle": "bun scripts/native-lifecycle.ts",
     "test:mobile-e2e:ios": "bun scripts/mobile-e2e.ts --platform ios --ios-runtime-source packages/zig",
     "test:mobile-e2e:android": "bun scripts/mobile-e2e.ts --platform android --android-runtime packages/zig/zig-out/android",
-    "typecheck": "cd packages/typescript && bun run typecheck && cd ../create-craft && bun run typecheck && cd ../ts-maps && bun run typecheck",
+    "typecheck": "cd packages/typescript && bun run typecheck && cd ../create-craft && bun run typecheck && cd ../ts-maps && bun run typecheck && cd ../react && bun run typecheck && cd ../vue && bun run typecheck && cd ../svelte && bun run typecheck",
     "run": "bun scripts/zig.ts --core build run",
     "run:demo": "bun scripts/zig.ts --core build run-demo",
     "create": "cd packages/create-craft && bun bin/cli.ts",
