@@ -1,5 +1,15 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.609...v0.0.610)
+
+## 🧪 Tests
+
+- **ios**: wait for the animation and refresh, not a fixed few milliseconds ([62b6a9f](https://github.com/craft-native/craft/commit/62b6a9f)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.608...v0.0.609)
 
 ## 🐛 Bug Fixes
