@@ -13919,6 +13919,12 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
             drawing.drawing = node
             if drawing.viewBox != previousBox { CraftNativeFlexLayout.invalidateAncestors(of: drawing) }
             current.children = []
+        case "Terminal":
+            let terminal = result as! CraftNativeTerminalView
+            terminal.onEvent = { [weak self] name, detail in
+                self?.sendEvent(for: current, name: name, detail: detail)
+            }
+            terminal.configure(props)
         case "Icon":
             configureIcon(result as! UIImageView, props: props, style: style)
         case "Image":
@@ -14369,6 +14375,8 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
             return CraftNativeFlatList()
         case "Svg":
             return CraftNativeSvgView()
+        case "Terminal":
+            return CraftNativeTerminalView()
         case "View":
             return CraftNativeFlowView()
         case "SafeAreaView":
@@ -14386,6 +14394,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         case "safeareaview": return "SafeAreaView"
         case "keyboardavoidingview": return "KeyboardAvoidingView"
         case "text": return "Text"
+        case "terminal", "nativeterminal": return "Terminal"
         case "button": return "Button"
         case "link": return "Link"
         case "checkbox": return "Checkbox"
@@ -18988,6 +18997,227 @@ final class CraftRowSwipeReveal: NSObject, UIGestureRecognizerDelegate {
         } else if !open {
             shield?.removeFromSuperview()
             shield = nil
+        }
+    }
+}
+
+/// Native UIKit + CoreText terminal surface (`<Terminal />`) with direct WebSocket
+/// data plane for `dend`'s `format: "runs"` stream on iOS/iPadOS.
+final class CraftNativeTerminalView: UIView, UIKeyInput {
+    struct Run {
+        let text: String
+        let fg: Any?
+        let bg: Any?
+        let flags: Int
+    }
+    struct Row {
+        let wrapped: Bool
+        let runs: [Run]
+    }
+
+    var onEvent: ((String, [String: Any]) -> Void)?
+    private let decodeQueue = DispatchQueue(label: "craft.ios.terminal.decode", qos: .userInteractive)
+    private lazy var wsSession = URLSession(configuration: .default)
+    private var wsTask: URLSessionWebSocketTask?
+    private var endpointUrl = ""
+    private var sessionId = ""
+    private var hostId = "local"
+    private var viewportRows: [Row] = []
+    private var cursorX = 0
+    private var cursorY = 0
+    private var cursorVisible = true
+    private var bgColor = UIColor(red: 0.082, green: 0.063, blue: 0.051, alpha: 1)
+    private var fgColor = UIColor(red: 0.98, green: 0.957, blue: 0.933, alpha: 1)
+    private var cursorColor = UIColor(red: 0.949, green: 0.361, blue: 0.098, alpha: 1)
+    private var ansiColors: [UIColor] = []
+    private var fontSize: CGFloat = 12
+    private var monoFont: UIFont = .monospacedSystemFont(ofSize: 12, weight: .regular)
+    private var cellWidth: CGFloat = 7.2
+    private var lineHeight: CGFloat = 16.0
+    private var lastCols = 0
+    private var lastRows = 0
+
+    override var canBecomeFirstResponder: Bool { true }
+    var hasText: Bool { true }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isOpaque = true
+        contentMode = .redraw
+        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(handleTap)))
+        rebuildMetrics()
+    }
+    required init?(coder: NSCoder) { fatalError("Native terminal views are created from STX") }
+    deinit { wsTask?.cancel(with: .normalClosure, reason: nil) }
+
+    @objc private func handleTap() { becomeFirstResponder() }
+
+    func configure(_ props: [String: Any]) {
+        let fs = CGFloat((props["fontSize"] as? NSNumber)?.doubleValue ?? 12.0)
+        if abs(fs - fontSize) > 0.1 {
+            fontSize = max(9, min(28, fs))
+            rebuildMetrics()
+        }
+        if let pal = props["palette"] as? [String: Any] {
+            if let bg = pal["background"] as? String { bgColor = Self.parseHex(bg, fallback: bgColor) }
+            if let fg = pal["foreground"] as? String { fgColor = Self.parseHex(fg, fallback: fgColor) }
+            if let cur = pal["cursor"] as? String { cursorColor = Self.parseHex(cur, fallback: cursorColor) }
+            if let ansi = pal["ansi"] as? [String], ansi.count >= 16 {
+                ansiColors = ansi.prefix(16).map { Self.parseHex($0, fallback: fgColor) }
+            }
+            setNeedsDisplay()
+        }
+        let nextEp = (props["endpoint"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let nextSid = (props["sessionId"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let nextHost = (props["hostId"] as? String ?? "local").trimmingCharacters(in: .whitespacesAndNewlines)
+        if nextEp != endpointUrl || nextSid != sessionId || nextHost != hostId {
+            endpointUrl = nextEp
+            sessionId = nextSid
+            hostId = nextHost.isEmpty ? "local" : nextHost
+            connect()
+        }
+    }
+
+    private func rebuildMetrics() {
+        monoFont = .monospacedSystemFont(ofSize: fontSize, weight: .regular)
+        let size = ("M" as NSString).size(withAttributes: [.font: monoFont])
+        cellWidth = max(5, size.width)
+        lineHeight = ceil(max(fontSize + 3, size.height + 2))
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let cols = max(20, min(240, Int(floor((bounds.width - 16) / cellWidth))))
+        let rows = max(5, min(120, Int(floor((bounds.height - 12) / lineHeight))))
+        if cols != lastCols || rows != lastRows {
+            lastCols = cols
+            lastRows = rows
+            sendWs(["op": "resize", "id": sessionId, "hostId": hostId, "cols": cols, "rows": rows])
+            onEvent?("onTerminalResize", ["cols": cols, "rows": rows])
+        }
+    }
+
+    private func connect() {
+        wsTask?.cancel(with: .normalClosure, reason: nil)
+        wsTask = nil
+        guard !endpointUrl.isEmpty, !sessionId.isEmpty, let url = URL(string: endpointUrl) else { return }
+        let task = wsSession.webSocketTask(with: url)
+        wsTask = task
+        task.resume()
+        sendWs(["op": "attach", "id": sessionId, "hostId": hostId, "format": "runs", "diff": true, "cols": max(40, lastCols), "rows": max(16, lastRows), "resize": false])
+        receive(task)
+    }
+
+    private func sendWs(_ payload: [String: Any]) {
+        guard let task = wsTask,
+              let data = try? JSONSerialization.data(withJSONObject: payload),
+              let str = String(data: data, encoding: .utf8) else { return }
+        task.send(.string(str)) { _ in }
+    }
+
+    private func receive(_ task: URLSessionWebSocketTask) {
+        task.receive { [weak self] result in
+            guard let self, self.wsTask === task else { return }
+            if case .success(.string(let text)) = result {
+                self.decodeQueue.async { [weak self] in self?.handleMessage(text) }
+                self.receive(task)
+            }
+        }
+    }
+
+    private func handleMessage(_ text: String) {
+        guard let data = text.data(using: .utf8),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let type = obj["type"] as? String else { return }
+        if type == "snapshot", let lines = obj["lines"] as? [Any] {
+            let parsed = lines.map(Self.parseRow)
+            let cur = (obj["session"] as? [String: Any])?["cursor"] as? [String: Any]
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.viewportRows = parsed
+                if let cur {
+                    self.cursorX = (cur["x"] as? NSNumber)?.intValue ?? self.cursorX
+                    self.cursorY = (cur["y"] as? NSNumber)?.intValue ?? self.cursorY
+                    self.cursorVisible = cur["visible"] as? Bool ?? self.cursorVisible
+                }
+                self.setNeedsDisplay()
+            }
+        } else if type == "patch", let patches = obj["patches"] as? [[Any]] {
+            let decoded = patches.compactMap { item -> (Int, Row)? in
+                guard item.count >= 2, let idx = (item[0] as? NSNumber)?.intValue else { return nil }
+                return (idx, Self.parseRow(item[1]))
+            }
+            let total = (obj["total"] as? NSNumber)?.intValue ?? 0
+            let cur = (obj["session"] as? [String: Any])?["cursor"] as? [String: Any]
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                if total > 0 {
+                    while self.viewportRows.count < total { self.viewportRows.append(Row(wrapped: false, runs: [])) }
+                    if self.viewportRows.count > total { self.viewportRows.removeLast(self.viewportRows.count - total) }
+                }
+                for (i, r) in decoded where i >= 0 && i < self.viewportRows.count { self.viewportRows[i] = r }
+                if let cur {
+                    self.cursorX = (cur["x"] as? NSNumber)?.intValue ?? self.cursorX
+                    self.cursorY = (cur["y"] as? NSNumber)?.intValue ?? self.cursorY
+                    self.cursorVisible = cur["visible"] as? Bool ?? self.cursorVisible
+                }
+                self.setNeedsDisplay()
+            }
+        }
+    }
+
+    private static func parseRow(_ raw: Any) -> Row {
+        guard let dict = raw as? [String: Any], let arr = dict["r"] as? [[Any]] else {
+            return Row(wrapped: false, runs: [])
+        }
+        return Row(wrapped: dict["w"] as? Bool ?? false, runs: arr.compactMap { a in
+            guard a.count >= 4 else { return nil }
+            return Run(text: a[0] as? String ?? "", fg: a[1] is NSNull ? nil : a[1], bg: a[2] is NSNull ? nil : a[2], flags: (a[3] as? NSNumber)?.intValue ?? 0)
+        })
+    }
+
+    private static func parseHex(_ hex: String, fallback: UIColor) -> UIColor {
+        let s = hex.replacingOccurrences(of: "#", with: "")
+        guard let n = UInt64(s, radix: 16), s.count == 6 else { return fallback }
+        return UIColor(red: CGFloat((n >> 16) & 255) / 255, green: CGFloat((n >> 8) & 255) / 255, blue: CGFloat(n & 255) / 255, alpha: 1)
+    }
+
+    func insertText(_ text: String) {
+        if wsTask != nil, !sessionId.isEmpty {
+            sendWs(["op": "input", "id": sessionId, "hostId": hostId, "text": text])
+        } else {
+            onEvent?("onTerminalInput", ["text": text])
+        }
+    }
+
+    func deleteBackward() {
+        if wsTask != nil, !sessionId.isEmpty {
+            sendWs(["op": "key", "id": sessionId, "hostId": hostId, "key": "backspace"])
+        } else {
+            onEvent?("onTerminalKey", ["key": "backspace"])
+        }
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext() else { return }
+        ctx.setFillColor(bgColor.cgColor)
+        ctx.fill(rect)
+        for (rowIdx, row) in viewportRows.enumerated() {
+            let y = 6 + CGFloat(rowIdx) * lineHeight
+            var col = 0
+            for run in row.runs {
+                let x = 8 + CGFloat(col) * cellWidth
+                let fg: UIColor
+                if let idx = (run.fg as? NSNumber)?.intValue, idx >= 0, idx < ansiColors.count { fg = ansiColors[idx] }
+                else if let h = run.fg as? String { fg = Self.parseHex(h, fallback: fgColor) }
+                else { fg = fgColor }
+                (run.text as NSString).draw(at: CGPoint(x: x, y: y), withAttributes: [.font: monoFont, .foregroundColor: fg])
+                col += (run.flags & 64) != 0 ? max(2, run.text.count * 2) : run.text.count
+            }
+        }
+        if cursorVisible {
+            ctx.setFillColor(cursorColor.withAlphaComponent(0.85).cgColor)
+            ctx.fill(CGRect(x: 8 + CGFloat(cursorX) * cellWidth, y: 6 + CGFloat(cursorY) * lineHeight, width: cellWidth, height: lineHeight))
         }
     }
 }

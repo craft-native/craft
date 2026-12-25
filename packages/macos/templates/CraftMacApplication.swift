@@ -1492,6 +1492,7 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
 
     private var keepAwakeActivity: NSObjectProtocol?
     private var wallboardStatusItem: NSStatusItem?
+    private var bonjourBrowser: CraftMacBonjourBrowser?
 
     func perform(_ method: String, args: [Any], scene: CraftMacScene?, sender: CraftMacRuntime? = nil, reply: @escaping (Any) -> Void) {
         let options = args.first as? [String: Any] ?? [:]
@@ -1685,6 +1686,23 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
             }
             if let title = options["title"] as? String { item.button?.title = title }
             item.button?.toolTip = options["tooltip"] as? String
+            reply(true)
+        case "browseBonjour":
+            let serviceType = options["type"] as? String ?? "_den._tcp."
+            let domain = options["domain"] as? String ?? "local."
+            bonjourBrowser?.stop()
+            let browser = CraftMacBonjourBrowser(type: serviceType, domain: domain) { [weak self] hosts in
+                guard let self else { return }
+                for s in self.scenes.values {
+                    s.runtime.send("CRAFT_EVENT", ["event": "craftBonjourHosts", "detail": ["type": serviceType, "hosts": hosts]])
+                }
+            }
+            bonjourBrowser = browser
+            browser.start()
+            reply(["started": true, "type": serviceType])
+        case "stopBonjour":
+            bonjourBrowser?.stop()
+            bonjourBrowser = nil
             reply(true)
         case "holdQuit": scene?.holdsQuit = args.first as? Bool != false; reply(true)
         case "quitReady": if let scene { quitReady(scene: scene.name, token: args.first as? String) }; reply(true)

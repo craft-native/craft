@@ -1052,6 +1052,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         if let well = control as? NSColorWell, well.isActive { well.deactivate() }
         (control as? CraftMacFontPicker)?.teardown()
         (control as? CraftMacSplit)?.teardown()
+        (control as? CraftMacTerminalView)?.teardown()
         #if CRAFT_MAPS
         // Its moves, photo downloads and marker handlers go with it.
         (control as? CraftMacMapView)?.destroy()
@@ -1274,6 +1275,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             well.action = #selector(colorChanged)
             control = well
         case "FontPicker": control = CraftMacFontPicker(box: self)
+        case "Terminal": control = CraftMacTerminalView(box: self)
         case "Svg": control = CraftMacSvgView()
         #if CRAFT_MAPS
         case "Map": control = CraftMacMapView(box: self)
@@ -1563,6 +1565,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         if let nsBox = control as? NSBox { configureGroupBox(nsBox, font: font, label: label, identifier: identifier) }
         if let well = control as? NSColorWell { configureColorWell(well, label: label, identifier: identifier) }
         if let fontPicker = control as? CraftMacFontPicker { fontPicker.configure(props, label: label, identifier: identifier) }
+        if let terminal = control as? CraftMacTerminalView { terminal.configure(props) }
         if let segments = control as? NSSegmentedControl { configureSegments(segments, font: font) }
         if let slider = control as? NSSlider { configureSlider(slider) }
         if let picker = control as? NSDatePicker { configureDatePicker(picker) }

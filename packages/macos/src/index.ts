@@ -120,7 +120,7 @@ export async function buildMacOSNative(options: MacOSNativeBuildOptions): Promis
   await run([zig, 'build-obj', join(engine.source, 'src/objc_abi_dispatch.zig'), assembly, ...zigTargetArgs, '-O', 'ReleaseSmall', '-fstrip', `-femit-bin=${dispatch}`])
   const featureFlags = macosFeatureSwiftFlags(options, templates)
   await run(['swiftc', ...appleTargetArgs, '-Osize', '-whole-module-optimization', '-lto=llvm-thin', '-swift-version', '5', '-I', join(engine.source, 'include'), '-framework', 'Cocoa', ...featureFlags,
-    join(templates, 'CraftMacRuntime.swift'), join(templates, 'CraftMacRenderer.swift'), join(templates, 'CraftMacApplication.swift'), mutation,
+    join(templates, 'CraftMacRuntime.swift'), join(templates, 'CraftMacRenderer.swift'), join(templates, 'CraftMacTerminal.swift'), join(templates, 'CraftMacApplication.swift'), mutation,
     bridge, dispatch, engine.library, layoutLibrary,
     // The renderer finds these by name while it runs, which the linker cannot see: unnamed here, they are stripped.
     '-Xlinker', '-u', '-Xlinker', '_craft_native_flex_row_justified',

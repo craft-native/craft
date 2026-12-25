@@ -28,25 +28,25 @@ afterAll(() => {
 
 test.skipIf(process.platform !== 'darwin')('renders component layouts through AppKit and the shared Zig ABI', async () => {
   const executable = join(sharedTemp, 'checks')
-  await runCommand(['swiftc', '-swift-version', '5', '-framework', 'Cocoa', 'packages/macos/templates/CraftMacRenderer.swift', 'packages/macos/fixtures/LayoutChecks.swift', '-Xlinker', '-force_load', '-Xlinker', sharedLayoutLibrary, '-Xlinker', '-export_dynamic', '-o', executable])
+  await runCommand(['swiftc', '-swift-version', '5', '-framework', 'Cocoa', 'packages/macos/templates/CraftMacRenderer.swift', 'packages/macos/templates/CraftMacTerminal.swift', 'packages/macos/fixtures/LayoutChecks.swift', '-Xlinker', '-force_load', '-Xlinker', sharedLayoutLibrary, '-Xlinker', '-export_dynamic', '-o', executable])
   expect(await runCommand([executable])).toContain('PASS native component sizing')
 }, 120_000)
 
 test.skipIf(process.platform !== 'darwin')('draws Svg nodes, runs form controls and table-backed lists through AppKit', async () => {
   const executable = join(sharedTemp, 'control-checks')
-  await runCommand(['swiftc', '-swift-version', '5', '-framework', 'Cocoa', '-framework', 'AVKit', 'packages/macos/templates/CraftMacRenderer.swift', 'packages/macos/fixtures/ControlChecks.swift', '-Xlinker', '-force_load', '-Xlinker', sharedLayoutLibrary, '-Xlinker', '-export_dynamic', '-o', executable])
+  await runCommand(['swiftc', '-swift-version', '5', '-framework', 'Cocoa', '-framework', 'AVKit', 'packages/macos/templates/CraftMacRenderer.swift', 'packages/macos/templates/CraftMacTerminal.swift', 'packages/macos/fixtures/ControlChecks.swift', '-Xlinker', '-force_load', '-Xlinker', sharedLayoutLibrary, '-Xlinker', '-export_dynamic', '-o', executable])
   expect(await runCommand([executable])).toContain('PASS native drawings')
 }, 120_000)
 
 test.skipIf(process.platform !== 'darwin')('shows tabs in a WebView through real WKWebViews when built with webkit', async () => {
   const executable = join(sharedTemp, 'web-checks')
-  await runCommand(['swiftc', '-swift-version', '5', '-D', 'CRAFT_WEBKIT', '-framework', 'Cocoa', '-framework', 'WebKit', 'packages/macos/templates/CraftMacRenderer.swift', 'packages/macos/templates/CraftMacWebView.swift', 'packages/macos/fixtures/WebChecks.swift', '-Xlinker', '-force_load', '-Xlinker', sharedLayoutLibrary, '-Xlinker', '-export_dynamic', '-o', executable])
+  await runCommand(['swiftc', '-swift-version', '5', '-D', 'CRAFT_WEBKIT', '-framework', 'Cocoa', '-framework', 'WebKit', 'packages/macos/templates/CraftMacRenderer.swift', 'packages/macos/templates/CraftMacTerminal.swift', 'packages/macos/templates/CraftMacWebView.swift', 'packages/macos/fixtures/WebChecks.swift', '-Xlinker', '-force_load', '-Xlinker', sharedLayoutLibrary, '-Xlinker', '-export_dynamic', '-o', executable])
   expect(await runCommand([executable])).toContain('PASS native web tabs')
 }, 180_000)
 
 test.skipIf(process.platform !== 'darwin')('draws Map with markers, lines and polygons and moves its camera when built with maps', async () => {
   const executable = join(sharedTemp, 'map-checks')
-  await runCommand(['swiftc', '-swift-version', '5', '-D', 'CRAFT_MAPS', '-framework', 'Cocoa', '-framework', 'MapKit', '-framework', 'CoreLocation', 'packages/macos/templates/CraftMacRenderer.swift', 'packages/ios/templates/CraftVectorTiles.swift', 'packages/ios/templates/CraftVectorMap.swift', 'packages/macos/templates/CraftMacMap.swift', 'packages/macos/fixtures/MapChecks.swift', '-Xlinker', '-force_load', '-Xlinker', sharedLayoutLibrary, '-Xlinker', '-export_dynamic', '-o', executable])
+  await runCommand(['swiftc', '-swift-version', '5', '-D', 'CRAFT_MAPS', '-framework', 'Cocoa', '-framework', 'MapKit', '-framework', 'CoreLocation', 'packages/macos/templates/CraftMacRenderer.swift', 'packages/macos/templates/CraftMacTerminal.swift', 'packages/ios/templates/CraftVectorTiles.swift', 'packages/ios/templates/CraftVectorMap.swift', 'packages/macos/templates/CraftMacMap.swift', 'packages/macos/fixtures/MapChecks.swift', '-Xlinker', '-force_load', '-Xlinker', sharedLayoutLibrary, '-Xlinker', '-export_dynamic', '-o', executable])
   expect(await runCommand([executable])).toContain('PASS native maps')
 }, 180_000)
 
