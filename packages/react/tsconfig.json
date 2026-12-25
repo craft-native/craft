@@ -15,7 +15,8 @@
     "forceConsistentCasingInFileNames": true,
     "moduleResolution": "bundler",
     "resolveJsonModule": true,
-    "isolatedModules": true
+    "isolatedModules": true,
+    "isolatedDeclarations": true
   },
   "include": ["src/**/*"],
   // Tests are not part of the published surface. `build` runs

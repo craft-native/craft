@@ -27,7 +27,9 @@
   },
   "scripts": {
     "build": "bun ../../scripts/build-bindings.ts && tsc --emitDeclarationOnly",
-    "dev": "bun --watch ../../scripts/build-bindings.ts"
+    "dev": "bun --watch ../../scripts/build-bindings.ts",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
   },
   "keywords": [
     "craft",
