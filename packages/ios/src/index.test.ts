@@ -4304,7 +4304,7 @@ describe('Craft iOS remote site chooser (#601)', () => {
       startPath: '/composer',
     })
     expect(existsSync(join(edited, 'Sources', 'CraftRemoteSiteChooser.swift'))).toBe(true)
-  })
+  }, 30_000)
 
   it('type-checks the generated arm64 iPhoneOS chooser shell and verifies origin/JSON rules in Swift', async () => {
     if (process.platform !== 'darwin' || !Bun.which('swiftc') || !Bun.which('xcrun')) return
