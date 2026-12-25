@@ -56,6 +56,7 @@ const declared_sources = [_]struct {
         .names = @embedFile("src/bridge_iap_actions.zig"),
     },
     .{ .namespace = "keychain", .path = "src/bridge_keychain.zig", .source = @embedFile("src/bridge_keychain.zig") },
+    .{ .namespace = "keystrokeTap", .path = "src/bridge_keystroke_tap.zig", .source = @embedFile("src/bridge_keystroke_tap.zig") },
     .{ .namespace = "localServer", .path = "src/bridge_local_server.zig", .source = @embedFile("src/bridge_local_server.zig") },
     .{
         .namespace = "location",
@@ -580,6 +581,7 @@ const field_checked = [_]struct {
     .{ .namespace = "haptics", .source = @embedFile("src/bridge_haptics.zig") },
     .{ .namespace = "iap", .source = @embedFile("src/bridge_iap.zig") },
     .{ .namespace = "keychain", .source = @embedFile("src/bridge_keychain.zig") },
+    .{ .namespace = "keystrokeTap", .source = @embedFile("src/bridge_keystroke_tap.zig") },
     .{ .namespace = "log", .source = @embedFile("src/bridge_log.zig") },
     .{ .namespace = "dialog", .source = @embedFile("src/bridge_dialog.zig") },
     .{ .namespace = "fileAssociations", .source = @embedFile("src/bridge_file_associations.zig") },

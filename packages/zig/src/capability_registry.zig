@@ -33,6 +33,7 @@ const bridge_handoff = @import("bridge_handoff.zig");
 const bridge_haptics = @import("bridge_haptics.zig");
 const bridge_iap = @import("bridge_iap_actions.zig");
 const bridge_keychain = @import("bridge_keychain.zig");
+const bridge_keystroke_tap = @import("bridge_keystroke_tap.zig");
 const bridge_local_server = @import("bridge_local_server.zig");
 const bridge_location = @import("bridge_location_actions.zig");
 const bridge_log = @import("bridge_log.zig");
@@ -101,6 +102,7 @@ pub const registry = [_]capabilities.NamespaceDecl{
     .{ .name = "haptics", .status = .declared, .actions = &bridge_haptics.capability_actions },
     .{ .name = "iap", .status = .declared, .actions = &bridge_iap.capability_actions },
     .{ .name = "keychain", .status = .declared, .actions = &bridge_keychain.capability_actions },
+    .{ .name = "keystrokeTap", .status = .declared, .actions = &bridge_keystroke_tap.capability_actions },
     .{ .name = "localServer", .status = .declared, .actions = &bridge_local_server.capability_actions },
     .{ .name = "location", .status = .declared, .actions = &bridge_location.capability_actions },
     .{ .name = "log", .status = .declared, .actions = &bridge_log.capability_actions },

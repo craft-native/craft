@@ -1328,6 +1328,21 @@ pub fn build(b: *std.Build) void {
         macos_hotkey_tests.root_module.link_libc = true;
     }
 
+    const macos_keystroke_tap_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/macos_keystroke_tap.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
+    if (target_os == .macos) {
+        macos_keystroke_tap_tests.root_module.linkFramework("Carbon", .{});
+        macos_keystroke_tap_tests.root_module.linkFramework("CoreGraphics", .{});
+        macos_keystroke_tap_tests.root_module.linkFramework("ApplicationServices", .{});
+        macos_keystroke_tap_tests.root_module.linkFramework("CoreFoundation", .{});
+        macos_keystroke_tap_tests.root_module.link_libc = true;
+    }
+
     // The global-shortcut registry: register / replace / disable / unregister,
     // driven against a fake platform so the whole lifecycle is covered without
     // an app, a window or a key press.
@@ -1715,6 +1730,15 @@ pub fn build(b: *std.Build) void {
     });
     linkPlatformLibraries(b, bridge_haptics_tests.root_module, target_os, macos_sdk);
 
+    const bridge_keystroke_tap_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/bridge_keystroke_tap.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
+    linkPlatformLibraries(b, bridge_keystroke_tap_tests.root_module, target_os, macos_sdk);
+
     // `audio.zig`'s haptic engine, which plays through `bridge_haptics.zig`'s
     // pattern table. Nothing else compiles the file — `craft.zig` re-exports it
     // but is not a module root — which is how its own table went on numbering
@@ -1850,6 +1874,7 @@ pub fn build(b: *std.Build) void {
         "src/bridge_iap.zig",
         "src/bridge_iap_actions.zig",
         "src/bridge_keychain.zig",
+        "src/bridge_keystroke_tap.zig",
         "src/bridge_location.zig",
         "src/bridge_location_actions.zig",
         "src/bridge_log.zig",
@@ -2309,6 +2334,8 @@ pub fn build(b: *std.Build) void {
     const run_key_codes_tests = b.addRunArtifact(key_codes_tests);
     const run_accelerator_tests = b.addRunArtifact(accelerator_tests);
     const run_macos_hotkey_tests = b.addRunArtifact(macos_hotkey_tests);
+    const run_macos_keystroke_tap_tests = b.addRunArtifact(macos_keystroke_tap_tests);
+    const run_bridge_keystroke_tap_tests = b.addRunArtifact(bridge_keystroke_tap_tests);
     const run_shortcut_registry_tests = b.addRunArtifact(shortcut_registry_tests);
     const run_config_tests = b.addRunArtifact(config_tests);
     const run_ipc_tests = b.addRunArtifact(ipc_tests);
@@ -2605,6 +2632,8 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_key_codes_tests.step);
     test_step.dependOn(&run_accelerator_tests.step);
     test_step.dependOn(&run_macos_hotkey_tests.step);
+    test_step.dependOn(&run_macos_keystroke_tap_tests.step);
+    test_step.dependOn(&run_bridge_keystroke_tap_tests.step);
     test_step.dependOn(&run_shortcut_registry_tests.step);
     test_step.dependOn(&run_config_tests.step);
     test_step.dependOn(&run_ipc_tests.step);
@@ -2733,6 +2762,10 @@ pub fn build(b: *std.Build) void {
 
     const test_shortcut_registry_step = b.step("test:shortcut-registry", "Run global shortcut registry tests");
     test_shortcut_registry_step.dependOn(&run_shortcut_registry_tests.step);
+
+    const test_keystroke_tap_step = b.step("test:keystroke-tap", "Run macOS global keystroke tap tests");
+    test_keystroke_tap_step.dependOn(&run_macos_keystroke_tap_tests.step);
+    test_keystroke_tap_step.dependOn(&run_bridge_keystroke_tap_tests.step);
 
     const test_config_step = b.step("test:config", "Run Config tests");
     test_config_step.dependOn(&run_config_tests.step);
@@ -3699,7 +3732,7 @@ fn linkPlatformLibrariesMode(b: *std.Build, module: *std.Build.Module, target_os
             // route to a global hotkey that neither needs an Objective-C block
             // (which Zig cannot write) nor Accessibility permission (which a
             // CGEventTap would).
-            if ((desktop_bridges_mask & desktop_capabilities.bit(.shortcuts)) != 0) {
+            if ((desktop_bridges_mask & (desktop_capabilities.bit(.shortcuts) | desktop_capabilities.bit(.keystroke_tap))) != 0) {
                 module.linkFramework("Carbon", .{});
             }
             applySdkPaths(b, module, sdk_path);

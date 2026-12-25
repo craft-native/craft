@@ -5493,6 +5493,7 @@ var global_native_ui_bridge: ?*@import("bridge_native_ui.zig").NativeUIBridge = 
 var global_native_ui_window: ?objc.id = null;
 var global_notification_bridge: if (bridgeCompiled(.notification)) ?*@import("bridge_notification.zig").NotificationBridge else void = optionalBridgeInit(.notification);
 var global_shortcuts_bridge: if (bridgeCompiled(.shortcuts)) ?*@import("bridge_shortcuts.zig").ShortcutsBridge else void = optionalBridgeInit(.shortcuts);
+var global_keystroke_tap_bridge: if (bridgeCompiled(.keystroke_tap)) ?*@import("bridge_keystroke_tap.zig").KeystrokeTapBridge else void = optionalBridgeInit(.keystroke_tap);
 var global_menu_bridge: ?*@import("bridge_menu.zig").MenuBridge = null;
 var global_updater_bridge: if (bridgeCompiled(.updater)) ?*@import("bridge_updater.zig").UpdaterBridge else void = optionalBridgeInit(.updater);
 var global_touchbar_bridge: ?*@import("bridge_touchbar.zig").TouchBarBridge = null;
@@ -5648,6 +5649,21 @@ pub fn tryEvalJSInWebView(webview: objc.id, js_code: []const u8) !void {
     _ = msgSend2(webview, "evaluateJavaScript:completionHandler:", js_str, null);
     if (comptime std.ascii.eqlIgnoreCase(@tagName(builtin.mode), "debug"))
         std.debug.print("[Bridge] Executed JS: {s}\n", .{js_code});
+}
+
+/// Evaluate JavaScript in the active WebView without writing debug logs.
+/// Used for sensitive payloads (such as global keystroke tap events) that must
+/// never be logged to stdout, stderr, or system logs even in debug builds.
+pub fn tryEvalJSSilent(js_code: []const u8) !void {
+    const webview = getMessageWebView() orelse return error.NoWebView;
+    try tryEvalJSSilentInWebView(webview, js_code);
+}
+
+/// Evaluate JavaScript in a specific WebView without writing debug logs.
+pub fn tryEvalJSSilentInWebView(webview: objc.id, js_code: []const u8) !void {
+    if (webview == null) return error.NoWebView;
+    const js_str = createNSString(js_code);
+    _ = msgSend2(webview, "evaluateJavaScript:completionHandler:", js_str, null);
 }
 
 /// Completion block for `WKWebView.evaluateJavaScript`. The reply webview is
@@ -6025,6 +6041,11 @@ pub fn handleBridgeMessageJSON(json_str: []const u8) !void {
         if (comptime bridgeCompiled(.shortcuts)) {
             const bridge = try ensureBridge(@import("bridge_shortcuts.zig").ShortcutsBridge, &global_shortcuts_bridge, allocator);
             try bridge.handleMessage(action, data_json_str);
+        } else bridge_error.sendErrorToJS(allocator, action, bridge_error.BridgeError.CapabilityDisabled);
+    } else if (std.mem.eql(u8, msg_type, "keystrokeTap")) {
+        if (comptime bridgeCompiled(.keystroke_tap)) {
+            const bridge = try ensureBridge(@import("bridge_keystroke_tap.zig").KeystrokeTapBridge, &global_keystroke_tap_bridge, allocator);
+            bridge.handleMessage(action, data_json_str);
         } else bridge_error.sendErrorToJS(allocator, action, bridge_error.BridgeError.CapabilityDisabled);
     } else if (std.mem.eql(u8, msg_type, "menu")) {
         const bridge = try ensureBridge(@import("bridge_menu.zig").MenuBridge, &global_menu_bridge, allocator);
@@ -8271,6 +8292,9 @@ pub fn setExternalReturnLabel(label: []const u8) void {
 fn appWillTerminate(_: objc.id, _: objc.SEL, _: objc.id) callconv(.c) void {
     if (comptime bridgeCompiled(.fs)) {
         if (global_fs_bridge) |bridge| bridge.stopAllWatches();
+    }
+    if (comptime bridgeCompiled(.keystroke_tap)) {
+        if (global_keystroke_tap_bridge) |bridge| bridge.stopTap();
     }
     if (external_return_requested) std.process.exit(42);
 }
