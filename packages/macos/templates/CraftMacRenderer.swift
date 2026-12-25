@@ -5592,7 +5592,7 @@ final class CraftMacRenderer {
         let reduced = reduceMotion ?? NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         var named: [String: [CraftMacBox]] = [:]
         for box in boxes.values where box.isDescendant(of: root) {
-            let names = [box.id, box.props["testID"] as? String ?? box.props["testId"] as? String, box.props["transitionID"] as? String ?? box.props["transitionId"] as? String]
+            let names: [String?] = [box.id, box.props["testID"] as? String ?? box.props["testId"] as? String, box.props["transitionID"] as? String ?? box.props["transitionId"] as? String]
             for name in Set(names.compactMap { $0 }) { named[name, default: []].append(box) }
         }
         // The frame it starts from goes up first: AppKit settles layer anchors as it commits, and a slow first draw
