@@ -12,8 +12,17 @@ export function createTrayStore(): Writable<boolean> {
 
 export const trayVisible: Writable<boolean> = /*#__PURE__*/ createTrayStore()
 
-export const trayActions = {
-  async create(icon?: string, tooltip?: string) {
+export interface TrayActions {
+  create(icon?: string, tooltip?: string): Promise<void>
+  destroy(): Promise<void>
+  setIcon(icon: string): Promise<void>
+  setTooltip(tooltip: string): Promise<void>
+  setMenu(items: MenuItem[]): Promise<void>
+  setTitle(title: string): Promise<void>
+}
+
+export const trayActions: TrayActions = {
+  async create(icon?: string, tooltip?: string): Promise<void> {
     if (typeof window === 'undefined' || !get(craft)) return
     await tray.main.show()
     if (icon !== undefined) {
@@ -25,28 +34,28 @@ export const trayActions = {
     trayVisible.set(true)
   },
 
-  async destroy() {
+  async destroy(): Promise<void> {
     if (typeof window === 'undefined' || !get(craft)) return
     await tray.destroy('main')
     trayVisible.set(false)
   },
 
-  async setIcon(icon: string) {
+  async setIcon(icon: string): Promise<void> {
     if (typeof window === 'undefined' || !get(craft)) return
     await tray.setIcon(icon)
   },
 
-  async setTooltip(tooltip: string) {
+  async setTooltip(tooltip: string): Promise<void> {
     if (typeof window === 'undefined' || !get(craft)) return
     await tray.setTooltip(tooltip)
   },
 
-  async setMenu(items: MenuItem[]) {
+  async setMenu(items: MenuItem[]): Promise<void> {
     if (typeof window === 'undefined' || !get(craft)) return
     await tray.setMenu(items)
   },
 
-  async setTitle(title: string) {
+  async setTitle(title: string): Promise<void> {
     if (typeof window === 'undefined' || !get(craft)) return
     await tray.setTitle(title)
   },
