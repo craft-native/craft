@@ -37,6 +37,7 @@
   "scripts": {
     "build": "bun build.ts",
     "dev": "bun --watch bin/cli.ts",
+    "test": "bun test",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
