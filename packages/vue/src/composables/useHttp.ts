@@ -1,4 +1,4 @@
-import { ref } from 'vue'
+import { ref, type Ref } from 'vue'
 import { http } from 'craft-native/http'
 import { runtime } from 'craft-native/runtime'
 import { stripFunctionProps, subscribeCraftEvent } from '../craft-bridge.js'
@@ -15,7 +15,15 @@ export interface DownloadOptions {
   onProgress?: (progress: number) => void
 }
 
-export function useHttp() {
+export interface UseHttpReturn {
+  fetch: <T = any>(url: string, options?: HttpOptions) => Promise<T>
+  download: (url: string, path: string, options?: DownloadOptions) => Promise<void>
+  upload: (url: string, filePath: string, options?: HttpOptions & DownloadOptions) => Promise<unknown>
+  loading: Ref<boolean>
+  error: Ref<Error | null>
+}
+
+export function useHttp(): UseHttpReturn {
   const { craft, isReady } = useCraft()
   const loading = ref(false)
   const error = ref<Error | null>(null)

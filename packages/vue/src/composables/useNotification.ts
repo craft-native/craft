@@ -10,7 +10,13 @@ export interface NotificationOptions {
   actions?: Array<{ action: string; title: string }>
 }
 
-export function useNotification() {
+export interface UseNotificationReturn {
+  send: (options: NotificationOptions) => Promise<void>
+  schedule: (options: NotificationOptions & { scheduleAt?: Date | number }) => Promise<void>
+  requestPermission: () => Promise<boolean>
+}
+
+export function useNotification(): UseNotificationReturn {
   const { craft, isReady } = useCraft()
 
   const send = async (options: NotificationOptions) => {

@@ -1,4 +1,4 @@
-import { ref } from 'vue'
+import { ref, type Ref } from 'vue'
 import { runtime } from 'craft-native/runtime'
 import { base64ToUint8, uint8ToBase64 } from 'craft-native/fs'
 import { useCraft } from '../index.js'
@@ -23,7 +23,19 @@ function decodeBinaryPayload(result: unknown): Uint8Array {
   return new Uint8Array(0)
 }
 
-export function useFileSystem() {
+export interface UseFileSystemReturn {
+  readFile: (path: string, encoding?: 'utf8' | 'binary') => Promise<unknown>
+  writeFile: (path: string, data: string | Uint8Array, encoding?: 'utf8' | 'binary') => Promise<void>
+  readDir: (path: string) => Promise<unknown>
+  mkdir: (path: string, recursive?: boolean) => Promise<void>
+  remove: (path: string, recursive?: boolean) => Promise<void>
+  exists: (path: string) => Promise<boolean>
+  stat: (path: string) => Promise<unknown>
+  loading: Ref<boolean>
+  error: Ref<Error | null>
+}
+
+export function useFileSystem(): UseFileSystemReturn {
   const { craft, isReady } = useCraft()
   const loading = ref(false)
   const error = ref<Error | null>(null)

@@ -1,4 +1,4 @@
-import { ref } from 'vue'
+import { ref, type Ref } from 'vue'
 import { db } from 'craft-native/db'
 import { runtime } from 'craft-native/runtime'
 import { useCraft } from '../index.js'
@@ -12,7 +12,15 @@ type NativeDbWithOpen = {
   rollback?: () => Promise<void>
 }
 
-export function useDatabase(dbPath: string) {
+export interface UseDatabaseReturn {
+  execute: (sql: string, params?: any[]) => Promise<unknown>
+  query: <T = any>(sql: string, params?: any[]) => Promise<T[]>
+  transaction: (callback: (tx: { execute: (sql: string, params?: any[]) => Promise<any> }) => Promise<void>) => Promise<void>
+  loading: Ref<boolean>
+  error: Ref<Error | null>
+}
+
+export function useDatabase(dbPath: string): UseDatabaseReturn {
   const { craft, isReady } = useCraft()
   const loading = ref(false)
   const error = ref<Error | null>(null)
