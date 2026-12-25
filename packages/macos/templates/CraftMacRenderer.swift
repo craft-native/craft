@@ -966,6 +966,11 @@ private final class CraftBoxShadow {
     }
 }
 
+/// A window that closes on Escape itself (a status item's popover), also while a field in it has the keyboard.
+protocol CraftMacEscapeClosing: NSWindow {
+    var onEscape: (() -> Void)? { get }
+}
+
 final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDraggingSource {
     let id: String
     let kind: String
@@ -2998,11 +3003,16 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         lastSelection = key
         fire("onSelectionChange", ["start": range.location, "end": range.location + range.length, "selection": ["start": range.location, "end": range.location + range.length], "nativeEvent": ["selection": ["start": range.location, "end": range.location + range.length]]])
     }
+    /// Escape a text control has no use for: it closes the popover the control is in, and any other window's screen hears it.
+    private func escape(from view: NSView) {
+        if let close = (view.window as? CraftMacEscapeClosing)?.onEscape { close(); return }
+        renderer?.runtime.send("CRAFT_EVENT", ["event": "craftDesktopCommand", "detail": ["id": "escape"]])
+    }
     func input(_ value: String) { fire("onChangeText", ["text": value, "value": value, "nativeEvent": ["text": value, "value": value]]) }
     func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
         if commandSelector == #selector(NSResponder.cancelOperation(_:)), (textView as? CraftMacTextView)?.ghost.isEmpty ?? true {
             // Escape in an editor is the screen's too (it closes the open to-do), unless a completion is showing.
-            renderer?.runtime.send("CRAFT_EVENT", ["event": "craftDesktopCommand", "detail": ["id": "escape"]]); return true
+            escape(from: textView); return true
         }
         if commandSelector == #selector(NSResponder.insertTab(_:)), let editor = textView as? CraftMacTextView, !editor.ghost.isEmpty, events["onAcceptCompletion"] != nil {
             let accepted = editor.ghost; editor.ghost = ""; fire("onAcceptCompletion", ["text": accepted, "value": accepted]); return true
@@ -3014,9 +3024,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
     func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
         // An open suggestions list takes the arrows, Return and Escape first; focus stays in the field.
         if let suggestions, suggestions.handle(commandSelector) { return true }
-        if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
-            renderer?.runtime.send("CRAFT_EVENT", ["event": "craftDesktopCommand", "detail": ["id": "escape"]]); return true
-        }
+        if commandSelector == #selector(NSResponder.cancelOperation(_:)) { escape(from: control); return true }
         if commandSelector == #selector(NSResponder.insertNewline(_:)), events["onSubmitEditing"] != nil { fire("onSubmitEditing", ["text": textView.string, "value": textView.string, "nativeEvent": ["text": textView.string]]); return true }
         // The keys a list driven from a field needs (a command bar, an address bar's suggestions), in the web's names.
         let keys: [Selector: String] = [#selector(NSResponder.moveUp(_:)): "ArrowUp", #selector(NSResponder.moveDown(_:)): "ArrowDown",
