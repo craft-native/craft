@@ -32,8 +32,9 @@ jobs:
           bun-version: '1.4.3'
       - run: bun install --frozen-lockfile
       - run: bun run test:sdk
-      - run: bun run typecheck
+      # The React, Vue and Svelte bindings check against the SDK's built types.
       - run: bun run build:npm
+      - run: bun run typecheck
       - run: bun run verify:packages
       - run: bunx --bun pickier .
 
