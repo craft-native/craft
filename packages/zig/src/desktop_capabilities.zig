@@ -47,6 +47,7 @@ pub const Capability = enum(u6) {
     screen,
     permissions,
     service_menu,
+    keystroke_tap,
 };
 
 pub const Mask = u64;
@@ -133,6 +134,8 @@ pub fn fromNamespace(ns: []const u8) ?Capability {
         .{ "permissions", .permissions },
         .{ "serviceMenu", .service_menu },
         .{ "service_menu", .service_menu },
+        .{ "keystrokeTap", .keystroke_tap },
+        .{ "keystroke_tap", .keystroke_tap },
     });
     return map.get(ns);
 }
@@ -375,11 +378,13 @@ test "policy enforces fail-closed capabilities when active" {
     try std.testing.expect(!minimal.allowsNamespace("fs"));
     try std.testing.expect(!minimal.allowsNamespace("appleScript"));
     try std.testing.expect(!minimal.allowsNamespace("keychain"));
+    try std.testing.expect(!minimal.allowsNamespace("keystrokeTap"));
 
-    const scoped = try Policy.parseCsv("fs,clipboard,notification");
+    const scoped = try Policy.parseCsv("fs,clipboard,notification,keystrokeTap");
     try std.testing.expect(scoped.allowsNamespace("fs"));
     try std.testing.expect(scoped.allowsNamespace("clipboard"));
     try std.testing.expect(scoped.allowsNamespace("notification"));
+    try std.testing.expect(scoped.allowsNamespace("keystrokeTap"));
     try std.testing.expect(!scoped.allowsNamespace("shell"));
     try std.testing.expect(!scoped.allowsNamespace("appleScript"));
 
