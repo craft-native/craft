@@ -90,6 +90,39 @@ test('the packed maps adapter type-checks on its own, with ts-maps arriving as i
 
     // With skipLibCheck, as most consumers build, nothing is reported at all.
     expect(typeCheck(temp, true)).toEqual([])
+
+    // Under strict nodenext, @craft-native/ts-maps's own self-contained subpaths
+    // (`./types` and `./bridge-protocol`) must pass with zero diagnostics and our
+    // own emitted declarations must never trigger TS2834.
+    writeFileSync(join(temp, 'nodenext-consumer.mts'), `
+import {
+  BRIDGE_NAMESPACE,
+  mapEventName,
+  type MapBridgeEvent,
+  type TypedMapBridgeRequest,
+} from '@craft-native/ts-maps/bridge-protocol'
+import {
+  defaultMapCamera,
+  defaultMapConfiguration,
+  markerColorHex,
+  strokePatternDashes,
+  type Coordinate,
+} from '@craft-native/ts-maps/types'
+
+const ns: 'ts_maps' = BRIDGE_NAMESPACE
+const ev: string = mapEventName('markerTap')
+const coord: Coordinate = { latitude: 37.7749, longitude: -122.4194 }
+const req: TypedMapBridgeRequest = { method: 'deselectAll', params: {} }
+const event: MapBridgeEvent = { type: 'tap', coordinate: coord }
+void [ns, ev, req, event, defaultMapCamera.zoom, defaultMapConfiguration.provider, markerColorHex.blue, strokePatternDashes.dashed]
+`)
+    const nodenextOut = run([
+      tsc, 'nodenext-consumer.mts', '--noEmit', '--strict', '--skipLibCheck', 'false',
+      '--module', 'nodenext', '--moduleResolution', 'nodenext', '--target', 'esnext',
+      '--lib', 'esnext,dom', '--types', '', '--ignoreConfig',
+    ], temp).output
+    const nodenextErrors = nodenextOut.split('\n').map(line => line.trim()).filter(line => line.includes('error TS'))
+    expect(nodenextErrors).toEqual([])
   }
   finally {
     rmSync(temp, { recursive: true, force: true })
