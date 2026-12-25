@@ -224,7 +224,7 @@ else if (attempts >= maxAttempts) {
 catch (error) {
                 console.error('Error creating sidebar:', error);
                 document.getElementById('status').innerHTML =
-                    `❌ Error creating sidebar<br><span style='font-size: 0.8rem;'>${error.message}</span>`;
+                    '❌ Error creating sidebar<br><span style="font-size: 0.8rem;">' + error.message + '</span>';
             }
         }
     </script>

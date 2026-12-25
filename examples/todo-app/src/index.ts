@@ -229,13 +229,13 @@ function render(): void {
 
           <ul class='filters'>
             <li>
-              <a href='#/' class='=== ${state.filter'all' ? 'selected' : ''}'>All</a>
+              <a href='#/' class="${state.filter === 'all' ? 'selected' : ''}">All</a>
             </li>
             <li>
-              <a href='#/active' class='=== ${state.filter'active' ? 'selected' : ''}'>Active</a>
+              <a href='#/active' class="${state.filter === 'active' ? 'selected' : ''}">Active</a>
             </li>
             <li>
-              <a href='#/completed' class='=== ${state.filter'completed' ? 'selected' : ''}'>Completed</a>
+              <a href='#/completed' class="${state.filter === 'completed' ? 'selected' : ''}">Completed</a>
             </li>
           </ul>
 

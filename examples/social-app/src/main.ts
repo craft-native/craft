@@ -576,20 +576,20 @@ function renderBottomNav(store: SocialStore): string {
 
   return `
     <nav class='bottom-nav'>
-      <button class='=== ${view nav-item'feed' ? 'active' : ''}' data-nav='feed'>
+      <button class="nav-item${view === 'feed' ? ' active' : ''}" data-nav="feed">
         <span class='nav-icon'>🏠</span>
       </button>
-      <button class='=== ${view nav-item'search' ? 'active' : ''}' data-nav='search'>
+      <button class="nav-item${view === 'search' ? ' active' : ''}" data-nav="search">
         <span class='nav-icon'>🔍</span>
       </button>
-      <button class='=== ${view nav-item'create' ? 'active' : ''}' data-nav='create'>
+      <button class="nav-item${view === 'create' ? ' active' : ''}" data-nav="create">
         <span class='create-icon nav-icon'>+</span>
       </button>
-      <button class='=== ${view nav-item'notifications' ? 'active' : ''}' data-nav='notifications'>
+      <button class="nav-item${view === 'notifications' ? ' active' : ''}" data-nav="notifications">
         <span class='nav-icon'>🔔</span>
         ${unreadCount > 0 ? `<span class='badge'>${unreadCount}</span>` : ''}
       </button>
-      <button class='=== ${view nav-item'profile' ? 'active' : ''}' data-nav='profile'>
+      <button class="nav-item${view === 'profile' ? ' active' : ''}" data-nav="profile">
         <span class='nav-icon'>👤</span>
       </button>
     </nav>
