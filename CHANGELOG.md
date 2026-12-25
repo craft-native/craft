@@ -1,5 +1,16 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.608...v0.0.609)
+
+## 🐛 Bug Fixes
+
+- **macos**: name the timeline list's type for Xcode 16.4 ([72dcbe4](https://github.com/craft-native/craft/commit/72dcbe4)) _(by Chris Breuer)_
+- **macos**: draw a primary button in its own fill when focused ([0b07886](https://github.com/craft-native/craft/commit/0b07886)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.607...v0.0.608)
 
 ## 🚀 Features
