@@ -13921,8 +13921,10 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
             current.children = []
         case "Terminal":
             let terminal = result as! CraftNativeTerminalView
+            let capturedEvents = events
             terminal.onEvent = { [weak self] name, detail in
-                self?.sendEvent(for: current, name: name, detail: detail)
+                guard let self, let handler = self.nonEmptyHandler(capturedEvents[name]) else { return }
+                self.send(type: "EVENT", payload: ["handlerName": handler, "nativeEvent": detail])
             }
             terminal.configure(props)
         case "Icon":
@@ -19053,9 +19055,10 @@ final class CraftNativeTerminalView: UIView, UIKeyInput {
     @objc private func handleTap() { becomeFirstResponder() }
 
     func configure(_ props: [String: Any]) {
-        let fs = CGFloat((props["fontSize"] as? NSNumber)?.doubleValue ?? 12.0)
+        let rawFs = (props["fontSize"] as? NSNumber)?.doubleValue ?? 12.0
+        let fs = rawFs.isFinite ? CGFloat(max(9.0, min(28.0, rawFs))) : 12.0
         if abs(fs - fontSize) > 0.1 {
-            fontSize = max(9, min(28, fs))
+            fontSize = fs
             rebuildMetrics()
         }
         if let pal = props["palette"] as? [String: Any] {
@@ -19087,8 +19090,11 @@ final class CraftNativeTerminalView: UIView, UIKeyInput {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let cols = max(20, min(240, Int(floor((bounds.width - 16) / cellWidth))))
-        let rows = max(5, min(120, Int(floor((bounds.height - 12) / lineHeight))))
+        guard bounds.width.isFinite, bounds.height.isFinite, cellWidth > 0, lineHeight > 0 else { return }
+        let rawCols = (bounds.width - 16) / cellWidth
+        let rawRows = (bounds.height - 12) / lineHeight
+        let cols = rawCols.isFinite ? max(20, min(240, Int(floor(rawCols)))) : 80
+        let rows = rawRows.isFinite ? max(5, min(120, Int(floor(rawRows)))) : 24
         if cols != lastCols || rows != lastRows {
             lastCols = cols
             lastRows = rows
