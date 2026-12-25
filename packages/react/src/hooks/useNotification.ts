@@ -11,10 +11,16 @@ export interface NotificationOptions {
   actions?: Array<{ action: string; title: string }>
 }
 
+export interface UseNotificationReturn {
+  send: (options: NotificationOptions) => Promise<void>
+  schedule: (options: NotificationOptions & { scheduleAt?: Date | number }) => Promise<void>
+  requestPermission: () => Promise<boolean>
+}
+
 /**
  * Hook to send system notifications
  */
-export function useNotification() {
+export function useNotification(): UseNotificationReturn {
   const { craft, isReady } = useCraft()
 
   const send = useCallback(

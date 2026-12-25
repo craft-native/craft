@@ -12,10 +12,18 @@ type NativeDbWithOpen = {
   rollback?: () => Promise<void>
 }
 
+export interface UseDatabaseReturn {
+  execute: (sql: string, params?: any[]) => Promise<unknown>
+  query: <T = any>(sql: string, params?: any[]) => Promise<T[]>
+  transaction: (callback: (tx: { execute: (sql: string, params?: any[]) => Promise<any> }) => Promise<void>) => Promise<void>
+  loading: boolean
+  error: Error | null
+}
+
 /**
  * Hook to interact with SQLite database
  */
-export function useDatabase(dbPath: string) {
+export function useDatabase(dbPath: string): UseDatabaseReturn {
   const { craft, isReady } = useCraft()
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<Error | null>(null)
