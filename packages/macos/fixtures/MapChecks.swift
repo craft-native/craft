@@ -167,7 +167,17 @@ final class CraftMacRuntime {
         renderer.render(screen(fit: true, extra: ["basemap": "outdoors", "styleUrl": host + "/gone.json"]))
         require(wait { map.vectorOverlay == nil } && !map.attribution.isHidden && map.attribution.stringValue != "© Example", "A style that failed left its credit: \(map.attribution.stringValue)")
         renderer.render(screen(fit: true, extra: vector))
-        require(wait { map.vectorOverlay != nil } && map.overlays(in: .aboveRoads).first === map.vectorOverlay, "The style stayed above the labels without a basemap")
+        require(wait { map.vectorOverlay != nil } && map.overlays(in: .aboveLabels).first === map.vectorOverlay && map.overlays(in: .aboveRoads).isEmpty, "Apple's labels lie over the style")
+        // Zoom 4 is cut from zoom 3: four tiles asked for at once are one request, and each is drawn.
+        let shared = map.vectorOverlay!, answers = NSLock()
+        var asked = 0, answer: ((Data?, Error?) -> Void)?, drawnTiles = 0
+        shared.load = { url, _, _, result in answers.lock(); if url.path == "/3/6/6.pbf" { asked += 1; answer = result }; answers.unlock() }
+        for (x, y) in [(12, 12), (13, 12), (12, 13), (13, 13)] {
+            shared.loadTile(at: MKTileOverlayPath(x: x, y: y, z: 4, contentScaleFactor: 1)) { data, _ in answers.lock(); if data != nil { drawnTiles += 1 }; answers.unlock() }
+        }
+        require(asked == 1, "Four tiles cut from one asked for it \(asked) times")
+        answer?(Data([26, UInt8(layer.count)] + layer), nil)
+        require(wait { answers.lock(); defer { answers.unlock() }; return drawnTiles == 4 }, "Only \(drawnTiles) of four tiles cut from one were drawn")
         renderer.render(screen(fit: true))
         // Refused before anything is asked for, once for each problem.
         for (extra, code, url) in [

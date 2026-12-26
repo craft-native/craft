@@ -13,6 +13,12 @@ final class CraftVectorTileOverlay: MKTileOverlay {
     /// Decoded tiles: past the source's `maxzoom` one is drawn many times over.
     private let decoded: NSCache<NSString, Decoded> = { let cache = NSCache<NSString, Decoded>(); cache.countLimit = 24; return cache }()
     private final class Decoded { let tile: CraftVectorTile; init(_ tile: CraftVectorTile) { self.tile = tile } }
+    /// The draws that wait for a tile on its way, by its key. Past `maxzoom` MapKit asks for several cut from one at
+    /// once: one request serves them all, since a host may count each, and macOS 15 answered only the first of them.
+    private var waiting: [String: [(Result<CraftVectorTile?, Error>) -> Void]] = [:]
+    private let waitingLock = NSLock()
+    /// Loads one tile; a test stands in for the network here.
+    var load: (URL, [String: String], ((String) -> Void)?, @escaping (Data?, Error?) -> Void) -> Void = { CraftMapTiles.fetch($0, headers: $1, onFailure: $2, result: $3) }
     private static let drawing: OperationQueue = {
         let queue = OperationQueue(); queue.name = "craft-vector-tiles"; queue.qualityOfService = .userInitiated
         queue.maxConcurrentOperationCount = max(2, min(4, ProcessInfo.processInfo.activeProcessorCount - 2))
@@ -28,30 +34,20 @@ final class CraftVectorTileOverlay: MKTileOverlay {
     }
 
     override func loadTile(at path: MKTileOverlayPath, result: @escaping (Data?, Error?) -> Void) {
-        let group = DispatchGroup(), lock = NSLock(), failed = onFailure
+        let group = DispatchGroup(), lock = NSLock()
         var tiles: [String: (CraftVectorTile, CraftVectorTileAddress)] = [:], failure: Error?
         for (name, layers) in style.wanted {
             guard let source = style.sources[name], let address = CraftVectorTileAddress(z: path.z, x: path.x, y: path.y, source: source), !source.tiles.isEmpty,
                   let url = Self.url(source.tiles[(address.x + address.y) % source.tiles.count], address) else { continue }
-            let key = "\(name) \(url.absoluteString)" as NSString
-            if let known = decoded.object(forKey: key) { lock.lock(); tiles[name] = (known.tile, address); lock.unlock(); continue }
             group.enter()
-            CraftMapTiles.fetch(url, headers: headers(url), onFailure: failed) { [decoded] data, error in
-                defer { group.leave() }
-                if let error {
-                    // The edge of a tileset draws the style's background; a failed tile stays empty, so MapKit asks again.
-                    if (error as? URLError)?.code != .fileDoesNotExist { lock.lock(); failure = error; lock.unlock() }
-                    return
+            sourceTile(url, key: "\(name) \(url.absoluteString)", layers: layers) { answer in
+                lock.lock()
+                switch answer {
+                case .success(let tile): if let tile { tiles[name] = (tile, address) }
+                case .failure(let error): failure = error
                 }
-                do {
-                    let tile = try CraftVectorTile(data: data ?? Data(), layers: layers)
-                    decoded.setObject(Decoded(tile), forKey: key)
-                    lock.lock(); tiles[name] = (tile, address); lock.unlock()
-                } catch {
-                    let reason = (error as? CraftVectorError)?.message ?? "The tile could not be read"
-                    DispatchQueue.main.async { failed?(reason) }
-                    lock.lock(); failure = error; lock.unlock()
-                }
+                lock.unlock()
+                group.leave()
             }
         }
         group.notify(queue: .global(qos: .userInitiated)) { [style] in
@@ -60,6 +56,35 @@ final class CraftVectorTileOverlay: MKTileOverlay {
                 let image = CraftVectorRenderer(style: style).image(z: path.z, tiles: tiles, scale: Double(path.contentScaleFactor))
                 result(image.flatMap(CraftVectorRenderer.png), nil)
             }
+        }
+    }
+
+    /// One of the source's tiles, decoded: a kept one, or one request for everyone who asks before it is answered.
+    /// Nil is the edge of a tileset, which draws the style's background; a failed tile stays empty, so MapKit asks again.
+    private func sourceTile(_ url: URL, key: String, layers: Set<String>, done: @escaping (Result<CraftVectorTile?, Error>) -> Void) {
+        waitingLock.lock()
+        if let known = decoded.object(forKey: key as NSString) { waitingLock.unlock(); done(.success(known.tile)); return }
+        let asked = waiting[key] != nil
+        waiting[key, default: []].append(done)
+        waitingLock.unlock()
+        if asked { return }
+        let failed = onFailure
+        load(url, headers(url), failed) { [self] data, error in
+            let answer: Result<CraftVectorTile?, Error>
+            if let error {
+                answer = (error as? URLError)?.code == .fileDoesNotExist ? .success(nil) : .failure(error)
+            } else {
+                do { answer = .success(try CraftVectorTile(data: data ?? Data(), layers: layers)) } catch {
+                    let reason = (error as? CraftVectorError)?.message ?? "The tile could not be read"
+                    DispatchQueue.main.async { failed?(reason) }
+                    answer = .failure(error)
+                }
+            }
+            waitingLock.lock()
+            if case .success(let tile?) = answer { decoded.setObject(Decoded(tile), forKey: key as NSString) }
+            let all = waiting.removeValue(forKey: key) ?? []
+            waitingLock.unlock()
+            for done in all { done(answer) }
         }
     }
 
@@ -156,7 +181,7 @@ final class CraftVectorMapSource {
     private(set) var credit = ""
     /// The source shown or being loaded; a change of it starts over.
     private var key: String?
-    private var level: MKOverlayLevel?
+    private var placed = false
 
     init(map: MKMapView, report: @escaping (_ code: String, _ message: String, _ url: String?) -> Void, changed: @escaping () -> Void) {
         self.map = map; self.report = report; self.changed = changed
@@ -200,18 +225,16 @@ final class CraftVectorMapSource {
     func clear() { key = nil; raster = nil; remove() }
 
     private var raster: (overlay: MKTileOverlay, aboveLabels: Bool)?
-    /// Over the raster tiles, under the screen's own lines and polygons.
+    /// Over the platform's labels, which are part of the map the source replaces and have no place on its streets;
+    /// over the raster tiles, under the screen's own lines and polygons.
     private func place() {
-        guard let overlay, let map else { return }
-        let next: MKOverlayLevel = raster?.aboveLabels == true ? .aboveLabels : .aboveRoads
-        guard next != level else { return }
-        if level != nil { map.removeOverlay(overlay) }
-        map.insertOverlay(overlay, at: raster == nil ? 0 : 1, level: next)
-        level = next
+        guard let overlay, let map, !placed else { return }
+        map.insertOverlay(overlay, at: raster?.aboveLabels == true ? 1 : 0, level: .aboveLabels)
+        placed = true
     }
     private func remove() {
         if let overlay { overlay.onFailure = nil; map?.removeOverlay(overlay) }
-        overlay = nil; level = nil; credit = ""
+        overlay = nil; placed = false; credit = ""
     }
 }
 #endif
