@@ -1024,13 +1024,27 @@ final class CraftMacRuntime {
         require(holdBox.holdConfirm == nil, "macOS disabling hold-to-confirm Pressable did not detach holdConfirm")
 
         // A primary button is drawn in its own fill, and in the system's accent only without one.
-        func primaryButton(_ style: [String: Any], disabled: Bool = false) -> NSColor? {
-            animRenderer.render(node("root", "View", ["flexGrow": 1], [node("brandButton", "Button", style, props: ["title": "New Issue", "variant": "primary", "disabled": disabled])]))
-            return (animRenderer.boxes["brandButton"]!.control as! NSButton).bezelColor
+        func primaryButton(_ style: [String: Any], disabled: Bool = false) -> (box: CraftMacBox, button: NSButton) {
+            animRenderer.render(node("root", "View", ["flexGrow": 1, "alignItems": "flex-start"], [node("brandButton", "Button", style, props: ["title": "New Issue", "variant": "primary", "disabled": disabled])]))
+            animRenderer.root.layoutSubtreeIfNeeded()
+            let box = animRenderer.boxes["brandButton"]!
+            return (box, box.control as! NSButton)
         }
-        require(primaryButton(["backgroundColor": "#5e6ad2"]) == CraftMacColor.parse("#5e6ad2", fallback: .clear), "A primary button hid its own fill behind the system accent")
-        require(primaryButton([:]) == .controlAccentColor, "A primary button without a fill lost the system accent")
-        require(primaryButton(["backgroundColor": "#5e6ad2"], disabled: true) == nil, "A disabled primary button kept a coloured bezel")
+        let accentButton = primaryButton([:])
+        require(accentButton.button.isBordered && accentButton.button.bezelColor == .controlAccentColor, "A primary button without a fill lost the system accent")
+        let accentSize = accentButton.box.bounds.size
+        let filledSize = primaryButton(["backgroundColor": "#5e6ad2"]).box.bounds.size
+        require(filledSize == accentSize, "A fill changed a primary button's size from \(accentSize) to \(filledSize)")
+        let disabledButton = primaryButton(["backgroundColor": "#5e6ad2"], disabled: true).button
+        require(disabledButton.isBordered && disabledButton.bezelColor == nil, "A disabled primary button kept a coloured bezel or lost its own")
+        // The bezel has a height of its own, so on a taller button it was a strip across the fill.
+        let tall = primaryButton(["backgroundColor": "#5e6ad2", "color": "#171717", "width": 200, "height": 38])
+        let picture = tall.box.bitmapImageRepForCachingDisplay(in: tall.box.bounds)!
+        tall.box.cacheDisplay(in: tall.box.bounds, to: picture)
+        let scale = picture.pixelsWide / 200
+        func shade(_ y: Int) -> [CGFloat] { let c = picture.colorAt(x: 30 * scale, y: y * scale)!.usingColorSpace(.sRGB)!; return [c.redComponent, c.greenComponent, c.blueComponent] }
+        require(zip(shade(3), shade(19)).allSatisfy { abs($0 - $1) < 0.01 }, "A filled button's bezel shows as a strip: \(shade(3)) above, \(shade(19)) in the middle")
+        require(tall.button.focusRingMaskBounds == tall.button.bounds, "A filled button's focus ring does not follow its box")
 
         // A push button is wide enough for its title, and its bezel (not the margin macOS 15 keeps around it) fills its box.
         for title in ["Sign Out", "Refresh", "Copy as curl"] {

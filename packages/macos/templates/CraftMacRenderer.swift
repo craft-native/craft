@@ -979,6 +979,35 @@ protocol CraftMacEscapeClosing: NSWindow {
     var onEscape: (() -> Void)? { get }
 }
 
+/// A push button that can go without the system's bezel because its box is filled (`drawsOwnFill`). It then shows
+/// the press and the keyboard focus itself, over the whole box, which macOS does only for a bezel.
+final class CraftMacPushButton: NSButton {
+    /// The size it has with a bezel, so a fill does not make a button smaller.
+    var bezelSize: NSSize {
+        guard (superview as? CraftMacBox)?.drawsOwnFill == true, !isBordered else { return intrinsicContentSize }
+        isBordered = true
+        defer { isBordered = false }
+        return intrinsicContentSize
+    }
+    private var fillRadius: CGFloat? {
+        guard !isBordered, let box = superview as? CraftMacBox, box.drawsOwnFill else { return nil }
+        return box.layer?.cornerRadius ?? 0
+    }
+    override func mouseDown(with event: NSEvent) {
+        guard isEnabled, let fillRadius else { return super.mouseDown(with: event) }
+        // `super` follows the pointer and returns once the button is released.
+        layer?.cornerRadius = fillRadius
+        layer?.backgroundColor = NSColor.black.withAlphaComponent(0.15).cgColor
+        defer { layer?.backgroundColor = nil }
+        super.mouseDown(with: event)
+    }
+    override var focusRingMaskBounds: NSRect { fillRadius == nil ? super.focusRingMaskBounds : bounds }
+    override func drawFocusRingMask() {
+        guard let fillRadius else { return super.drawFocusRingMask() }
+        NSBezierPath(roundedRect: bounds, xRadius: fillRadius, yRadius: fillRadius).fill()
+    }
+}
+
 final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDraggingSource {
     let id: String
     let kind: String
@@ -1210,7 +1239,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         case "Button", "Link":
             // What `NSButton(title:target:action:)` sets up, without the `sizeToFit` it ends with: a button's
             // size goes through SwiftUI's layout on current macOS, and the box sets its frame anyway.
-            let button = NSButton(frame: .zero)
+            let button = CraftMacPushButton(frame: .zero)
             button.setButtonType(.momentaryPushIn); button.bezelStyle = .rounded
             button.lineBreakMode = .byTruncatingTail; button.imageScaling = .scaleProportionallyDown
             button.title = ""; button.target = self; button.action = #selector(pressed)
@@ -1484,7 +1513,9 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
                 button.isBordered = true
             } else if kind != "Checkbox" {
                 button.bezelStyle = variant == "toolbar" ? .texturedRounded : .rounded
-                button.isBordered = !["toolbar", "ghost"].contains(variant)
+                // macOS draws a bezel at a height of its own and picks the title colour on it, so on a button with a
+                // fill it is a strip across the middle. The box draws that fill, and the button only its title.
+                button.isBordered = !["toolbar", "ghost"].contains(variant) && !drawsOwnFill
             }
             let primary = variant == "primary"
             updateButtonTint()
@@ -1495,9 +1526,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
                 button.image = nil
             }
             if button.image != nil { button.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: number(style["fontSize"]) ?? 16, weight: .regular) }
-            // The bezel covers the box, so a button with a fill of its own needs it in that colour, not the system's.
-            let fill = fillColor
-            button.bezelColor = !primary || !button.isEnabled ? nil : fill.alphaComponent > 0 ? fill : .controlAccentColor
+            button.bezelColor = primary && button.isEnabled && button.isBordered ? .controlAccentColor : nil
             if variant == "danger" { button.contentTintColor = .systemRed }
         }
         if kind == "TextInput" {
@@ -1912,6 +1941,9 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         if kind == "Button", props["variant"] as? String == "primary", props["disabled"] as? Bool == true { return .clear }
         return CraftMacColor.parse(appearanceStyle["backgroundColor"], fallback: .clear)
     }
+
+    /// Whether the box paints this primary button, which then goes without the system's bezel.
+    var drawsOwnFill: Bool { kind == "Button" && props["variant"] as? String == "primary" && fillColor.alphaComponent > 0 }
 
     // AppKit removes the accent bezel when a window resigns key. A fixed light
     // title would then disappear against the inactive light-mode button.
@@ -2614,7 +2646,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             // A control its style sizes in full is not asked at all: the width and height below replace its answer.
             if specifiedWidth != nil, dimension(style["height"], base: 1000) != nil { size = CGSize(width: 24, height: 26) }
             else {
-                let natural = controlSize ?? control.intrinsicContentSize
+                let natural = controlSize ?? (control as? CraftMacPushButton)?.bezelSize ?? control.intrinsicContentSize
                 controlSize = natural
                 size = natural; size.width = max(24, size.width); size.height = max(26, size.height)
             }
