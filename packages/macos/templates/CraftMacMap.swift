@@ -278,6 +278,9 @@ final class CraftMacMapView: MKMapView, MKMapViewDelegate {
     private var tileCredit = ""
     private lazy var vectorSource = CraftVectorMapSource(map: self, report: { [weak self] in self?.reportError($0, $1, url: $2) }, changed: { [weak self] in self?.showCredit() })
     var vectorOverlay: CraftVectorTileOverlay? { vectorSource.overlay }
+    // A screen with one pixel a point needs other tiles than a Retina one: the map came to a window, or that window to another screen.
+    override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); if window != nil { vectorSource.place() } }
+    override func viewDidChangeBackingProperties() { super.viewDidChangeBackingProperties(); if window != nil { vectorSource.place() } }
     private var configuredProps: [String: Any] = [:]
     private var reportedErrors: Set<String> = []
     /// `onError({ code, message, url? })`, once for each distinct problem (craft#621).

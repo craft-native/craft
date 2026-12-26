@@ -14,7 +14,7 @@ final class CraftVectorTileOverlay: MKTileOverlay {
     private let decoded: NSCache<NSString, Decoded> = { let cache = NSCache<NSString, Decoded>(); cache.countLimit = 24; return cache }()
     private final class Decoded { let tile: CraftVectorTile; init(_ tile: CraftVectorTile) { self.tile = tile } }
     /// The draws that wait for a tile on its way, by its key. Past `maxzoom` MapKit asks for several cut from one at
-    /// once: one request serves them all, since a host may count each, and macOS 15 answered only the first of them.
+    /// once: one request serves them all, since a host may count each.
     private var waiting: [String: [(Result<CraftVectorTile?, Error>) -> Void]] = [:]
     private let waitingLock = NSLock()
     /// Loads one tile; a test stands in for the network here.
@@ -28,13 +28,21 @@ final class CraftVectorTileOverlay: MKTileOverlay {
     init(style: CraftVectorStyle) {
         self.style = style
         super.init(urlTemplate: nil)
-        tileSize = CGSize(width: CraftVectorRenderer.tileSize, height: CraftVectorRenderer.tileSize)
+        fit(screenScale: 2)
         canReplaceMapContent = true
         maximumZ = 20
     }
 
+    /// Asks for the tiles of a screen of this scale; only while no map shows them. Whether they changed.
+    @discardableResult func fit(screenScale: Double) -> Bool {
+        let side = CraftVectorRenderer.tileSize(screenScale: screenScale)
+        guard tileSize.width != side else { return false }
+        tileSize = CGSize(width: side, height: side)
+        return true
+    }
+
     override func loadTile(at path: MKTileOverlayPath, result: @escaping (Data?, Error?) -> Void) {
-        let group = DispatchGroup(), lock = NSLock()
+        let group = DispatchGroup(), lock = NSLock(), least = Double(tileSize.width)
         var tiles: [String: (CraftVectorTile, CraftVectorTileAddress)] = [:], failure: Error?
         for (name, layers) in style.wanted {
             guard let source = style.sources[name], let address = CraftVectorTileAddress(z: path.z, x: path.x, y: path.y, source: source), !source.tiles.isEmpty,
@@ -53,7 +61,7 @@ final class CraftVectorTileOverlay: MKTileOverlay {
         group.notify(queue: .global(qos: .userInitiated)) { [style] in
             if let failure { result(nil, failure); return }
             Self.drawing.addOperation {
-                let image = CraftVectorRenderer(style: style).image(z: path.z, tiles: tiles, scale: Double(path.contentScaleFactor))
+                let image = CraftVectorRenderer(style: style).image(z: path.z, tiles: tiles, scale: Double(path.contentScaleFactor), least: least)
                 result(image.flatMap(CraftVectorRenderer.png), nil)
             }
         }
@@ -226,11 +234,26 @@ final class CraftVectorMapSource {
 
     private var raster: (overlay: MKTileOverlay, aboveLabels: Bool)?
     /// Over the platform's labels, which are part of the map the source replaces and have no place on its streets;
-    /// over the raster tiles, under the screen's own lines and polygons.
-    private func place() {
-        guard let overlay, let map, !placed else { return }
+    /// over the raster tiles, under the screen's own lines and polygons. Placed again when the map's screen has other
+    /// pixels than the last, which is for the map to say.
+    func place() {
+        guard let overlay, let map else { return }
+        let scale = Self.screenScale(map)
+        if placed {
+            guard CraftVectorRenderer.tileSize(screenScale: scale) != Double(overlay.tileSize.width) else { return }
+            map.removeOverlay(overlay)
+        }
+        overlay.fit(screenScale: scale)
         map.insertOverlay(overlay, at: raster?.aboveLabels == true ? 1 : 0, level: .aboveLabels)
         placed = true
+    }
+    /// Two pixels a point until the map is on a screen.
+    private static func screenScale(_ map: MKMapView) -> Double {
+        #if os(macOS)
+        return Double(map.window?.backingScaleFactor ?? 2)
+        #else
+        return map.traitCollection.displayScale > 0 ? Double(map.traitCollection.displayScale) : 2
+        #endif
     }
     private func remove() {
         if let overlay { overlay.onFailure = nil; map?.removeOverlay(overlay) }
