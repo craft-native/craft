@@ -334,6 +334,8 @@ final class CraftMacUpdater: NSObject, URLSessionDownloadDelegate {
     /// The test driver replaces an ad hoc signed fixture; nothing else may.
     let allowAdHoc: Bool
     let installation: Installation
+    /// Found at start: an install moves the bundle this process and its launcher run from.
+    private let launcher: pid_t?
     /// Every state and progress change, on the main thread.
     var onChange: (([String: Any]) -> Void)?
 
@@ -372,6 +374,7 @@ final class CraftMacUpdater: NSObject, URLSessionDownloadDelegate {
         self.bundle = bundle.standardizedFileURL
         self.allowAdHoc = allowAdHoc
         installation = Self.installation(config: config, bundle: self.bundle, allowAdHoc: allowAdHoc)
+        launcher = Self.launcher(in: self.bundle)
         state = config == nil || installation.inert ? "unavailable" : "idle"
         super.init()
         snapshot = describe()
@@ -713,14 +716,23 @@ final class CraftMacUpdater: NSObject, URLSessionDownloadDelegate {
         return fixed
     }
 
-    /// Whether `next` may replace the running app: its signature has to be intact, every nested
-    /// binary included, and it has to be the same app (identifier) from the same developer (a
+    /// Whether `next` may replace `bundle`, the running app: its signature has to be intact, every
+    /// nested binary included, and it has to be the same app (identifier) from the same developer (a
     /// certificate Apple issued to the same team). A manifest signed with a stolen update key
     /// still cannot install someone else's app over this one. A running app with no team (an ad
     /// hoc development build) has no signer to compare with and is replaced only under the test
     /// driver, by a bundle with an intact signature and the same identifier.
-    static func assertTrusted(next: URL, allowAdHoc: Bool) throws {
-        guard let current = runningCode().map(signer), let identifier = current.identifier else { throw CraftUpdateFailure("The running app has no code signature, so an update cannot be checked against it.") }
+    ///
+    /// The identifier is the bundle's, not this process's: an app can start this host as a helper
+    /// (an agent launcher is then its executable), and the helper's signature names the helper. The
+    /// developer is this process's, whose signature the system checked when it started.
+    static func assertTrusted(next: URL, over bundle: URL, allowAdHoc: Bool) throws {
+        guard let current = runningCode().map(signer) else { throw CraftUpdateFailure("The running app has no code signature, so an update cannot be checked against it.") }
+        var installed: SecStaticCode?
+        guard SecStaticCodeCreateWithPath(bundle as CFURL, [], &installed) == errSecSuccess, let app = installed.map(signer), let identifier = app.identifier else {
+            throw CraftUpdateFailure("The installed app has no code signature, so an update cannot be checked against it.")
+        }
+        guard app.team == current.team else { throw CraftUpdateFailure("The installed app is signed by \(app.team ?? "no one"), and the running one by \(current.team ?? "no one").") }
         var code: SecStaticCode?
         guard SecStaticCodeCreateWithPath(next as CFURL, [], &code) == errSecSuccess, let code else { throw CraftUpdateFailure("The update's signature could not be read.") }
         let flags = SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSStrictValidate | kSecCSCheckNestedCode)
@@ -771,7 +783,7 @@ final class CraftMacUpdater: NSObject, URLSessionDownloadDelegate {
         guard unpacked.count == 1, let next = unpacked.first else { throw CraftUpdateFailure("The update archive holds \(unpacked.count) apps; it has to hold exactly one.") }
         let kind = try? next.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
         guard kind?.isDirectory == true, kind?.isSymbolicLink != true else { throw CraftUpdateFailure("The update archive does not hold an app bundle.") }
-        try assertTrusted(next: next, allowAdHoc: allowAdHoc)
+        try assertTrusted(next: next, over: bundle, allowAdHoc: allowAdHoc)
         try swap(next, into: bundle)
     }
 
@@ -795,16 +807,27 @@ final class CraftMacUpdater: NSObject, URLSessionDownloadDelegate {
 
     // MARK: Relaunch
 
+    /// The process that started this host, when it is the app's own executable (an agent launcher).
+    private static func launcher(in bundle: URL) -> pid_t? {
+        let parent = getppid()
+        var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        guard parent > 1, proc_pidpath(parent, &buffer, UInt32(buffer.count)) > 0 else { return nil }
+        let inside = bundle.resolvingSymlinksInPath().path + "/Contents/MacOS/"
+        return URL(fileURLWithPath: String(cString: buffer)).resolvingSymlinksInPath().path.hasPrefix(inside) ? parent : nil
+    }
+
     /// Starts the installed version once this process has gone: a detached shell waits for it to
-    /// exit, then `/usr/bin/open -n` opens the bundle, with the arguments this launch had. Nil when
-    /// it is waiting, and the caller quits; else why there is nothing to start.
+    /// exit, then `/usr/bin/open -n` opens the bundle, with the arguments this launch had. A host
+    /// that a launcher started waits for the launcher too, which may still hold the app's
+    /// single-instance lock, and leaves the arguments out: they are the launcher's to choose.
+    /// Nil when it is waiting, and the caller quits; else why there is nothing to start.
     func relaunch() -> String? {
         guard state == "installed" else { return "No update is installed." }
-        let script = "pid=$1; app=$2; shift 2; while /bin/kill -0 \"$pid\" 2>/dev/null; do /bin/sleep 0.1; done; "
+        let script = "host=$1; launcher=$2; app=$3; shift 3; for pid in \"$host\" $launcher; do while /bin/kill -0 \"$pid\" 2>/dev/null; do /bin/sleep 0.1; done; done; "
             + "if [ $# -gt 0 ]; then exec /usr/bin/open -n \"$app\" --args \"$@\"; else exec /usr/bin/open -n \"$app\"; fi"
         let waiter = Process()
         waiter.executableURL = URL(fileURLWithPath: "/bin/sh")
-        waiter.arguments = ["-c", script, "craft-relaunch", String(getpid()), bundle.path] + CommandLine.arguments.dropFirst()
+        waiter.arguments = ["-c", script, "craft-relaunch", String(getpid()), launcher.map(String.init) ?? "", bundle.path] + (launcher == nil ? Array(CommandLine.arguments.dropFirst()) : [])
         waiter.standardInput = FileHandle.nullDevice; waiter.standardOutput = FileHandle.nullDevice; waiter.standardError = FileHandle.nullDevice
         do { try waiter.run() } catch { return "The new version could not be started: \(error.localizedDescription)" }
         return nil

@@ -321,12 +321,26 @@ function infoPlist(version: string, identifier: string): string {
 `
 }
 
-test.skipIf(process.platform !== 'darwin')('installs a signed update over the running app, and leaves the app alone when anything about the update is wrong', async () => {
-  // The real host, with the updater compiled in.
-  const built = join(scratch, 'host')
+// The real host, with the updater compiled in: built once for both layouts below.
+let updaterHost: ReturnType<typeof buildMacOSNative> | undefined
+function buildUpdaterHost(): ReturnType<typeof buildMacOSNative> {
   const bundleSource = join(scratch, 'native-screen.js')
   writeFileSync(bundleSource, screen)
-  const host = await buildMacOSNative({ outdir: built, nativeBundle: bundleSource, updater: true, testDriver: true })
+  updaterHost ??= buildMacOSNative({ outdir: join(scratch, 'host'), nativeBundle: bundleSource, updater: true, testDriver: true })
+  return updaterHost
+}
+
+const layoutScratch = (layout: string): string => join(scratch, layout)
+
+// The host is the app's own executable, or a helper an agent launcher starts: then the running
+// program is signed as `craft-runtime`, and the app is not.
+test.skipIf(process.platform !== 'darwin').each(['executable', 'helper'] as const)('installs a signed update over the running app, and leaves the app alone when anything about the update is wrong (host as the %s)', async (layout) => {
+  const scratch = layoutScratch(layout)
+  const driver = join(scratch, 'driver')
+  mkdirSync(driver, { recursive: true })
+  const host = await buildUpdaterHost()
+  const launcher = join(scratch, 'launcher')
+  if (layout === 'helper') await run(['cc', '-mmacosx-version-min=12.0', '-Wall', '-Werror', `-DDRIVER="${driver}"`, 'packages/macos/fixtures/updater-launcher.c', '-o', launcher])
 
   const main = keypair()
   let manifest: Manifest | null = null
@@ -355,7 +369,9 @@ test.skipIf(process.platform !== 'darwin')('installs a signed update over the ru
     const app = join(directory, 'Fixture.app')
     mkdirSync(join(app, 'Contents/MacOS'), { recursive: true })
     mkdirSync(join(app, 'Contents/Resources'), { recursive: true })
-    cpSync(host.executable, join(app, 'Contents/MacOS/Fixture'))
+    const helper = join(app, 'Contents/MacOS/craft-runtime')
+    cpSync(host.executable, layout === 'helper' ? helper : join(app, 'Contents/MacOS/Fixture'))
+    if (layout === 'helper') cpSync(launcher, join(app, 'Contents/MacOS/Fixture'))
     writeFileSync(join(app, 'Contents/Info.plist'), infoPlist(version, options.identifier ?? fixtureIdentifier))
     writeFileSync(join(app, 'Contents/Resources/native-screen.js'), screen)
     writeFileSync(join(app, 'Contents/Resources/craft-app.json'), JSON.stringify({
@@ -371,6 +387,7 @@ test.skipIf(process.platform !== 'darwin')('installs a signed update over the ru
       mkdirSync(join(app, 'Contents/_MASReceipt'))
       writeFileSync(join(app, 'Contents/_MASReceipt/receipt'), 'receipt')
     }
+    if (layout === 'helper') await run(['codesign', '--force', '--sign', '-', helper])
     await run(['codesign', '--force', '--sign', '-', app])
     // Changed after it was signed: the seal over its resources no longer holds.
     if (options.spoil) writeFileSync(join(app, 'Contents/Resources/native-screen.js'), `${screen}\n// changed after signing\n`)
@@ -406,8 +423,6 @@ test.skipIf(process.platform !== 'darwin')('installs a signed update over the ru
   const sealed = async (): Promise<void> => { await run(['codesign', '--verify', '--deep', '--strict', app]) }
 
   // The test driver: actions in, results and a snapshot of the app out.
-  const driver = join(scratch, 'driver')
-  mkdirSync(driver)
   let actions = 0
   const snapshot = (): { updater: Status, windows: Array<{ nodes: Array<{ id: string, value?: string }>, errors: string[] }> } | null => {
     try { return JSON.parse(readFileSync(join(driver, 'state.json'), 'utf8')) }
@@ -463,7 +478,8 @@ test.skipIf(process.platform !== 'darwin')('installs a signed update over the ru
 
   // A copy from the App Store has an update feed in its settings by mistake: it never asks it.
   const store = await makeApp(join(scratch, 'store-copy'), '1.0.0', { receipt: true })
-  const fromStore = await watch('store-copy-driver', join(store, 'Contents/MacOS/Fixture'), status => status.state === 'unavailable')
+  const hostName = layout === 'helper' ? 'craft-runtime' : 'Fixture'
+  const fromStore = await watch('store-copy-driver', join(store, 'Contents/MacOS', hostName), status => status.state === 'unavailable')
   expect(fromStore).toMatchObject({ currentVersion: '1.0.0', state: 'unavailable', selfUpdating: false })
   expect(fromStore.reason).toMatch(/App Store/)
   await Bun.sleep(1500)
@@ -476,7 +492,7 @@ test.skipIf(process.platform !== 'darwin')('installs a signed update over the ru
   await run(['hdiutil', 'create', '-quiet', '-srcfolder', join(scratch, 'image-copy'), '-format', 'UDRO', image])
   await run(['hdiutil', 'attach', '-quiet', '-nobrowse', '-readonly', '-mountpoint', volume, image])
   try {
-    const onImage = await watch('image-copy-driver', join(volume, 'Fixture.app/Contents/MacOS/Fixture'), status => status.state === 'available')
+    const onImage = await watch('image-copy-driver', join(volume, 'Fixture.app/Contents/MacOS', hostName), status => status.state === 'available')
     expect(onImage).toMatchObject({ currentVersion: '1.0.0', state: 'available', version: '1.0.1', selfUpdating: false })
     expect(onImage.reason).toMatch(/read-only volume/)
   }
@@ -484,7 +500,7 @@ test.skipIf(process.platform !== 'darwin')('installs a signed update over the ru
     await run(['hdiutil', 'detach', '-quiet', '-force', volume])
   }
   expect(feedRequests).toBeGreaterThan(0)
-  const child = Bun.spawn([executable, '--test-dir', driver], { stdout: 'ignore', stderr: 'ignore' })
+  const child = Bun.spawn(layout === 'helper' ? [executable] : [executable, '--test-dir', driver], { stdout: 'ignore', stderr: 'ignore' })
   try {
     // Nobody asked: the check on launch found it.
     await until('the check on launch', () => snapshot()?.updater.state === 'available')
@@ -570,6 +586,8 @@ test.skipIf(process.platform !== 'darwin')('installs a signed update over the ru
     expect(screenLog()!.initial.currentVersion).toBe('1.0.1')
     // An action the first launch answered is not run again by the second.
     expect(screenLog()!.results).toEqual({})
+    // The launcher started once more, after the first had let go of its lock, and got none of the host's arguments.
+    if (layout === 'helper') expect(readFileSync(join(driver, 'launcher-starts'), 'utf8')).toBe('0\n0\n')
   }
   finally {
     const number = ++actions

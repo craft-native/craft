@@ -219,7 +219,9 @@ redirect is followed only to an address that passes the same rule.
   in every nested binary, and which has the running app's identifier and comes
   from the running app's developer: a certificate Apple issued to the same
   team (`anchor apple generic and identifier "<id>" and certificate
-  leaf[subject.OU] = "<team>"`).
+  leaf[subject.OU] = "<team>"`). The identifier is the app bundle's own, also
+  when the host runs as a helper inside it (`Contents/MacOS/craft-runtime`
+  beside an agent launcher), whose signature names the helper.
 
 The new bundle is unpacked beside the old one and the two exchange places in
 one step (`renamex_np` with `RENAME_SWAP`); on a volume that cannot do that the
@@ -228,7 +230,9 @@ Whatever fails, the app that was there is still there, and `state` is `error`
 with the reason in `error`. After `installed`, `relaunch()` quits through the
 usual path (a screen's `onQuit` still gets its moment) while a detached shell
 waits for the process to go and runs `/usr/bin/open -n <app>` with the
-arguments this launch had.
+arguments this launch had. When the app's own executable started the host, the
+shell waits for that process too, so its single-instance lock is free, and
+passes no arguments: they were the launcher's.
 
 **When a copy cannot update itself.** `selfUpdating` is false, with a `reason`:
 
