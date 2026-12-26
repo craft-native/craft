@@ -1,5 +1,17 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.613...v0.0.614)
+
+## 🐛 Bug Fixes
+
+- **macos**: update apps that run the host as a helper ([6f261b8](https://github.com/craft-native/craft/commit/6f261b8)) _(by Chris Breuer)_
+- **macos**: draw a filled primary button without the system's bezel (#687) ([a83eaeb](https://github.com/craft-native/craft/commit/a83eaeb)) _(by Chris)_ ([#687](https://github.com/craft-native/craft/issues/687))
+
+## Contributors
+
+- _Chris_
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.612...v0.0.613)
 
 ## 🐛 Bug Fixes
