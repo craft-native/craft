@@ -654,17 +654,19 @@ struct CraftVectorTileAddress: Hashable {
 }
 
 struct CraftVectorRenderer {
-    /// The tile size to ask MapKit for. With it MapKit wants tile z from zoom z up to z + 1, as a style does, and shows
-    /// it 512 points wide at first and 1024 at last; with 512 it wants one zoom deeper and shrinks every label.
-    static let tileSize = 1024.0
+    /// The tile size to ask MapKit for, in the pixels of the screen it is on. With it MapKit wants tile z from zoom z
+    /// up to z + 1, as a style does, and shows it 512 points wide at first and 1024 at last. A size twice too small gets
+    /// tiles one zoom deeper with every label shrunk, and one twice too large the opposite.
+    static func tileSize(screenScale: Double) -> Double { screenScale > 0 && screenScale < 1.5 ? 512 : 1024 }
     /// A tile is drawn for the middle of that, 512 times the square root of 2, so its labels are never far off their size.
     static let middle = 724.0
     let style: CraftVectorStyle
     var size = CraftVectorRenderer.middle
 
     /// Draws one tile. `tiles` holds each source's decoded tile and its place; a source without one draws nothing.
-    func image(z: Int, tiles: [String: (CraftVectorTile, CraftVectorTileAddress)], scale: Double) -> CGImage? {
-        let pixels = Int((size * min(4, max(1, scale))).rounded())
+    /// `least`: the overlay's tile size. MapKit does not stretch a picture with fewer pixels, but leaves the rest of the tile blank.
+    func image(z: Int, tiles: [String: (CraftVectorTile, CraftVectorTileAddress)], scale: Double, least: Double = 0) -> CGImage? {
+        let pixels = Int(max(least, size * min(4, max(1, scale))).rounded())
         guard let space = CGColorSpace(name: CGColorSpace.sRGB),
               let context = CGContext(data: nil, width: pixels, height: pixels, bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
         // Points, with y down as in a tile.

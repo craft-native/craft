@@ -4,6 +4,10 @@ import MapKit
 // `Map` through the real renderer and a real MKMapView, built the way `buildMacOSNative({ maps: true })`
 // builds it: children become pins, lines and polygons, clicks and marker presses reach their handlers
 // with the iOS host's payloads, and the camera moves on request (#619, #622). Nothing here needs tiles.
+
+/// A window on a screen with one pixel a point, whatever the Mac's own has.
+private final class OnePixelWindow: NSWindow { override var backingScaleFactor: CGFloat { 1 } }
+
 final class FixtureNetwork {
     let session = URLSession.shared
     func request(_ options: [String: Any]) -> URLRequest? { nil }
@@ -140,7 +144,7 @@ final class CraftMacRuntime {
         let notDrawn = runtime.events.filter { $0.0 == "map-error" && $0.1["code"] as? String != "TILE_LOAD_FAILED" }
         require(notDrawn.count == 1 && notDrawn[0].1["code"] as? String == "UNSUPPORTED_STYLE" && (notDrawn[0].1["message"] as? String ?? "").contains("hills"), "A layer that is not drawn was not named once: \(notDrawn.map { $0.1 })")
         require(drawn.headers(URL(string: host + "/3/4/2.pbf")!) == ["X-Key": "1"] && drawn.headers(URL(string: "https://fonts.example.test/x")!).isEmpty, "The headers go to the wrong hosts")
-        require(drawn.tileSize.width == 1024, "MapKit asks for tiles a zoom deeper than the style's")
+        require(drawn.tileSize.width == (map.window!.backingScaleFactor < 2 ? 512 : 1024), "MapKit asks for tiles of another zoom than the style's: \(drawn.tileSize)")
         // Zoom 4 is past the tileset's last: its tile is a quarter of 3/4/2, the one the square fills.
         for (path, expected) in [(MKTileOverlayPath(x: 4, y: 2, z: 3, contentScaleFactor: 2), "half"), (MKTileOverlayPath(x: 8, y: 4, z: 4, contentScaleFactor: 1), "water"), (MKTileOverlayPath(x: 9, y: 5, z: 4, contentScaleFactor: 1), "land")] {
             var tile: NSBitmapImageRep?, offMain = false
@@ -148,9 +152,18 @@ final class CraftMacRuntime {
             require(wait { tile != nil }, "The tile \(path) was not drawn")
             let side = tile!.pixelsWide
             func blue(_ x: Int, _ y: Int) -> Bool { (tile!.colorAt(x: x, y: y)?.blueComponent ?? 0) > 0.9 && (tile!.colorAt(x: x, y: y)?.redComponent ?? 1) < 0.1 }
-            require(side == Int(724 * path.contentScaleFactor) && offMain, "The tile is \(side) pixels wide, or was drawn on the main thread")
+            // Fewer pixels than the tile size leave a part of the tile blank.
+            require(side == max(Int(drawn.tileSize.width), Int(724 * path.contentScaleFactor)) && offMain, "The tile is \(side) pixels wide, or was drawn on the main thread")
             require(blue(side / 4, side / 4) == (expected != "land") && blue(side * 3 / 4, side * 3 / 4) == (expected == "water"), "The tile \(path) does not show \(expected)")
         }
+        // On a screen with one pixel a point MapKit counts the tile size in those, so it is half as many; back on the first, as before.
+        let home = map.window!, holder = map.superview!, frame = map.frame, before = drawn.tileSize.width
+        let plain = OnePixelWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.borderless], backing: .buffered, defer: false)
+        plain.isReleasedWhenClosed = false
+        plain.contentView!.addSubview(map)
+        require(drawn.tileSize.width == 512 && map.overlays(in: .aboveLabels).first === drawn, "On a screen with one pixel a point the tiles are \(drawn.tileSize.width) wide")
+        holder.addSubview(map); map.frame = frame
+        require(map.window === home && drawn.tileSize.width == before && map.overlays.first === drawn, "Back on its screen the map kept the other's tiles")
         // Tiles without layers draw the plain style, and its credit goes when it does.
         renderer.render(screen(fit: true, extra: ["vectorTiles": ["tiles": [host + "/{z}/{x}/{y}.pbf"], "attribution": "© Tiles"]]))
         require(wait { map.vectorOverlay != nil && map.vectorOverlay !== drawn } && map.attribution.stringValue == "© Tiles" && map.vectorOverlay!.style.layers.contains { $0.id == "road" }, "vectorTiles did not draw the plain style")
@@ -167,7 +180,17 @@ final class CraftMacRuntime {
         renderer.render(screen(fit: true, extra: ["basemap": "outdoors", "styleUrl": host + "/gone.json"]))
         require(wait { map.vectorOverlay == nil } && !map.attribution.isHidden && map.attribution.stringValue != "© Example", "A style that failed left its credit: \(map.attribution.stringValue)")
         renderer.render(screen(fit: true, extra: vector))
-        require(wait { map.vectorOverlay != nil } && map.overlays(in: .aboveRoads).first === map.vectorOverlay, "The style stayed above the labels without a basemap")
+        require(wait { map.vectorOverlay != nil } && map.overlays(in: .aboveLabels).first === map.vectorOverlay && map.overlays(in: .aboveRoads).isEmpty, "Apple's labels lie over the style")
+        // Zoom 4 is cut from zoom 3: four tiles asked for at once are one request, and each is drawn.
+        let shared = map.vectorOverlay!, answers = NSLock()
+        var asked = 0, answer: ((Data?, Error?) -> Void)?, drawnTiles = 0
+        shared.load = { url, _, _, result in answers.lock(); if url.path == "/3/6/6.pbf" { asked += 1; answer = result }; answers.unlock() }
+        for (x, y) in [(12, 12), (13, 12), (12, 13), (13, 13)] {
+            shared.loadTile(at: MKTileOverlayPath(x: x, y: y, z: 4, contentScaleFactor: 1)) { data, _ in answers.lock(); if data != nil { drawnTiles += 1 }; answers.unlock() }
+        }
+        require(asked == 1, "Four tiles cut from one asked for it \(asked) times")
+        answer?(Data([26, UInt8(layer.count)] + layer), nil)
+        require(wait { answers.lock(); defer { answers.unlock() }; return drawnTiles == 4 }, "Only \(drawnTiles) of four tiles cut from one were drawn")
         renderer.render(screen(fit: true))
         // Refused before anything is asked for, once for each problem.
         for (extra, code, url) in [
