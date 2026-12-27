@@ -1430,7 +1430,7 @@ final class CraftNativeRenderSurfaceView: UIView, UIGestureRecognizerDelegate {
     }
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        if gestureRecognizer === tapGesture { return hasHandler("onTap") }
+        if gestureRecognizer === tapGesture { return hasHandler("onTap") || hasHandler("onPress") }
         if gestureRecognizer === longPressGesture { return hasHandler("onLongPress") }
         if gestureRecognizer === panGesture { return hasHandler("onPan") }
         if gestureRecognizer === pinchGesture { return hasHandler("onPinch") }
@@ -1444,7 +1444,7 @@ final class CraftNativeRenderSurfaceView: UIView, UIGestureRecognizerDelegate {
 
     @objc private func handleTap(_ recognizer: UITapGestureRecognizer) {
         guard !destroyed, recognizer.state == .ended else { return }
-        fire("onTap", surfacePointPayload(recognizer.location(in: self)))
+        let payload = surfacePointPayload(recognizer.location(in: self)); fire("onTap", payload); fire("onPress", payload)
     }
 
     @objc private func handleLongPress(_ recognizer: UILongPressGestureRecognizer) {
