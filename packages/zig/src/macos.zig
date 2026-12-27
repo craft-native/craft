@@ -292,6 +292,18 @@ pub const WindowStyle = struct {
         if (self.web_sidebar_material) return .sidebar;
         return .none;
     }
+
+    /// Whether the titlebar strip has only the window's background behind it.
+    ///
+    /// A material window that keeps its titlebar has content that stops below
+    /// that strip. AppKit paints the strip itself in light mode, but in dark
+    /// mode it blends into the window's background, so a clear one shows the
+    /// app behind. The materials sample behind the window and look the same
+    /// over a solid background. Rounded corners do need the clear one.
+    pub fn titlebarNeedsBackground(self: WindowStyle) bool {
+        return self.hasWebMaterial() and !self.titlebar_hidden and !self.frameless and
+            !self.transparent and self.corner_radius <= 0;
+    }
 };
 
 // Helper functions for Objective-C runtime
@@ -1426,6 +1438,8 @@ pub fn createWindowWithStyle(title: []const u8, width: u32, height: u32, html: ?
     // Cosmetic and lazily-needed setup, now overlapping the fetch.
     if (!style.benchmark and wants_translucent_surface) {
         makeWindowTranslucent(window);
+        if (style.titlebarNeedsBackground())
+            _ = msgSend1(window, "setBackgroundColor:", msgSend0(getClass("NSColor"), "windowBackgroundColor"));
         try makeWebViewTransparent(webview);
     }
 
@@ -1758,6 +1772,18 @@ fn associatedLegacySidebarState(object: objc.id) ?*LegacySidebarState {
     const ptr = msgSend0(value, "pointerValue");
     if (ptr == null) return null;
     return @ptrCast(@alignCast(ptr));
+}
+
+test "a material window with its own titlebar keeps a background behind it" {
+    try std.testing.expect((WindowStyle{ .web_sidebar_material = true }).titlebarNeedsBackground());
+    try std.testing.expect((WindowStyle{ .web_window_material = true }).titlebarNeedsBackground());
+    // Nothing shows through, or the page itself reaches the top.
+    try std.testing.expect(!(WindowStyle{}).titlebarNeedsBackground());
+    try std.testing.expect(!(WindowStyle{ .web_sidebar_material = true, .titlebar_hidden = true }).titlebarNeedsBackground());
+    try std.testing.expect(!(WindowStyle{ .web_sidebar_material = true, .frameless = true }).titlebarNeedsBackground());
+    // The app asked to be seen through.
+    try std.testing.expect(!(WindowStyle{ .web_sidebar_material = true, .transparent = true }).titlebarNeedsBackground());
+    try std.testing.expect(!(WindowStyle{ .web_window_material = true, .corner_radius = 12 }).titlebarNeedsBackground());
 }
 
 test "legacy native sidebar state is partitioned by window" {
