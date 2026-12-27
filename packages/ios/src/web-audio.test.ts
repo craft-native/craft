@@ -296,4 +296,51 @@ describe('Web Audio on a native screen', () => {
     await expect(page.run('new AudioContext().decodeAudioData(new ArrayBuffer(8), null, onError)')).rejects.toThrow('craft.audio')
     expect(String(callback)).toContain('NotSupportedError')
   })
+
+  it('decodes PCM WAV audio buffers and supports StereoPannerNode', async () => {
+    const page = screen()
+    const summary = await page.run(`
+      (async () => {
+        var ctx = new AudioContext();
+        var panner = ctx.createStereoPanner();
+        panner.pan.value = -0.75;
+        panner.connect(ctx.destination);
+        // Build a valid 4-frame 16-bit mono 22050Hz RIFF/WAVE buffer
+        var bytes = new ArrayBuffer(44 + 8);
+        var dv = new DataView(bytes);
+        dv.setUint32(0, 0x52494646, false); // RIFF
+        dv.setUint32(4, 36 + 8, true);
+        dv.setUint32(8, 0x57415645, false); // WAVE
+        dv.setUint32(12, 0x666d7420, false); // fmt 
+        dv.setUint32(16, 16, true);
+        dv.setUint16(20, 1, true); // PCM
+        dv.setUint16(22, 1, true); // mono
+        dv.setUint32(24, 22050, true);
+        dv.setUint32(28, 44100, true);
+        dv.setUint16(32, 2, true);
+        dv.setUint16(34, 16, true);
+        dv.setUint32(36, 0x64617461, false); // data
+        dv.setUint32(40, 8, true);
+        dv.setInt16(44, 16384, true);
+        dv.setInt16(46, -16384, true);
+        dv.setInt16(48, 8192, true);
+        dv.setInt16(50, 0, true);
+        var decoded = await ctx.decodeAudioData(bytes);
+        return {
+          channels: decoded.numberOfChannels,
+          length: decoded.length,
+          sampleRate: decoded.sampleRate,
+          first: decoded.getChannelData(0)[0],
+          second: decoded.getChannelData(0)[1],
+          pan: panner.pan.value,
+        };
+      })()
+    `) as { channels: number, length: number, sampleRate: number, first: number, second: number, pan: number }
+    expect(summary.channels).toBe(1)
+    expect(summary.length).toBe(4)
+    expect(summary.sampleRate).toBe(22050)
+    expect(summary.first).toBeCloseTo(0.5, 3)
+    expect(summary.second).toBeCloseTo(-0.5, 3)
+    expect(summary.pan).toBeCloseTo(-0.75, 3)
+  })
 })

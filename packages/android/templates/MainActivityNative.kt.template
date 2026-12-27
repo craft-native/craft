@@ -9352,6 +9352,54 @@ class MainActivity : AppCompatActivity() {
                   audioMessage({ action: 'gain', contextId: context._id, nodeId: node._nodeId, value: node.gain.value });
                   return node;
                 };
+                AudioContext.prototype.createStereoPanner = function() {
+                  var context = this;
+                  var node = makeNode(context, 'StereoPanner');
+                  node.pan = audioParam(context._id, node._nodeId, 'pan', 0);
+                  return node;
+                };
+                AudioContext.prototype.decodeAudioData = function(raw, success, error) {
+                  try {
+                    var buf = raw instanceof ArrayBuffer ? raw : (raw && raw.buffer instanceof ArrayBuffer ? raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength) : null);
+                    if (!buf || buf.byteLength < 44) throw new Error('Invalid WAV buffer');
+                    var view = new DataView(buf);
+                    if (view.getUint32(0, false) !== 0x52494646 || view.getUint32(8, false) !== 0x57415645) throw new Error('Not RIFF/WAVE');
+                    var fmt = 0, chCount = 0, rate = 0, bits = 0, dOff = -1, dLen = 0, pos = 12;
+                    while (pos + 8 <= buf.byteLength) {
+                      var cid = view.getUint32(pos, false), csz = view.getUint32(pos + 4, true), body = pos + 8;
+                      if (body + csz > buf.byteLength) csz = buf.byteLength - body;
+                      if (cid === 0x666d7420 && csz >= 16) {
+                        fmt = view.getUint16(body, true); chCount = view.getUint16(body + 2, true);
+                        rate = view.getUint32(body + 4, true); bits = view.getUint16(body + 14, true);
+                      } else if (cid === 0x64617461) { dOff = body; dLen = csz; }
+                      pos = body + csz + (csz & 1);
+                    }
+                    if (dOff < 0 || chCount < 1 || chCount > 32 || rate < 3000 || (fmt !== 1 && fmt !== 3)) throw new Error('Unsupported WAV format');
+                    var bps = bits >> 3, frames = Math.floor(dLen / (chCount * bps));
+                    if (frames < 1) throw new Error('Empty WAV');
+                    var out = this.createBuffer(chCount, frames, rate);
+                    var chans = []; for (var c = 0; c < chCount; c++) chans.push(out.getChannelData(c));
+                    var off = dOff;
+                    for (var f = 0; f < frames; f++) {
+                      for (var c = 0; c < chCount; c++) {
+                        var s = 0;
+                        if (fmt === 3 && bits === 32) s = view.getFloat32(off, true);
+                        else if (bits === 8) s = (view.getUint8(off) - 128) / 128;
+                        else if (bits === 16) s = view.getInt16(off, true) / 32768;
+                        else if (bits === 24) { var v = view.getUint8(off) | (view.getUint8(off + 1) << 8) | (view.getUint8(off + 2) << 16); if (v & 0x800000) v |= 0xff000000; s = v / 8388608; }
+                        else s = view.getInt32(off, true) / 2147483648;
+                        chans[c][f] = s; off += bps;
+                      }
+                    }
+                    if (typeof success === 'function') success(out);
+                    return Promise.resolve(out);
+                  } catch (e) {
+                    var err = new Error('Native Android Web Audio only decodes PCM/float WAV buffers; use craft.audio for compressed files');
+                    err.name = 'NotSupportedError';
+                    if (typeof error === 'function') error(err);
+                    return Promise.reject(err);
+                  }
+                };
                 AudioContext.prototype.createBuffer = function(channels, length, sampleRate) {
                   var buffer = { _id: 'buffer-' + (++nextAudioId), numberOfChannels: channels, length: length, sampleRate: sampleRate, duration: length / sampleRate, _channels: [] };
                   for (var index = 0; index < channels; index++) buffer._channels.push(new Float32Array(length));

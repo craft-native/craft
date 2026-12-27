@@ -381,6 +381,34 @@ final class CraftAudioGain: CraftAudioNode {
     }
 }
 
+final class CraftAudioStereoPanner: CraftAudioNode {
+    let pan = CraftAudioParam("pan", 0, min: -1, max: 1)
+
+    override init(id: Int) {
+        super.init(id: id)
+        params = [pan]
+    }
+
+    override func process(_ render: CraftAudioRender) {
+        pan.compute(render)
+        guard mix(render, into: left, right) else { silent = true; return }
+        for i in 0..<craftAudioQuantum {
+            let p = max(-1.0 as Float, min(1.0 as Float, pan.values[i]))
+            let x = (p <= 0 ? p + 1 : p) * Float.pi * 0.5
+            let gl = cosf(x), gr = sinf(x)
+            let inL = left[i], inR = right[i]
+            if p <= 0 {
+                left[i] = inL + inR * gl
+                right[i] = inR * gr
+            } else {
+                left[i] = inL * gl
+                right[i] = inR + inL * gr
+            }
+        }
+        silent = false
+    }
+}
+
 /// OscillatorNode and AudioBufferSourceNode: start, stop, ended.
 class CraftAudioSource: CraftAudioNode {
     var started = false
@@ -1755,6 +1783,7 @@ final class CraftWebAudio {
             context.nodes[id] = context.graph.destination
             return
         case "gain": node = CraftAudioGain(id: id)
+        case "stereoPanner": node = CraftAudioStereoPanner(id: id)
         case "oscillator": node = CraftAudioOscillator(id: id, sampleRate: rate)
         case "bufferSource": node = CraftAudioBufferSource(id: id)
         case "biquad": node = CraftAudioBiquad(id: id, sampleRate: rate)
@@ -2087,6 +2116,13 @@ extension CraftWebAudio {
         }
         inherit(GainNode, AudioNode);
 
+        function StereoPannerNode(context, given) {
+            AudioNode.call(this, context, 'stereoPanner', 1, 1);
+            param(this, 'pan', 0, -1, 1);
+            apply(this, given, ['pan']);
+        }
+        inherit(StereoPannerNode, AudioNode);
+
         function AudioScheduledSourceNode(context, kind) {
             AudioNode.call(this, context, kind, 0, 1);
             this.onended = null;
@@ -2362,6 +2398,7 @@ extension CraftWebAudio {
             return { contextTime: this.currentTime, performanceTime: now };
         };
         BaseAudioContext.prototype.createGain = function() { return new GainNode(this); };
+        BaseAudioContext.prototype.createStereoPanner = function() { return new StereoPannerNode(this); };
         BaseAudioContext.prototype.createOscillator = function() { return new OscillatorNode(this); };
         BaseAudioContext.prototype.createBufferSource = function() { return new AudioBufferSourceNode(this); };
         BaseAudioContext.prototype.createBiquadFilter = function() { return new BiquadFilterNode(this); };
@@ -2373,8 +2410,68 @@ extension CraftWebAudio {
         BaseAudioContext.prototype.createBuffer = function(numberOfChannels, length, sampleRate) {
             return new AudioBuffer({ numberOfChannels: numberOfChannels, length: length, sampleRate: sampleRate });
         };
+        function decodeWaveAudioData(raw) {
+            var buf = raw instanceof ArrayBuffer ? raw : (raw && raw.buffer instanceof ArrayBuffer ? raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength) : null);
+            if (!buf || buf.byteLength < 44) return null;
+            var view = new DataView(buf);
+            // RIFF....WAVE
+            if (view.getUint32(0, false) !== 0x52494646 || view.getUint32(8, false) !== 0x57415645) return null;
+            var audioFormat = 0, channels = 0, sampleRate = 0, bitsPerSample = 0;
+            var dataOffset = -1, dataLength = 0;
+            var pos = 12;
+            while (pos + 8 <= buf.byteLength) {
+                var id = view.getUint32(pos, false);
+                var size = view.getUint32(pos + 4, true);
+                var body = pos + 8;
+                if (body + size > buf.byteLength) size = buf.byteLength - body;
+                if (id === 0x666d7420 && size >= 16) { // 'fmt '
+                    audioFormat = view.getUint16(body, true);
+                    channels = view.getUint16(body + 2, true);
+                    sampleRate = view.getUint32(body + 4, true);
+                    bitsPerSample = view.getUint16(body + 14, true);
+                } else if (id === 0x64617461) { // 'data'
+                    dataOffset = body;
+                    dataLength = size;
+                }
+                pos = body + size + (size & 1);
+            }
+            if (dataOffset < 0 || channels < 1 || channels > 32 || sampleRate < 3000 || sampleRate > 768000) return null;
+            if (audioFormat !== 1 && audioFormat !== 3) return null;
+            var bytesPerSample = bitsPerSample >> 3;
+            if (audioFormat === 3 && bitsPerSample !== 32) return null;
+            if (audioFormat === 1 && bitsPerSample !== 8 && bitsPerSample !== 16 && bitsPerSample !== 24 && bitsPerSample !== 32) return null;
+            var blockAlign = channels * bytesPerSample;
+            var frames = Math.floor(dataLength / blockAlign);
+            if (frames < 1) return null;
+            var out = new AudioBuffer({ numberOfChannels: channels, length: frames, sampleRate: sampleRate });
+            var ch = [];
+            for (var c = 0; c < channels; c++) ch.push(out.getChannelData(c));
+            var off = dataOffset;
+            for (var f = 0; f < frames; f++) {
+                for (var c = 0; c < channels; c++) {
+                    var s = 0;
+                    if (audioFormat === 3) s = view.getFloat32(off, true);
+                    else if (bitsPerSample === 8) s = (view.getUint8(off) - 128) / 128;
+                    else if (bitsPerSample === 16) s = view.getInt16(off, true) / 32768;
+                    else if (bitsPerSample === 24) {
+                        var v = view.getUint8(off) | (view.getUint8(off + 1) << 8) | (view.getUint8(off + 2) << 16);
+                        if (v & 0x800000) v |= 0xff000000;
+                        s = v / 8388608;
+                    } else s = view.getInt32(off, true) / 2147483648;
+                    ch[c][f] = s;
+                    off += bytesPerSample;
+                }
+            }
+            return out;
+        }
         BaseAudioContext.prototype.decodeAudioData = function(data, success, error) {
-            var problem = failure('NotSupportedError', 'Native screens decode no audio files: synthesise the sound, or play a file with craft.audio');
+            var decoded = null;
+            try { decoded = decodeWaveAudioData(data); } catch (_) { decoded = null; }
+            if (decoded) {
+                if (typeof success === 'function') success(decoded);
+                return Promise.resolve(decoded);
+            }
+            var problem = failure('NotSupportedError', 'Native screens only decode PCM/float WAV buffers: synthesise the sound, or play compressed files with craft.audio');
             if (typeof error === 'function') error(problem);
             return Promise.reject(problem);
         };
@@ -2422,6 +2519,7 @@ extension CraftWebAudio {
         globalThis.AudioScheduledSourceNode = AudioScheduledSourceNode;
         globalThis.AudioDestinationNode = AudioDestinationNode;
         globalThis.GainNode = GainNode;
+        globalThis.StereoPannerNode = StereoPannerNode;
         globalThis.OscillatorNode = OscillatorNode;
         globalThis.AudioBufferSourceNode = AudioBufferSourceNode;
         globalThis.BiquadFilterNode = BiquadFilterNode;

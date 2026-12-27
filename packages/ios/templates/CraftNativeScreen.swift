@@ -1280,7 +1280,7 @@ final class CraftNativeRenderSurfaces {
 /// uploaded to a texture as it is and drawn to the box's pixels with the
 /// node's filter. The latest frame submitted before the main thread gets to
 /// it is the one shown.
-final class CraftNativeRenderSurfaceView: UIView {
+final class CraftNativeRenderSurfaceView: UIView, UIGestureRecognizerDelegate {
     override class var layerClass: AnyClass { CAMetalLayer.self }
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         craftPointerHitTest(point, with: event) { super.hitTest(point, with: event) }
@@ -1362,17 +1362,29 @@ final class CraftNativeRenderSurfaceView: UIView {
     private var lost = false
     private var destroyed = false
     private var observers: [NSObjectProtocol] = []
+    private lazy var tapGesture = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
+    private lazy var longPressGesture = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
+    private lazy var panGesture = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+    private lazy var pinchGesture = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
+    private var lastPanTranslation = CGPoint.zero
+    private var lastPinchScale: CGFloat = 1
     /// Frames drawn to the layer, for checks.
     private(set) var drawnFrames = 0
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         clipsToBounds = true
+        isUserInteractionEnabled = true
         metalLayer.device = Self.device
         metalLayer.pixelFormat = .bgra8Unorm
         metalLayer.framebufferOnly = false
         metalLayer.isOpaque = true
         metalLayer.contentsGravity = .resize
+        for recognizer in [tapGesture, longPressGesture, panGesture, pinchGesture] {
+            recognizer.delegate = self
+            recognizer.cancelsTouchesInView = false
+            addGestureRecognizer(recognizer)
+        }
         let center = NotificationCenter.default
         observers = [
             center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in self?.lose("background") },
@@ -1383,6 +1395,103 @@ final class CraftNativeRenderSurfaceView: UIView {
     required init?(coder: NSCoder) { nil }
 
     deinit { observers.forEach { NotificationCenter.default.removeObserver($0) } }
+
+    private func hasHandler(_ event: String) -> Bool {
+        guard let handler = handlers[event] else { return false }
+        return !handler.isEmpty
+    }
+
+    private func phaseName(_ state: UIGestureRecognizer.State) -> String {
+        switch state {
+        case .began: return "began"
+        case .changed: return "changed"
+        case .ended: return "ended"
+        default: return "cancelled"
+        }
+    }
+
+    private func surfacePointPayload(_ point: CGPoint) -> [String: Any] {
+        let scale = Double(window?.screen.scale ?? traitCollection.displayScale)
+        let w = max(1.0, Double(bounds.width))
+        let h = max(1.0, Double(bounds.height))
+        let x = Double(point.x)
+        let y = Double(point.y)
+        return [
+            "x": x,
+            "y": y,
+            "nx": x / w,
+            "ny": y / h,
+            "pixelX": x * scale,
+            "pixelY": y * scale,
+            "width": Double(bounds.width),
+            "height": Double(bounds.height),
+            "scale": scale,
+        ]
+    }
+
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === tapGesture { return hasHandler("onTap") }
+        if gestureRecognizer === longPressGesture { return hasHandler("onLongPress") }
+        if gestureRecognizer === panGesture { return hasHandler("onPan") }
+        if gestureRecognizer === pinchGesture { return hasHandler("onPinch") }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        (gestureRecognizer === panGesture && otherGestureRecognizer === pinchGesture)
+            || (gestureRecognizer === pinchGesture && otherGestureRecognizer === panGesture)
+    }
+
+    @objc private func handleTap(_ recognizer: UITapGestureRecognizer) {
+        guard !destroyed, recognizer.state == .ended else { return }
+        fire("onTap", surfacePointPayload(recognizer.location(in: self)))
+    }
+
+    @objc private func handleLongPress(_ recognizer: UILongPressGestureRecognizer) {
+        guard !destroyed else { return }
+        var payload = surfacePointPayload(recognizer.location(in: self))
+        payload["phase"] = phaseName(recognizer.state)
+        fire("onLongPress", payload)
+    }
+
+    @objc private func handlePan(_ recognizer: UIPanGestureRecognizer) {
+        guard !destroyed else { return }
+        let translation = recognizer.translation(in: self)
+        let velocity = recognizer.velocity(in: self)
+        if recognizer.state == .began { lastPanTranslation = .zero }
+        let dx = Double(translation.x - lastPanTranslation.x)
+        let dy = Double(translation.y - lastPanTranslation.y)
+        lastPanTranslation = translation
+        var payload = surfacePointPayload(recognizer.location(in: self))
+        payload["dx"] = dx
+        payload["dy"] = dy
+        payload["tx"] = Double(translation.x)
+        payload["ty"] = Double(translation.y)
+        payload["vx"] = Double(velocity.x)
+        payload["vy"] = Double(velocity.y)
+        payload["phase"] = phaseName(recognizer.state)
+        fire("onPan", payload)
+        if recognizer.state == .ended || recognizer.state == .cancelled || recognizer.state == .failed {
+            lastPanTranslation = .zero
+        }
+    }
+
+    @objc private func handlePinch(_ recognizer: UIPinchGestureRecognizer) {
+        guard !destroyed else { return }
+        if recognizer.state == .began { lastPinchScale = 1 }
+        let current = max(0.01, recognizer.scale)
+        let deltaScale = Double(current / max(0.01, lastPinchScale))
+        lastPinchScale = current
+        var payload = surfacePointPayload(recognizer.location(in: self))
+        payload["pinchScale"] = Double(current)
+        payload["deltaScale"] = deltaScale
+        payload["velocity"] = Double(recognizer.velocity)
+        payload["phase"] = phaseName(recognizer.state)
+        fire("onPinch", payload)
+        if recognizer.state == .ended || recognizer.state == .cancelled || recognizer.state == .failed {
+            lastPinchScale = 1
+        }
+    }
 
     private func fire(_ event: String, _ nativeEvent: [String: Any] = [:]) {
         guard let handler = handlers[event], !handler.isEmpty else { return }
@@ -1568,7 +1677,7 @@ final class CraftNativeRenderSurfaces {
     func unregister(_ name: String, _ view: CraftNativeRenderSurfaceView) {}
 }
 
-final class CraftNativeRenderSurfaceView: UIView {
+final class CraftNativeRenderSurfaceView: UIView, UIGestureRecognizerDelegate {
     struct Frame { let words: Data; let width: Int; let height: Int }
     static let available = false
     static let maximumSide = 8192
