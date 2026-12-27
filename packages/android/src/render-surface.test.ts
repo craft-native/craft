@@ -10,6 +10,9 @@ describe('Android RenderSurface parity', () => {
     expect(template).toContain('globalThis.craft.renderSurface = {')
     expect(template).toContain("type: 'RENDER_SURFACE_PRESENT'")
     expect(template).toContain('"RENDER_SURFACE_PRESENT" ->')
+    expect(template).toContain("type: 'RENDER_SURFACE_PRESENT_REGION'")
+    expect(template).toContain('"RENDER_SURFACE_PRESENT_REGION" ->')
+    expect(template).toContain('fun submitRegion(')
   })
 
   it('registers RenderSurface view factory with lifecycle and gesture handlers', () => {

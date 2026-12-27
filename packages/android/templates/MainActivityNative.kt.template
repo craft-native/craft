@@ -9511,6 +9511,22 @@ class MainActivity : AppCompatActivity() {
                       payload: { surface: surface, width: w, height: h, pixels: bytesToBase64(bytes) }
                     });
                     return true;
+                  },
+                  presentRegion: function(surface, pixels, x, y, width, height) {
+                    if (typeof surface !== 'string' || !surface) throw new TypeError('renderSurface.presentRegion needs a surface name');
+                    var rx = Number(x), ry = Number(y), w = Number(width), h = Number(height);
+                    if (!Number.isInteger(rx) || !Number.isInteger(ry) || rx < 0 || ry < 0 || !Number.isInteger(w) || !Number.isInteger(h) || w < 1 || h < 1 || w > 8192 || h > 8192) {
+                      throw new RangeError('renderSurface.presentRegion bounds must be valid non-negative integers');
+                    }
+                    if (!(pixels instanceof Uint32Array) || pixels.length < w * h) {
+                      throw new TypeError('renderSurface.presentRegion expects a Uint32Array of at least width * height words');
+                    }
+                    var bytes = new Uint8Array(pixels.buffer, pixels.byteOffset, w * h * 4);
+                    globalThis.__stxNativeBridge.postMessage({
+                      type: 'RENDER_SURFACE_PRESENT_REGION',
+                      payload: { surface: surface, x: rx, y: ry, width: w, height: h, pixels: bytesToBase64(bytes) }
+                    });
+                    return true;
                   }
                 };
               }
@@ -10105,6 +10121,23 @@ class MainActivity : AppCompatActivity() {
                         val raw = runCatching { android.util.Base64.decode(encoded, android.util.Base64.DEFAULT) }.getOrNull()
                         if (raw != null && raw.size >= width * height * 4) {
                             target.submit(raw, width, height)
+                        }
+                    }
+                }
+            }
+            "RENDER_SURFACE_PRESENT_REGION" -> {
+                val name = payload.optString("surface")
+                val rx = payload.optInt("x", -1)
+                val ry = payload.optInt("y", -1)
+                val width = payload.optInt("width", 0)
+                val height = payload.optInt("height", 0)
+                val encoded = payload.optString("pixels")
+                if (name.isNotBlank() && rx >= 0 && ry >= 0 && width in 1..8192 && height in 1..8192 && encoded.isNotEmpty()) {
+                    val target = screen.renderSurfaces[name]
+                    if (target != null) {
+                        val raw = runCatching { android.util.Base64.decode(encoded, android.util.Base64.DEFAULT) }.getOrNull()
+                        if (raw != null && raw.size >= width * height * 4) {
+                            target.submitRegion(raw, rx, ry, width, height)
                         }
                     }
                 }
@@ -14410,6 +14443,25 @@ private class CraftNativeRenderSurfaceView(context: Context) : View(context) {
                 bitmap = it
             }
         bmp.setPixels(ints, 0, w, 0, 0, w, h)
+        invalidate()
+        return true
+    }
+
+    fun submitRegion(bytes: ByteArray, rx: Int, ry: Int, rw: Int, rh: Int): Boolean {
+        val bmp = bitmap ?: return false
+        if (destroyed || lost || !holdsName || rx < 0 || ry < 0 || rw < 1 || rh < 1) return false
+        if (rx + rw > bmp.width || ry + rh > bmp.height) return false
+        val count = rw * rh
+        val ints = IntArray(count)
+        for (i in 0 until count) {
+            val o = i shl 2
+            val b0 = bytes[o].toInt() and 0xFF
+            val b1 = bytes[o + 1].toInt() and 0xFF
+            val b2 = bytes[o + 2].toInt() and 0xFF
+            val b3 = bytes[o + 3].toInt() and 0xFF
+            ints[i] = (b3 shl 24) or (b2 shl 16) or (b1 shl 8) or b0
+        }
+        bmp.setPixels(ints, 0, rw, rx, ry, rw, rh)
         invalidate()
         return true
     }
