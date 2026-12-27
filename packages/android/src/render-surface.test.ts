@@ -17,6 +17,7 @@ describe('Android RenderSurface parity', () => {
     expect(template).toContain('class CraftNativeRenderSurfaceView')
     expect(template).toContain('fire("onTap", p)')
     expect(template).toContain('fire("onPress", p)')
+    expect(template).toContain('fire("onDoubleTap"')
     expect(template).toContain('fire("onLongPress"')
     expect(template).toContain('fire("onPan"')
     expect(template).toContain('fire("onPinch"')

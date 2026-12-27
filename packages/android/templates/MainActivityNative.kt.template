@@ -14290,6 +14290,11 @@ private class CraftNativeRenderSurfaceView(context: Context) : View(context) {
             fire("onPress", p)
             return true
         }
+        override fun onDoubleTap(e: android.view.MotionEvent): Boolean {
+            if (destroyed || !hasHandler("onDoubleTap")) return false
+            fire("onDoubleTap", pointPayload(e.x, e.y))
+            return true
+        }
         override fun onLongPress(e: android.view.MotionEvent) {
             if (destroyed || !hasHandler("onLongPress")) return
             fire("onLongPress", pointPayload(e.x, e.y).put("phase", "began"))
