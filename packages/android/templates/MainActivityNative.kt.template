@@ -14291,6 +14291,11 @@ private class CraftNativeRenderSurfaceView(context: Context) : View(context) {
     private var lastWidth = 0
     private var lastHeight = 0
     private var panActive = false
+    private var panTx = 0.0
+    private var panTy = 0.0
+    private var panVx = 0.0
+    private var panVy = 0.0
+    private var panVelocityTracker: android.view.VelocityTracker? = null
 
     private fun hasHandler(name: String): Boolean = !handlers.optString(name).isNullOrBlank()
 
@@ -14336,8 +14341,27 @@ private class CraftNativeRenderSurfaceView(context: Context) : View(context) {
             if (destroyed || !hasHandler("onPan")) return false
             val density = resources.displayMetrics.density.coerceAtLeast(1f)
             val phase = if (!panActive) "began" else "changed"
+            if (!panActive) { panTx = 0.0; panTy = 0.0 }
             panActive = true
-            fire("onPan", pointPayload(e2.x, e2.y).put("dx", (-distanceX / density).toDouble()).put("dy", (-distanceY / density).toDouble()).put("phase", phase))
+            val dx = (-distanceX / density).toDouble()
+            val dy = (-distanceY / density).toDouble()
+            panTx += dx
+            panTy += dy
+            panVelocityTracker?.computeCurrentVelocity(1000)
+            panVx = ((panVelocityTracker?.xVelocity ?: 0f) / density).toDouble()
+            panVy = ((panVelocityTracker?.yVelocity ?: 0f) / density).toDouble()
+            fire("onPan", pointPayload(e2.x, e2.y)
+                .put("dx", dx).put("dy", dy)
+                .put("tx", panTx).put("ty", panTy)
+                .put("vx", panVx).put("vy", panVy)
+                .put("phase", phase))
+            return true
+        }
+        override fun onFling(e1: android.view.MotionEvent?, e2: android.view.MotionEvent, velocityX: Float, velocityY: Float): Boolean {
+            if (destroyed || !hasHandler("onPan")) return false
+            val density = resources.displayMetrics.density.coerceAtLeast(1f)
+            panVx = (velocityX / density).toDouble()
+            panVy = (velocityY / density).toDouble()
             return true
         }
     })
@@ -14361,13 +14385,32 @@ private class CraftNativeRenderSurfaceView(context: Context) : View(context) {
     })
 
     override fun onTouchEvent(event: android.view.MotionEvent): Boolean {
-        val wantsGestures = hasHandler("onTap") || hasHandler("onPress") || hasHandler("onLongPress") || hasHandler("onPan") || hasHandler("onPinch")
+        val wantsGestures = hasHandler("onTap") || hasHandler("onPress") || hasHandler("onDoubleTap") || hasHandler("onLongPress") || hasHandler("onPan") || hasHandler("onPinch")
         if (destroyed || !wantsGestures) return super.onTouchEvent(event)
+        if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
+            panVelocityTracker?.recycle()
+            panVelocityTracker = android.view.VelocityTracker.obtain()
+            panVx = 0.0; panVy = 0.0
+        }
+        panVelocityTracker?.addMovement(event)
         scaleDetector.onTouchEvent(event)
         gestureDetector.onTouchEvent(event)
         if ((event.actionMasked == android.view.MotionEvent.ACTION_UP || event.actionMasked == android.view.MotionEvent.ACTION_CANCEL) && panActive) {
             panActive = false
-            fire("onPan", pointPayload(event.x, event.y).put("dx", 0.0).put("dy", 0.0).put("phase", if (event.actionMasked == android.view.MotionEvent.ACTION_UP) "ended" else "cancelled"))
+            val density = resources.displayMetrics.density.coerceAtLeast(1f)
+            panVelocityTracker?.computeCurrentVelocity(1000)
+            val vx = if (panVx != 0.0) panVx else ((panVelocityTracker?.xVelocity ?: 0f) / density).toDouble()
+            val vy = if (panVy != 0.0) panVy else ((panVelocityTracker?.yVelocity ?: 0f) / density).toDouble()
+            fire("onPan", pointPayload(event.x, event.y)
+                .put("dx", 0.0).put("dy", 0.0)
+                .put("tx", panTx).put("ty", panTy)
+                .put("vx", vx).put("vy", vy)
+                .put("phase", if (event.actionMasked == android.view.MotionEvent.ACTION_UP) "ended" else "cancelled"))
+            panTx = 0.0; panTy = 0.0; panVx = 0.0; panVy = 0.0
+        }
+        if (event.actionMasked == android.view.MotionEvent.ACTION_UP || event.actionMasked == android.view.MotionEvent.ACTION_CANCEL) {
+            panVelocityTracker?.recycle()
+            panVelocityTracker = null
         }
         return true
     }
