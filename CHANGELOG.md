@@ -1,5 +1,22 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.614...v0.0.615)
+
+## 🚀 Features
+
+- **ios**: emit onPress alongside onTap on RenderSurface tap gesture ([9a589ac](https://github.com/craft-native/craft/commit/9a589ac)) _(by Chris Breuer)_
+- **native**: add RenderSurface touch gestures, StereoPannerNode, and WAV decodeAudioData ([f1c8b4e](https://github.com/craft-native/craft/commit/f1c8b4e)) _(by Chris Breuer)_
+
+## 🐛 Bug Fixes
+
+- **macos**: keep a dark material window's titlebar solid ([a32a385](https://github.com/craft-native/craft/commit/a32a385)) _(by Chris Breuer)_
+- **map**: fill every tile of a vector map, and nothing of Apple's over it (#688) ([06c48e1](https://github.com/craft-native/craft/commit/06c48e1)) _(by Chris)_ ([#688](https://github.com/craft-native/craft/issues/688))
+
+## Contributors
+
+- _Chris_
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.613...v0.0.614)
 
 ## 🐛 Bug Fixes
