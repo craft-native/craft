@@ -8376,6 +8376,7 @@ class MainActivity : AppCompatActivity() {
         val capabilityTimeouts = mutableMapOf<String, Runnable>()
         val audio = CraftNativeAudio()
         val sounds = CraftNativeSounds(view.context)
+        val renderSurfaces = mutableMapOf<String, CraftNativeRenderSurfaceView>()
         var motion: CraftNativeMotion? = null
         var barometer: CraftNativeBarometer? = null
         var pedometer: CraftNativePedometer? = null
@@ -8401,6 +8402,8 @@ class MainActivity : AppCompatActivity() {
             active = false
             closing = true
             audio.close()
+            renderSurfaces.values.toList().forEach { it.destroy() }
+            renderSurfaces.clear()
             soundRequestCancellers.values.toList().forEach { it() }
             soundRequestCancellers.clear()
             sounds.close()
@@ -9478,6 +9481,39 @@ class MainActivity : AppCompatActivity() {
                 globalThis.BaseAudioContext = AudioContext;
                 globalThis.AudioBuffer = function() {};
               }
+              if (typeof globalThis.craft !== 'object' || !globalThis.craft) globalThis.craft = {};
+              if (!globalThis.craft.renderSurface) {
+                var B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+                function bytesToBase64(bytes) {
+                  var out = '', len = bytes.length;
+                  for (var i = 0; i < len; i += 3) {
+                    var a = bytes[i], b = i + 1 < len ? bytes[i + 1] : 0, c = i + 2 < len ? bytes[i + 2] : 0;
+                    var n = (a << 16) | (b << 8) | c;
+                    out += B64[(n >> 18) & 63] + B64[(n >> 12) & 63]
+                      + (i + 1 < len ? B64[(n >> 6) & 63] : '=')
+                      + (i + 2 < len ? B64[n & 63] : '=');
+                  }
+                  return out;
+                }
+                globalThis.craft.renderSurface = {
+                  present: function(surface, pixels, width, height) {
+                    if (typeof surface !== 'string' || !surface) throw new TypeError('renderSurface.present needs a surface name');
+                    var w = Number(width), h = Number(height);
+                    if (!Number.isInteger(w) || !Number.isInteger(h) || w < 1 || h < 1 || w > 8192 || h > 8192) {
+                      throw new RangeError('renderSurface.present dimensions must be 1..8192');
+                    }
+                    if (!(pixels instanceof Uint32Array) || pixels.length < w * h) {
+                      throw new TypeError('renderSurface.present expects a Uint32Array of at least width * height words');
+                    }
+                    var bytes = new Uint8Array(pixels.buffer, pixels.byteOffset, w * h * 4);
+                    globalThis.__stxNativeBridge.postMessage({
+                      type: 'RENDER_SURFACE_PRESENT',
+                      payload: { surface: surface, width: w, height: h, pixels: bytesToBase64(bytes) }
+                    });
+                    return true;
+                  }
+                };
+              }
             })()
         """.trimIndent()
         val bridgeFields = """
@@ -9708,6 +9744,7 @@ class MainActivity : AppCompatActivity() {
     private fun capabilityNames(): JSONArray = capabilities.names().apply {
         services.names().forEach { name -> put(name) }
         put("audio")
+        put("renderSurface")
         if (motionSensorsEnabled) put("rawMotionSensors")
         if (barometerEnabled) put("barometer")
         if (pedometerEnabled) put("pedometer")
@@ -10057,6 +10094,21 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             "AUDIO" -> screen.audio.handle(payload)
+            "RENDER_SURFACE_PRESENT" -> {
+                val name = payload.optString("surface")
+                val width = payload.optInt("width", 0)
+                val height = payload.optInt("height", 0)
+                val encoded = payload.optString("pixels")
+                if (name.isNotBlank() && width in 1..8192 && height in 1..8192 && encoded.isNotEmpty()) {
+                    val target = screen.renderSurfaces[name]
+                    if (target != null) {
+                        val raw = runCatching { android.util.Base64.decode(encoded, android.util.Base64.DEFAULT) }.getOrNull()
+                        if (raw != null && raw.size >= width * height * 4) {
+                            target.submit(raw, width, height)
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -11067,6 +11119,18 @@ class MainActivity : AppCompatActivity() {
                 configureContainer(content, style)
                 reconcileChildren(screen, content, children, identity, next, style, previousControls)
             }
+            "RenderSurface" -> (previous as? CraftNativeRenderSurfaceView ?: CraftNativeRenderSurfaceView(this)).apply {
+                handlers = events
+                emit = { handler, nativeEvent ->
+                    send(screen, "EVENT", JSONObject().put("handlerName", handler).put("nativeEvent", nativeEvent))
+                }
+                configure(
+                    name = craftNativeOptionalString(props.opt("surface")).orEmpty(),
+                    opaque = craftNativeBoolean(props.opt("opaque"), true),
+                    linear = craftNativeOptionalString(props.opt("filter")) == "linear",
+                    registry = screen.renderSurfaces,
+                )
+            }
             "Video" -> (previous as? CraftNativeVideoView ?: CraftNativeVideoView(this)).apply {
                 handlers = events
                 emit = { handler, nativeEvent ->
@@ -11731,6 +11795,7 @@ class MainActivity : AppCompatActivity() {
         "imagebackground" -> "ImageBackground"
         "keyboardavoidingview" -> "KeyboardAvoidingView"
         "video" -> "Video"
+        "rendersurface", "render-surface" -> "RenderSurface"
         "map" -> "Map"
         "icon" -> "Icon"
         "scrollview" -> "ScrollView"
@@ -14167,5 +14232,196 @@ internal object CraftNativeImageHttp {
         } finally {
             connection?.disconnect()
         }
+    }
+}
+
+/**
+ * Hardware-accelerated ARGB framebuffer surface for `<RenderSurface>` on Android,
+ * with lifecycle metrics (`onReady`, `onResize`, `onLost`, `onRestored`, `onError`)
+ * and touch gestures (`onTap`/`onPress`, `onLongPress`, `onPan`, `onPinch`) matching iOS.
+ */
+private class CraftNativeRenderSurfaceView(context: Context) : View(context) {
+    var handlers: JSONObject = JSONObject()
+    var emit: ((handler: String, nativeEvent: JSONObject) -> Unit)? = null
+
+    private var surfaceName: String = ""
+    private var registry: MutableMap<String, CraftNativeRenderSurfaceView>? = null
+    private var holdsName: Boolean = false
+    private var linearFilter: Boolean = false
+    private var bitmap: android.graphics.Bitmap? = null
+    private var pixelScratch: IntArray? = null
+    private val paint = android.graphics.Paint().apply { isAntiAlias = false; isFilterBitmap = false }
+    private val destRect = android.graphics.Rect()
+    private var reportedReady = false
+    private var lost = false
+    private var destroyed = false
+    private var lastWidth = 0
+    private var lastHeight = 0
+    private var panActive = false
+
+    private fun hasHandler(name: String): Boolean = !handlers.optString(name).isNullOrBlank()
+
+    private fun fire(event: String, nativeEvent: JSONObject = JSONObject()) {
+        val handler = handlers.optString(event)
+        if (!handler.isNullOrBlank()) emit?.invoke(handler, nativeEvent)
+    }
+
+    private fun pointPayload(x: Float, y: Float): JSONObject {
+        val density = resources.displayMetrics.density.coerceAtLeast(1f)
+        val w = width.coerceAtLeast(1).toFloat()
+        val h = height.coerceAtLeast(1).toFloat()
+        return JSONObject()
+            .put("x", (x / density).toDouble())
+            .put("y", (y / density).toDouble())
+            .put("nx", (x / w).toDouble())
+            .put("ny", (y / h).toDouble())
+            .put("pixelX", x.toDouble())
+            .put("pixelY", y.toDouble())
+            .put("width", (w / density).toDouble())
+            .put("height", (h / density).toDouble())
+            .put("scale", density.toDouble())
+    }
+
+    private val gestureDetector = android.view.GestureDetector(context, object : android.view.GestureDetector.SimpleOnGestureListener() {
+        override fun onSingleTapUp(e: android.view.MotionEvent): Boolean {
+            if (destroyed || (!hasHandler("onTap") && !hasHandler("onPress"))) return false
+            val p = pointPayload(e.x, e.y)
+            fire("onTap", p)
+            fire("onPress", p)
+            return true
+        }
+        override fun onLongPress(e: android.view.MotionEvent) {
+            if (destroyed || !hasHandler("onLongPress")) return
+            fire("onLongPress", pointPayload(e.x, e.y).put("phase", "began"))
+        }
+        override fun onScroll(e1: android.view.MotionEvent?, e2: android.view.MotionEvent, distanceX: Float, distanceY: Float): Boolean {
+            if (destroyed || !hasHandler("onPan")) return false
+            val density = resources.displayMetrics.density.coerceAtLeast(1f)
+            val phase = if (!panActive) "began" else "changed"
+            panActive = true
+            fire("onPan", pointPayload(e2.x, e2.y).put("dx", (-distanceX / density).toDouble()).put("dy", (-distanceY / density).toDouble()).put("phase", phase))
+            return true
+        }
+    })
+
+    private val scaleDetector = android.view.ScaleGestureDetector(context, object : android.view.ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        override fun onScaleBegin(detector: android.view.ScaleGestureDetector): Boolean {
+            if (destroyed || !hasHandler("onPinch")) return false
+            fire("onPinch", pointPayload(detector.focusX, detector.focusY).put("pinchScale", 1.0).put("deltaScale", 1.0).put("phase", "began"))
+            return true
+        }
+        override fun onScale(detector: android.view.ScaleGestureDetector): Boolean {
+            if (destroyed || !hasHandler("onPinch")) return false
+            val delta = detector.scaleFactor.toDouble().coerceIn(0.1, 10.0)
+            fire("onPinch", pointPayload(detector.focusX, detector.focusY).put("pinchScale", delta).put("deltaScale", delta).put("phase", "changed"))
+            return true
+        }
+        override fun onScaleEnd(detector: android.view.ScaleGestureDetector) {
+            if (destroyed || !hasHandler("onPinch")) return
+            fire("onPinch", pointPayload(detector.focusX, detector.focusY).put("pinchScale", 1.0).put("deltaScale", 1.0).put("phase", "ended"))
+        }
+    })
+
+    override fun onTouchEvent(event: android.view.MotionEvent): Boolean {
+        val wantsGestures = hasHandler("onTap") || hasHandler("onPress") || hasHandler("onLongPress") || hasHandler("onPan") || hasHandler("onPinch")
+        if (destroyed || !wantsGestures) return super.onTouchEvent(event)
+        scaleDetector.onTouchEvent(event)
+        gestureDetector.onTouchEvent(event)
+        if ((event.actionMasked == android.view.MotionEvent.ACTION_UP || event.actionMasked == android.view.MotionEvent.ACTION_CANCEL) && panActive) {
+            panActive = false
+            fire("onPan", pointPayload(event.x, event.y).put("dx", 0.0).put("dy", 0.0).put("phase", if (event.actionMasked == android.view.MotionEvent.ACTION_UP) "ended" else "cancelled"))
+        }
+        return true
+    }
+
+    fun configure(name: String, opaque: Boolean, linear: Boolean, registry: MutableMap<String, CraftNativeRenderSurfaceView>) {
+        if (name != surfaceName || this.registry !== registry) {
+            if (holdsName && this.registry?.get(surfaceName) === this) this.registry?.remove(surfaceName)
+            surfaceName = name
+            this.registry = registry
+            if (name.isNotEmpty() && !registry.containsKey(name)) {
+                registry[name] = this
+                holdsName = true
+            } else {
+                holdsName = false
+                if (name.isNotEmpty()) fire("onError", JSONObject().put("code", "DUPLICATE").put("message", "Another RenderSurface on this screen is already named $name"))
+            }
+        }
+        linearFilter = linear
+        paint.isFilterBitmap = linear
+        if (opaque) setBackgroundColor(android.graphics.Color.BLACK)
+        invalidate()
+    }
+
+    private fun metricsPayload(w: Int, h: Int): JSONObject {
+        val density = resources.displayMetrics.density.coerceAtLeast(1f)
+        return JSONObject()
+            .put("width", (w / density).toDouble())
+            .put("height", (h / density).toDouble())
+            .put("scale", density.toDouble())
+            .put("pixelWidth", w)
+            .put("pixelHeight", h)
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (destroyed || w <= 0 || h <= 0) return
+        if (w == lastWidth && h == lastHeight) return
+        lastWidth = w
+        lastHeight = h
+        val first = !reportedReady
+        reportedReady = true
+        fire(if (first) "onReady" else "onResize", metricsPayload(w, h))
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (destroyed || !reportedReady) return
+        if (visibility != View.VISIBLE && !lost) {
+            lost = true
+            fire("onLost", JSONObject().put("reason", "background"))
+        } else if (visibility == View.VISIBLE && lost) {
+            lost = false
+            fire("onRestored", metricsPayload(lastWidth.coerceAtLeast(1), lastHeight.coerceAtLeast(1)))
+        }
+    }
+
+    fun submit(bytes: ByteArray, w: Int, h: Int): Boolean {
+        if (destroyed || lost || !holdsName || w < 1 || h < 1) return false
+        val count = w * h
+        val ints = pixelScratch?.takeIf { it.size == count } ?: IntArray(count).also { pixelScratch = it }
+        for (i in 0 until count) {
+            val o = i shl 2
+            val b0 = bytes[o].toInt() and 0xFF
+            val b1 = bytes[o + 1].toInt() and 0xFF
+            val b2 = bytes[o + 2].toInt() and 0xFF
+            val b3 = bytes[o + 3].toInt() and 0xFF
+            // Uint32Array 0xAARRGGBB in little-endian memory order: [B, G, R, A]
+            ints[i] = (b3 shl 24) or (b2 shl 16) or (b1 shl 8) or b0
+        }
+        val bmp = bitmap?.takeIf { it.width == w && it.height == h }
+            ?: android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888).also {
+                bitmap?.recycle()
+                bitmap = it
+            }
+        bmp.setPixels(ints, 0, w, 0, 0, w, h)
+        invalidate()
+        return true
+    }
+
+    override fun onDraw(canvas: android.graphics.Canvas) {
+        val bmp = bitmap ?: return
+        destRect.set(0, 0, width, height)
+        canvas.drawBitmap(bmp, null, destRect, paint)
+    }
+
+    fun destroy() {
+        if (destroyed) return
+        destroyed = true
+        if (holdsName && registry?.get(surfaceName) === this) registry?.remove(surfaceName)
+        holdsName = false
+        bitmap?.recycle()
+        bitmap = null
+        pixelScratch = null
     }
 }
