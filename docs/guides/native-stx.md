@@ -484,6 +484,17 @@ WebView renderer remains unchanged.
 `Text` supports positive `numberOfLines` values and `ellipsizeMode` (`head`,
 `middle`, `tail`, or `clip`) on both hosts; omitting the line count keeps the
 label intrinsically multiline.
+Give `Text` a `spans` list to draw one paragraph in several styles. Each span
+has `text` and may set `fontWeight`, `fontStyle`, `fontFamily`, `color`, and
+`textDecorationLine`; anything it leaves out comes from the `Text`'s own style.
+A span's `href` must be an `http` or `https` address, and opens when the `Text`
+is also `selectable`. The spans replace the children, which remain the text for
+a host too old to know them:
+
+```html
+<Text selectable :text="reply" :spans="[{ text: 'Run ' }, { text: 'bun test', fontFamily: 'monospace' }]"></Text>
+```
+
 `ActivityIndicator` accepts `color`, `animating`, `hidesWhenStopped`, and
 `size` (`small`, `large`, or a numeric point/unit value). The native host keeps
 the indicator visible when animation is stopped only when `hidesWhenStopped` is

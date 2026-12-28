@@ -35,7 +35,7 @@ final class HostileNumbersUnitTests: XCTestCase {
         "refreshControl", "refreshIndicator", "refreshindicator", "refreshing", "region", "regionAnimated", "repeatCount", "requestHeaders", "resizeMode", "returnKeyType", "rotateEnabled",
         "scale", "scrollEnabled", "scrollEventThrottle", "scrollTarget", "secureTextEntry", "selectable", "selectedDetent",
         "selectedValue", "selectionColor", "sessionId", "sheetDetents", "shimmer", "showsCompass", "showsHorizontalScrollIndicator",
-        "showsScale", "showsUserLocation", "showsVerticalScrollIndicator", "size", "solid", "source", "src", "step",
+        "showsScale", "showsUserLocation", "showsVerticalScrollIndicator", "size", "solid", "source", "spans", "src", "step",
         "stickyHeaderIndices", "stroke", "strokeWidth", "styleUrl", "suggestions", "suggestionsEmptyText", "suggestionsLoading", "suggestionsMaxHeight", "surface", "swipeDirection", "swipeEnabled", "swipeOpen", "swipeReveal",
         "symbol", "testID", "textAnchor",
         "textContentType", "threshold", "thumbColor", "thumbTintColor", "tileOverlay", "tintColor", "title",

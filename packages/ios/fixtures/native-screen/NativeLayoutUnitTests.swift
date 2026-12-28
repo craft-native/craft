@@ -497,6 +497,57 @@ final class NativeLayoutUnitTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(find("arbitrary", below: controller.view)).layer.cornerRadius, 6)
     }
 
+    /// One paragraph in several styles, on the label and on selectable text.
+    func testTextSpansKeepTheirOwnStyles() throws {
+        let spans: [[String: Any]] = [
+            ["text": "Run "], ["text": "loud", "fontWeight": "700"], ["text": " and "],
+            ["text": "code", "fontFamily": "monospace", "color": "#ff0000"], ["text": " then "],
+            ["text": "gone", "textDecorationLine": "line-through"], ["text": " "],
+            ["text": "docs", "href": "https://example.com/a"], ["text": " "], ["text": "bad", "href": "file:///etc/hosts"],
+        ]
+        func node(_ props: [String: Any]) -> [String: Any] {
+            box("root", style: [:], [[
+                "id": "subject", "type": "Text", "props": props.merging(["testID": "subject"]) { $1 },
+                "style": ["fontSize": 16, "lineHeight": 24, "color": "#112233"], "children": ["Plain words"],
+            ]])
+        }
+        for selectable in [false, true] {
+            let controller = screen(node(["spans": spans, "selectable": selectable]))
+            func drawn() throws -> NSAttributedString {
+                let view = try XCTUnwrap(find("subject", below: controller.view))
+                return try XCTUnwrap(selectable ? (view as? UITextView)?.attributedText : (view as? UILabel)?.attributedText)
+            }
+            let text = try drawn()
+            XCTAssertEqual(text.string, "Run loud and code then gone docs bad")
+            func value<T>(_ key: NSAttributedString.Key, of word: String) -> T? {
+                text.attribute(key, at: (text.string as NSString).range(of: word).location, effectiveRange: nil) as? T
+            }
+            func traits(_ word: String) throws -> UIFontDescriptor.SymbolicTraits {
+                let font: UIFont = try XCTUnwrap(value(.font, of: word))
+                return font.fontDescriptor.symbolicTraits
+            }
+            XCTAssertFalse(try traits("Run").contains(.traitBold))
+            XCTAssertTrue(try traits("loud").contains(.traitBold))
+            XCTAssertTrue(try traits("code").contains(.traitMonoSpace))
+            let red: UIColor = try XCTUnwrap(value(.foregroundColor, of: "code"))
+            XCTAssertEqual(red.cgColor.components?.first, 1)
+            let own: UIColor = try XCTUnwrap(value(.foregroundColor, of: "loud"))
+            XCTAssertNotEqual(own.cgColor.components?.first, 1)
+            XCTAssertNotNil(value(.strikethroughStyle, of: "gone") as Int?)
+            XCTAssertNil(value(.strikethroughStyle, of: "Run") as Int?)
+            XCTAssertEqual(value(.link, of: "docs") as URL?, URL(string: "https://example.com/a"))
+            XCTAssertNil(value(.link, of: "bad") as URL?)
+            let paragraph: NSParagraphStyle = try XCTUnwrap(value(.paragraphStyle, of: "loud"))
+            XCTAssertEqual(paragraph.minimumLineHeight, 24, accuracy: 0.5)
+
+            for empty: Any in [[Any](), "nonsense"] {
+                controller.render(node(["spans": empty, "selectable": selectable]))
+                XCTAssertEqual(try drawn().string, "Plain words")
+                XCTAssertFalse((try drawn().attribute(.font, at: 0, effectiveRange: nil) as? UIFont)?.fontDescriptor.symbolicTraits.contains(.traitBold) ?? false)
+            }
+        }
+    }
+
     func testTextPaddingAndLetterSpacing() throws {
         let controller = screen(box("root", style: ["flexDirection": "row", "alignItems": "flex-start", "gap": 8], [
             text("plain", "Planned", style: ["fontSize": 12]),

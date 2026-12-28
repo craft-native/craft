@@ -633,6 +633,18 @@ export interface RefreshControlProps extends BaseProps {
   tintColor?: string
 }
 
+/** Part of a `Text`. It takes the `Text`'s own style and changes only what it names. */
+export interface TextSpan {
+  text: string
+  fontWeight?: TextStyle['fontWeight']
+  fontStyle?: TextStyle['fontStyle']
+  fontFamily?: string
+  color?: string
+  textDecorationLine?: TextStyle['textDecorationLine']
+  /** An `http` or `https` address. It opens when the `Text` is `selectable`. */
+  href?: string
+}
+
 /**
  * Text component props.
  */
@@ -641,6 +653,8 @@ export interface TextProps extends BaseProps {
   style?: StyleValue<TextStyle>
   /** Allow the user to select and copy the rendered text. */
   selectable?: boolean
+  /** One paragraph in several styles, drawn in place of the children. */
+  spans?: readonly TextSpan[]
   /** Number of lines before truncation */
   numberOfLines?: number
   /** Ellipsize mode */
