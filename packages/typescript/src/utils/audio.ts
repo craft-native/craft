@@ -80,8 +80,12 @@ export class AudioManager {
   playBackgroundNoise(type: NoiseType, volume: number = 0.5): void {
     this.stopBackgroundNoise()
 
+    let audioContext: AudioContext | null = null
     try {
-      const audioContext = new (window.AudioContext || (window as any).webkitAudioContext)()
+      audioContext = new (window.AudioContext || (window as any).webkitAudioContext)() as AudioContext
+      // As in playTone: a context starts suspended, and plays nothing until resumed.
+      if (audioContext.state === 'suspended' && typeof audioContext.resume === 'function')
+        audioContext.resume().catch(e => console.error('Failed to resume background noise:', e))
       const gainNode = audioContext.createGain()
       gainNode.gain.value = volume
 
@@ -105,6 +109,7 @@ export class AudioManager {
     }
     catch (e) {
       console.error('Failed to generate background noise:', e)
+      audioContext?.close().catch(() => { /* best effort */ })
     }
   }
 
@@ -203,16 +208,19 @@ export class AudioManager {
     filter.frequency.value = 800
     filter.Q.value = 1
 
-    // LFO for wave motion
+    // LFO for wave motion, on a gain of its own. On the volume's gain it would
+    // add to the volume, and waves would still be heard at volume 0.
     const lfo = audioContext.createOscillator()
     lfo.frequency.value = 0.15
     const lfoGain = audioContext.createGain()
-    lfoGain.gain.value = 0.3
+    lfoGain.gain.value = 0.6
+    const waves = audioContext.createGain()
 
     source.connect(filter)
-    filter.connect(gainNode)
+    filter.connect(waves)
+    waves.connect(gainNode)
     lfo.connect(lfoGain)
-    lfoGain.connect(gainNode.gain)
+    lfoGain.connect(waves.gain)
     gainNode.connect(audioContext.destination)
 
     source.start(0)
