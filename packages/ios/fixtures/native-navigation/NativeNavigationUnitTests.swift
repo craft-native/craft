@@ -2372,6 +2372,20 @@ final class NativeNavigationUnitTests: XCTestCase {
         XCTAssertTrue(shell.isFocusedScreen(try XCTUnwrap(under as? CraftNativeScreenController)))
     }
 
+    func testACoversScriptCanLeaveAndOpenTheNextScreen() async throws {
+        defer { shell.dismissCover(animated: false) }
+        let home = try XCTUnwrap(stack("/"))
+        shell.open("/linked-details", presentation: "cover")
+        let cover = try await awaitCover("the form comes up as a cover")
+        let form = try XCTUnwrap(cover.topViewController as? CraftNativeScreenController)
+        // What a finished form does: both in one step.
+        form.evaluateScript("craft.navigation.back(); craft.navigation.open('/capabilities')")
+        await awaitNoCover("the form closes")
+        await displayWait("the next screen is pushed under it") {
+            home.transitionCoordinator == nil && home.viewControllers.count == 2
+        }
+    }
+
     func testACoverClosesFromItsButtonAndGivesWayToATab() async throws {
         defer { shell.dismissCover(animated: false) }
         let home = try XCTUnwrap(stack("/"))
