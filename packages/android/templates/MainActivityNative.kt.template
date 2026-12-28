@@ -9544,6 +9544,15 @@ class MainActivity : AppCompatActivity() {
                     return Promise.resolve(true);
                   }
                 };
+                globalThis.craft.display = {
+                  keepAwake: function(enabled) {
+                    globalThis.__stxNativeBridge.postMessage({
+                      type: 'DISPLAY_KEEP_AWAKE',
+                      payload: { enabled: !!enabled }
+                    });
+                    return Promise.resolve(true);
+                  }
+                };
               }
             })()
         """.trimIndent()
@@ -10139,6 +10148,13 @@ class MainActivity : AppCompatActivity() {
                         }
                         runCatching { startActivity(android.content.Intent.createChooser(sendIntent, title.ifBlank { "Share" })) }
                     }
+                }
+            }
+            "DISPLAY_KEEP_AWAKE" -> {
+                val enabled = payload.optBoolean("enabled", false)
+                runOnUiThread {
+                    if (enabled) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 }
             }
             "RENDER_SURFACE_PRESENT" -> {

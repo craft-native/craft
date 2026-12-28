@@ -10539,6 +10539,13 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
             return true
         }
         jsContext.setObject(presentShare, forKeyedSubscript: "craftNativeSharePresent" as NSString)
+        let setKeepAwake: @convention(block) (Bool) -> Bool = { enabled in
+            DispatchQueue.main.async {
+                UIApplication.shared.isIdleTimerDisabled = enabled
+            }
+            return true
+        }
+        jsContext.setObject(setKeepAwake, forKeyedSubscript: "craftNativeKeepAwake" as NSString)
         // `craft.renderSurface.present(surface, pixels, width, height)` (#578):
         // a real function, not a message, so a frame's words are copied
         // straight out of the script's Uint32Array where it runs, never
@@ -11395,6 +11402,13 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
                     keep('share', {
                         present: function(payload) {
                             return Promise.resolve(!!craftNativeSharePresent(JSON.stringify(payload || {})));
+                        }
+                    });
+                }
+                if (typeof craftNativeKeepAwake === 'function') {
+                    keep('display', {
+                        keepAwake: function(enabled) {
+                            return Promise.resolve(!!craftNativeKeepAwake(!!enabled));
                         }
                     });
                 }
