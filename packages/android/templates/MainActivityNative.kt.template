@@ -58,7 +58,16 @@ import android.text.TextUtils
 import android.text.TextWatcher
 import android.text.Spannable
 import android.text.SpannableString
+import android.text.SpannableStringBuilder
+import android.text.TextPaint
+import android.text.method.ArrowKeyMovementMethod
+import android.text.method.LinkMovementMethod
+import android.text.style.ForegroundColorSpan
+import android.text.style.MetricAffectingSpan
 import android.text.style.ReplacementSpan
+import android.text.style.StrikethroughSpan
+import android.text.style.URLSpan
+import android.text.style.UnderlineSpan
 import android.util.Log
 import android.util.Base64
 import android.transition.ChangeBounds
@@ -7622,6 +7631,17 @@ private class CraftNativeAudio {
     }
 }
 
+/** `TypefaceSpan` takes a loaded face only from Android 9. */
+private class CraftTypefaceSpan(private val face: Typeface) : MetricAffectingSpan() {
+    override fun updateMeasureState(paint: TextPaint) { paint.typeface = face }
+    override fun updateDrawState(paint: TextPaint) { paint.typeface = face }
+}
+
+/** The text's own style decides a link's color and underline, not the theme. */
+private class CraftLinkSpan(url: String) : URLSpan(url) {
+    override fun updateDrawState(paint: TextPaint) {}
+}
+
 private class CraftTextDecorationSpan(
     private val line: String,
     private val style: String,
@@ -10542,6 +10562,11 @@ class MainActivity : AppCompatActivity() {
                 isFocusable = selectable
                 isFocusableInTouchMode = selectable
                 isLongClickable = selectable
+                val linked = applyTextSpans(this, props.optJSONArray("spans"), style)
+                if (selectable && linked) movementMethod = LinkMovementMethod.getInstance()
+                else if (movementMethod is LinkMovementMethod) {
+                    movementMethod = if (selectable) ArrowKeyMovementMethod.getInstance() else null
+                }
             }
             "StatusBar" -> (previous as? CraftNativeFlexLayout ?: CraftNativeFlexLayout(this)).apply {
                 updateStatusBarProps(screen, props)
@@ -12343,14 +12368,57 @@ class MainActivity : AppCompatActivity() {
         view.addOnLayoutChangeListener(listener)
     }
 
+    private fun transformedText(value: String, style: JSONObject): String = when (craftNativeOptionalString(style.opt("textTransform"))) {
+        "uppercase" -> value.uppercase()
+        "lowercase" -> value.lowercase()
+        "capitalize" -> value.split(' ').joinToString(" ") { word -> word.replaceFirstChar(Char::uppercase) }
+        else -> value
+    }
+
     private fun configureText(view: TextView, value: String, style: JSONObject) {
-        view.text = when (craftNativeOptionalString(style.opt("textTransform"))) {
-            "uppercase" -> value.uppercase()
-            "lowercase" -> value.lowercase()
-            "capitalize" -> value.split(' ').joinToString(" ") { word -> word.replaceFirstChar(Char::uppercase) }
-            else -> value
-        }
+        view.text = transformedText(value, style)
         configureTextStyle(view, style)
+    }
+
+    /**
+     * Draw one paragraph in several styles. Each span takes the Text's own
+     * style and changes only what it names. An empty or malformed list leaves
+     * the plain children to draw. Returns whether any span is a link.
+     */
+    private fun applyTextSpans(view: TextView, spans: JSONArray?, style: JSONObject): Boolean {
+        val text = SpannableStringBuilder()
+        var linked = false
+        for (index in 0 until (spans?.length() ?: 0)) {
+            val span = spans?.optJSONObject(index) ?: continue
+            val words = transformedText(craftNativeOptionalString(span.opt("text")).orEmpty(), style)
+            if (words.isEmpty()) continue
+            val own = JSONObject(style.toString())
+            listOf("fontWeight", "fontStyle", "fontFamily", "color", "textDecorationLine").forEach { key ->
+                if (span.has(key) && !span.isNull(key)) own.put(key, span.opt(key))
+            }
+            val start = text.length
+            text.append(words)
+            fun mark(what: Any) = text.setSpan(what, start, text.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+            mark(CraftTypefaceSpan(textTypeface(own)))
+            val line = craftNativeOptionalString(own.opt("textDecorationLine")).orEmpty()
+            if (line.contains("underline")) mark(UnderlineSpan())
+            if (line.contains("line-through")) mark(StrikethroughSpan())
+            // Text can come from anywhere, so a link in it may only open a web page.
+            val href = craftNativeOptionalString(span.opt("href"))?.takeIf { address ->
+                val uri = Uri.parse(address)
+                uri.scheme?.lowercase() in setOf("http", "https") && !uri.host.isNullOrEmpty()
+            }
+            if (href != null) {
+                linked = true
+                mark(CraftLinkSpan(href))
+            }
+            val spanColor = craftNativeOptionalString(span.opt("color"))?.takeIf { it.isNotBlank() }
+            if (spanColor != null || href != null) {
+                mark(ForegroundColorSpan(color(spanColor.orEmpty(), if (href != null) Color.rgb(33, 150, 243) else defaultTextColor)))
+            }
+        }
+        if (text.isNotEmpty()) view.text = text
+        return linked
     }
 
     /**
@@ -12453,9 +12521,7 @@ class MainActivity : AppCompatActivity() {
         else -> "○"
     }
 
-    private fun configureTextStyle(view: TextView, style: JSONObject) {
-        view.setTextColor(color(craftNativeOptionalString(style.opt("color")).orEmpty(), defaultTextColor))
-        view.setTextSize(TypedValue.COMPLEX_UNIT_SP, craftNativeFiniteFloat(style, "fontSize", 16f))
+    private fun textTypeface(style: JSONObject): Typeface {
         val fontWeight = craftNativeFontWeight(style.opt("fontWeight"))
         val weight = when (fontWeight) {
             "bold" -> 700
@@ -12465,10 +12531,16 @@ class MainActivity : AppCompatActivity() {
         val italic = craftNativeOptionalString(style.opt("fontStyle")) == "italic"
         val family = craftNativeOptionalString(style.opt("fontFamily"))?.takeIf { it.isNotBlank() }
         val base = craftNativeFontFamily(family, bundledFonts)
-        view.typeface = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             Typeface.create(base, weight, italic)
         } else Typeface.create(base, (if (weight >= 600) Typeface.BOLD else Typeface.NORMAL) or
             (if (italic) Typeface.ITALIC else Typeface.NORMAL))
+    }
+
+    private fun configureTextStyle(view: TextView, style: JSONObject) {
+        view.setTextColor(color(craftNativeOptionalString(style.opt("color")).orEmpty(), defaultTextColor))
+        view.setTextSize(TypedValue.COMPLEX_UNIT_SP, craftNativeFiniteFloat(style, "fontSize", 16f))
+        view.typeface = textTypeface(style)
         val textAlign = craftNativeOptionalString(style.opt("textAlign"))
         view.textAlignment = when (textAlign) {
             "left" -> View.TEXT_ALIGNMENT_TEXT_START

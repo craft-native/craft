@@ -13709,13 +13709,13 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
             if let selectable = result as? CraftNativeSelectableTextView {
                 selectable.textContainer.maximumNumberOfLines = max(0, craftNativeInt(number(props["numberOfLines"]) ?? 0))
                 selectable.textContainer.lineBreakMode = textLineBreakMode(props["ellipsizeMode"])
-                configureSelectableText(selectable, text: text, style: style)
+                configureSelectableText(selectable, text: text, spans: textSpans(props["spans"]), style: style)
             } else {
                 let label = result as! UILabel
                 label.numberOfLines = max(0, craftNativeInt(number(props["numberOfLines"]) ?? 0))
                 label.lineBreakMode = textLineBreakMode(props["ellipsizeMode"])
                 (label as? CraftNativeLabel)?.insets = paddingInsets(style)
-                configureText(label, text: text, style: style)
+                configureText(label, text: text, spans: textSpans(props["spans"]), style: style)
             }
         case "Button", "Link":
             let button = result as! UIButton
@@ -16044,7 +16044,41 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         return Double(text).map { CGFloat($0) }
     }
 
-    private func configureText(_ label: UILabel, text: String, style: [String: Any]) {
+    /// The runs of one paragraph. An empty or malformed list leaves the plain children to draw.
+    private func textSpans(_ value: Any?) -> [[String: Any]] {
+        ((value as? [Any]) ?? []).compactMap { $0 as? [String: Any] }.filter { ($0["text"] as? String)?.isEmpty == false }
+    }
+
+    /// Each span takes the Text's own style and changes only what it names.
+    private func spannedText(_ spans: [[String: Any]], style: [String: Any], base: [NSAttributedString.Key: Any]) -> NSAttributedString {
+        let result = NSMutableAttributedString()
+        for span in spans {
+            var own = style
+            for key in ["fontWeight", "fontStyle", "fontFamily", "color", "textDecorationLine"] {
+                if let value = span[key], !(value is NSNull) { own[key] = value }
+            }
+            var attributes = base
+            attributes[.font] = textFont(own, default: .systemFont(ofSize: 16))
+            attributes[.foregroundColor] = color(own["color"]) ?? .label
+            for key in [NSAttributedString.Key.underlineStyle, .underlineColor, .strikethroughStyle, .strikethroughColor] { attributes.removeValue(forKey: key) }
+            addTextDecorationAttributes(own, to: &attributes)
+            if let link = webLink(span["href"]) {
+                attributes[.link] = link
+                attributes[.foregroundColor] = color(span["color"]) ?? .link
+            }
+            result.append(NSAttributedString(string: transformedText(span["text"] as? String ?? "", style: style), attributes: attributes))
+        }
+        return result
+    }
+
+    /// Text can come from anywhere, so a link in it may only open a web page.
+    private func webLink(_ value: Any?) -> URL? {
+        guard let url = (value as? String).flatMap(URL.init(string:)), let scheme = url.scheme?.lowercased(),
+              scheme == "https" || scheme == "http", url.host?.isEmpty == false else { return nil }
+        return url
+    }
+
+    private func configureText(_ label: UILabel, text: String, spans: [[String: Any]] = [], style: [String: Any]) {
         let transformed = transformedText(text, style: style)
         label.textColor = color(style["color"]) ?? .label
         label.font = textFont(style, default: .systemFont(ofSize: 16))
@@ -16078,22 +16112,31 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         }
         let alignment = label.textAlignment
         let lineBreakMode = label.lineBreakMode
-        label.attributedText = attributes.isEmpty ? nil : NSAttributedString(string: transformed, attributes: attributes)
-        if attributes.isEmpty { label.text = transformed }
+        if !spans.isEmpty {
+            label.attributedText = spannedText(spans, style: style, base: attributes)
+        } else {
+            label.attributedText = attributes.isEmpty ? nil : NSAttributedString(string: transformed, attributes: attributes)
+            if attributes.isEmpty { label.text = transformed }
+        }
         // Attributed text brings its own paragraph style, which resets the
         // label's alignment and truncation; set them again over the whole text.
         label.textAlignment = alignment
         label.lineBreakMode = lineBreakMode
     }
 
-    private func configureSelectableText(_ textView: UITextView, text: String, style: [String: Any]) {
+    private func configureSelectableText(_ textView: UITextView, text: String, spans: [[String: Any]] = [], style: [String: Any]) {
         let label = CraftNativeLabel()
         label.numberOfLines = 0
-        configureText(label, text: text, style: style)
+        configureText(label, text: text, spans: spans, style: style)
         textView.attributedText = label.attributedText
         if label.attributedText == nil { textView.text = label.text }
-        textView.font = label.font
-        textView.textColor = label.textColor
+        // Setting either writes over the whole text, spans included.
+        if spans.isEmpty {
+            textView.font = label.font
+            textView.textColor = label.textColor
+        }
+        // A span's own color is already on its link.
+        textView.linkTextAttributes = [:]
         textView.textAlignment = label.textAlignment
         textView.textContainerInset = paddingInsets(style)
         textView.textContainer.lineFragmentPadding = 0

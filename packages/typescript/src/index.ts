@@ -212,6 +212,7 @@ export type {
   StatusBarProps,
   RefreshControlProps,
   TextProps,
+  TextSpan,
   ButtonProps,
   LinkProps,
   TouchableOpacityProps,
