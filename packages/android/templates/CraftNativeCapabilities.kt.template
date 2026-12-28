@@ -2551,6 +2551,20 @@ internal class CraftNativeWebSockets {
             return true
         }
 
+        /**
+         * Why a header may not be sent, or null. The handshake's own headers stay
+         * with this class, and a value cannot start a second header.
+         */
+        fun headerProblem(name: String, value: String): String? {
+            if (!isValidSubprotocol(name)) return "Invalid WebSocket header name"
+            val lower = name.lowercase()
+            if (lower.startsWith("sec-websocket-") || lower in setOf("host", "upgrade", "connection", "content-length", "transfer-encoding")) {
+                return "WebSocket header $name is set by the handshake"
+            }
+            if (value.any { it != '\t' && (it.code < 0x20 || it.code >= 0x7F) }) return "Invalid WebSocket header value"
+            return null
+        }
+
         fun expectedAccept(wsKey: String): String {
             val digest = java.security.MessageDigest.getInstance("SHA-1")
                 .digest((wsKey + WS_GUID).toByteArray(Charsets.US_ASCII))
@@ -2571,6 +2585,7 @@ internal class CraftNativeWebSockets {
         val id: String,
         val uri: java.net.URI,
         val protocols: List<String>,
+        val headers: Map<String, String>,
         @Volatile var socket: java.net.Socket? = null,
         @Volatile var output: java.io.OutputStream? = null,
         val writeLock: Any = Any(),
@@ -2629,7 +2644,24 @@ internal class CraftNativeWebSockets {
                 protocols.add(p)
             }
         }
-        val conn = Connection(id, uri, protocols)
+        val headers = LinkedHashMap<String, String>()
+        val rawHeaders = options?.opt("headers")
+        if (rawHeaders != null && rawHeaders != JSONObject.NULL) {
+            if (rawHeaders !is JSONObject) {
+                completion(CraftNativeCapabilityResult(code = "INVALID_ARGUMENT", message = "WebSocket headers must be an object of strings"))
+                return
+            }
+            for (name in rawHeaders.keys()) {
+                val value = rawHeaders.opt(name) as? String
+                val problem = if (value == null) "WebSocket headers must be an object of strings" else headerProblem(name, value)
+                if (value == null || problem != null) {
+                    completion(CraftNativeCapabilityResult(code = "INVALID_ARGUMENT", message = problem))
+                    return
+                }
+                headers[name] = value
+            }
+        }
+        val conn = Connection(id, uri, protocols, headers)
         if (sockets.putIfAbsent(id, conn) != null) {
             completion(CraftNativeCapabilityResult(code = "INVALID_ARGUMENT", message = "WebSocket needs an id and a valid ws:// or wss:// URL"))
             return
@@ -2810,6 +2842,7 @@ internal class CraftNativeWebSockets {
             if (conn.protocols.isNotEmpty()) {
                 req.append("Sec-WebSocket-Protocol: ").append(conn.protocols.joinToString(", ")).append("\r\n")
             }
+            for ((name, value) in conn.headers) req.append(name).append(": ").append(value).append("\r\n")
             req.append("\r\n")
             synchronized(conn.writeLock) {
                 output.write(req.toString().toByteArray(Charsets.US_ASCII))

@@ -2533,6 +2533,24 @@ bodies, `AbortSignal`, and arbitrary binary bodies are not part of the subset.
 to text fields and files created by `craft.files`. Cookies use the app's
 shared `HTTPCookieStorage`.
 
+Hosts that advertise `webSocket` install a global `WebSocket` for `ws://` and
+`wss://` addresses, with the browser's events and `send` and `close`. The second
+argument is a subprotocol, a list of them, or an object that may also carry
+request headers, since a native screen has no page cookie to sign in with:
+
+```ts
+const socket = new WebSocket('wss://api.example.com/live', {
+  headers: { Authorization: `Bearer ${token}` },
+})
+socket.onmessage = event => apply(JSON.parse(event.data))
+```
+
+Header values must be strings. The handshake's own headers (`Host`, `Upgrade`,
+`Connection`, `Content-Length` and `Sec-WebSocket-*`) and values with control
+characters are refused, and a redirected handshake fails, so the headers only
+reach the address you named. Messages arrive as text. The socket closes with
+its screen; keep one that several screens share in the app script.
+
 `setTimeout` and `clearTimeout` are installed when the context lacks them. The
 callbacks stay in JavaScript, the deadline runs on the main queue, and route
 teardown cancels every pending timer.

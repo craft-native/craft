@@ -11146,9 +11146,13 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
                         this._listeners = { open: [], message: [], error: [], close: [] };
                         this._id = 'ws-' + (++wsSeq);
                         wsInstances[this._id] = this;
-                        var protoList = Array.isArray(protocols) ? protocols : (typeof protocols === 'string' && protocols ? [protocols] : []);
+                        // A page cannot set headers on a socket; a native screen has no cookie to rely on, so it may.
+                        var socketOptions = protocols && typeof protocols === 'object' && !Array.isArray(protocols) ? protocols : { protocols: protocols };
+                        var protoList = Array.isArray(socketOptions.protocols) ? socketOptions.protocols : (typeof socketOptions.protocols === 'string' && socketOptions.protocols ? [socketOptions.protocols] : []);
+                        var openOptions = { id: this._id, url: url, protocols: protoList };
+                        if (socketOptions.headers) openOptions.headers = socketOptions.headers;
                         var self = this;
-                        request('WebSocket', 'open', [{ id: this._id, url: url, protocols: protoList }], true).catch(function(err) {
+                        request('WebSocket', 'open', [openOptions], true).catch(function(err) {
                             if (self.readyState === 3) return;
                             self.readyState = 3;
                             delete wsInstances[self._id];
