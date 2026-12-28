@@ -1,5 +1,43 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.615...v0.0.616)
+
+## 🚀 Features
+
+- **native**: draw one Text in several styles ([4c634ec](https://github.com/craft-native/craft/commit/4c634ec)) _(by Chris Breuer)_
+- **native**: send request headers from a native screen's WebSocket ([8c11c2a](https://github.com/craft-native/craft/commit/8c11c2a)) _(by Chris Breuer)_
+- **native**: add craft.clipboard.writeImage PNG clipboard parity on iOS and Android ([03e297e](https://github.com/craft-native/craft/commit/03e297e)) _(by Chris Breuer)_
+- **native**: add craft.display.keepAwake screen wake-lock parity on iOS and Android ([6414108](https://github.com/craft-native/craft/commit/6414108)) _(by Chris Breuer)_
+- **native**: add craft.share.present native OS share sheet bridge on iOS and Android ([216962f](https://github.com/craft-native/craft/commit/216962f)) _(by Chris Breuer)_
+- **android**: add RenderSurface pan velocity, fling tracking, and onDoubleTap touch gate ([381a3f1](https://github.com/craft-native/craft/commit/381a3f1)) _(by Chris Breuer)_
+- **android**: add RenderSurface presentRegion partial dirty-rect framebuffer upload ([50174d8](https://github.com/craft-native/craft/commit/50174d8)) _(by Chris Breuer)_
+- **render-surface**: add onDoubleTap gesture parity across iOS and Android ([79f61a6](https://github.com/craft-native/craft/commit/79f61a6)) _(by Chris Breuer)_
+- **android**: add RenderSurface framebuffer view with lifecycle and touch gestures ([b8ca730](https://github.com/craft-native/craft/commit/b8ca730)) _(by Chris Breuer)_
+
+## 🐛 Bug Fixes
+
+- **android**: open the next screen when one leaves with animations off ([cf7087c](https://github.com/craft-native/craft/commit/cf7087c)) _(by Chris Breuer)_
+- **android**: keep a screen reader inside a full-screen cover ([bb8b8a0](https://github.com/craft-native/craft/commit/bb8b8a0)) _(by Chris Breuer)_
+- **android**: keep a Text span that is only a space ([f177e94](https://github.com/craft-native/craft/commit/f177e94)) _(by Chris Breuer)_
+- **ios**: serve clipboardWriteImage from the Zig bridge ([dd58a64](https://github.com/craft-native/craft/commit/dd58a64)) _(by Chris Breuer)_
+- **native**: hide a FlatList's empty content once it has rows ([83bfc30](https://github.com/craft-native/craft/commit/83bfc30)) _(by Chris Breuer)_
+- **types**: declare craft.share.present, craft.display and clipboard.writeImage ([2ce6475](https://github.com/craft-native/craft/commit/2ce6475)) _(by Chris Breuer)_
+- **android**: name the Intent's own type in the share sheet ([dff8544](https://github.com/craft-native/craft/commit/dff8544)) _(by Chris Breuer)_
+- **audio**: silence ocean noise at volume 0 and resume suspended contexts ([e024634](https://github.com/craft-native/craft/commit/e024634)) _(by Chris Breuer)_
+- **timer**: keep the exact time left across a pause ([eca492b](https://github.com/craft-native/craft/commit/eca492b)) _(by Chris Breuer)_
+- **updater**: refuse an update file the platform cannot install ([871ea21](https://github.com/craft-native/craft/commit/871ea21)) _(by Chris Breuer)_
+
+## 🧪 Tests
+
+- **ios**: wait for the list before checking its empty content ([6f3c8fb](https://github.com/craft-native/craft/commit/6f3c8fb)) _(by Chris Breuer)_
+- **android**: expect a leaving screen's next open ([885ef31](https://github.com/craft-native/craft/commit/885ef31)) _(by Chris Breuer)_
+- **native**: leave a cover and open the next screen in one step ([ceb5f74](https://github.com/craft-native/craft/commit/ceb5f74)) _(by Chris Breuer)_
+- **android**: compile the image loader without the views that follow it ([e242dae](https://github.com/craft-native/craft/commit/e242dae)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.614...v0.0.615)
 
 ## 🚀 Features
