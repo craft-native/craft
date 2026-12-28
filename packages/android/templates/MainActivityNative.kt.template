@@ -8410,6 +8410,12 @@ class MainActivity : AppCompatActivity() {
         var active = true
         var closing = false
             private set
+        /**
+         * The screen's own script asked for this close. What it opens in the
+         * same step is still on its way here when the screen goes, which is at
+         * once with the system's animations off.
+         */
+        var leaving = false
         private var closed = false
         private val closeWaiters = mutableListOf<() -> Unit>()
         private val closeHandler = Handler(Looper.getMainLooper())
@@ -10057,7 +10063,8 @@ class MainActivity : AppCompatActivity() {
         }
         val payload = message.optJSONObject("payload") ?: JSONObject()
         val type = message.optString("type")
-        if (!screen.active && (!screen.closing || type !in setOf("API_REQUEST", "API_CANCEL", "SYNC_WRITE", "SCREEN_DISPOSED"))) return
+        val fromLeaving = screen.leaving && type == "NAVIGATE_OPEN"
+        if (!screen.active && (!screen.closing || (!fromLeaving && type !in setOf("API_REQUEST", "API_CANCEL", "SYNC_WRITE", "SCREEN_DISPOSED")))) return
         // Timers and frames come many times a second: not worth a log line each.
         if (type != "TIMER" && type != "TIMER_CLEAR" && type != "FRAME" && Log.isLoggable(TAG, Log.DEBUG)) {
             Log.d(TAG, "Native STX $type (${raw.length} chars) for ${screen.route ?: "home"}")
@@ -10151,7 +10158,10 @@ class MainActivity : AppCompatActivity() {
                 screen.blockedRemoval = null
                 bypassingRemovalGuard(blocked.second)
             }
-            "NAVIGATE_BACK" -> if (visibleScreen === screen) back()
+            "NAVIGATE_BACK" -> if (visibleScreen === screen) {
+                back()
+                screen.leaving = screen !in allScreens()
+            }
             "NAVIGATE_POP_TO_ROOT" -> if (visibleScreen === screen) popToRoot()
             "API_REQUEST" -> answerAPI(screen, message, payload)
             "API_CANCEL" -> {

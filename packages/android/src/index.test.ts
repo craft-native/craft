@@ -756,7 +756,7 @@ describe('Craft Android builder', () => {
       expect(nativeActivity).toContain('if (craftNativeOptionalString(style.opt("flexDirection"))?.endsWith("-reverse") == true) desired.reverse()')
       expect(nativeActivity).toContain('val flexDirection = craftNativeOptionalString(style.opt("flexDirection")).orEmpty()')
       expect(nativeActivity).toContain('Unsupported image source')
-      expect(nativeActivity).toContain('"NAVIGATE_BACK" -> if (visibleScreen === screen) back()')
+      expect(nativeActivity).toContain('"NAVIGATE_BACK" -> if (visibleScreen === screen) {')
       expect(nativeActivity).toContain('"NAVIGATE_POP_TO_ROOT" -> if (visibleScreen === screen) popToRoot()')
       expect(nativeActivity).toContain('if (screen !== appScreen) {\n                    payload.keys().forEach')
       expect(nativeActivity).toContain('if (!current.contains(message))')
