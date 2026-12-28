@@ -8,7 +8,10 @@ const nativeActivity = readFileSync(join(import.meta.dir, '../templates/MainActi
 function extractImageHttpObject(): string {
   const start = nativeActivity.indexOf('internal object CraftNativeImageHttp {')
   expect(start).toBeGreaterThan(0)
-  return nativeActivity.slice(start)
+  // The object alone: what follows it in the file needs Android to compile.
+  const end = nativeActivity.indexOf('\n}\n', start)
+  expect(end).toBeGreaterThan(start)
+  return nativeActivity.slice(start, end + 3)
 }
 
 describe('Android CraftNativeImageHttp security and size bounds', () => {
