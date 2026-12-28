@@ -8538,6 +8538,8 @@ class MainActivity : AppCompatActivity() {
         val path: String,
         val underBars: CraftNativeChrome?,
         val underScreens: MutableList<Screen>,
+        /** What the cover is drawn over. A screen reader must not wander into it. */
+        val under: View?,
     )
     private var cover: Cover? = null
     private val tabStacks = mutableListOf<MutableList<Screen>>()
@@ -9180,7 +9182,8 @@ class MainActivity : AppCompatActivity() {
     private fun openCover(match: CraftNativeRouteMatch, props: JSONObject) {
         interruptTabSwipe()
         val bars = coverBars()
-        val opened = Cover(bars, mutableListOf(), match.path, chrome, screens)
+        val opened = Cover(bars, mutableListOf(), match.path, chrome, screens, chrome ?: visibleScreen?.view)
+        opened.under?.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         cover = opened
         chrome = bars
         screens = opened.screens
@@ -9201,6 +9204,7 @@ class MainActivity : AppCompatActivity() {
     private fun closeCover(animated: Boolean = true, done: () -> Unit = {}) {
         val closing = cover ?: return done()
         cover = null
+        closing.under?.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
         val bars = closing.bars
         chrome = closing.underBars
         screens = closing.underScreens
