@@ -209,6 +209,14 @@ function safeFileNameFromUrl(parsed: URL, fallback: string = 'update.bin'): stri
 }
 
 /**
+ * A file no installer here understands. Returning quietly instead would report
+ * the update as done, delete it and restart the version already installed.
+ */
+function unsupportedUpdateFile(downloadPath: string, supported: string[]): Error {
+  return new Error(`Updater: cannot install ${basename(downloadPath)}. Supported on this platform: ${supported.join(', ')}`)
+}
+
+/**
  * Inspect a `.tar.gz` archive before extraction to block Tar-Slip path
  * traversal, absolute paths, and symlinks/hardlinks escaping `targetDir`.
  */
@@ -1115,7 +1123,7 @@ catch (error) {
       })
       return false
     }
-    return false
+    throw unsupportedUpdateFile(downloadPath, ['.exe', '.msi', '.zip'])
   }
 
   private async installLinuxUpdate(): Promise<void> {
@@ -1152,6 +1160,9 @@ catch (error) {
       const appDir = dirname(this.config.appPath)
       await assertSafeTarArchive(downloadPath, appDir)
       await execFileAsync('tar', ['-xzf', downloadPath, '-C', appDir])
+    }
+    else {
+      throw unsupportedUpdateFile(downloadPath, ['.AppImage', '.deb', '.rpm', '.tar.gz'])
     }
   }
 
