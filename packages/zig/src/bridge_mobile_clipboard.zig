@@ -66,9 +66,10 @@ const Id = ?*anyopaque;
 pub const A = struct {
     pub const clipboard_read = "clipboardRead";
     pub const clipboard_write = "clipboardWrite";
+    pub const clipboard_write_image = "clipboardWriteImage";
 };
 
-/// Both `.result`. `clipboardWrite` hands nothing back but is not
+/// All `.result`. `clipboardWrite` hands nothing back but is not
 /// fire-and-forget: Swift resolves it with `true`, and `craft.clipboard.write()`
 /// returns a promise the page awaits. Declaring it `.none` would strand that
 /// caller for the whole request timeout. Desktop's `clipboard/writeText` is
@@ -77,6 +78,7 @@ pub const A = struct {
 pub const capability_actions = [_]capabilities.ActionDecl{
     .{ .name = A.clipboard_read, .reply = .result },
     .{ .name = A.clipboard_write, .reply = .result },
+    .{ .name = A.clipboard_write_image, .reply = .result },
 };
 
 /// The two literal replies. `clipboardRead` answers a *bare* JSON string and
@@ -125,6 +127,8 @@ pub const ClipboardBridge = struct {
             try self.readClipboard();
         } else if (std.mem.eql(u8, action, A.clipboard_write)) {
             try self.writeClipboard(data);
+        } else if (std.mem.eql(u8, action, A.clipboard_write_image)) {
+            try self.writeClipboardImage(data);
         } else {
             return bridge_error.BridgeError.UnknownAction;
         }
@@ -196,7 +200,7 @@ pub const ClipboardBridge = struct {
         };
         defer parsed.deinit();
 
-        const text = try requiredText(parsed.value);
+        const text = try requiredText(parsed.value, "text");
 
         // `putString` builds its NSString with `+stringWithUTF8String:`, which
         // reads a NUL-terminated C string and stops at the first zero byte. A
@@ -215,17 +219,50 @@ pub const ClipboardBridge = struct {
         try putString(self.allocator, text);
         bridge_error.sendResultToJS(self.allocator, A.clipboard_write, reply_true);
     }
+
+    /// Put the picture in `imageBase64` on the pasteboard, with or without the
+    /// `data:image/...;base64,` prefix a canvas gives it.
+    fn writeClipboardImage(self: *Self, data: []const u8) !void {
+        if (!clipboard_enabled) return bridge_error.BridgeError.PermissionDenied;
+
+        var parsed = std.json.parseFromSlice(std.json.Value, self.allocator, data, .{}) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => return bridge_error.BridgeError.InvalidJSON,
+        };
+        defer parsed.deinit();
+
+        const encoded = withoutDataPrefix(try requiredText(parsed.value, "imageBase64"));
+        // An empty string decodes to empty data, and a NUL would cut the
+        // NSString short: neither is a picture.
+        if (encoded.len == 0 or std.mem.indexOfScalar(u8, encoded, 0) != null) {
+            return bridge_error.BridgeError.InvalidParameter;
+        }
+
+        try putImage(self.allocator, encoded);
+        bridge_error.sendResultToJS(self.allocator, A.clipboard_write_image, reply_true);
+    }
 };
 
-/// The `text` field, or the reason it cannot be used. Pure, so the host tests
+/// What follows `data:image/<type>;base64,`, or all of it without one: the
+/// prefix Swift strips with `^data:image/[^;]+;base64,`.
+fn withoutDataPrefix(value: []const u8) []const u8 {
+    const scheme = "data:image/";
+    const marker = ";base64,";
+    if (!std.mem.startsWith(u8, value, scheme)) return value;
+    const end = std.mem.indexOfScalarPos(u8, value, scheme.len, ';') orelse return value;
+    if (end == scheme.len or !std.mem.startsWith(u8, value[end..], marker)) return value;
+    return value[end + marker.len ..];
+}
+
+/// The named string field, or the reason it cannot be used. Pure, so the host tests
 /// can pin the three outcomes that the Swift `as? String` collapsed into one
 /// silent fall-through.
-fn requiredText(payload: std.json.Value) ![]const u8 {
+fn requiredText(payload: std.json.Value, name: []const u8) ![]const u8 {
     const object = switch (payload) {
         .object => |o| o,
         else => return bridge_error.BridgeError.InvalidJSON,
     };
-    const field = object.get("text") orelse return bridge_error.BridgeError.MissingData;
+    const field = object.get(name) orelse return bridge_error.BridgeError.MissingData;
     return switch (field) {
         .string => |s| s,
         else => bridge_error.BridgeError.InvalidParameter,
@@ -374,14 +411,51 @@ fn putString(allocator: std.mem.Allocator, text: []const u8) !void {
     if (!landed) return bridge_error.BridgeError.NativeCallFailed;
 }
 
+/// `-[UIPasteboard setImage:]` with the decoded picture, then evidence that it
+/// landed. A new image always bumps `-changeCount`, so a stationary count is a
+/// write that did not happen.
+fn putImage(allocator: std.mem.Allocator, base64: []const u8) !void {
+    if (!builtin.target.os.tag.isDarwin()) return error.UnsupportedPlatform;
+
+    const pasteboard = try generalPasteboard();
+    const ns_base64 = try objc.createNSString(base64, allocator) orelse
+        return bridge_error.BridgeError.InvalidParameter;
+
+    const NSData = objc.objc_getClass("NSData") orelse return error.ClassNotFound;
+    const sel_alloc = objc.sel_registerName("alloc") orelse return error.SelectorNotFound;
+    const sel_init = objc.sel_registerName("initWithBase64EncodedString:options:") orelse
+        return error.SelectorNotFound;
+    const sel_release = objc.sel_registerName("release") orelse return error.SelectorNotFound;
+    const allocated = objc.msgSendId(NSData, sel_alloc) orelse return bridge_error.BridgeError.NativeCallFailed;
+    // `NSDataBase64DecodingIgnoreUnknownCharacters`, as Swift asks for: some
+    // encoders wrap their lines.
+    const ignore_unknown_characters: c_ulong = 1;
+    const InitFn = *const fn (Id, objc.SEL, Id, c_ulong) callconv(.c) Id;
+    const init: InitFn = @ptrCast(&objc.objc_msgSend);
+    const data = init(allocated, sel_init, ns_base64, ignore_unknown_characters) orelse
+        return bridge_error.BridgeError.InvalidParameter;
+    defer objc.msgSend(data, sel_release);
+
+    const UIImage = objc.objc_getClass("UIImage") orelse return error.ClassNotFound;
+    const sel_image = objc.sel_registerName("imageWithData:") orelse return error.SelectorNotFound;
+    const image = objc.msgSendId1(UIImage, sel_image, data) orelse
+        return bridge_error.BridgeError.InvalidParameter;
+
+    const before = try changeCount(pasteboard);
+    const sel_set = objc.sel_registerName("setImage:") orelse return error.SelectorNotFound;
+    objc.msgSendVoid1(pasteboard, sel_set, image);
+    if (try changeCount(pasteboard) == before) return bridge_error.BridgeError.NativeCallFailed;
+}
+
 const testing = std.testing;
 
 test "the declared actions are the ones the handler serves" {
-    try testing.expectEqual(@as(usize, 2), capability_actions.len);
+    try testing.expectEqual(@as(usize, 3), capability_actions.len);
     try testing.expectEqualStrings(A.clipboard_read, capability_actions[0].name);
     try testing.expectEqualStrings(A.clipboard_write, capability_actions[1].name);
+    try testing.expectEqualStrings(A.clipboard_write_image, capability_actions[2].name);
 
-    // `.result` for both, including the write. A `.none` write would let a
+    // `.result` for all, including the writes. A `.none` write would let a
     // page's `await craft.clipboard.write(x)` sit until the request timeout.
     for (capability_actions) |decl| {
         try testing.expectEqual(capabilities.Reply.result, decl.reply);
@@ -395,6 +469,7 @@ test "the action names match the Swift case labels exactly" {
     // and register the migration as having served an action nobody asked for.
     try testing.expectEqualStrings("clipboardRead", A.clipboard_read);
     try testing.expectEqualStrings("clipboardWrite", A.clipboard_write);
+    try testing.expectEqualStrings("clipboardWriteImage", A.clipboard_write_image);
 }
 
 test "every declared action dispatches to something" {
@@ -436,7 +511,7 @@ test "an absent text field is refused rather than defaulted to empty" {
     var parsed = try std.json.parseFromSlice(std.json.Value, allocator, "{}", .{});
     defer parsed.deinit();
 
-    try testing.expectError(bridge_error.BridgeError.MissingData, requiredText(parsed.value));
+    try testing.expectError(bridge_error.BridgeError.MissingData, requiredText(parsed.value, "text"));
 }
 
 test "a legacy top-level text field does not count as the payload" {
@@ -449,7 +524,7 @@ test "a legacy top-level text field does not count as the payload" {
     );
     defer parsed.deinit();
 
-    try testing.expectError(bridge_error.BridgeError.MissingData, requiredText(parsed.value));
+    try testing.expectError(bridge_error.BridgeError.MissingData, requiredText(parsed.value, "text"));
 }
 
 test "text is read from the field the page actually sends" {
@@ -462,7 +537,7 @@ test "text is read from the field the page actually sends" {
     );
     defer parsed.deinit();
 
-    try testing.expectEqualStrings("hello \"world\"", try requiredText(parsed.value));
+    try testing.expectEqualStrings("hello \"world\"", try requiredText(parsed.value, "text"));
 }
 
 test "an explicitly empty text is a value, not a missing field" {
@@ -473,7 +548,7 @@ test "an explicitly empty text is a value, not a missing field" {
     var parsed = try std.json.parseFromSlice(std.json.Value, allocator, "{\"text\":\"\"}", .{});
     defer parsed.deinit();
 
-    try testing.expectEqualStrings("", try requiredText(parsed.value));
+    try testing.expectEqualStrings("", try requiredText(parsed.value, "text"));
 }
 
 test "a non-string text is refused rather than coerced" {
@@ -488,7 +563,7 @@ test "a non-string text is refused rather than coerced" {
     }) |payload| {
         var parsed = try std.json.parseFromSlice(std.json.Value, allocator, payload, .{});
         defer parsed.deinit();
-        try testing.expectError(bridge_error.BridgeError.InvalidParameter, requiredText(parsed.value));
+        try testing.expectError(bridge_error.BridgeError.InvalidParameter, requiredText(parsed.value, "text"));
     }
 }
 
@@ -525,7 +600,7 @@ test "a payload that is not an object is refused" {
     var parsed = try std.json.parseFromSlice(std.json.Value, allocator, "\"hello\"", .{});
     defer parsed.deinit();
 
-    try testing.expectError(bridge_error.BridgeError.InvalidJSON, requiredText(parsed.value));
+    try testing.expectError(bridge_error.BridgeError.InvalidJSON, requiredText(parsed.value, "text"));
 }
 
 test "malformed payload JSON is reported as such, not as a missing field" {
@@ -593,6 +668,35 @@ test "a disabled clipboard rejects both actions rather than falling silent" {
         bridge_error.BridgeError.PermissionDenied,
         bridge.handleMessage(A.clipboard_write, "{\"text\":\"x\"}"),
     );
+    try testing.expectError(
+        bridge_error.BridgeError.PermissionDenied,
+        bridge.handleMessage(A.clipboard_write_image, "{\"imageBase64\":\"eA==\"}"),
+    );
+}
+
+test "a picture is taken with or without its data prefix" {
+    try testing.expectEqualStrings("eA==", withoutDataPrefix("data:image/png;base64,eA=="));
+    try testing.expectEqualStrings("eA==", withoutDataPrefix("eA=="));
+    // Not that prefix, so not stripped: decoding refuses what is left.
+    for ([_][]const u8{ "data:image/;base64,eA==", "data:text/plain;base64,eA==", "data:image/png,eA==" }) |other| {
+        try testing.expectEqualStrings(other, withoutDataPrefix(other));
+    }
+}
+
+test "a missing, mistyped or empty picture is refused" {
+    var bridge = ClipboardBridge.init(testing.allocator);
+    defer bridge.deinit();
+
+    const cases = [_]struct { []const u8, anyerror }{
+        .{ "{}", bridge_error.BridgeError.MissingData },
+        .{ "{\"imageBase64\":7}", bridge_error.BridgeError.InvalidParameter },
+        .{ "{\"imageBase64\":\"\"}", bridge_error.BridgeError.InvalidParameter },
+        .{ "{\"imageBase64\":\"data:image/png;base64,\"}", bridge_error.BridgeError.InvalidParameter },
+        .{ "{\"imageBase64\":", bridge_error.BridgeError.InvalidJSON },
+    };
+    for (cases) |case| {
+        try testing.expectError(case[1], bridge.handleMessage(A.clipboard_write_image, case[0]));
+    }
 }
 
 test "UIKit work is refused explicitly off Darwin instead of being skipped" {
