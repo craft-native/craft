@@ -47,6 +47,15 @@ fun main() {
     check(cappedEmoji.size == 120) { "expected 120 bytes (30 whole 4-byte codepoints), got \${cappedEmoji.size}" }
     check(String(cappedEmoji, Charsets.UTF_8) == "😀".repeat(30)) { "multi-byte UTF-8 was corrupted" }
 
+    // A screen's own headers cannot replace the handshake's or start a second one.
+    check(WebSocketHelpers.headerProblem("Authorization", "Bearer token") == null)
+    for (name in listOf("Host", "connection", "Upgrade", "Sec-WebSocket-Key", "sec-websocket-accept", "Content-Length", "bad name", "bad:name", "")) {
+        check(WebSocketHelpers.headerProblem(name, "value") != null) { "Accepted header \$name" }
+    }
+    for (value in listOf("one\\r\\nX-Injected: yes", "one\\nX-Injected: yes", "nul\\u0000", "caf\\u00e9")) {
+        check(WebSocketHelpers.headerProblem("Authorization", value) != null) { "Accepted an unsafe header value" }
+    }
+
     println("CraftNativeWebSockets RFC 6455 checks passed")
 }
 `)
@@ -105,9 +114,11 @@ class JSONObject {
         return this
     }
     fun opt(key: String): Any? = map[key]
+    fun keys(): Iterator<String> = map.keys.iterator()
     fun optString(key: String, fallback: String = ""): String = map[key]?.toString() ?: fallback
     fun optInt(key: String, fallback: Int = 0): Int = (map[key] as? Number)?.toInt() ?: fallback
     fun optJSONArray(key: String): JSONArray? = map[key] as? JSONArray
+    companion object { val NULL = Any() }
 }
 
 class JSONArray(private val items: MutableList<Any?> = mutableListOf()) {
@@ -173,6 +184,7 @@ fun main() {
     val ws2HandshakeSeen = CountDownLatch(1)
     val ws2AllowUpgrade = CountDownLatch(1)
     var ws1ClientText: String? = null
+    var ws1Authorization: String? = null
 
     val serverThread = Thread {
         // Connection 1: normal handshake (paused) + echo
@@ -186,6 +198,9 @@ fun main() {
                     if (line.isEmpty()) break
                     if (line.startsWith("Sec-WebSocket-Key:", ignoreCase = true)) {
                         key = line.substringAfter(':').trim()
+                    }
+                    if (line.startsWith("Authorization:", ignoreCase = true)) {
+                        ws1Authorization = line.substringAfter(':').trim()
                     }
                 }
                 ws1HandshakeSeen.countDown()
@@ -245,11 +260,20 @@ fun main() {
                 JSONObject()
                     .put("id", "ws-1")
                     .put("url", "ws://127.0.0.1:\$port/chat")
-                    .put("protocols", JSONArray().put("chat")),
+                    .put("protocols", JSONArray().put("chat"))
+                    .put("headers", JSONObject().put("Authorization", "Bearer craft")),
             ),
         ) { openRes = it }
         check(openRes?.data == true) { "Expected ws-1 open ack, got \$openRes" }
         check(ws1HandshakeSeen.await(5, TimeUnit.SECONDS)) { "Server did not receive ws-1 handshake" }
+
+        check(ws1Authorization == "Bearer craft") { "Expected the screen's header, got \$ws1Authorization" }
+
+        for (headers in listOf<Any>("Bearer craft", JSONObject().put("Host", "other.example"), JSONObject().put("X-Count", 1))) {
+            var refused: CraftNativeCapabilityResult? = null
+            ws.open(JSONArray().put(JSONObject().put("id", "ws-bad").put("url", "ws://127.0.0.1:\$port/bad").put("headers", headers))) { refused = it }
+            check(refused?.code == "INVALID_ARGUMENT") { "Expected INVALID_ARGUMENT, got \$refused" }
+        }
 
         var earlySendRes: CraftNativeCapabilityResult? = null
         ws.send(JSONArray().put("ws-1").put("too-early")) { earlySendRes = it }

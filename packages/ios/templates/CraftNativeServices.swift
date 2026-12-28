@@ -1462,6 +1462,20 @@ final class CraftNativeWebSockets: NSObject, URLSessionWebSocketDelegate {
         }
     }
 
+    /// Why a header may not be sent, or nil. The handshake's own headers stay
+    /// with URLSession, and a value cannot start a second header.
+    static func headerProblem(name: String, value: String) -> String? {
+        guard isValidSubprotocol(name) else { return "Invalid WebSocket header name" }
+        let lower = name.lowercased()
+        if lower.hasPrefix("sec-websocket-") || ["host", "upgrade", "connection", "content-length", "transfer-encoding"].contains(lower) {
+            return "WebSocket header \(name) is set by the handshake"
+        }
+        guard value.unicodeScalars.allSatisfy({ $0.value == 0x09 || ($0.value >= 0x20 && $0.value < 0x7F) }) else {
+            return "Invalid WebSocket header value"
+        }
+        return nil
+    }
+
     private static func boundedCloseReason(_ reason: String) -> Data? {
         guard !reason.isEmpty else { return nil }
         var bytes = Data(reason.utf8)
@@ -1503,6 +1517,19 @@ final class CraftNativeWebSockets: NSObject, URLSessionWebSocketDelegate {
                 validated.append(trimmed)
             }
             request.setValue(validated.joined(separator: ", "), forHTTPHeaderField: "Sec-WebSocket-Protocol")
+        }
+        if let rawHeaders = options["headers"], !(rawHeaders is NSNull) {
+            guard let headers = rawHeaders as? [String: String] else {
+                answer(.failure(CraftNativeActionError(code: "INVALID_ARGUMENT", message: "WebSocket headers must be an object of strings")))
+                return
+            }
+            for (name, value) in headers {
+                if let problem = Self.headerProblem(name: name, value: value) {
+                    answer(.failure(CraftNativeActionError(code: "INVALID_ARGUMENT", message: problem)))
+                    return
+                }
+                request.setValue(value, forHTTPHeaderField: name)
+            }
         }
         started = true
         closedIds.remove(id)
@@ -1590,6 +1617,12 @@ final class CraftNativeWebSockets: NSObject, URLSessionWebSocketDelegate {
                 }
             }
         }
+    }
+
+    /// A handshake is never redirected, as in a browser and on Android, so the
+    /// screen's headers only reach the address it named.
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
     }
 
     func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocolName: String?) {
