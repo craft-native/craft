@@ -1011,6 +1011,18 @@ enum CraftNativeActions {
             }
             UIPasteboard.general.string = text
             return .success(true)
+        case "clipboardWriteImage":
+            guard config.enableClipboard else { return failure("CAPABILITY_DISABLED", "Clipboard is disabled") }
+            guard let raw = body["imageBase64"] as? String else {
+                return failure("INVALID_ARGUMENT", "clipboardWriteImage was called without imageBase64")
+            }
+            let cleaned = raw.replacingOccurrences(of: "^data:image/[^;]+;base64,", with: "", options: .regularExpression)
+            guard let data = Data(base64Encoded: cleaned, options: .ignoreUnknownCharacters),
+                  let image = UIImage(data: data) else {
+                return failure("INVALID_ARGUMENT", "clipboardWriteImage could not decode PNG image data")
+            }
+            UIPasteboard.general.image = image
+            return .success(true)
         case "clipboardRead":
             guard config.enableClipboard else { return failure("CAPABILITY_DISABLED", "Clipboard is disabled") }
             let pasteboard = UIPasteboard.general

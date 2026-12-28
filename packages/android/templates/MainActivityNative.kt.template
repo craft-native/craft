@@ -9553,6 +9553,16 @@ class MainActivity : AppCompatActivity() {
                     return Promise.resolve(true);
                   }
                 };
+                globalThis.craft.clipboard = Object.assign({}, globalThis.craft.clipboard || {}, {
+                  writeImage: function(imageBase64) {
+                    if (typeof imageBase64 !== 'string' || !imageBase64) return Promise.resolve(false);
+                    globalThis.__stxNativeBridge.postMessage({
+                      type: 'CLIPBOARD_WRITE_IMAGE',
+                      payload: { imageBase64: imageBase64 }
+                    });
+                    return Promise.resolve(true);
+                  }
+                });
               }
             })()
         """.trimIndent()
@@ -10155,6 +10165,27 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     if (enabled) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                     else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+            }
+            "CLIPBOARD_WRITE_IMAGE" -> {
+                val raw = payload.optString("imageBase64", "")
+                if (raw.isNotBlank()) {
+                    val cleaned = raw.replace(Regex("^data:image/[^;]+;base64,"), "")
+                    runCatching {
+                        val bytes = android.util.Base64.decode(cleaned, android.util.Base64.DEFAULT)
+                        val dir = java.io.File(cacheDir, "craft_clipboard").apply { mkdirs() }
+                        val outFile = java.io.File(dir, "craft-clipboard-image.png")
+                        outFile.writeBytes(bytes)
+                        runOnUiThread {
+                            val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager ?: return@runOnUiThread
+                            val uri = runCatching {
+                                androidx.core.content.FileProvider.getUriForFile(this, "${packageName}.fileprovider", outFile)
+                            }.getOrNull()
+                            if (uri != null) {
+                                cm.setPrimaryClip(android.content.ClipData.newUri(contentResolver, "Craft Image", uri))
+                            }
+                        }
+                    }
                 }
             }
             "RENDER_SURFACE_PRESENT" -> {

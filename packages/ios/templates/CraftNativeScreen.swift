@@ -10546,6 +10546,18 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
             return true
         }
         jsContext.setObject(setKeepAwake, forKeyedSubscript: "craftNativeKeepAwake" as NSString)
+        let writeClipboardImage: @convention(block) (String) -> Bool = { raw in
+            let cleaned = raw.replacingOccurrences(of: "^data:image/[^;]+;base64,", with: "", options: .regularExpression)
+            guard let data = Data(base64Encoded: cleaned, options: .ignoreUnknownCharacters),
+                  let image = UIImage(data: data) else {
+                return false
+            }
+            DispatchQueue.main.async {
+                UIPasteboard.general.image = image
+            }
+            return true
+        }
+        jsContext.setObject(writeClipboardImage, forKeyedSubscript: "craftNativeClipboardWriteImage" as NSString)
         // `craft.renderSurface.present(surface, pixels, width, height)` (#578):
         // a real function, not a message, so a frame's words are copied
         // straight out of the script's Uint32Array where it runs, never
@@ -11411,6 +11423,15 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
                             return Promise.resolve(!!craftNativeKeepAwake(!!enabled));
                         }
                     });
+                }
+                if (typeof craftNativeClipboardWriteImage === 'function') {
+                    var existingClipboard = craft.clipboard && typeof craft.clipboard === 'object' ? craft.clipboard : {};
+                    keep('clipboard', Object.assign({}, existingClipboard, {
+                        writeImage: function(base64Png) {
+                            if (typeof base64Png !== 'string' || !base64Png) return Promise.resolve(false);
+                            return Promise.resolve(!!craftNativeClipboardWriteImage(base64Png));
+                        }
+                    }));
                 }
                 // shortcuts already has a capability-owned accessor above.
                 // Do not wrap it in keep(): its adopt setter would let a

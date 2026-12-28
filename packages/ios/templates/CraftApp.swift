@@ -6182,6 +6182,14 @@ struct CraftWebView: UIViewRepresentable {
                         return new Promise(function(resolve, reject) {
                             self._callbacks[id] = {resolve: resolve, reject: reject};
                         });
+                    },
+                    writeImage: function(imageBase64) {
+                        var self = window.craft;
+                        var id = 'cb_' + (++self._callbackId);
+                        window.webkit.messageHandlers.craft.postMessage({action: 'clipboardWriteImage', imageBase64: imageBase64, callbackId: id});
+                        return new Promise(function(resolve, reject) {
+                            self._callbacks[id] = {resolve: resolve, reject: reject};
+                        });
                     }
                 },
 

@@ -17,6 +17,8 @@ describe('Android RenderSurface parity', () => {
     expect(template).toContain('"SHARE_SHEET" ->')
     expect(template).toContain('globalThis.craft.display = {')
     expect(template).toContain('"DISPLAY_KEEP_AWAKE" ->')
+    expect(template).toContain('writeImage: function(imageBase64)')
+    expect(template).toContain('"CLIPBOARD_WRITE_IMAGE" ->')
   })
 
   it('registers RenderSurface view factory with lifecycle and gesture handlers', () => {
