@@ -10517,6 +10517,28 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         }
         jsContext.setObject(scheduleTimer, forKeyedSubscript: "craftNativeScheduleTimer" as NSString)
         jsContext.setObject(cancelTimer, forKeyedSubscript: "craftNativeCancelTimer" as NSString)
+        let presentShare: @convention(block) (String) -> Bool = { [weak self] raw in
+            guard let data = raw.data(using: .utf8),
+                  let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return false }
+            var items: [Any] = []
+            if let text = obj["text"] as? String, !text.isEmpty { items.append(text) }
+            if let urlStr = obj["url"] as? String, let url = URL(string: urlStr) { items.append(url) }
+            if let b64 = obj["imageBase64"] as? String,
+               let imgData = Data(base64Encoded: b64),
+               let img = UIImage(data: imgData) { items.append(img) }
+            guard !items.isEmpty else { return false }
+            DispatchQueue.main.async {
+                guard let host = self else { return }
+                let sheet = UIActivityViewController(activityItems: items, applicationActivities: nil)
+                if let pop = sheet.popoverPresentationController {
+                    pop.sourceView = host.view
+                    pop.sourceRect = CGRect(x: host.view.bounds.midX, y: host.view.bounds.midY, width: 1, height: 1)
+                }
+                host.present(sheet, animated: true)
+            }
+            return true
+        }
+        jsContext.setObject(presentShare, forKeyedSubscript: "craftNativeSharePresent" as NSString)
         // `craft.renderSurface.present(surface, pixels, width, height)` (#578):
         // a real function, not a message, so a frame's words are copied
         // straight out of the script's Uint32Array where it runs, never
@@ -11368,6 +11390,13 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
                 // place instead of being sent as a message (#578).
                 if (typeof craftNativeRenderSurfacePresent === 'function') {
                     keep('renderSurface', { present: craftNativeRenderSurfacePresent });
+                }
+                if (typeof craftNativeSharePresent === 'function') {
+                    keep('share', {
+                        present: function(payload) {
+                            return Promise.resolve(!!craftNativeSharePresent(JSON.stringify(payload || {})));
+                        }
+                    });
                 }
                 // shortcuts already has a capability-owned accessor above.
                 // Do not wrap it in keep(): its adopt setter would let a

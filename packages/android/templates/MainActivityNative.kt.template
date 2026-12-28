@@ -9529,6 +9529,21 @@ class MainActivity : AppCompatActivity() {
                     return true;
                   }
                 };
+                globalThis.craft.share = {
+                  present: function(payload) {
+                    var p = payload || {};
+                    globalThis.__stxNativeBridge.postMessage({
+                      type: 'SHARE_SHEET',
+                      payload: {
+                        title: typeof p.title === 'string' ? p.title : '',
+                        text: typeof p.text === 'string' ? p.text : '',
+                        url: typeof p.url === 'string' ? p.url : '',
+                        filename: typeof p.filename === 'string' ? p.filename : ''
+                      }
+                    });
+                    return Promise.resolve(true);
+                  }
+                };
               }
             })()
         """.trimIndent()
@@ -10110,6 +10125,22 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             "AUDIO" -> screen.audio.handle(payload)
+            "SHARE_SHEET" -> {
+                val title = payload.optString("title")
+                val text = payload.optString("text")
+                val url = payload.optString("url")
+                val combined = listOf(text, url).filter { it.isNotBlank() }.joinToString("\n")
+                if (combined.isNotBlank()) {
+                    runOnUiThread {
+                        val sendIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            if (title.isNotBlank()) putExtra(android.content.Intent.EXTRA_SUBJECT, title)
+                            putExtra(android.content.Intent.EXTRA_TEXT, combined)
+                        }
+                        runCatching { startActivity(android.content.Intent.createChooser(sendIntent, title.ifBlank { "Share" })) }
+                    }
+                }
+            }
             "RENDER_SURFACE_PRESENT" -> {
                 val name = payload.optString("surface")
                 val width = payload.optInt("width", 0)
