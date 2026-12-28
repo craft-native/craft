@@ -619,6 +619,24 @@ describe('Item 23: Timer wallclock tracking', () => {
     t.pause()
   })
 
+  it('keeps the exact time left across a pause instead of rounding it up', () => {
+    let now = 1_000_000
+    Timer._setClockForTests(() => now)
+    const t = new Timer(60, () => {/* noop */})
+    for (let i = 0; i < 10; i++) {
+      t.start()
+      now += 1_100
+      t.pause()
+    }
+    expect(t.getTimeRemaining()).toBe(49)
+    t.start()
+    expect((t as unknown as { endAt: number }).endAt).toBe(now + 49_000)
+    t.reset()
+    t.start()
+    expect((t as unknown as { endAt: number }).endAt).toBe(now + 60_000)
+    t.pause()
+  })
+
   it('formatTime never goes negative', () => {
     expect(Timer.formatTime(-99)).toBe('0:00')
     expect(Timer.formatTime(125)).toBe('2:05')
