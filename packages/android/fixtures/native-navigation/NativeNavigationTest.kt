@@ -2113,6 +2113,7 @@ class NativeNavigationTest {
             await("the path comes up as a cover") { coverPath() == "/capabilities" && visiblePath() == "/capabilities" && bars().size == 2 }
             val cover = bars().last()
             assertTrue("the cover's bars are drawn above the app's", onMain { (cover.parent as ViewGroup).indexOfChild(cover) > (base.parent as ViewGroup).indexOfChild(base) })
+            assertEquals("a screen reader stays in the cover", View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS, onMain { base.importantForAccessibility })
             assertEquals("its own stack", 1, stack().size)
             assertEquals("nothing was pushed in the tab", 1, tabStack(0).size)
             await("its first screen has a close button where Back would be") { backLabel(cover) == "Close" }
@@ -2133,6 +2134,7 @@ class NativeNavigationTest {
             // Back at its first screen closes it; underneath is as it was left.
             systemBack()
             await("Back at the cover's first screen closes it") { coverPath() == null && bars().size == 1 && visiblePath() == under }
+            assertEquals("and reaches the app again", View.IMPORTANT_FOR_ACCESSIBILITY_AUTO, onMain { base.importantForAccessibility })
             assertSame(base, bars().single())
             assertEquals(1, tabStack(0).size)
 
