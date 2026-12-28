@@ -89,6 +89,8 @@ class NativeTextSpansTest {
                 assertTrue(view.movementMethod is LinkMovementMethod)
                 assertTrue(view.isTextSelectable)
 
+                assertEquals("a null b", draw(""","spans":[{"text":"a"},{"text":" "},{"text":"null","fontFamily":"monospace"},{"text":" b"},{"text":null}]""").text.toString())
+
                 val plain = draw(""","selectable":true""")
                 assertEquals("Plain words", plain.text.toString())
                 assertFalse(plain.movementMethod is LinkMovementMethod)
