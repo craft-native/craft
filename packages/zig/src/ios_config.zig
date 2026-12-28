@@ -655,6 +655,7 @@ pub fn gateFor(action: []const u8) ?Feature {
         .{ "classifyImage", .ml_kit },
         .{ "clipboardRead", .clipboard },
         .{ "clipboardWrite", .clipboard },
+        .{ "clipboardWriteImage", .clipboard },
         .{ "createCalendarEvent", .calendar },
         .{ "dbExecute", .local_database },
         .{ "dbQuery", .local_database },
