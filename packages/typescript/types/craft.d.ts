@@ -9,6 +9,14 @@ declare global {
   }
 }
 
+/** The system's share sheet. */
+export interface CraftShare {
+  /** Share text from a web view. */
+  (text: string, title?: string): Promise<boolean>;
+  /** Share from a native screen, on iOS and Android. Resolves once the sheet was asked for. */
+  present?(payload: { title?: string; text?: string; url?: string; filename?: string }): Promise<boolean>;
+}
+
 export interface CraftBridge {
   /** macOS WebView screen, native window, and page capture. */
   screenCapture?: {
@@ -155,7 +163,7 @@ export interface CraftBridge {
    * @param text - Text to share
    * @param title - Optional title
    */
-  share(text: string, title?: string): Promise<boolean>;
+  share: CraftShare;
 
   /**
    * Log message to native console (Xcode/Logcat)
@@ -610,6 +618,24 @@ export interface CraftBridge {
      * @returns Clipboard text
      */
     read(): Promise<string>;
+
+    /**
+     * Copy a picture. Native screens on iOS and Android have it.
+     * @param imageBase64 - A PNG in Base64, with or without its `data:` prefix
+     * @returns Whether the picture was handed over
+     */
+    writeImage?(imageBase64: string): Promise<boolean>;
+  };
+
+  // ==================== Display ====================
+
+  /** Native screens on iOS and Android have it. */
+  display?: {
+    /**
+     * Keep the screen on, or let it sleep again.
+     * @returns Whether the request was handed over
+     */
+    keepAwake(enabled: boolean): Promise<boolean>;
   };
 
   // ==================== Database ====================
