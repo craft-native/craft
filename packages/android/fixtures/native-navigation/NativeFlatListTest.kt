@@ -421,6 +421,29 @@ class NativeFlatListTest {
         }
     }
 
+    /** Empty content stands in for the rows, so it goes once there is one and comes back without any. */
+    @Test
+    fun emptyContentShowsOnlyWithoutRows() {
+        val context = instrumentation.targetContext
+        val renders = AtomicInteger()
+        fun node(key: String, role: String): JSONObject = JSONObject()
+            .put("type", "Text")
+            .put("props", JSONObject().put("key", key).put("listRole", role))
+            .put("children", JSONArray().put(key))
+        lateinit var list: CraftNativeFlatList
+        instrumentation.runOnMainSync {
+            list = CraftNativeFlatList(context)
+            attach(list)
+        }
+        for ((rows, count) in listOf(listOf<String>() to 2, listOf("ada") to 2, listOf("ada", "ben") to 3, listOf<String>() to 2)) {
+            val nodes = listOf(node("header", "header")) + rows.map { node(it, "item") } + node("empty", "empty")
+            instrumentation.runOnMainSync {
+                list.apply(nodes, false, 1, false, 0.1, renderer(context, renders), { _ -> }, { _ -> }, null)
+            }
+            awaitCount(list, count)
+        }
+    }
+
     /**
      * #523: what floats over the end of a list gets room below the last row,
      * and only there: the list's viewport and its other rows are untouched.

@@ -673,6 +673,10 @@ final class CraftNativeFlatList: UICollectionView, UICollectionViewDelegateFlowL
             }
             return Item(identity: identity, node: node, signature: signature, isChrome: role != nil && role != "item")
         }
+        // What stands in for the rows goes once there is one.
+        if next.contains(where: { !$0.isChrome }) {
+            next.removeAll { ($0.node["props"] as? [String: Any])?["listRole"] as? String == "empty" }
+        }
         if inverted { next.reverse() }
         // Reapplying an identical keyed tree during a timer or badge update
         // must not reconfigure cells, invalidate self-sizing, or reset a drag,

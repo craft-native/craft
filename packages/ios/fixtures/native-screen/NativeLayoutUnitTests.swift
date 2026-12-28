@@ -497,6 +497,26 @@ final class NativeLayoutUnitTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(find("arbitrary", below: controller.view)).layer.cornerRadius, 6)
     }
 
+    /// Empty content stands in for the rows, so it goes once there is one and comes back without any.
+    func testListShowsEmptyContentOnlyWithoutRows() throws {
+        func list(_ rows: [String]) -> [String: Any] {
+            box("root", style: ["flex": 1], [[
+                "id": "list", "type": "FlatList", "props": ["testID": "list"], "style": ["flex": 1],
+                "children": [text("header", "People", props: ["listRole": "header"])]
+                    + rows.map { text($0, $0, props: ["listRole": "item"]) }
+                    + [text("empty", "Nobody here", props: ["listRole": "empty"])],
+            ]])
+        }
+        let controller = screen(list([]))
+        for (rows, count) in [([], 2), (["ada"], 2), (["ada", "ben"], 3), ([], 2)] as [([String], Int)] {
+            controller.render(list(rows))
+            controller.view.layoutIfNeeded()
+            let view = try XCTUnwrap(find("list", below: controller.view) as? CraftNativeFlatList)
+            XCTAssertEqual(view.numberOfItems(inSection: 0), count, "\(rows)")
+            XCTAssertEqual(find("empty", below: controller.view) != nil, rows.isEmpty, "\(rows)")
+        }
+    }
+
     /// One paragraph in several styles, on the label and on selectable text.
     func testTextSpansKeepTheirOwnStyles() throws {
         let spans: [[String: Any]] = [

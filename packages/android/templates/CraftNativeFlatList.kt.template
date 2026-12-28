@@ -516,6 +516,10 @@ internal class CraftNativeFlatList(context: Context) : RecyclerView(context) {
             val version = if (nodeId.isNotEmpty()) versionOf?.invoke(nodeId) else null
             val signature = if (version != null) "v:$version" else node.toString()
             Item(unique, node, signature, role.isNotBlank() && role != "item")
+        }.let { items ->
+            // What stands in for the rows goes once there is one.
+            if (items.all { it.chrome }) items
+            else items.filterNot { it.node.optJSONObject("props")?.optString("listRole") == "empty" }
         }.let { if (inverted) it.reversed() else it }
 
         val oldIds = submittedIds
