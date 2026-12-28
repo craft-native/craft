@@ -498,7 +498,7 @@ final class NativeLayoutUnitTests: XCTestCase {
     }
 
     /// Empty content stands in for the rows, so it goes once there is one and comes back without any.
-    func testListShowsEmptyContentOnlyWithoutRows() throws {
+    func testListShowsEmptyContentOnlyWithoutRows() async throws {
         func list(_ rows: [String]) -> [String: Any] {
             box("root", style: ["flex": 1], [[
                 "id": "list", "type": "FlatList", "props": ["testID": "list"], "style": ["flex": 1],
@@ -508,12 +508,16 @@ final class NativeLayoutUnitTests: XCTestCase {
             ]])
         }
         let controller = screen(list([]))
-        for (rows, count) in [([], 2), (["ada"], 2), (["ada", "ben"], 3), ([], 2)] as [([String], Int)] {
+        for rows in [[], ["ada"], ["ada", "ben"], []] as [[String]] {
             controller.render(list(rows))
-            controller.view.layoutIfNeeded()
+            await settle(controller)
             let view = try XCTUnwrap(find("list", below: controller.view) as? CraftNativeFlatList)
-            XCTAssertEqual(view.numberOfItems(inSection: 0), count, "\(rows)")
-            XCTAssertEqual(find("empty", below: controller.view) != nil, rows.isEmpty, "\(rows)")
+            // A removed row's view can wait, hidden, in a cell kept for reuse. Only cells on screen count.
+            let shown = ["header", "ada", "ben", "empty"].filter { key in
+                view.visibleCells.contains { find(key, below: $0) != nil }
+            }
+            XCTAssertEqual(shown, ["header"] + (rows.isEmpty ? ["empty"] : rows))
+            XCTAssertEqual(view.numberOfItems(inSection: 0), shown.count, "\(rows)")
         }
     }
 
