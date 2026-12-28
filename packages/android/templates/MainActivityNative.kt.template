@@ -12390,7 +12390,8 @@ class MainActivity : AppCompatActivity() {
         var linked = false
         for (index in 0 until (spans?.length() ?: 0)) {
             val span = spans?.optJSONObject(index) ?: continue
-            val words = transformedText(craftNativeOptionalString(span.opt("text")).orEmpty(), style)
+            // The words as they are: a lone space, or `null` written in code, is text too.
+            val words = transformedText(span.opt("text") as? String ?: "", style)
             if (words.isEmpty()) continue
             val own = JSONObject(style.toString())
             listOf("fontWeight", "fontStyle", "fontFamily", "color", "textDecorationLine").forEach { key ->
