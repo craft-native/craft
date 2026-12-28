@@ -10172,7 +10172,7 @@ class MainActivity : AppCompatActivity() {
                 if (combined.isNotBlank()) {
                     runOnUiThread {
                         val sendIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                            type = "text/plain"
+                            this.type = "text/plain"
                             if (title.isNotBlank()) putExtra(android.content.Intent.EXTRA_SUBJECT, title)
                             putExtra(android.content.Intent.EXTRA_TEXT, combined)
                         }
