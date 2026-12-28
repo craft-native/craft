@@ -1983,6 +1983,8 @@ writeFileSync(join(dir, 'ios-permissions.json'), JSON.stringify({ version: 1, ma
     expect(activities).toContain('activities.first(where: { $0.id == id })')
     expect(activities).toContain('activities.first(where: { $0.attributes.activityId == key })')
     expect(activities).toContain('guard let number = craftNativeNumber(body[key]), number.doubleValue.isFinite else { return nil }')
+    expect(activities).toContain('#if compiler(>=6.2)\n        case .pending: return "pending"\n        #endif')
+    expect(activities).not.toContain('#if compiler(>=6.0)\n        case .pending:')
     expect(actions).toContain('values.append("liveActivities")')
     expect(actions).toContain('case ("LiveActivities", _):')
     expect(widget).toContain('Text(timerInterval:')
