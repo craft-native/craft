@@ -2149,6 +2149,20 @@ class NativeNavigationTest {
             }
             await("the close button closes the cover") { coverPath() == null && bars().size == 1 && visiblePath() == under }
 
+            // Its own script can leave and go on in one step: what a finished form does.
+            open("/capabilities", "cover")
+            await("the cover is up for its script") { coverPath() == "/capabilities" && visiblePath() == "/capabilities" }
+            val form = requireNotNull(onMain { field("visibleScreen") })
+            val isolate = member(form, "isolate") as androidx.javascriptengine.JavaScriptIsolate
+            fun evaluate(source: String): String = isolate.evaluateJavaScriptAsync(source).get(5, java.util.concurrent.TimeUnit.SECONDS)
+            await("the cover's script is up") { evaluate("typeof globalThis.craft?.navigation?.open") == "function" }
+            evaluate("craft.navigation.back(); craft.navigation.open('/linked-details'); 'ok'")
+            await("the cover closes and the next screen is pushed under it") {
+                coverPath() == null && bars().size == 1 && tabStack(0).size == 2 && visiblePath() == "/linked-details"
+            }
+            systemBack()
+            await("Back from there is the screen the cover was over") { tabStack(0).size == 1 && visiblePath() == under }
+
             // A tab is under the cover: opening one closes it and shows the tab.
             open("/capabilities", "cover")
             await("the cover is up a third time") { coverPath() == "/capabilities" && bars().size == 2 }
