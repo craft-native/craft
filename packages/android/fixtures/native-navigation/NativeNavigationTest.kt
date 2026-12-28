@@ -2162,6 +2162,13 @@ class NativeNavigationTest {
             await("the cover closes and the next screen is pushed under it") {
                 coverPath() == null && bars().size == 1 && tabStack(0).size == 2 && visiblePath() == "/linked-details"
             }
+            // The same from a pushed screen.
+            val pushed = member(requireNotNull(onMain { field("visibleScreen") }), "isolate") as androidx.javascriptengine.JavaScriptIsolate
+            await("the pushed screen's script is up") {
+                pushed.evaluateJavaScriptAsync("typeof globalThis.craft?.navigation?.open").get(5, java.util.concurrent.TimeUnit.SECONDS) == "function"
+            }
+            pushed.evaluateJavaScriptAsync("craft.navigation.back(); craft.navigation.open('/capabilities'); 'ok'")
+            await("the pushed screen gives way to the next one") { tabStack(0).size == 2 && visiblePath() == "/capabilities" }
             systemBack()
             await("Back from there is the screen the cover was over") { tabStack(0).size == 1 && visiblePath() == under }
 
