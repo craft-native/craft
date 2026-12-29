@@ -39,3 +39,29 @@ for inset in [18, 18, 12] {
     rmSync(dir, { recursive: true, force: true })
   }
 }, 65_000)
+
+test.skipIf(process.platform !== 'darwin')('a packaged app places its traffic lights from the JSON it ships with', () => {
+  const source = readFileSync(join(import.meta.dir, '../templates/CraftMacApplication.swift'), 'utf8')
+  const parse = source.match(/^ {8}func trafficLightInset\([\s\S]+?^ {8}\}/m)?.[0]
+  expect(parse).toBeDefined()
+  expect(source).toContain('packaged: packaged["trafficLights"]')
+  const dir = mkdtempSync(join(tmpdir(), 'craft-button-inset-'))
+  try {
+    const fixture = join(dir, 'check.swift')
+    writeFileSync(fixture, `
+import Foundation
+${parse}
+let json = try! JSONSerialization.jsonObject(with: Data(#"{"trafficLights":[16,17.5],"short":[16]}"#.utf8)) as! [String: Any]
+func pair(_ flag: String, _ value: Any?) -> [Double]? { trafficLightInset(flag: flag, packaged: value) as? [Double] }
+precondition(pair("", json["trafficLights"]) == [16, 17.5], "packaged array")
+precondition(pair("18, 20", json["trafficLights"]) == [18, 20], "the flag wins")
+precondition(pair("[18,20]", nil) == [18, 20], "bracketed flag")
+precondition(pair("", nil) == nil && pair("", json["short"]) == nil && pair("nonsense", nil) == nil, "no inset")
+`)
+    const result = Bun.spawnSync(['xcrun', 'swift', fixture], { stdout: 'pipe', stderr: 'pipe', timeout: 60_000 })
+    expect({ code: result.exitCode, message: result.stdout.toString() + result.stderr.toString() }).toMatchObject({ code: 0 })
+  }
+  finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}, 65_000)

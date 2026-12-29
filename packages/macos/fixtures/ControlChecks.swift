@@ -619,6 +619,16 @@ final class EscapeClosingWindow: NSWindow, CraftMacEscapeClosing {
         let large = renderer.boxes["sections"]!.control as! NSSegmentedControl
         require(large.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua, "Native controls did not inherit the dark surface")
         require(large.controlSize == .large && (renderer.boxes["secret"]!.control as? NSSecureTextField)?.controlSize == .large, "Form control sizes were ignored")
+        renderer.render(node("root", "View", ["width": 400, "height": 200], [
+            node("find", "TextInput", ["width": 216, "height": 26], props: ["type": "search", "placeholder": "Search"]),
+            node("name", "TextInput", ["width": 216, "height": 26], props: ["placeholder": "Name"]),
+        ]))
+        renderer.root.layoutSubtreeIfNeeded()
+        let find = renderer.boxes["find"]!, search = find.control as! NSSearchField
+        // AppKit draws a search field's ends a point outside its frame, and its focus ring further out still.
+        require(search.frame.minX == 1 && search.frame.maxX == find.bounds.width - 1 && search.frame.height == find.bounds.height, "A search field has no room for its border: \(search.frame) in \(find.bounds)")
+        require(!find.clipsToBounds && find.layer?.masksToBounds != true, "A search field's focus ring is cut off")
+        require(renderer.boxes["name"]!.clipsToBounds, "A plain field stopped clipping to its box")
         renderer.render(form("keys", slider: 0.3, date: "2026-10-12"))
         let segments = renderer.boxes["sections"]!.control as! NSSegmentedControl
         let slider = renderer.boxes["zoom"]!.control as! NSSlider

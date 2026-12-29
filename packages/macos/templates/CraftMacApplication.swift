@@ -2394,6 +2394,12 @@ final class CraftMacStatusItem: NSObject {
         let packaged = packagedURL
             .flatMap { try? Data(contentsOf: $0) }
             .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+        /// `--traffic-lights 16,16` while developing. A packaged app keeps the pair in its JSON as an array of numbers.
+        func trafficLightInset(flag: String, packaged: Any?) -> [Any]? {
+            let typed = flag.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: CharacterSet(charactersIn: " []"))) }
+            let pair = typed.count == 2 ? typed : (packaged as? [NSNumber])?.map(\.doubleValue) ?? []
+            return pair.count == 2 ? pair : nil
+        }
         func argument(_ flag: String, key: String? = nil, fallback: String = "", allowFlag: Bool = true) -> String {
             if allowFlag, let index = CommandLine.arguments.firstIndex(of: flag), CommandLine.arguments.indices.contains(index + 1) { return CommandLine.arguments[index + 1] }
             if let key, let value = packaged[key] { return String(describing: value) }
@@ -2450,8 +2456,7 @@ final class CraftMacStatusItem: NSObject {
         application.menuBarOnly = (allowCliOverrides && CommandLine.arguments.contains("--menu-bar-only")) || packaged["menuBarOnly"] as? Bool == true
         application.declaredStatusItems = packaged["statusItems"] as? [[String: Any]] ?? []
         application.declaredShortcuts = packaged["globalShortcuts"] as? [[String: Any]] ?? []
-        let lights = argument("--traffic-lights", key: "trafficLights").split(separator: ",").compactMap { Double($0.trimmingCharacters(in: CharacterSet(charactersIn: " []"))) }
-        if lights.count == 2 { application.trafficLights = lights }
+        application.trafficLights = trafficLightInset(flag: argument("--traffic-lights"), packaged: packaged["trafficLights"])
         for (flag, key) in [("--width", "width"), ("--height", "height"), ("--min-width", "minWidth"), ("--min-height", "minHeight")] {
             if let value = Double(argument(flag, key: key)), value.isFinite, value > 0 { application.mainWindowOptions[key] = value }
         }

@@ -1340,7 +1340,8 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         // AppKit views may draw their entire visibleRect, which can extend
         // through adjacent panes on newer macOS releases. Native controls
         // stay inside their authored boxes unless overflow is explicit.
-        clipsToBounds = style["overflow"] as? String != "visible"
+        // A search field draws its focus ring around itself, which this box would cut off.
+        clipsToBounds = style["overflow"] as? String != "visible" && props["type"] as? String != "search"
         if let container = control as? CraftMacFlow { container.clipsToBounds = clipsToBounds }
         layer?.masksToBounds = clipsToBounds || (number(style["borderRadius"]) ?? 0) > 0
         let legacyShadow = style["boxShadow"] == nil ? (number(style["shadowOpacity"]) ?? 0) : 0
@@ -2713,6 +2714,9 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             // A button's natural size is its bezel's. macOS 15 keeps a margin around the bezel inside the button's
             // frame, so a frame the size of the box would leave the title that much less room.
             button.frame = button.frame(forAlignmentRect: bounds)
+        } else if let search = control as? NSSearchField {
+            // AppKit draws the ends of a search field's border a point outside its frame, and reports no insets for it.
+            search.frame = bounds.insetBy(dx: min(1, bounds.width / 2), dy: 0)
         } else { control?.frame = bounds }
         material?.frame = bounds
         // A visual effect view ignores its layer's corner radius; a stretchable mask rounds it (as the tray popover does).
