@@ -127,4 +127,38 @@ describe('waiting for Main and re-running what never started', () => {
     expect(taken.reruns).toEqual([])
     await expect(accept(sha, github([starved], { refuse: 'forbidden' }).actions)).rejects.toThrow('Resource not accessible')
   })
+
+  test('keeps tracking an observed run even if the workflow list endpoint transiently omits it', async () => {
+    let poll = 0
+    let fetchedById = 0
+    const reruns: number[] = []
+    const states: { run: Run, jobs: RunJob[] }[] = [
+      { run: run({ id: 10, status: 'queued', conclusion: null, run_attempt: 1 }), jobs: [] },
+      { run: run({ id: 10, status: 'completed', conclusion: 'failure', run_attempt: 1 }), jobs: starved },
+      // Transiently missing from /runs after rerun-failed-jobs while attempt 2 queues.
+      { run: run({ id: 10, status: 'queued', conclusion: null, run_attempt: 2 }), jobs: [] },
+      { run: run({ id: 10, status: 'completed', conclusion: 'success', run_attempt: 2 }), jobs: passed },
+    ]
+    const actions: Actions = {
+      runs: async () => {
+        const index = Math.min(poll++, states.length - 1)
+        // Simulate GitHub dropping the run from the list response on polls 2 and 3.
+        if (index >= 2) return []
+        return [states[index]!.run]
+      },
+      jobs: async current => states[(current.run_attempt ?? 1) === 1 ? (poll === 1 ? 0 : 1) : (poll <= 3 ? 2 : 3)]!.jobs,
+      run: async (id) => {
+        expect(id).toBe(10)
+        fetchedById++
+        const index = Math.min(poll - 1, states.length - 1)
+        return states[index]!.run
+      },
+      rerunFailed: async (id) => { reruns.push(id) },
+      sleep: async () => {},
+      log: () => {},
+    }
+    expect(await accept(sha, actions)).toEqual({ kind: 'reused', run: 10 })
+    expect(reruns).toEqual([10])
+    expect(fetchedById).toBeGreaterThanOrEqual(2)
+  })
 })

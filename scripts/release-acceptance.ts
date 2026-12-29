@@ -115,10 +115,20 @@ export async function accept(sha: string, actions: Actions): Promise<Exclude<Dec
   let reruns = 0
   // The newest attempt already asked to run again. GitHub may go on showing it for a while.
   let asked = 0
+  // Remember Main's push run once observed. GitHub's list endpoint can omit a
+  // run transiently while a re-run transitions state (or after 30 newer pushes),
+  // which previously made Releaser conclude Main never ran and spawn a duplicate
+  // copy of the full suite on the same macOS runners.
+  let seenId: number | null = null
   while (true) {
     const runs = await actions.runs()
-    const newest = runs.filter(run => run.head_sha === sha && run.event === 'push').sort((a, b) => b.id - a.id)[0]
-    const decision = decide(sha, runs, newest ? await actions.jobs(newest) : [], Date.now() > appearBy)
+    let own = runs
+      .filter(run => run.head_sha === sha && run.event === 'push' && run.head_branch === 'main')
+      .sort((a, b) => b.id - a.id)
+    if (own[0]) seenId = own[0].id
+    else if (seenId !== null) own = [await actions.run(seenId)]
+    const newest = own[0]
+    const decision = decide(sha, own, newest ? await actions.jobs(newest) : [], Date.now() > appearBy)
     if (decision.kind === 'rerun') {
       if (decision.attempt > asked) {
         if (reruns === MAX_RERUNS) return decision
@@ -176,7 +186,7 @@ async function main(): Promise<void> {
     // from `?head_sha=` until they transition to `in_progress`, causing the
     // release workflow to miss an already-queued Main push run and duplicate
     // the entire native suite. Filtering `head_sha` client-side sees all states.
-    runs: async () => (await github<{ workflow_runs: Run[] }>(`/repos/${repo}/actions/workflows/${workflow}/runs?event=push&branch=main&per_page=30`)).workflow_runs,
+    runs: async () => (await github<{ workflow_runs: Run[] }>(`/repos/${repo}/actions/workflows/${workflow}/runs?event=push&branch=main&per_page=100`)).workflow_runs,
     jobs: async run => (await github<{ jobs: RunJob[] }>(`/repos/${repo}/actions/runs/${run.id}/attempts/${run.run_attempt ?? 1}/jobs?per_page=100`)).jobs,
     run: id => github<Run>(`/repos/${repo}/actions/runs/${id}`),
     rerunFailed: async (id) => { await request(`/repos/${repo}/actions/runs/${id}/rerun-failed-jobs`, 'POST') },
