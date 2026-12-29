@@ -65,6 +65,8 @@ revealing the retained wrapper restores its identifier without relabelling it.
 
 `NativeAudioUnitTests.swift` renders Web Audio graphs offline (`CraftWebAudio(live: false)`, no engine): oscillator shapes and pitch, the AudioParam timeline (ramps, targets, curves), sample-accurate start/stop and `onended`, buffer sources (offset, loop, duration), a biquad, a delay in a feedback cycle, the convolver's latency-free partitioned convolution and its spec normalisation, the compressor, a node driving a param, suspend/close, and a minute of an ambient music bed (the shape stx's `useAmbientSound` builds) whose released nodes are freed.
 
+`VectorMapUnitTests.swift` exercises the shared vector tile decoder, style expression and color parser, label placer, Core Graphics renderer, and mounted iOS `MKMapView` integration (`styleUrl`, `vectorTiles`, light/dark plain styles, off-main-thread `loadTile(at:)`, overzoom ancestor deduplication, display-scale refitting, host-scoped `requestHeaders`, attribution z-order and bottom inset, `UNSUPPORTED_STYLE` / `INVALID_SOURCE` / `STYLE_LOAD_FAILED` reporting, and marker taps).
+
 To run the same UI test against the actual compiler output, compile `Screen.stx` as shown above and set `CRAFT_NATIVE_RENDER_BUNDLE` to the absolute bundle path when invoking `test-native-render.ts`.
 
 Within one parent, use a unique `key` on children whose identity must survive reordering. The current compiler emits it as `props.key`; the native host also accepts a top-level IR `key` and uses `testID` for existing screens. Unkeyed children are matched by position. Duplicate sibling keys fall back to position, so they cannot promise identity through moves.

@@ -1020,8 +1020,12 @@ writeFileSync(join(dir, 'ios-permissions.json'), JSON.stringify({ version: 1, ma
     expect(source).not.toContain('UNSUPPORTED_SOURCE", Self.vectorRefusal')
     expect(source).toContain('typealias CraftMapTiles = CraftCachedTileOverlay')
     expect(source).toContain('vectorSource.configure(props, headers: Self.requestHeaders(props["requestHeaders"]).headers,')
+    expect(source).toContain('if previousTraitCollection?.displayScale != traitCollection.displayScale, window != nil {')
+    expect(source).toContain('override func didMoveToWindow() {\n        super.didMoveToWindow()\n        guard window != nil else { return }')
+    expect(source).toContain('if tileTemplate != nil || vectorSource.overlay != nil {')
     expect(source).toContain('if configuredProps["vectorTiles"] != nil { configureVectorTiles(configuredProps) }')
     expect(source).toContain('vectorSource.clear()')
+    expect(readFileSync(join(import.meta.dir, '..', 'scripts', 'test-native-render.ts'), 'utf8')).toContain("join(output, 'UnitTests', 'VectorMapUnitTests.swift')")
     // The two files the macOS host shares are in an app with maps, and in no other.
     const output = mkdtempSync(join(tmpdir(), 'craft-ios-vector-'))
     try {

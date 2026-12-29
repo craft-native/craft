@@ -2419,8 +2419,23 @@ private final class CraftNativeMapView: MKMapView, MKMapViewDelegate {
         }
     }
 
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard window != nil else { return }
+        if #available(iOS 17.0, *) { updateTraitsIfNeeded() }
+        refreshThemeDefaults()
+        if configuredProps["vectorTiles"] != nil {
+            configureVectorTiles(configuredProps)
+        } else {
+            vectorSource.place()
+        }
+    }
+
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.displayScale != traitCollection.displayScale, window != nil {
+            vectorSource.place()
+        }
         guard previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle else { return }
         refreshThemeDefaults()
         if configuredProps["vectorTiles"] != nil { configureVectorTiles(configuredProps) }
@@ -2803,6 +2818,10 @@ private final class CraftNativeMapView: MKMapView, MKMapViewDelegate {
         let credit = vectorSource.overlay == nil ? tileCredit : authored.isEmpty ? vectorSource.credit : authored
         tileAttribution.text = credit
         tileAttribution.isHidden = credit.isEmpty
+        if !credit.isEmpty {
+            tileAttributionBottom?.constant = -min(edgePadding.bottom, max(0, bounds.height - 40)) - 8
+            bringSubviewToFront(tileAttribution)
+        }
     }
 
     private func applyCameraOrientation() {
@@ -3143,7 +3162,7 @@ private final class CraftNativeMapView: MKMapView, MKMapViewDelegate {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        if tileTemplate != nil {
+        if tileTemplate != nil || vectorSource.overlay != nil {
             tileAttributionBottom?.constant = -min(edgePadding.bottom, max(0, bounds.height - 40)) - 8
             bringSubviewToFront(tileAttribution)
         }
