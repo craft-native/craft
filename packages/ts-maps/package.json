@@ -54,11 +54,11 @@
     "typecheck": "bun --bun tsc --noEmit"
   },
   "dependencies": {
-    "ts-maps": "^0.7.5"
+    "ts-maps": "^0.7.7"
   },
   "peerDependencies": {
     "craft-native": ">=0.0.1",
-    "ts-maps": "^0.7.5"
+    "ts-maps": "^0.7.7"
   },
   "peerDependenciesMeta": {
     "craft-native": {

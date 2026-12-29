@@ -15,10 +15,11 @@ const tsc = join(root, 'packages/typescript/scripts/tsc.ts')
 // the adapter as npm would, installs it on its own outside the workspace, and
 // type-checks a consumer that names nothing but the adapter.
 //
-// As of ts-maps@^0.7.5, all three strict bundler declaration defects tracked
-// in #585 (ProjectionLike and PMTiles ambient generator) are resolved, so a
-// strict `skipLibCheck: false` consumer must produce zero diagnostics.
-// (`nodenext` extensionless re-exports remain tracked upstream in #585.)
+// As of ts-maps@^0.7.7, all strict declaration defects tracked in #585
+// (ProjectionLike, the PMTiles ambient generator, and extensionless relative
+// re-exports under moduleResolution: nodenext) are resolved, so a strict
+// `skipLibCheck: false` consumer must produce zero diagnostics under both
+// `bundler` and `nodenext`.
 
 const consumer = `
 import {
@@ -57,10 +58,16 @@ function must(args: string[], cwd: string): void {
   if (code !== 0) throw new Error(`${args.join(' ')} failed:\n${output}`)
 }
 
-function typeCheck(cwd: string, skipLibCheck: boolean): string[] {
+function typeCheck(
+  cwd: string,
+  entry: string,
+  moduleResolution: 'bundler' | 'nodenext',
+  skipLibCheck: boolean,
+): string[] {
+  const module = moduleResolution === 'nodenext' ? 'nodenext' : 'esnext'
   const { output } = run([
-    tsc, 'consumer.ts', '--noEmit', '--strict', '--skipLibCheck', String(skipLibCheck),
-    '--module', 'esnext', '--moduleResolution', 'bundler', '--target', 'esnext',
+    tsc, entry, '--noEmit', '--strict', '--skipLibCheck', String(skipLibCheck),
+    '--module', module, '--moduleResolution', moduleResolution, '--target', 'esnext',
     '--lib', 'esnext,dom', '--types', '', '--ignoreConfig',
   ], cwd)
   return output.split('\n').map(line => line.trim()).filter(line => line.includes('error TS'))
@@ -85,16 +92,27 @@ test('the packed maps adapter type-checks on its own, with ts-maps arriving as i
     writeFileSync(join(temp, 'consumer.ts'), consumer)
 
     // Strict check with skipLibCheck: false must report zero diagnostics across
-    // both @craft-native/ts-maps and its transitive ts-maps@^0.7.5 declarations.
-    expect(typeCheck(temp, false)).toEqual([])
+    // both @craft-native/ts-maps and its transitive ts-maps@^0.7.7 declarations
+    // under both bundler and nodenext module resolution.
+    expect(typeCheck(temp, 'consumer.ts', 'bundler', false)).toEqual([])
+    expect(typeCheck(temp, 'consumer.ts', 'bundler', true)).toEqual([])
+    expect(typeCheck(temp, 'consumer.ts', 'nodenext', false)).toEqual([])
+    expect(typeCheck(temp, 'consumer.ts', 'nodenext', true)).toEqual([])
 
-    // With skipLibCheck, as most consumers build, nothing is reported at all.
-    expect(typeCheck(temp, true)).toEqual([])
-
-    // Under strict nodenext, @craft-native/ts-maps's own self-contained subpaths
-    // (`./types` and `./bridge-protocol`) must pass with zero diagnostics and our
-    // own emitted declarations must never trigger TS2834.
+    // Under strict nodenext, the root entrypoint and every subpath export
+    // (`./adapters`, `./types`, `./bridge-protocol`) must pass with zero
+    // diagnostics and zero TS2834 relative specifier errors.
     writeFileSync(join(temp, 'nodenext-consumer.mts'), `
+import {
+  LatLng,
+  createMap,
+  createMapView,
+  type MapCamera,
+} from '@craft-native/ts-maps'
+import {
+  craftCoordToLatLng,
+  latLngToCraftCoord,
+} from '@craft-native/ts-maps/adapters'
 import {
   BRIDGE_NAMESPACE,
   mapEventName,
@@ -109,20 +127,35 @@ import {
   type Coordinate,
 } from '@craft-native/ts-maps/types'
 
+const point: LatLng = new LatLng(51.5, -0.12)
+const roundTripped: Coordinate = latLngToCraftCoord(point)
+const back: LatLng = craftCoordToLatLng(roundTripped)
+const camera: MapCamera | undefined = undefined
 const ns: 'ts_maps' = BRIDGE_NAMESPACE
 const ev: string = mapEventName('markerTap')
 const coord: Coordinate = { latitude: 37.7749, longitude: -122.4194 }
 const req: TypedMapBridgeRequest = { method: 'deselectAll', params: {} }
 const event: MapBridgeEvent = { type: 'tap', coordinate: coord }
-void [ns, ev, req, event, defaultMapCamera.zoom, defaultMapConfiguration.provider, markerColorHex.blue, strokePatternDashes.dashed]
+void [
+  back,
+  camera,
+  createMap,
+  createMapView,
+  ns,
+  ev,
+  req,
+  event,
+  defaultMapCamera.zoom,
+  defaultMapConfiguration.provider,
+  markerColorHex.blue,
+  strokePatternDashes.dashed,
+]
+
+// @ts-expect-error a Craft coordinate's latitude is a number
+const wrongLat: string = roundTripped.latitude
+void wrongLat
 `)
-    const nodenextOut = run([
-      tsc, 'nodenext-consumer.mts', '--noEmit', '--strict', '--skipLibCheck', 'false',
-      '--module', 'nodenext', '--moduleResolution', 'nodenext', '--target', 'esnext',
-      '--lib', 'esnext,dom', '--types', '', '--ignoreConfig',
-    ], temp).output
-    const nodenextErrors = nodenextOut.split('\n').map(line => line.trim()).filter(line => line.includes('error TS'))
-    expect(nodenextErrors).toEqual([])
+    expect(typeCheck(temp, 'nodenext-consumer.mts', 'nodenext', false)).toEqual([])
   }
   finally {
     rmSync(temp, { recursive: true, force: true })
