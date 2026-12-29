@@ -1,5 +1,15 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.616...v0.0.617)
+
+## 🐛 Bug Fixes
+
+- **ios**: guard ActivityState.pending with compiler(>=6.2) (#690) ([e15c9e6](https://github.com/craft-native/craft/commit/e15c9e6)) _(by glennmichael123)_ ([#690](https://github.com/craft-native/craft/issues/690))
+
+## Contributors
+
+- _glennmichael123_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.615...v0.0.616)
 
 ## 🚀 Features
