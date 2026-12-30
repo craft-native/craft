@@ -1393,9 +1393,17 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
     private var currentTab = ""
     private var tabPlaceholders: [String: UIViewController] = [:]
     private var systemTabItems: [String: UITabBarItem] = [:]
+    private var appliedTabItems: [String: CraftChrome.Tab] = [:]
     private var chromeSubscription: AnyCancellable?
     private var chromeUpdatePending = false
     private var synchronizingTabs = false
+    /// True while inside `tabBarController(_:shouldSelect:)`; defers replacing
+    /// placeholder `viewControllers` until UIKit's selection/drag callback unwinds.
+    private var inShouldSelect = false
+    private var deferredTabBarSync = false
+    /// Target controller UIKit is selecting via `tabBarController(_:shouldSelect:)`
+    /// when Craft returns `true` so UIKit completes the Liquid Glass transition natively.
+    private weak var systemSelectingController: UIViewController?
     /// When a back-swipe was last refused for `preventRemove`.
     private var lastRefusedSwipe = Date.distantPast
     private var accessoryModel: CraftChrome.Tab?
@@ -1585,15 +1593,36 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
             return controller
         }
         let existing = viewControllers ?? []
-        if existing.count != controllers.count || zip(existing, controllers).contains(where: { $0 !== $1 }) {
+        let controllersChanged = existing.count != controllers.count || zip(existing, controllers).contains(where: { $0 !== $1 })
+        if controllersChanged {
+            if inShouldSelect {
+                // Replacing placeholder viewControllers re-entrantly inside
+                // `shouldSelect` while UIKit's iOS 26 Liquid Glass tab-bar drag
+                // is finishing leaves the origin tab marked `.selected`
+                // alongside the destination tab. Defer the array swap to the
+                // next main-queue turn so UIKit completes its gesture cleanly.
+                if !deferredTabBarSync {
+                    deferredTabBarSync = true
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self else { return }
+                        self.deferredTabBarSync = false
+                        guard self.hybrid.controller === self else { return }
+                        self.synchronizeSystemTabs()
+                    }
+                }
+                return
+            }
             setViewControllers(controllers, animated: false)
             customizableViewControllers = []
         }
         // UIKit rebuilds item presentation when a lazy placeholder is replaced.
-        // Apply accessibility metadata after installing the retained stacks so
-        // the last prepared tab keeps the same identifier as every other tab.
+        // Only rewrite UITabBarItem metadata when the tab model or controller
+        // array actually changed, so switching tabs does not churn iOS 26's
+        // Liquid Glass tab button accessibility state.
         for (id, controller) in zip(ids, controllers) {
             guard let tab = chrome.tabs.first(where: { $0.id == id }) else { continue }
+            guard controllersChanged || appliedTabItems[id] != tab else { continue }
+            appliedTabItems[id] = tab
             let item = controller.tabBarItem!
             item.title = tab.displayTitle
             item.image = systemTabImage(tab, selected: false)
@@ -1603,14 +1632,19 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
             item.accessibilityLabel = tab.accessibilityLabel ?? tab.displayTitle
         }
         if let committed = stacks[currentTab], controllers.contains(where: { $0 === committed }), selectedViewController !== committed {
-            // UIKit owns the Liquid Glass selection pill. Suppressing this
-            // transaction made a completed page swipe snap its indicator.
-            // Keep native selection animation and honour Reduce Motion.
-            let duration = UIAccessibility.isReduceMotionEnabled ? 0 : 0.22
-            UIView.animate(withDuration: duration, delay: 0,
-                           options: [.beginFromCurrentState, .allowUserInteraction]) {
-                self.selectedViewController = committed
-                self.tabBar.layoutIfNeeded()
+            // When `shouldSelect` is returning `true` for this exact controller,
+            // UIKit commits `selectedViewController` and its iOS 26 Liquid Glass
+            // selection transition immediately upon return.
+            if systemSelectingController !== committed {
+                // UIKit owns the Liquid Glass selection pill. Suppressing this
+                // transaction made a completed page swipe snap its indicator.
+                // Keep native selection animation and honour Reduce Motion.
+                let duration = UIAccessibility.isReduceMotionEnabled ? 0 : 0.22
+                UIView.animate(withDuration: duration, delay: 0,
+                               options: [.beginFromCurrentState, .allowUserInteraction]) {
+                    self.selectedViewController = committed
+                    self.tabBar.layoutIfNeeded()
+                }
             }
         }
         tabBar.tintColor = chrome.tint ?? config.tintColor.flatMap { UIColor(hex: $0) } ?? view.tintColor
@@ -1638,6 +1672,7 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
                         Self.tabPictures.countLimit = 16
                         Self.tabPictures.setObject(fitted, forKey: url as NSURL)
                         guard let self, self.hybrid.controller === self else { return }
+                        self.appliedTabItems.removeValue(forKey: tab.id)
                         self.synchronizeSystemTabs()
                     }
                 }
@@ -1666,10 +1701,32 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
         let ids = hybrid.tabIds
         guard let index = viewControllers?.firstIndex(where: { $0 === viewController }), ids.indices.contains(index),
               let tab = CraftChrome.shared.tabs.first(where: { $0.id == ids[index] }) else { return false }
-        // Craft may wait for the shared web page. Its committed stack decides
-        // selection, including reselect-to-root and interruption of a swipe.
+        // When the target tab's stack is already installed in `viewControllers`,
+        // switching tabs (not reselecting and not waiting on a web page) lets
+        // UIKit commit selection natively (`return true`) so iOS 26's Liquid
+        // Glass tab-bar drag finishes cleanly without leaving the previous tab
+        // marked `.selected`. Placeholders, reselect-to-root, and pending web
+        // switches still return `false` so Craft owns those transitions.
+        let isReselect = tab.id == currentTab && activeTabSwipeTarget == nil
+        let readyStack = !isReselect && stacks[tab.id] === viewController
+        let needsWebWait: Bool = {
+            guard hybrid.hasWeb else { return false }
+            let rootIsWeb = stacks[tab.id]?.topViewController is CraftHybridWebSlot
+            let pageThere = hybrid.pagePath.flatMap { CraftHybridRoutes.tab(owning: $0, among: hybrid.tabIds) } == tab.id
+            return rootIsWeb && !pageThere
+        }()
+        let allowSystemSelect = readyStack && !needsWebWait
+        inShouldSelect = true
+        systemSelectingController = allowSystemSelect ? viewController : nil
         CraftChrome.shared.tap(tab)
-        return false
+        let commitNatively = allowSystemSelect && stacks[tab.id] === viewController && currentTab == tab.id
+        systemSelectingController = nil
+        inShouldSelect = false
+        return commitNatively
+    }
+
+    func tabBarController(_ tabBarController: UITabBarController, didSelect viewController: UIViewController) {
+        reapplyBesideLayoutIfNeeded()
     }
 
     private func updateSystemAccessory(hidden: Bool, animated: Bool = true) {
@@ -2300,6 +2357,13 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
         return full
     }
 
+    private static func hasActiveGesture(in view: UIView) -> Bool {
+        if view.gestureRecognizers?.contains(where: { $0.state == .began || $0.state == .changed }) == true {
+            return true
+        }
+        return view.subviews.contains(where: hasActiveGesture(in:))
+    }
+
     private func reapplyBesideLayoutIfNeeded() {
         guard hybrid.controller === self,
               !isApplyingBesideTabBarFrame,
@@ -2321,6 +2385,15 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
             return rightToLeft ? rect.minX < expected.minX - 1 : rect.maxX > expected.maxX + 1
         }()
         guard frameDrifted || platterDrifted else { return }
+        // While UIKit's Liquid Glass lens drag is actively tracking inside the
+        // tab bar, the platter may briefly stretch horizontally; defer relayout
+        // until the gesture settles unless tabBar.frame itself drifted.
+        if !frameDrifted && Self.hasActiveGesture(in: tabBar) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                self?.reapplyBesideLayoutIfNeeded()
+            }
+            return
+        }
         let maxShift = (expected.map { view.bounds.width - $0.width } ?? 96) + 2
         let onScreen = tabBar.frame.width > 0
             && tabBar.frame.height > 0

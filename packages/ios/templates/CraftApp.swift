@@ -937,6 +937,7 @@ struct CraftApp: App {
 /// invalidated the glass surface, every tab and the splash for every pan event.
 final class CraftTabSwipeProgress: ObservableObject {
     @Published var position: CGFloat?
+    @Published var isScrubbing = false
 }
 
 final class CraftChrome: ObservableObject {
@@ -1115,6 +1116,9 @@ final class CraftChrome: ObservableObject {
     private let createdAt = CACurrentMediaTime()
     private var tabSwipePrevious: String?
     private var tabSwipeTarget: String?
+    private var tabBarScrubIndex: Int?
+    private(set) var isScrubbingTabBar = false
+    private(set) var tabBarScrubHapticCount = 0
     /// One generator for every tab change. A new one per tick started the
     /// Taptic Engine cold each time, on the main thread, late.
     private let selectionFeedback = UISelectionFeedbackGenerator()
@@ -1451,6 +1455,123 @@ final class CraftChrome: ObservableObject {
         emit("craftTabSelect", ["id": id])
     }
 
+    /// Paired SwiftUI accessibility traits for a tab button so switching away
+    /// explicitly removes `.isSelected` instead of leaving visited tabs selected (#694).
+    static func tabAccessibilityTraits(selected: Bool) -> (add: AccessibilityTraits, remove: AccessibilityTraits) {
+        (selected ? [.isSelected, .isButton] : .isButton, selected ? [] : .isSelected)
+    }
+
+    /// Paired SwiftUI accessibility traits for a tab accessory button (#694).
+    static func accessoryAccessibilityTraits(selected: Bool) -> (add: AccessibilityTraits, remove: AccessibilityTraits) {
+        (selected ? .isSelected : [], selected ? [] : .isSelected)
+    }
+
+    /// Maps a local horizontal drag coordinate across the tab bar capsule to
+    /// the lens indicator position and hovered tab index, respecting RTL layout
+    /// direction and Reduce Motion (snapping cleanly to slot indices when
+    /// Reduce Motion is enabled).
+    static func tabBarScrubTarget(
+        locationX: CGFloat,
+        barWidth: CGFloat,
+        tabCount: Int,
+        isRightToLeft: Bool,
+        reduceMotion: Bool = UIAccessibility.isReduceMotionEnabled
+    ) -> (position: CGFloat, index: Int)? {
+        guard tabCount > 0, barWidth.isFinite, barWidth > 0, locationX.isFinite else { return nil }
+        let clampedX = min(barWidth, max(0, locationX))
+        let leadingX = isRightToLeft ? (barWidth - clampedX) : clampedX
+        let slotWidth = barWidth / CGFloat(tabCount)
+        let maxIndex = tabCount - 1
+        let index = min(maxIndex, max(0, Int(floor(leadingX / slotWidth))))
+        if reduceMotion {
+            return (CGFloat(index), index)
+        }
+        let continuous = min(CGFloat(maxIndex), max(0, (leadingX / slotWidth) - 0.5))
+        return (continuous, index)
+    }
+
+    /// Begins or updates a Find My-style drag across the SwiftUI tab bar.
+    /// Updates only `tabSwipeProgress` so tab content does not rebuild on every
+    /// drag frame, and fires selection haptics as the lens crosses tab slots.
+    func updateTabBarScrub(
+        locationX: CGFloat,
+        barWidth: CGFloat,
+        isRightToLeft: Bool = false,
+        reduceMotion: Bool = UIAccessibility.isReduceMotionEnabled
+    ) {
+        guard tabs.count > 1,
+              let target = Self.tabBarScrubTarget(
+                  locationX: locationX,
+                  barWidth: barWidth,
+                  tabCount: tabs.count,
+                  isRightToLeft: isRightToLeft,
+                  reduceMotion: reduceMotion
+              ) else { return }
+        if !isScrubbingTabBar {
+            isScrubbingTabBar = true
+            selectionFeedback.prepare()
+            tabBarScrubIndex = tabs.firstIndex(where: { $0.id == highlightedTab }) ?? target.index
+            if !tabSwipeProgress.isScrubbing {
+                let liftAnimation: Animation? = reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.82)
+                withAnimation(liftAnimation) { tabSwipeProgress.isScrubbing = true }
+            }
+        }
+        if tabSwipePosition != target.position {
+            withAnimation(nil) { tabSwipePosition = target.position }
+        }
+        if target.index != tabBarScrubIndex {
+            tabBarScrubIndex = target.index
+            tabBarScrubHapticCount += 1
+            selectionFeedback.selectionChanged()
+            selectionFeedback.prepare()
+        }
+    }
+
+    /// Ends a Find My-style tab bar drag, settling the Liquid Glass lens onto
+    /// the target slot and committing selection when the target tab changed.
+    func endTabBarScrub(
+        locationX: CGFloat,
+        barWidth: CGFloat,
+        isRightToLeft: Bool = false,
+        reduceMotion: Bool = UIAccessibility.isReduceMotionEnabled
+    ) {
+        guard isScrubbingTabBar else { return }
+        let fallbackIndex = tabBarScrubIndex
+        let target = Self.tabBarScrubTarget(
+            locationX: locationX,
+            barWidth: barWidth,
+            tabCount: tabs.count,
+            isRightToLeft: isRightToLeft,
+            reduceMotion: reduceMotion
+        )
+        let resolvedIndex = target?.index ?? fallbackIndex
+        isScrubbingTabBar = false
+        tabBarScrubIndex = nil
+        let settleAnimation: Animation? = reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86)
+        if tabSwipeProgress.isScrubbing {
+            withAnimation(settleAnimation) { tabSwipeProgress.isScrubbing = false }
+        }
+        if let index = resolvedIndex, tabs.indices.contains(index) {
+            let tab = tabs[index]
+            withAnimation(settleAnimation) { tabSwipePosition = nil }
+            if tab.id != selected {
+                tap(tab)
+            }
+        } else {
+            withAnimation(settleAnimation) { tabSwipePosition = nil }
+        }
+    }
+
+    func cancelTabBarScrub() {
+        guard isScrubbingTabBar || tabSwipeProgress.isScrubbing else { return }
+        isScrubbingTabBar = false
+        tabBarScrubIndex = nil
+        withAnimation(nil) {
+            tabSwipeProgress.isScrubbing = false
+            tabSwipePosition = nil
+        }
+    }
+
     /// The animation, or none with Reduce Motion on: the selection jumps to
     /// its tab rather than springing there, as UIKit's own controls do.
     static func motion(_ animation: Animation) -> Animation? {
@@ -1580,7 +1701,10 @@ private struct CraftTabBarContent: View {
     let viewerTextSize: DynamicTypeSize
     @ObservedObject private var chrome = CraftChrome.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.scenePhase) private var scenePhase
+    @State private var itemsWidth: CGFloat = 0
+    @State private var scrubActive = false
     // Dynamic Type, relative to the styles UIKit's own bar uses. The bar is
     // capped at the largest standard size (below), as UITabBar is; past that
     // a long press shows the large content viewer instead.
@@ -1619,6 +1743,7 @@ private struct CraftTabBarContent: View {
                 if let primary = chrome.tabAccessory {
                     // Beside the bar the primary action stands alone, as in the native shell.
                     ForEach(primary.accessoryLayout == "beside" ? [primary] : primary.companions + [primary]) { accessory in
+                        let accessoryTraits = CraftChrome.accessoryAccessibilityTraits(selected: chrome.accessorySelected(accessory))
                         Group {
                             if accessory.menu.isEmpty {
                                 Button { CraftHybrid.shared.open(accessory.id, presentation: accessory.presentation) } label: { accessoryLabel(accessory) }
@@ -1647,7 +1772,8 @@ private struct CraftTabBarContent: View {
                         .accessibilityLabel(accessory.accessibilityLabel ?? accessory.title)
                         .accessibilityValue(accessory.spokenValue ?? "")
                         .accessibilityIdentifier("craft-tab-accessory")
-                        .accessibilityAddTraits(chrome.accessorySelected(accessory) ? .isSelected : [])
+                        .accessibilityAddTraits(accessoryTraits.add)
+                        .accessibilityRemoveTraits(accessoryTraits.remove)
                     }
                 }
             }
@@ -1705,6 +1831,7 @@ private struct CraftTabBarContent: View {
         HStack(spacing: 0) {
             ForEach(chrome.tabs) { tab in
                 let isSelected = tab.id == chrome.highlightedTab
+                let tabTraits = CraftChrome.tabAccessibilityTraits(selected: isSelected)
                 Button { chrome.tap(tab) } label: {
                     VStack(spacing: 3) {
                         ZStack(alignment: .topTrailing) {
@@ -1752,7 +1879,8 @@ private struct CraftTabBarContent: View {
                 .environment(\.dynamicTypeSize, viewerTextSize)
                 .accessibilityIdentifier("craft-tab-\(tab.id)")
                 .accessibilityLabel(tab.accessibilityLabel ?? tab.badge.map { "\(tab.displayTitle), \($0)" } ?? tab.displayTitle)
-                .accessibilityAddTraits(isSelected ? [.isSelected, .isButton] : .isButton)
+                .accessibilityAddTraits(tabTraits.add)
+                .accessibilityRemoveTraits(tabTraits.remove)
             }
         }
         .background {
@@ -1762,6 +1890,46 @@ private struct CraftTabBarContent: View {
                 cornerRadius: chrome.tabSelectionCornerRadius
             )
         }
+        .background(GeometryReader { proxy in
+            Color.clear
+                .onAppear { itemsWidth = proxy.size.width }
+                .onChange(of: proxy.size.width) { itemsWidth = $0 }
+        })
+        .highPriorityGesture(tabBarScrubGesture)
+        .onChange(of: chrome.tabBarVisible) { visible in
+            if !visible {
+                scrubActive = false
+                chrome.cancelTabBarScrub()
+            }
+        }
+    }
+
+    private var tabBarScrubGesture: some Gesture {
+        DragGesture(minimumDistance: 10, coordinateSpace: .local)
+            .onChanged { value in
+                guard chrome.tabs.count > 1, itemsWidth > 0 else { return }
+                if !scrubActive {
+                    // Require a horizontal drag so vertical lift-off cancels cleanly.
+                    guard abs(value.translation.width) >= abs(value.translation.height) else { return }
+                    scrubActive = true
+                }
+                chrome.updateTabBarScrub(
+                    locationX: value.location.x,
+                    barWidth: itemsWidth,
+                    isRightToLeft: layoutDirection == .rightToLeft,
+                    reduceMotion: reduceMotion
+                )
+            }
+            .onEnded { value in
+                guard scrubActive else { return }
+                scrubActive = false
+                chrome.endTabBarScrub(
+                    locationX: value.location.x,
+                    barWidth: itemsWidth,
+                    isRightToLeft: layoutDirection == .rightToLeft,
+                    reduceMotion: reduceMotion
+                )
+            }
     }
 
     private var selectedColor: Color {
@@ -2061,6 +2229,7 @@ private struct CraftTabSelectionShape: Shape {
 private struct CraftTabSelectionIndicator: View {
     @ObservedObject private var chrome = CraftChrome.shared
     @ObservedObject private var progress = CraftChrome.shared.tabSwipeProgress
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let selected: Int?
     let count: Int
     let cornerRadius: CGFloat?
@@ -2069,14 +2238,35 @@ private struct CraftTabSelectionIndicator: View {
         GeometryReader { geometry in
             if let position = progress.position ?? selected.map({ CGFloat($0) }) {
                 let width = geometry.size.width / CGFloat(max(1, count))
-                CraftTabSelectionShape(cornerRadius: cornerRadius)
-                    .frame(width: width, height: geometry.size.height)
-                    .foregroundStyle(chrome.tabSelectionColor.map { Color($0) } ?? Color.primary.opacity(0.09))
+                let lifted = progress.isScrubbing && !reduceMotion
+                lens(width: width, height: geometry.size.height, lifted: lifted)
+                    .scaleEffect(x: lifted ? 1.06 : 1, y: lifted ? 1.08 : 1)
                     .offset(x: position * width)
             }
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+
+    @ViewBuilder private func lens(width: CGFloat, height: CGFloat, lifted: Bool) -> some View {
+        let baseFill = chrome.tabSelectionColor.map { Color($0) } ?? Color.primary.opacity(lifted ? 0.14 : 0.09)
+        let shape = CraftTabSelectionShape(cornerRadius: cornerRadius)
+#if compiler(>=6.2)
+        if #available(iOS 26.0, *), lifted {
+            shape
+                .fill(baseFill)
+                .frame(width: width, height: height)
+                .glassEffect(.regular.interactive(), in: shape)
+        } else {
+            shape
+                .frame(width: width, height: height)
+                .foregroundStyle(baseFill)
+        }
+#else
+        shape
+            .frame(width: width, height: height)
+            .foregroundStyle(baseFill)
+#endif
     }
 }
 
