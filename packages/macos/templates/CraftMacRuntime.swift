@@ -433,8 +433,10 @@ final class CraftMacRuntime {
         context.setObject(updaterCall, forKeyedSubscript: "craftNativeUpdater" as NSString)
         let fontPanelCall: @convention(block) (String, String, Int) -> Void = { [weak self] method, optionsJSON, callId in
             guard let self else { return }
-            DispatchQueue.main.async {
-                self.whenAttached {
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.whenAttached { [weak self] in
+                    guard let self else { return }
                     let parsed = (try? JSONSerialization.jsonObject(with: Data(optionsJSON.utf8))) as? [String: Any] ?? [:]
                     switch method {
                     case "open":
@@ -635,11 +637,19 @@ final class CraftMacRuntime {
     /// Evaluates the screen's bundle on its thread, knowing the window's content size first: `md:`/`lg:`
     /// classes and `matchMedia` are right on the first frame, before the window exists.
     func load(_ bundle: String, viewport: CGSize) {
+        load(scripts: [bundle], viewport: viewport)
+    }
+
+    /// Evaluates one or more scripts in order (e.g. a shared runtime prelude followed by a route bundle).
+    func load(scripts: [String], viewport: CGSize) {
         thread.run {
             guard let context = self.context else { return }
             context.evaluateScript("__stxNativeBridge.viewportWidth = \(Double(viewport.width)); __stxNativeBridge.viewportHeight = \(Double(viewport.height));")
             self.startProfileIfAsked()
-            CraftTrace.span("bundle evaluated") { context.evaluateScript(bundle); ZJSContextRunMicrotasks(context) }
+            CraftTrace.span("bundle evaluated") {
+                for script in scripts where !script.isEmpty { context.evaluateScript(script) }
+                ZJSContextRunMicrotasks(context)
+            }
         }
     }
 

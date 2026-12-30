@@ -978,6 +978,11 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
     static let shared = CraftMacApplication()
     var appName = "Craft"
     var bundle = ""
+    /// Optional per-route bundle directory (`__runtime.js` + `<Route>.js`).
+    var routesDirectory: URL?
+    var sharedRuntimeScript: String?
+    private var routeScripts: [String: String] = [:]
+    private let routeScriptLock = NSLock()
     var initialRoute = "Main"
     var routes: [String: String] = [:]
     var localePrefixes: [String] = []
@@ -1373,10 +1378,34 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
         if prepared != nil { preparedMain = nil }
         scenes[name] = CraftMacScene(name: name, route: resolvedRoute, options: options, application: self, runtime: prepared)
     }
+    /// Scripts to evaluate for `route`: `[__runtime.js, <route>.js]` when built with per-route bundles,
+    /// falling back to the single-file `bundle`.
+    func scriptsForRoute(_ route: String) -> [String] {
+        if let dir = routesDirectory {
+            routeScriptLock.lock()
+            let runtime = sharedRuntimeScript
+            var routeCode = routeScripts[route]
+            routeScriptLock.unlock()
+            if routeCode == nil {
+                let candidate = dir.appendingPathComponent("\(route).js")
+                if let loaded = try? String(contentsOf: candidate, encoding: .utf8) {
+                    routeScriptLock.lock()
+                    routeScripts[route] = loaded
+                    routeScriptLock.unlock()
+                    routeCode = loaded
+                }
+            }
+            if let routeCode {
+                return runtime.map { [$0, routeCode] } ?? [routeCode]
+            }
+        }
+        return [bundle]
+    }
+
     /// A screen's thread and context, its bundle evaluated as soon as the thread can.
     func startScreen(route: String, options: [String: Any], viewport: CGSize, colorScheme: String, headless: Bool = false) -> CraftMacRuntime {
         let runtime = CraftMacRuntime(route: route, params: options["params"] as? [String: Any] ?? [:], routeURL: options["routeURL"] as? String, network: network, colorScheme: colorScheme, headless: headless, sessionTokenKey: sessionTokenKey)
-        runtime.load(bundle, viewport: viewport)
+        runtime.load(scripts: scriptsForRoute(route), viewport: viewport)
         return runtime
     }
 
@@ -2651,10 +2680,22 @@ final class CraftMacStatusItem: NSObject {
             guard let parsed = URL(string: rawApiUrl), ["http", "https"].contains(parsed.scheme?.lowercased() ?? ""), parsed.host != nil else { throw NSError(domain: "Craft", code: 1, userInfo: [NSLocalizedDescriptionKey: "--api-url must name the application's HTTP agent"] ) }
             api = parsed
         }
-        let bundledScreens = Bundle.main.path(forResource: "native-screen", ofType: "js") ?? ""
+        let bundledScreens = Bundle.main.path(forResource: "native-screens", ofType: nil)
+            ?? Bundle.main.path(forResource: "native-screen", ofType: "js")
+            ?? ""
         let bundlePath = argument("--native-bundle", fallback: bundledScreens, allowFlag: allowCliOverrides)
         guard !bundlePath.isEmpty else { throw NSError(domain: "Craft", code: 2, userInfo: [NSLocalizedDescriptionKey: "--native-bundle must name a compiled STX bundle"] ) }
-        application.bundle = try String(contentsOfFile: bundlePath, encoding: .utf8)
+        var isDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: bundlePath, isDirectory: &isDir), isDir.boolValue {
+            let dirURL = URL(fileURLWithPath: bundlePath, isDirectory: true)
+            application.routesDirectory = dirURL
+            let runtimeURL = dirURL.appendingPathComponent("__runtime.js")
+            if FileManager.default.fileExists(atPath: runtimeURL.path) {
+                application.sharedRuntimeScript = try String(contentsOf: runtimeURL, encoding: .utf8)
+            }
+        } else {
+            application.bundle = try String(contentsOfFile: bundlePath, encoding: .utf8)
+        }
         application.appName = argument("--title", key: "title", fallback: "Craft")
         application.initialRoute = argument("--route", key: "route", fallback: "Main")
         application.routes = packaged["routes"] as? [String: String] ?? [:]
@@ -2671,6 +2712,7 @@ final class CraftMacStatusItem: NSObject {
             application.appScriptRoute = "__app"
         } else if packaged["nativeApp"] == nil,
                   application.routes["__app"] != nil || application.routes.values.contains("__app")
+                    || (application.routesDirectory.map { FileManager.default.fileExists(atPath: $0.appendingPathComponent("__app.js").path) } ?? false)
                     || application.bundle.contains("\"__app\"") || application.bundle.contains("'__app'") {
             application.appScriptRoute = "__app"
         }

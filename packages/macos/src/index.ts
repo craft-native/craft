@@ -1,4 +1,4 @@
-import { cp, mkdir } from 'node:fs/promises'
+import { cp, mkdir, stat } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import process from 'node:process'
@@ -8,6 +8,8 @@ import { resolveMacOSToolchain } from './toolchain.js'
 export { assertZigJsEngine, systemEngineUse } from './engine.js'
 export { macosToolchain, pantryExecutable, resolveMacOSToolchain, resolveZig, toolchainCacheDir } from './toolchain.js'
 export type { MacOSToolchain } from './toolchain.js'
+/** Whether the macOS AppKit host supports per-route `native-screens/` bundle directories (`__runtime.js` + `<Route>.js`). */
+export const nativeRouteBundles = true
 
 export interface MacOSNativeBuildOptions {
   outdir: string
@@ -130,7 +132,8 @@ export async function buildMacOSNative(options: MacOSNativeBuildOptions): Promis
     '-Xlinker', '-dead_strip', '-o', executable])
   await run(['xcrun', 'strip', '-x', executable])
   await assertZigJsEngine(executable)
-  const bundle = join(outdir, 'native-screen.js')
-  if (resolve(options.nativeBundle) !== bundle) await cp(options.nativeBundle, bundle)
+  const isDir = (await stat(options.nativeBundle)).isDirectory()
+  const bundle = join(outdir, isDir ? 'native-screens' : 'native-screen.js')
+  if (resolve(options.nativeBundle) !== bundle) await cp(options.nativeBundle, bundle, { recursive: isDir })
   return { executable, bundle }
 }

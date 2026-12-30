@@ -329,9 +329,16 @@ final class CraftMacFlow: NSView {
     var boxes: [CraftMacBox] = []
     var style: [String: Any] = [:]
     var componentScope = false
+    /// Set by `CraftMacBox.layout()` immediately after calling `layoutBoxes(in:)` so AppKit's
+    /// follow-up `layout()` call in the same pass does not run `layoutBoxes` a second time.
+    var skipNextLayoutCall = false
     override var isFlipped: Bool { true }
     override func layout() {
         super.layout()
+        if skipNextLayoutCall {
+            skipNextLayoutCall = false
+            return
+        }
         layoutBoxes(in: bounds.size)
     }
     func layoutBoxes(in size: CGSize) {
@@ -1113,6 +1120,21 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
     /// Re-measures this container at its previously cached keys after a descendant changed.
     /// Returns true when every cached outer size stays identical so ancestors need not re-layout.
     func revalidateCachedMeasurements() -> Bool {
+        // A vertical ScrollView/FlatList/SectionList has a constant outer measurement
+        // independent of its documentView content height; only its inner flow needs layout.
+        if (kind == "ScrollView" || kind == "FlatList" || kind == "SectionList"),
+           !isHorizontalScroll, control is NSScrollView,
+           bounds.width > 0, bounds.height > 0 {
+            flow?.needsLayout = true
+            return true
+        }
+        // A SplitView pane root always fills its pane's fixed divider-owned bounds;
+        // descendant updates inside the pane cannot change the split's geometry.
+        if control === flow, componentRoot == nil, superview is CraftMacSplitPane,
+           bounds.width > 0, bounds.height > 0 {
+            forgetMeasurements()
+            return true
+        }
         guard let flow, control === flow, componentRoot == nil,
               bounds.width > 0, bounds.height > 0,
               measuredGeneration == CraftMacBox.measureGeneration,
@@ -1131,6 +1153,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         }
         return true
     }
+    private var cachedTextLayout: (text: String, font: NSFont, lines: Int, width: CGFloat, height: CGFloat)?
     private var measuredGeneration = -1
     /// A control's own size (a button, a switch, a picker), asked once rather than at every width the box is
     /// measured at: a button answers through SwiftUI's layout on current macOS. Forgotten with the measurements.
@@ -1337,7 +1360,11 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         style = node["style"] as? [String: Any] ?? [:]
         events = node["events"] as? [String: String] ?? [:]
         if panActive && !isPanEnabled { cancelActivePan(handler: previousPanHandler) }
-        isHidden = style["display"] as? String == "none" || props["hidden"] as? Bool == true
+        let nextHidden = style["display"] as? String == "none" || props["hidden"] as? Bool == true
+        if isHidden != nextHidden {
+            isHidden = nextHidden
+            if !nextHidden { needsLayout = true }
+        }
         layer?.borderWidth = number(style["borderWidth"]) ?? 0
         // AppKit views may draw their entire visibleRect, which can extend
         // through adjacent panes on newer macOS releases. Native controls
@@ -1445,8 +1472,8 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             }
         }
         let tooltip = props["tooltip"] as? String ?? props["title"] as? String
-        self.toolTip = tooltip
-        control?.toolTip = tooltip
+        if self.toolTip != tooltip { self.toolTip = tooltip }
+        if let control, control.toolTip != tooltip { control.toolTip = tooltip }
         let size: NSControl.ControlSize
         switch props["controlSize"] as? String {
         case "mini": size = .mini
@@ -1455,40 +1482,52 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         default: size = .regular
         }
         if kind != "Text", let native = control as? NSControl, native.controlSize != size { native.controlSize = size }
-        let fontSize = number(style["fontSize"]) ?? NSFont.systemFontSize(for: size)
-        let weightString = (style["fontWeight"] as? String)?.lowercased() ?? ""
-        let weightValue = number(style["fontWeight"]) ?? CGFloat(Double(weightString) ?? 0)
-        let weight: NSFont.Weight
-        if weightString == "bold" || weightValue >= 700 { weight = .bold }
-        else if weightString == "semibold" || weightValue >= 600 { weight = .semibold }
-        else if weightString == "medium" || weightValue >= 500 { weight = .medium }
-        else if weightString == "light" || (weightValue > 0 && weightValue <= 300) { weight = .light }
-        else { weight = .regular }
-        let family = (style["fontFamily"] as? String)?.lowercased() ?? ""
-        let fontVariant = (style["fontVariant"] as? [String]) ?? []
-        var font: NSFont
-        if family.contains("mono") {
-            font = NSFont.monospacedSystemFont(ofSize: fontSize, weight: weight)
-        } else if fontVariant.contains("tabular-nums") {
-            font = NSFont.monospacedDigitSystemFont(ofSize: fontSize, weight: weight)
-        } else if family == "rounded", let rounded = NSFont.systemFont(ofSize: fontSize, weight: weight).fontDescriptor.withDesign(.rounded) {
-            font = NSFont(descriptor: rounded, size: fontSize) ?? NSFont.systemFont(ofSize: fontSize, weight: weight)
-        } else {
-            font = NSFont.systemFont(ofSize: fontSize, weight: weight)
-        }
-        if (style["fontStyle"] as? String)?.lowercased() == "italic" {
-            font = NSFont(descriptor: font.fontDescriptor.withSymbolicTraits(.italic), size: fontSize) ?? font
+        var resolvedFont: NSFont?
+        func boxFont() -> NSFont {
+            if let cached = resolvedFont { return cached }
+            let fontSize = number(style["fontSize"]) ?? NSFont.systemFontSize(for: size)
+            let weightString = (style["fontWeight"] as? String)?.lowercased() ?? ""
+            let weightValue = number(style["fontWeight"]) ?? CGFloat(Double(weightString) ?? 0)
+            let weight: NSFont.Weight
+            if weightString == "bold" || weightValue >= 700 { weight = .bold }
+            else if weightString == "semibold" || weightValue >= 600 { weight = .semibold }
+            else if weightString == "medium" || weightValue >= 500 { weight = .medium }
+            else if weightString == "light" || (weightValue > 0 && weightValue <= 300) { weight = .light }
+            else { weight = .regular }
+            let family = (style["fontFamily"] as? String)?.lowercased() ?? ""
+            let fontVariant = (style["fontVariant"] as? [String]) ?? []
+            var font: NSFont
+            if family.contains("mono") {
+                font = NSFont.monospacedSystemFont(ofSize: fontSize, weight: weight)
+            } else if fontVariant.contains("tabular-nums") {
+                font = NSFont.monospacedDigitSystemFont(ofSize: fontSize, weight: weight)
+            } else if family == "rounded", let rounded = NSFont.systemFont(ofSize: fontSize, weight: weight).fontDescriptor.withDesign(.rounded) {
+                font = NSFont(descriptor: rounded, size: fontSize) ?? NSFont.systemFont(ofSize: fontSize, weight: weight)
+            } else {
+                font = NSFont.systemFont(ofSize: fontSize, weight: weight)
+            }
+            if (style["fontStyle"] as? String)?.lowercased() == "italic" {
+                font = NSFont(descriptor: font.fontDescriptor.withSymbolicTraits(.italic), size: fontSize) ?? font
+            }
+            resolvedFont = font
+            return font
         }
         if let text = control as? NSTextField, kind == "Text" {
-            text.stringValue = props["text"] as? String ?? nativeText(node)
+            let font = boxFont()
+            let nextText = props["text"] as? String ?? nativeText(node)
+            let nextLines = (props["numberOfLines"] as? NSNumber)?.intValue ?? 0
+            if text.stringValue != nextText || text.font != font || text.maximumNumberOfLines != nextLines {
+                cachedTextLayout = nil
+            }
+            text.stringValue = nextText
             text.font = font; text.textColor = CraftMacColor.parse(style["color"])
             if let line = style["textDecorationLine"] as? String, line == "line-through" || line == "underline" {
                 let attributed = NSMutableAttributedString(string: text.stringValue, attributes: [.font: font, .foregroundColor: CraftMacColor.parse(style["color"]), line == "underline" ? .underlineStyle : .strikethroughStyle: NSUnderlineStyle.single.rawValue])
                 text.attributedStringValue = attributed
             }
             text.alignment = style["textAlign"] as? String == "center" ? .center : style["textAlign"] as? String == "right" ? .right : .left
-            text.maximumNumberOfLines = (props["numberOfLines"] as? NSNumber)?.intValue ?? 0
-            text.lineBreakMode = text.maximumNumberOfLines == 1 ? .byTruncatingTail : .byWordWrapping
+            text.maximumNumberOfLines = nextLines
+            text.lineBreakMode = nextLines == 1 ? .byTruncatingTail : .byWordWrapping
         }
         if let toggle = control as? NSSwitch {
             toggle.state = (props["value"] as? Bool ?? props["checked"] as? Bool ?? false) ? .on : .off
@@ -1496,6 +1535,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             if let label { toggle.setAccessibilityLabel(label) }
         }
         if let button = control as? NSButton, !(button is NSPopUpButton) {
+            let font = boxFont()
             let variant = props["variant"] as? String ?? ""
             let bezelProp = props["bezelStyle"] as? String ?? ""
             let isHelpButton = (kind == "Button" || kind == "Link")
@@ -1533,7 +1573,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             if variant == "danger" { button.contentTintColor = .systemRed }
         }
         if kind == "TextInput" {
-            configureInput(font: font)
+            configureInput(font: boxFont())
             // `autoFocus` takes the keyboard when it turns on (a command bar opening); `selectTextOnFocus` then selects it all.
             let focus = props["autoFocus"] as? Bool == true
             if focus && !wantedFocus {
@@ -1594,11 +1634,11 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         if let sidebar = control as? CraftMacSidebar { sidebar.configure(props) }
         if let split = control as? CraftMacSplit { split.configure(props) }
         if let tabView = control as? CraftMacTabView { tabView.configure(props) }
-        if let nsBox = control as? NSBox { configureGroupBox(nsBox, font: font, label: label, identifier: identifier) }
+        if let nsBox = control as? NSBox { configureGroupBox(nsBox, font: boxFont(), label: label, identifier: identifier) }
         if let well = control as? NSColorWell { configureColorWell(well, label: label, identifier: identifier) }
         if let fontPicker = control as? CraftMacFontPicker { fontPicker.configure(props, label: label, identifier: identifier) }
         if let terminal = control as? CraftMacTerminalView { terminal.configure(props) }
-        if let segments = control as? NSSegmentedControl { configureSegments(segments, font: font) }
+        if let segments = control as? NSSegmentedControl { configureSegments(segments, font: boxFont()) }
         if let slider = control as? NSSlider { configureSlider(slider) }
         if let picker = control as? NSDatePicker { configureDatePicker(picker) }
         #if CRAFT_MAPS
@@ -1615,7 +1655,11 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             acceptsDrops = dropTarget
             if dropTarget { registerForDraggedTypes([Self.dragType, .URL, .fileURL]) } else { unregisterDraggedTypes() }
         }
-        updateTrackingAreas()
+        let tracksMove = events["onHoverMove"] != nil || events["onPointerMove"] != nil
+        let wantedHover = style["hoverStyle"] is [String: Any] || style["pressStyle"] is [String: Any] || events["onHoverChange"] != nil || tracksMove
+        if wantedHover != (hoverArea != nil) || (wantedHover && tracksMove != hoverTracksMove) {
+            updateTrackingAreas()
+        }
         applyAppearance(animated: configuredOnce)
         updateSkeletonAnimations()
         updateHoldConfirm()
@@ -2018,13 +2062,20 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
     /// easing `layer.transform` when `duration > 0` (#664).
     func applyTransform(_ look: [String: Any], duration: CFTimeInterval = 0) {
         guard let layer else { return }
-        let fromTransform = (layer.presentation() ?? layer).transform
         let transforms = look["transform"] as? [[String: Any]] ?? []
         let hasTransformOrigin = look["transformOrigin"] != nil && !(look["transformOrigin"] is NSNull)
         var perspective = CraftMacTransformOrigin.parsePerspective(look["perspective"])
         for entry in transforms {
             if let value = CraftMacTransformOrigin.parsePerspective(entry["perspective"]) { perspective = value }
         }
+        if transforms.isEmpty && !hasTransformOrigin && perspective == nil {
+            if CATransform3DIsIdentity(layer.transform) && layer.anchorPoint == .zero {
+                if duration <= 0 || CATransform3DIsIdentity((layer.presentation() ?? layer).transform) {
+                    return
+                }
+            }
+        }
+        let fromTransform = (layer.presentation() ?? layer).transform
         let targetTransform: CATransform3D
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -2096,6 +2147,9 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
 
     private func ease(_ key: String, to value: CGColor, _ duration: CFTimeInterval) {
         guard let layer else { return }
+        if duration == 0, let current = layer.value(forKey: key), CFGetTypeID(current as CFTypeRef) == CGColor.typeID, (current as! CGColor) == value {
+            return
+        }
         if duration > 0, let from = (layer.presentation() ?? layer).value(forKey: key) {
             let animation = CABasicAnimation(keyPath: key)
             animation.fromValue = from; animation.toValue = value; animation.duration = duration
@@ -2642,7 +2696,10 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             }
             if lines != 1, size.height < cap {
                 let fieldWidth = max(1, size.width - textPadding.left - textPadding.right)
-                if let drawn = text.cell?.cellSize(forBounds: CGRect(x: 0, y: 0, width: fieldWidth, height: 1_000_000)).height { size.height = max(size.height, ceil(drawn)) }
+                let drawn: CGFloat? = abs(fieldWidth - contentLimit) < 0.5
+                    ? cellFit?.height
+                    : text.cell?.cellSize(forBounds: CGRect(x: 0, y: 0, width: fieldWidth, height: 1_000_000)).height
+                if let drawn { size.height = max(size.height, ceil(drawn)) }
             }
             if lines > 0 { size.height = min(size.height, cap) }
             if lines == 1 { size.height = max(minSingleHeight, fontSize + 5) }
@@ -2730,6 +2787,10 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         return size
     }
     override func layout() {
+        if isHidden {
+            super.layout()
+            return
+        }
         CATransaction.begin(); CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
         super.layout()
@@ -2752,7 +2813,21 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             if contentWidth > 0, contentHeight > 0 {
                 let singleLine = kind == "TextInput" || text.maximumNumberOfLines == 1
                 let measureWidth = singleLine ? 1_000_000 : contentWidth
-                if let drawn = text.cell?.cellSize(forBounds: CGRect(x: 0, y: 0, width: measureWidth, height: 1_000_000)).height {
+                let font = text.font ?? NSFont.systemFont(ofSize: 13)
+                let drawn: CGFloat?
+                if let cached = cachedTextLayout,
+                   cached.text == text.stringValue,
+                   cached.font == font,
+                   cached.lines == text.maximumNumberOfLines,
+                   abs(cached.width - measureWidth) < 0.01 {
+                    drawn = cached.height
+                } else if let measured = text.cell?.cellSize(forBounds: CGRect(x: 0, y: 0, width: measureWidth, height: 1_000_000)).height {
+                    cachedTextLayout = (text.stringValue, font, text.maximumNumberOfLines, measureWidth, measured)
+                    drawn = measured
+                } else {
+                    drawn = nil
+                }
+                if let drawn {
                     let tightHeight = min(contentHeight, ceil(drawn))
                     if tightHeight < contentHeight {
                         // Vertically center NSTextField inside its box so pills, badges, inputs, and
@@ -2817,18 +2892,25 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
                     let height = max(1, scroll.contentSize.height)
                     let fitted = flow.fitting(width: 100_000, stretchChildren: false)
                     let width = max(scroll.contentSize.width, ceil(fitted.width))
-                    flow.frame = CGRect(x: 0, y: 0, width: width, height: max(height, ceil(fitted.height)))
+                    let nextFrame = CGRect(x: 0, y: 0, width: width, height: max(height, ceil(fitted.height)))
+                    if flow.frame != nextFrame { flow.frame = nextFrame }
                     flow.layoutBoxes(in: flow.bounds.size)
+                    flow.skipNextLayoutCall = flow.needsLayout
                     restoreScrollPosition(scroll)
                 } else {
                     let width = max(scroll.contentSize.width, minimumDocumentWidth)
-                    flow.frame = CGRect(x: 0, y: 0, width: width, height: max(scroll.contentSize.height, flow.fitting(width: width).height))
+                    let nextFrame = CGRect(x: 0, y: 0, width: width, height: max(scroll.contentSize.height, flow.fitting(width: width).height))
+                    if flow.frame != nextFrame { flow.frame = nextFrame }
                     flow.layoutBoxes(in: flow.bounds.size)
+                    flow.skipNextLayoutCall = flow.needsLayout
                     restoreScrollPosition(scroll)
                 }
             }
             if let text = scroll.documentView as? NSTextView { text.frame.size.width = scroll.contentSize.width; text.textContainer?.containerSize = CGSize(width: scroll.contentSize.width, height: .greatestFiniteMagnitude) }
-        } else if let flow { flow.layoutBoxes(in: bounds.size) }
+        } else if let flow {
+            flow.layoutBoxes(in: bounds.size)
+            flow.skipNextLayoutCall = flow.needsLayout
+        }
         applyTransform(appearanceStyle)
     }
     // Reveal the requested descendant with the smallest possible scroll, on either axis.

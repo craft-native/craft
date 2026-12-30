@@ -174,6 +174,7 @@ final class CraftNativeMutationDocument {
         var requiresFullRender = false
         // Only an operation that adds, moves or removes nodes can leave one unreachable.
         var reshaped = false
+        var createdIds: [String] = []
         for (index, value) in operations.enumerated() {
             guard let operation = value as? [String: Any], let name = operation["op"] as? String else {
                 throw CraftNativeMutationFailure(
@@ -188,6 +189,7 @@ final class CraftNativeMutationDocument {
                 case "createNode":
                     if operation["root"] as? Bool == true { requiresFullRender = true }
                     try createNode(operation, nodes: staged, rootId: &candidateRoot)
+                    if let id = operation["id"] as? String { createdIds.append(id) }
                 case "updateNode":
                     try updateNode(operation, nodes: staged)
                     if let id = operation["id"] as? String {
@@ -232,7 +234,17 @@ final class CraftNativeMutationDocument {
                 guard let root = staged[candidateRoot], root.parent == nil else {
                     throw CraftNativeMutationFailure("INVALID_TREE", "root node must not have a parent")
                 }
-                guard countReachable(from: candidateRoot, nodes: staged) == staged.count else {
+                // Every pre-existing node was reachable from `rootId`, `removeNode` and
+                // `replaceChildren` drop whole subtrees, and every parent assignment checks
+                // `!isAncestor`, so no cycle can form. Therefore the only nodes that could
+                // remain unreachable from `candidateRoot` are detached nodes with `parent == nil`
+                // created in this batch (or a previous root that was superseded).
+                for id in createdIds where id != candidateRoot {
+                    if let node = staged[id], node.parent == nil {
+                        throw CraftNativeMutationFailure("INVALID_TREE", "all nodes must be reachable from the root")
+                    }
+                }
+                if let previousRoot = rootId, previousRoot != candidateRoot, let oldRoot = staged[previousRoot], oldRoot.parent == nil {
                     throw CraftNativeMutationFailure("INVALID_TREE", "all nodes must be reachable from the root")
                 }
             }
