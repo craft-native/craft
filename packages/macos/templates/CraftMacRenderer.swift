@@ -1729,13 +1729,16 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
                 field.isBordered = bordered
                 field.drawsBackground = bordered
                 field.focusRingType = bordered ? .default : .none
+                drawsFieldFocus = false
             } else if customBorder && !(field is NSSearchField) {
                 // When the enclosing CraftMacBox draws its own rounded border, suppress AppKit's
                 // rectangular bezel and focus ring so the input does not render double borders.
+                // The box draws the focus ring instead, so keyboard focus stays visible.
                 field.isBordered = false
                 field.drawsBackground = false
                 field.focusRingType = .none
-            }
+                drawsFieldFocus = true
+            } else { drawsFieldFocus = false }
             if !field.isBordered, !(field is NSSearchField) {
                 field.cell?.usesSingleLineMode = true
                 field.cell?.isScrollable = true
@@ -2132,9 +2135,56 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         updateSkeletonAnimations()
+        watchFieldFocus()
         if window == nil {
             holdConfirm?.cancelHold()
         }
+    }
+
+    /// A text field whose box draws its own rounded border gives up AppKit's rectangular focus ring, so the box draws
+    /// the system ring along its own corners while the field, or the field editor working for it, has keyboard focus.
+    var drawsFieldFocus = false {
+        didSet { if drawsFieldFocus != oldValue { watchFieldFocus() } }
+    }
+    private(set) var fieldFocusRing: CAShapeLayer?
+    private var fieldFocusObservation: NSKeyValueObservation?
+
+    private func watchFieldFocus() {
+        fieldFocusObservation = nil
+        if drawsFieldFocus, let window {
+            fieldFocusObservation = window.observe(\.firstResponder, options: [.initial, .new]) { [weak self] _, _ in self?.updateFieldFocus() }
+        } else { updateFieldFocus() }
+    }
+
+    var hasFieldFocus: Bool {
+        guard drawsFieldFocus, let field = control as? NSTextField, let responder = window?.firstResponder else { return false }
+        if responder === field { return true }
+        guard let editor = responder as? NSTextView, editor.isFieldEditor else { return false }
+        return field.currentEditor() === editor
+    }
+
+    func updateFieldFocus() {
+        guard hasFieldFocus else { fieldFocusRing?.isHidden = true; return }
+        let ring: CAShapeLayer
+        if let existing = fieldFocusRing { ring = existing } else {
+            ring = CAShapeLayer(); ring.fillColor = nil; ring.zPosition = 1_000
+            layer?.addSublayer(ring); fieldFocusRing = ring
+        }
+        ring.isHidden = false
+        layoutFieldFocusRing()
+    }
+
+    /// Inside the bounds, because the box clips: a 3 point stroke inset by half its width, following the box's radius.
+    private func layoutFieldFocusRing() {
+        guard let ring = fieldFocusRing, !ring.isHidden else { return }
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        let width: CGFloat = 3, inset = width / 2
+        let rect = bounds.insetBy(dx: inset, dy: inset)
+        let radius = max(0, min((layer?.cornerRadius ?? 0) - inset, min(rect.width, rect.height) / 2))
+        ring.frame = bounds; ring.lineWidth = width
+        ring.path = rect.width > 0 && rect.height > 0 ? CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil) : nil
+        effectiveAppearance.performAsCurrentDrawingAppearance { ring.strokeColor = NSColor.keyboardFocusIndicatorColor.cgColor }
     }
 
     func updateSkeletonAnimations() {
@@ -2690,6 +2740,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         let curve: CALayerCornerCurve = (minEdge > 0 && radius >= (minEdge / 2) - 0.5) ? .circular : .continuous
         setCornerRadius(radius)
         layer?.cornerCurve = curve
+        layoutFieldFocusRing()
         if (kind == "Text" || (kind == "TextInput" && (control as? NSTextField).map { !($0 is NSSearchField) && !$0.isBordered } == true)), let text = control as? NSTextField {
             let padding = textPadding
             let contentWidth = max(0, bounds.width - padding.left - padding.right)

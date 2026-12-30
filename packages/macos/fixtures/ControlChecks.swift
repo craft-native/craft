@@ -74,6 +74,7 @@ final class EscapeClosingWindow: NSWindow, CraftMacEscapeClosing {
         pillClipChecks(renderer)
         emptyPillChecks(renderer)
         outlineClipChecks(renderer)
+        fieldFocusChecks(renderer, window)
         require(runtime.errors.isEmpty, "The renderer reported an unsupported control: \(runtime.errors)")
         print("PASS native drawings, segmented controls, sliders and date pickers, tables, split views, suggestions")
     }
@@ -180,6 +181,45 @@ final class EscapeClosingWindow: NSWindow, CraftMacEscapeClosing {
             }
         }
         require(renderer.boxes["ringed"]!.control?.layer?.masksToBounds == true, "A ringed box stopped clipping its content to its corners")
+    }
+
+    /// A text field in a box that draws its own rounded border gives up AppKit's bezel and rectangular ring. Keyboard focus
+    /// must stay visible: the box draws the system ring along its corners, inside its clipped bounds, and only while focused.
+    static func fieldFocusChecks(_ renderer: CraftMacRenderer, _ window: NSWindow) {
+        let boxed: [String: Any] = ["width": 200, "height": 72, "padding": 10, "borderWidth": 1, "borderRadius": 10, "borderColor": "#cccccc"]
+        func screen() -> [String: Any] {
+            node("root", "View", ["flexGrow": 1, "flexDirection": "column", "alignItems": "flex-start", "gap": 8], [
+                node("composer", "TextInput", boxed, props: ["placeholder": "Reply", "value": ""]),
+                node("plain-input", "TextInput", ["width": 200, "height": 28], props: ["placeholder": "Plain", "value": ""]),
+                node("secret", "TextInput", boxed, props: ["placeholder": "Key", "value": "", "secureTextEntry": true]),
+            ])
+        }
+        renderer.render(screen())
+        renderer.root.window?.layoutIfNeeded(); renderer.root.layoutSubtreeIfNeeded()
+        let composer = renderer.boxes["composer"]!, plain = renderer.boxes["plain-input"]!, secret = renderer.boxes["secret"]!
+        let field = composer.control as! NSTextField
+        require(field.focusRingType == .none && !field.isBordered, "A custom-bordered field drew AppKit's bezel or ring over the box's border")
+        require(composer.drawsFieldFocus && !plain.drawsFieldFocus, "Only a field whose box draws its border should have the box draw its ring")
+        require(composer.fieldFocusRing?.isHidden ?? true, "The ring showed before the field had keyboard focus")
+
+        require(window.makeFirstResponder(field), "The custom-bordered field could not take keyboard focus")
+        require(composer.hasFieldFocus, "The box did not see its field editor as focus")
+        guard let ring = composer.fieldFocusRing, !ring.isHidden, let path = ring.path else { return require(false, "Keyboard focus on a custom-bordered field showed no ring") }
+        require(ring.lineWidth == 3 && ring.strokeColor != nil, "The focus ring is not the system's 3 point stroke")
+        require(composer.bounds.contains(path.boundingBox.insetBy(dx: -1.5, dy: -1.5)), "The ring is drawn outside the box, where the box clips it: \(path.boundingBox)")
+
+        renderer.render(screen())
+        renderer.root.window?.layoutIfNeeded(); renderer.root.layoutSubtreeIfNeeded()
+        require(!(composer.fieldFocusRing?.isHidden ?? true), "Rendering the screen again hid the ring of the focused field")
+
+        require(window.makeFirstResponder(plain.control), "The plain field could not take keyboard focus")
+        require(composer.fieldFocusRing?.isHidden == true, "The ring stayed after focus moved to another field")
+        require((plain.control as? NSTextField)?.focusRingType != NSFocusRingType.none, "A plain field lost AppKit's own focus ring")
+
+        require(window.makeFirstResponder(secret.control), "The secure field could not take keyboard focus")
+        require(secret.fieldFocusRing.map { !$0.isHidden } == true, "A custom-bordered secure field showed no ring")
+        window.makeFirstResponder(nil)
+        require(secret.fieldFocusRing?.isHidden == true, "The ring stayed after the window dropped keyboard focus")
     }
 
     /// A strip of tabs beside the traffic lights: AppKit must not inset it by the title bar it sits under.
