@@ -1,5 +1,15 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.618...v0.0.619)
+
+## 🐛 Bug Fixes
+
+- **macos**: draw the focus ring on custom-bordered text boxes ([560e1fa](https://github.com/craft-native/craft/commit/560e1fa)) _(by glennmichael123)_ ([hqorgs/hq.support#127](https://github.com/hqorgs/hq.support/issues/127))
+
+## Contributors
+
+- _glennmichael123_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.617...v0.0.618)
 
 ## 🐛 Bug Fixes
