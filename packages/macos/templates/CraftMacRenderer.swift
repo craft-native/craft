@@ -1012,6 +1012,8 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
     let id: String
     let kind: String
     weak var renderer: CraftMacRenderer?
+    /// Last committed `CraftNativeMutationDocument` subtree version rendered by this box.
+    var renderedVersion: Int?
     var props: [String: Any] = [:], style: [String: Any] = [:], events: [String: String] = [:]
     var flow: CraftMacFlow?
     var control: NSView?
@@ -6149,15 +6151,28 @@ final class CraftMacRenderer {
         gone.forEach { $0.removeFromSuperview() }
         CATransaction.commit()
     }
+    /// Kinds whose `configure(node)` reads materialized child dictionaries directly.
+    private static func needsFullChildren(_ kind: String, _ props: [String: Any]) -> Bool {
+        if CraftMacBox.wantsTable(kind, props) { return true }
+        switch kind {
+        case "Text", "Button", "Picker", "Select", "MapView",
+             "Svg", "Path", "Circle", "Rect", "Line", "Polygon", "Polyline",
+             "G", "Defs", "LinearGradient", "RadialGradient", "Stop", "TSpan":
+            return true
+        default:
+            return false
+        }
+    }
+
     /// The box for `node`, made or reconfigured, and its children's in order; every id drawn goes into `retained`.
-    func reconcile(_ node: [String: Any], retained: inout Set<String>) -> CraftMacBox {
-        let box = configured(node, retained: &retained)
-        reconcileChildren(of: box, node, retained: &retained)
+    func reconcile(_ node: [String: Any], retained: inout Set<String>, versionOf: (String) -> Int? = { _ in nil }) -> CraftMacBox {
+        let box = configured(node, retained: &retained, versionOf: versionOf)
+        reconcileChildren(of: box, node, retained: &retained, versionOf: versionOf)
         return box
     }
 
     /// The box for `node`, made or reconfigured, without its children.
-    private func configured(_ node: [String: Any], retained: inout Set<String>) -> CraftMacBox {
+    private func configured(_ node: [String: Any], retained: inout Set<String>, versionOf: (String) -> Int? = { _ in nil }) -> CraftMacBox {
         let id = node["id"] as? String ?? "root", kind = node["type"] as? String ?? "View"
         retained.insert(id)
         let props = node["props"] as? [String: Any] ?? [:]
@@ -6165,6 +6180,7 @@ final class CraftMacRenderer {
         // A list that starts or stops asking for a table is drawn by a new box of the other kind.
         if box.isTable != CraftMacBox.wantsTable(kind, props) { release(box); discard(box); box = CraftMacBox(id: id, kind: kind, renderer: self, props: props) }
         boxes[id] = box; box.configure(node)
+        box.renderedVersion = versionOf(id)
         if Self.liveRegionPriority(for: box) != nil {
             liveRegionIds.insert(id)
         } else {
@@ -6173,36 +6189,118 @@ final class CraftMacRenderer {
         return box
     }
 
+    /// Incremental subtree reconciliation using `CraftNativeMutationDocument` monotonic subtree versions:
+    /// unchanged child subtrees are skipped in O(1) without materializing, reconfiguring, or invalidating measurements.
+    private func reconcileIncremental(
+        _ id: String,
+        versionOf: (String) -> Int?,
+        childIdsOf: (String) -> [String]?,
+        shallowNode: (String) -> [String: Any]?,
+        fullNode: (String) -> [String: Any]?,
+        touched: inout Set<String>,
+        dropped: inout Set<String>
+    ) -> CraftMacBox? {
+        let version = versionOf(id)
+        if let existing = boxes[id], let version, existing.renderedVersion == version {
+            return existing
+        }
+        guard let shallow = shallowNode(id) else { return nil }
+        let kind = shallow["type"] as? String ?? "View"
+        let props = shallow["props"] as? [String: Any] ?? [:]
+        if Self.needsFullChildren(kind, props) {
+            guard let full = fullNode(id) else { return nil }
+            var before = Set<String>()
+            if let existing = boxes[id] { collectIds(existing, into: &before) }
+            var retained = Set<String>()
+            let box = reconcile(full, retained: &retained, versionOf: versionOf)
+            touched.formUnion(retained)
+            for goneId in before where !retained.contains(goneId) { dropped.insert(goneId) }
+            return box
+        }
+        let box = configured(shallow, retained: &touched, versionOf: versionOf)
+        let childIds = childIdsOf(id) ?? []
+        if let split = box.control as? CraftMacSplit {
+            let previous = split.boxes
+            var children: [CraftMacBox] = []
+            children.reserveCapacity(childIds.count)
+            var nextIds = Set<String>()
+            for childId in childIds {
+                if let child = reconcileIncremental(childId, versionOf: versionOf, childIdsOf: childIdsOf, shallowNode: shallowNode, fullNode: fullNode, touched: &touched, dropped: &dropped) {
+                    children.append(child)
+                    nextIds.insert(child.id)
+                }
+            }
+            split.setPanes(children)
+            for old in previous where !nextIds.contains(old.id) { collectIds(old, into: &dropped) }
+            return box
+        }
+        if let tabView = box.control as? CraftMacTabView {
+            let previous = tabView.boxes
+            var children: [CraftMacBox] = []
+            children.reserveCapacity(childIds.count)
+            var nextIds = Set<String>()
+            for childId in childIds {
+                if let child = reconcileIncremental(childId, versionOf: versionOf, childIdsOf: childIdsOf, shallowNode: shallowNode, fullNode: fullNode, touched: &touched, dropped: &dropped) {
+                    children.append(child)
+                    nextIds.insert(child.id)
+                }
+            }
+            tabView.setTabs(children, props: box.props)
+            for old in previous where !nextIds.contains(old.id) { collectIds(old, into: &dropped) }
+            return box
+        }
+        guard let flow = box.flow, box.kind != "Button" else { return box }
+        let previous = flow.boxes
+        var children: [CraftMacBox] = []
+        children.reserveCapacity(childIds.count)
+        var nextIds = Set<String>()
+        for childId in childIds {
+            if let child = reconcileIncremental(childId, versionOf: versionOf, childIdsOf: childIdsOf, shallowNode: shallowNode, fullNode: fullNode, touched: &touched, dropped: &dropped) {
+                children.append(child)
+                nextIds.insert(child.id)
+            }
+        }
+        flow.boxes = children
+        for child in children where child.superview !== flow && child.kind != "Modal" { flow.addSubview(child) }
+        for old in previous where !nextIds.contains(old.id) { collectIds(old, into: &dropped) }
+        let raised = children.filter { (number($0.layoutStyle["zIndex"]) ?? 0) > 0 && $0.superview === flow }
+            .sorted { (number($0.layoutStyle["zIndex"]) ?? 0) < (number($1.layoutStyle["zIndex"]) ?? 0) }
+        if !raised.isEmpty, Array(flow.subviews.suffix(raised.count)) != raised {
+            for child in raised { flow.addSubview(child, positioned: .above, relativeTo: nil) }
+        }
+        return box
+    }
+
     /// A box's children in order, then theirs. Each new child joins its parent before its own children are
     /// made, so views join the window one at a time: AppKit takes about twice as long over a whole new
     /// subtree joining at once.
-    private func reconcileChildren(of box: CraftMacBox, _ node: [String: Any], retained: inout Set<String>) {
+    private func reconcileChildren(of box: CraftMacBox, _ node: [String: Any], retained: inout Set<String>, versionOf: (String) -> Int? = { _ in nil }) {
         if let table = box.control as? CraftMacTable {
             table.configure(props: box.props, rows: (node["children"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }, renderer: self, retained: &retained)
             return
         }
         if let split = box.control as? CraftMacSplit {
             let nodes = (node["children"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }
-            let children = nodes.map { configured($0, retained: &retained) }
+            let children = nodes.map { configured($0, retained: &retained, versionOf: versionOf) }
             split.setPanes(children)
-            for (child, childNode) in zip(children, nodes) { reconcileChildren(of: child, childNode, retained: &retained) }
+            for (child, childNode) in zip(children, nodes) { reconcileChildren(of: child, childNode, retained: &retained, versionOf: versionOf) }
             return
         }
         if let tabView = box.control as? CraftMacTabView {
             let nodes = (node["children"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }
-            let children = nodes.map { configured($0, retained: &retained) }
+            let children = nodes.map { configured($0, retained: &retained, versionOf: versionOf) }
             tabView.setTabs(children, props: box.props)
-            for (child, childNode) in zip(children, nodes) { reconcileChildren(of: child, childNode, retained: &retained) }
+            for (child, childNode) in zip(children, nodes) { reconcileChildren(of: child, childNode, retained: &retained, versionOf: versionOf) }
             return
         }
         guard let flow = box.flow, box.kind != "Button" else { return }
         let nodes = (node["children"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }
-        let children = nodes.map { configured($0, retained: &retained) }
+        let children = nodes.map { configured($0, retained: &retained, versionOf: versionOf) }
         // A child dropped here either moves to another parent in this pass (adding it there takes it from
         // here) or is gone, and the caller discards it: it is not taken out of the window twice.
         flow.boxes = children
         for child in children where child.superview !== flow && child.kind != "Modal" { flow.addSubview(child) }
-        for (child, childNode) in zip(children, nodes) { reconcileChildren(of: child, childNode, retained: &retained) }
+        for (child, childNode) in zip(children, nodes) { reconcileChildren(of: child, childNode, retained: &retained, versionOf: versionOf) }
         // `zIndex` draws a child above its siblings (an overlay over a web page), highest last. After the
         // children's own children: a component's zIndex is its root's.
         let raised = children.filter { (number($0.layoutStyle["zIndex"]) ?? 0) > 0 && $0.superview === flow }
@@ -6217,7 +6315,14 @@ final class CraftMacRenderer {
     /// those boxes and the boxes above them measure and lay out again. A hover on one row used to
     /// reconfigure every view in the window and forget every measurement. False when it cannot be
     /// done in place (nothing drawn yet, a sheet, a node changing kind): the caller renders the tree.
-    func update(_ ids: [String], parentOf: (String) -> String?, node nodeFor: (String) -> [String: Any]?) -> Bool {
+    func update(
+        _ ids: [String],
+        parentOf: (String) -> String?,
+        node nodeFor: (String) -> [String: Any]?,
+        versionOf: ((String) -> Int?)? = nil,
+        childIdsOf: ((String) -> [String]?)? = nil,
+        shallowNode: ((String) -> [String: Any]?)? = nil
+    ) -> Bool {
         guard !boxes.isEmpty else { return false }
         var targets: [String] = []
         var targetSet = Set<String>()
@@ -6251,24 +6356,45 @@ final class CraftMacRenderer {
         var seenLayoutRoots = Set<ObjectIdentifier>()
         var needsFullLayout = animationTransaction != nil
         for target in chosen {
-            guard let box = boxes[target], box.window === window, sheets[target] == nil, box.kind != "Modal",
-                  let node = nodeFor(target), (node["type"] as? String ?? "View") == box.kind else {
+            guard let box = boxes[target], box.window === window, sheets[target] == nil, box.kind != "Modal" else {
                 CATransaction.commit()
                 return false
             }
-            var before = Set<String>()
-            collectIds(box, into: &before)
-            var retained = Set<String>()
-            _ = reconcile(node, retained: &retained)
+            var touched = Set<String>()
+            var dropped = Set<String>()
+            if let versionOf, let childIdsOf, let shallowNode {
+                guard let shallow = shallowNode(target), (shallow["type"] as? String ?? "View") == box.kind else {
+                    CATransaction.commit()
+                    return false
+                }
+                _ = reconcileIncremental(
+                    target,
+                    versionOf: versionOf,
+                    childIdsOf: childIdsOf,
+                    shallowNode: shallowNode,
+                    fullNode: nodeFor,
+                    touched: &touched,
+                    dropped: &dropped
+                )
+            } else {
+                guard let node = nodeFor(target), (node["type"] as? String ?? "View") == box.kind else {
+                    CATransaction.commit()
+                    return false
+                }
+                var before = Set<String>()
+                collectIds(box, into: &before)
+                _ = reconcile(node, retained: &touched, versionOf: { id in versionOf?(id) })
+                for id in before where !touched.contains(id) { dropped.insert(id) }
+            }
             // The split owns collapse state even when a signal only redraws the pane.
             if let pane = box.superview as? CraftMacSplitPane, let split = pane.superview as? CraftMacSplit {
                 split.setPanes(split.boxes)
             }
-            for id in before where !retained.contains(id) {
+            for id in dropped where !touched.contains(id) {
                 guard let gone = boxes.removeValue(forKey: id) else { continue }
                 discard(gone)
             }
-            for id in retained {
+            for id in touched {
                 guard let drawn = boxes[id] else { continue }
                 drawn.forgetMeasurements(); drawn.needsLayout = true
                 if drawn.kind == "Modal" { modals.append(drawn) }
@@ -6380,7 +6506,7 @@ final class CraftMacRenderer {
         }
     }
 
-    func render(_ document: [String: Any]) {
+    func render(_ document: [String: Any], versionOf: (String) -> Int? = { _ in nil }) {
         CATransaction.begin(); CATransaction.setDisableActions(true)
         var retained = Set<String>()
         var scrolls: [(CraftMacBox, CGPoint, Bool, Int?, String?)] = []
@@ -6392,10 +6518,10 @@ final class CraftMacRenderer {
             scrolls.append((box, CGPoint(x: bounds.minX, y: bounds.minY + scroll.contentView.contentInsets.top), bottom, box.appliedScrollPositionKey, box.appliedScrollTarget))
         } }
         // The top box joins the window before its children are made (see reconcileChildren).
-        let box = configured(document, retained: &retained)
+        let box = configured(document, retained: &retained, versionOf: versionOf)
         root.style = ["flexDirection": "column"]
         root.boxes = [box]; if box.superview !== root { root.addSubview(box) }
-        reconcileChildren(of: box, document, retained: &retained)
+        reconcileChildren(of: box, document, retained: &retained, versionOf: versionOf)
         // Boxes were reconfigured and children replaced: nothing measured before now holds.
         CraftMacBox.measureGeneration &+= 1
         for (id, box) in boxes where !retained.contains(id) {

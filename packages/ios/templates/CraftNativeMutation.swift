@@ -264,6 +264,28 @@ final class CraftNativeMutationDocument {
         nodes[id]?.version
     }
 
+    /// Shallow node dictionary (props, style, events, text) without materializing child subtrees.
+    func shallowNode(_ id: String) -> [String: Any]? {
+        guard let node = nodes[id] else { return nil }
+        var value: [String: Any] = [
+            "id": node.id,
+            "type": node.type,
+            "props": node.props,
+            "style": node.style,
+            "events": node.events,
+        ]
+        if let key = node.key { value["key"] = key }
+        if node.children.isEmpty {
+            value["children"] = node.text as [Any]
+        }
+        return value
+    }
+
+    /// Direct child node ids in committed order.
+    func childIds(of id: String) -> [String]? {
+        nodes[id]?.children
+    }
+
     /// The committed parent of a node: nil for the root or a node it does not hold.
     func parentId(of id: String) -> String? {
         nodes[id]?.parent

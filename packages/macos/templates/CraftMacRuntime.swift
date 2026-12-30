@@ -887,15 +887,22 @@ final class CraftMacRuntime {
             guard let tree = payload["document"] as? [String: Any] else { return }
             CraftTrace.span("  native RENDER") {
                 document.replace(with: tree)
-                drawingScene?.renderer.render(tree)
+                drawingScene?.renderer.render(tree, versionOf: document.nodeVersion)
             }
             if !hasDrawn { hasDrawn = true; let waiting = drawn; drawn.removeAll(); waiting.forEach { $0() } }
         case "MUTATE":
-            do { try CraftTrace.span("  native MUTATE \((payload["mutations"] as? [Any])?.count ?? 0)", atLeast: 1) {
+            do { try CraftTrace.span("  native MUTATE \((payload["operations"] as? [Any])?.count ?? 0)", atLeast: 1) {
                 let result = try document.apply(payload)
                 // Drawn where it changed; the whole tree only when the batch reshaped it.
-                if result.requiresFullRender || drawingScene?.renderer.update(result.affectedNodeIds, parentOf: document.parentId(of:), node: document.node) != true,
-                   let tree = result.document { drawingScene?.renderer.render(tree) }
+                if result.requiresFullRender || drawingScene?.renderer.update(
+                    result.affectedNodeIds,
+                    parentOf: document.parentId(of:),
+                    node: document.node,
+                    versionOf: document.nodeVersion,
+                    childIdsOf: document.childIds(of:),
+                    shallowNode: document.shallowNode
+                ) != true,
+                   let tree = result.document { drawingScene?.renderer.render(tree, versionOf: document.nodeVersion) }
                 send("MUTATION_ACK", ["version": 1, "batchId": result.batchId, "revision": result.revision])
             } } catch let error as CraftNativeMutationFailure {
                 send("MUTATION_ERROR", ["version": 1, "batchId": payload["batchId"] ?? "", "code": error.code, "message": error.message])
