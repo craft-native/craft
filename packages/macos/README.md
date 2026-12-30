@@ -280,6 +280,18 @@ Additional windows accept `titlebarStyle: 'standard' | 'transparent'` with the
 same size options through `craft.desktop.openWindow`, and `floating: true` keeps
 one above other windows.
 
+A window other than the main one starts its screen when it opens: the window
+waits while the bundle is evaluated, the screen mounts and its tree is laid out.
+`Desktop` `preloadWindow` (`craft.desktop.preloadWindow`, with the same options
+as `openWindow`) makes that window ahead of time, hidden, with its screen
+started and drawn, so opening it only shows it. It is used when the window opens
+with the same `route`, `params` and `routeURL`; it keeps the other options it was
+made with, such as its size and title. A window opened with other params is made
+anew. A preloaded window is kept ready: a second after it closes, the next one
+is made, so a reopened Settings window is warm too. Making it costs the main
+thread what opening it would have, once, while nothing waits on it. The host
+lists `preloadWindow` among its capabilities.
+
 Links and files other apps open with this one arrive as `CRAFT_EVENT`
 `craftDesktopOpenURL` `{ urls }`; ones that came before a screen was listening
 wait for `craft.desktop.takeOpenedURLs()`. `isDefaultBrowser()` and
