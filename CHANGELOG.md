@@ -1,5 +1,15 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.621...v0.0.622)
+
+## ⚡ Performance Improvements
+
+- **macos**: layout boundaries, O(K) mutation check, and per-route bundles ([75baa58](https://github.com/craft-native/craft/commit/75baa58)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.620...v0.0.621)
 
 ## ⚡ Performance Improvements
