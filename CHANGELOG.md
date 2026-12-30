@@ -1,5 +1,15 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.620...v0.0.621)
+
+## ⚡ Performance Improvements
+
+- **macos**: skip unchanged subtrees in O(1) via mutation versions ([aa4309e](https://github.com/craft-native/craft/commit/aa4309e)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.619...v0.0.620)
 
 ## 🚀 Features
