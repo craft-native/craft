@@ -1,5 +1,19 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.619...v0.0.620)
+
+## 🚀 Features
+
+- **macos**: prewarm and reuse secondary windows across close/reopen ([20543ed](https://github.com/craft-native/craft/commit/20543ed)) _(by glennmichael123)_ ([#693](https://github.com/craft-native/craft/issues/693), [#695](https://github.com/craft-native/craft/issues/695))
+
+## 🐛 Bug Fixes
+
+- **ios**: clear stale tab selected traits and support Liquid Glass drag ([8fd0e29](https://github.com/craft-native/craft/commit/8fd0e29)) _(by glennmichael123)_ ([#694](https://github.com/craft-native/craft/issues/694))
+
+## Contributors
+
+- _glennmichael123_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.618...v0.0.619)
 
 ## 🐛 Bug Fixes
