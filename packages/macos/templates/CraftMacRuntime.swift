@@ -236,7 +236,7 @@ final class CraftMacScriptThread: Thread {
 final class CraftMacRuntime {
     /// What this host offers a screen. `web` (tabs in a `<WebView>`) only in a build made with `webkit: true`.
     static var capabilities: [String] {
-        var list = ["desktop", "toolbar", "popover", "fontPanel", "statusItem", "globalShortcuts", "navigation", "browser", "share", "fetch", "eventStream", "webSocket", "storage", "secureStorage", "secureStorageSetIfAbsent", "snapshots", "crypto", "clipboard", "dialog", "linking", "haptics", "animation", "animationTimeline", "power", "window"]
+        var list = ["desktop", "toolbar", "popover", "fontPanel", "statusItem", "globalShortcuts", "navigation", "browser", "share", "fetch", "eventStream", "webSocket", "storage", "secureStorage", "secureStorageSetIfAbsent", "snapshots", "crypto", "clipboard", "dialog", "linking", "haptics", "animation", "animationTimeline", "power", "window", "preloadWindow"]
         #if CRAFT_AUDIO
         list.append("audio")
         #endif
@@ -254,6 +254,15 @@ final class CraftMacRuntime {
         #endif
         return list
     }
+    private static let instanceLock = NSLock()
+    private static var nextInstanceId = 0
+    private static func allocateInstanceId() -> Int {
+        instanceLock.lock()
+        defer { instanceLock.unlock() }
+        nextInstanceId += 1
+        return nextInstanceId
+    }
+    let instanceId: Int = CraftMacRuntime.allocateInstanceId()
     let route: String
     let routeURL: String?
     let network: CraftMacNetwork

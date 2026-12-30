@@ -278,7 +278,17 @@ title bar. The default keeps the standard AppKit title bar. `--width`,
 `--height`, `--min-width` and `--min-height` configure the main window in points.
 Additional windows accept `titlebarStyle: 'standard' | 'transparent'` with the
 same size options through `craft.desktop.openWindow`, and `floating: true` keeps
-one above other windows.
+one above other windows. Secondary windows can be prewarmed off-screen during
+launch or splash via `prewarmWindows` (or `preloadWindows`) in `craft-app.json`,
+or imperatively via `craft.desktop.preloadWindow` / `craft.desktop.prewarmWindow`
+/ `craft.window.preload` (or `openWindow({ preload: true })`), so their runtime
+and initial AppKit view tree are ready before the first open. Closing a reusable
+secondary window (`settings`, any prewarmed window, or one opened with
+`keepAlive: true` or `closeBehavior: 'hide'`) hides it with `orderOut` instead
+of disposing its runtime so repeat opens are instant and preserve state; pass
+`keepAlive: false` or `closeBehavior: 'dispose'` to opt out, or
+`closeWindow({ force: true })` to tear down a warm window explicitly. All
+prewarmed and hidden runtimes are disposed cleanly when the app terminates.
 
 Links and files other apps open with this one arrive as `CRAFT_EVENT`
 `craftDesktopOpenURL` `{ urls }`; ones that came before a screen was listening
