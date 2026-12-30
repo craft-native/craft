@@ -1,5 +1,22 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.617...v0.0.618)
+
+## 🐛 Bug Fixes
+
+- **macos**: place the traffic lights of a packaged app and keep a search field's border whole ([86c7ba7](https://github.com/craft-native/craft/commit/86c7ba7)) _(by Chris Breuer)_
+- **release**: track observed main acceptance run by ID across list gaps ([1b61590](https://github.com/craft-native/craft/commit/1b61590)) _(by glennmichael123)_
+- **ts-maps**: require ts-maps ^0.7.7 and test strict nodenext consumers ([a4f969f](https://github.com/craft-native/craft/commit/a4f969f)) _(by glennmichael123)_
+
+## 🧪 Tests
+
+- **ios**: add VectorMapUnitTests and fix map trait/credit sync ([cc27fba](https://github.com/craft-native/craft/commit/cc27fba)) _(by glennmichael123)_
+
+## Contributors
+
+- _Chris Breuer_
+- _glennmichael123_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.616...v0.0.617)
 
 ## 🐛 Bug Fixes
