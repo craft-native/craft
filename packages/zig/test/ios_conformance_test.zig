@@ -230,7 +230,11 @@ const dispatch_end = "func webView(";
 /// an activity started with remoteUpdates. CraftLiveActivities owns the
 /// activity and its token stream for WebViews and native screens alike, so the
 /// action is new Swift API like the two before it. No Zig handler was removed.
-const max_not_yet_migrated: usize = 66;
+/// 68 when craft.app gained setTintColor and getTintColor (#698). Like
+/// setAppearance and getAppearance, they update the app-wide UIKit and SwiftUI
+/// tint lifecycle owned by CraftTintColorController on the Swift side; no Zig
+/// handler was removed.
+const max_not_yet_migrated: usize = 68;
 
 fn dispatcherRegion() []const u8 {
     // CraftApp.swift also contains chrome, console and bridge-relay handlers.
