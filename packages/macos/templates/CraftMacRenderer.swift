@@ -1128,9 +1128,10 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             flow?.needsLayout = true
             return true
         }
-        // A SplitView pane root always fills its pane's fixed divider-owned bounds;
-        // descendant updates inside the pane cannot change the split's geometry.
-        if control === flow, componentRoot == nil, superview is CraftMacSplitPane,
+        // A SplitView pane root (whether a plain View or a component wrapper) always
+        // fills its pane's fixed divider-owned bounds; descendant updates inside the
+        // pane cannot change the split's geometry.
+        if control === flow, superview is CraftMacSplitPane,
            bounds.width > 0, bounds.height > 0 {
             forgetMeasurements()
             return true
@@ -2837,16 +2838,19 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
                     }
                 }
             }
-            text.frame = CGRect(x: padding.left, y: y, width: contentWidth, height: fieldHeight)
+            let nextTextFrame = CGRect(x: padding.left, y: y, width: contentWidth, height: fieldHeight)
+            if text.frame != nextTextFrame { text.frame = nextTextFrame }
         } else if let button = control as? NSButton {
             // A button's natural size is its bezel's. macOS 15 keeps a margin around the bezel inside the button's
             // frame, so a frame the size of the box would leave the title that much less room.
-            button.frame = button.frame(forAlignmentRect: bounds)
+            let nextButtonFrame = button.frame(forAlignmentRect: bounds)
+            if button.frame != nextButtonFrame { button.frame = nextButtonFrame }
         } else if let search = control as? NSSearchField {
             // AppKit draws the ends of a search field's border a point outside its frame, and reports no insets for it.
-            search.frame = bounds.insetBy(dx: min(1, bounds.width / 2), dy: 0)
-        } else { control?.frame = bounds }
-        material?.frame = bounds
+            let nextSearchFrame = bounds.insetBy(dx: min(1, bounds.width / 2), dy: 0)
+            if search.frame != nextSearchFrame { search.frame = nextSearchFrame }
+        } else if let control, control.frame != bounds { control.frame = bounds }
+        if let material, material.frame != bounds { material.frame = bounds }
         // A visual effect view ignores its layer's corner radius; a stretchable mask rounds it (as the tray popover does).
         if let material {
             let radius = layer?.cornerRadius ?? 0
@@ -2885,7 +2889,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             }
         }
         if let child = componentRoot {
-            child.frame = bounds
+            if child.frame != bounds { child.frame = bounds }
         } else if let scroll = control as? NSScrollView {
             if let flow {
                 if isHorizontalScroll {
@@ -6738,12 +6742,18 @@ final class CraftMacRenderer {
     private func processLiveRegions() {
         guard !liveRegionIds.isEmpty || !liveRegionSnapshots.isEmpty else { return }
         var ordered: [(CraftMacBox, LiveRegionPriority)] = []
-        for top in root.boxes {
-            collectLiveRegions(from: top, into: &ordered)
-        }
-        for id in sheets.keys.sorted() {
-            if let modal = boxes[id] {
-                collectLiveRegions(from: modal, into: &ordered)
+        if liveRegionIds.count == 1, let onlyId = liveRegionIds.first {
+            if let box = boxes[onlyId], let mode = Self.liveRegionPriority(for: box) {
+                ordered.append((box, mode))
+            }
+        } else if !liveRegionIds.isEmpty {
+            for top in root.boxes {
+                collectLiveRegions(from: top, into: &ordered)
+            }
+            for id in sheets.keys.sorted() {
+                if let modal = boxes[id] {
+                    collectLiveRegions(from: modal, into: &ordered)
+                }
             }
         }
 
