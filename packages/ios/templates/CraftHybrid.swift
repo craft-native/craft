@@ -1395,6 +1395,7 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
     private var systemTabItems: [String: UITabBarItem] = [:]
     private var appliedTabItems: [String: CraftChrome.Tab] = [:]
     private var chromeSubscription: AnyCancellable?
+    private var tintSubscription: AnyCancellable?
     private var chromeUpdatePending = false
     private var synchronizingTabs = false
     /// True while inside `tabBarController(_:shouldSelect:)`; defers replacing
@@ -1509,7 +1510,7 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
 #if compiler(>=6.2)
         if #available(iOS 26.0, *) { tabBarMinimizeBehavior = .never }
 #endif
-        CraftChromeFonts.apply(to: tabBar, usesBrandTint: config.tintColor != nil)
+        CraftChromeFonts.apply(to: tabBar, usesBrandTint: CraftTintColorController.hasCustomTint(for: config))
         observeBesideTabBarLayout()
         accessoryButton.accessibilityIdentifier = "craft-tab-accessory"
         accessoryButton.addTarget(self, action: #selector(openTabAccessory), for: .touchUpInside)
@@ -1532,7 +1533,16 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
             }
         }
         view.backgroundColor = config.resolvedBackgroundColor
-        if let tint = config.tintColor.flatMap({ UIColor(hex: $0) }) { view.tintColor = tint }
+        if let tint = CraftTintColorController.color(for: config) { view.tintColor = tint }
+        tintSubscription = NotificationCenter.default.publisher(for: .craftTintColorChanged)
+            .merge(with: NotificationCenter.default.publisher(for: .craftColorSchemeChanged))
+            .sink { [weak self] _ in
+                if Thread.isMainThread {
+                    self?.applyAppTint()
+                } else {
+                    DispatchQueue.main.async { [weak self] in self?.applyAppTint() }
+                }
+            }
         parking.frame = view.bounds
         parking.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.insertSubview(parking, at: 0)
@@ -1647,13 +1657,23 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
                 }
             }
         }
-        tabBar.tintColor = chrome.tint ?? config.tintColor.flatMap { UIColor(hex: $0) } ?? view.tintColor
+        tabBar.tintColor = chrome.tint ?? CraftTintColorController.color(for: config) ?? view.tintColor
         let hidden = !chrome.tabBarVisible || chrome.tabs.isEmpty
         // Only a real change: each chrome sync rewriting the same value laid
         // the bar out again in the middle of the accessory's spring.
         if #available(iOS 18.0, *) { if isTabBarHidden != hidden { setTabBarHidden(hidden, animated: false) } }
         else { tabBar.isHidden = hidden }
         updateSystemAccessory(hidden: hidden)
+    }
+
+    private func applyAppTint() {
+        guard isViewLoaded else { return }
+        let resolved = CraftTintColorController.color(for: config)
+        view.tintColor = resolved
+        CraftChromeFonts.apply(to: tabBar, usesBrandTint: CraftTintColorController.hasCustomTint(for: config))
+        let chrome = CraftChrome.shared
+        tabBar.tintColor = chrome.tint ?? resolved ?? view.tintColor
+        updateSystemAccessory(hidden: !chrome.tabBarVisible || chrome.tabs.isEmpty)
     }
 
     private func systemTabImage(_ tab: CraftChrome.Tab, selected: Bool) -> UIImage? {
@@ -1904,7 +1924,7 @@ final class CraftHybridController: UITabBarController, UITabBarControllerDelegat
     private func styleAccessory(_ button: UIButton, for action: CraftChrome.Tab, grouped: Bool) {
         let active = CraftChrome.shared.accessoryActive(action)
         let filled = active && !action.symbol.hasSuffix(".fill") ? UIImage(systemName: action.symbol + ".fill") : nil
-        let tint: UIColor = CraftChrome.shared.tint ?? config.tintColor.flatMap { UIColor(hex: $0) } ?? view.tintColor
+        let tint: UIColor = CraftChrome.shared.tint ?? CraftTintColorController.color(for: config) ?? view.tintColor
         button.configuration?.image = filled ?? UIImage(systemName: action.symbol)
         button.configuration?.preferredSymbolConfigurationForImage = Self.accessorySymbol(grouped: grouped, beside: action.accessoryLayout == "beside")
         // Said to the configuration as well as the view: glass draws its

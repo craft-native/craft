@@ -3081,6 +3081,50 @@ final class NativeNavigationUnitTests: XCTestCase {
         XCTAssertEqual(chrome.selected, "/")
         XCTAssertNil(chrome.tabSwipePosition)
     }
+
+    func testRuntimeTintColorUpdatesTabBarAndDarkVariantResolves() {
+        defer { CraftTintColorController.configure(CraftHybrid.shared.config) }
+
+        var themedConfig = CraftConfig()
+        themedConfig.tintColor = "#1d4ed8"
+        themedConfig.tintColorDark = "#f59e0b"
+        let resolved = try? XCTUnwrap(themedConfig.resolvedTintColor)
+        XCTAssertNotNil(resolved)
+        if let resolved {
+            var lr: CGFloat = 0, lg: CGFloat = 0, lb: CGFloat = 0, la: CGFloat = 0
+            resolved.resolvedColor(with: UITraitCollection(userInterfaceStyle: .light)).getRed(&lr, green: &lg, blue: &lb, alpha: &la)
+            XCTAssertEqual(lr, 0x1d / 255.0, accuracy: 0.01)
+            XCTAssertEqual(lg, 0x4e / 255.0, accuracy: 0.01)
+            XCTAssertEqual(lb, 0xd8 / 255.0, accuracy: 0.01)
+
+            var dr: CGFloat = 0, dg: CGFloat = 0, db: CGFloat = 0, da: CGFloat = 0
+            resolved.resolvedColor(with: UITraitCollection(userInterfaceStyle: .dark)).getRed(&dr, green: &dg, blue: &db, alpha: &da)
+            XCTAssertEqual(dr, 0xf5 / 255.0, accuracy: 0.01)
+            XCTAssertEqual(dg, 0x9e / 255.0, accuracy: 0.01)
+            XCTAssertEqual(db, 0x0b / 255.0, accuracy: 0.01)
+        }
+
+        // Runtime tint updates UITabBarController, window tint, and rejects invalid strings.
+        CraftTintColorController.configure(themedConfig)
+        XCTAssertTrue(CraftTintColorController.set("#00b8a9"))
+        XCTAssertEqual(CraftTintColorController.currentHex(), "#00b8a9")
+
+        var tr: CGFloat = 0, tg: CGFloat = 0, tb: CGFloat = 0, ta: CGFloat = 0
+        shell.tabBar.tintColor.resolvedColor(with: shell.traitCollection).getRed(&tr, green: &tg, blue: &tb, alpha: &ta)
+        XCTAssertEqual(tr, 0x00 / 255.0, accuracy: 0.01)
+        XCTAssertEqual(tg, 0xb8 / 255.0, accuracy: 0.01)
+        XCTAssertEqual(tb, 0xa9 / 255.0, accuracy: 0.01)
+
+        // Invalid color strings fail cleanly without overwriting the active tint.
+        XCTAssertFalse(CraftTintColorController.set("not-a-color"))
+        XCTAssertFalse(CraftTintColorController.set("bad-hex"))
+        XCTAssertEqual(CraftTintColorController.currentHex(), "#00b8a9")
+
+        // Clearing with nil restores the configured light/dark tint.
+        XCTAssertTrue(CraftTintColorController.set(nil))
+        let expectedConfigHex = CraftInterfaceStyleController.currentName() == "dark" ? "#f59e0b" : "#1d4ed8"
+        XCTAssertEqual(CraftTintColorController.currentHex(), expectedConfigHex)
+    }
 }
 
 /// Secure storage an install of v0.0.565 left behind: the page's items (and

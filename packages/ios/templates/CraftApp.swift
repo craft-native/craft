@@ -79,6 +79,8 @@ extension Notification.Name {
     static let craftPushRegistrationError = Notification.Name("craftPushRegistrationError")
     /// The screen's Light or Dark appearance changed (SwiftUI sees it first).
     static let craftColorSchemeChanged = Notification.Name("craftColorSchemeChanged")
+    /// The app's runtime tint color changed (#698).
+    static let craftTintColorChanged = Notification.Name("craftTintColorChanged")
 }
 
 /// Shared JS string/JSON serialization and event dispatch helper for WKWebView.
@@ -282,6 +284,96 @@ enum CraftInterfaceStyleController {
     }
 }
 
+/// The app-wide UIKit and SwiftUI runtime tint override (#698).
+/// The bundled `tintColor` / `tintColorDark` config provides the default;
+/// `craft.app.setTintColor(color)` overrides windows, tab bars, accessories,
+/// and newly-mounted screens at runtime until cleared with `null` or `""`.
+enum CraftTintColorController {
+    private static var configuredLightHex: String?
+    private static var configuredDarkHex: String?
+    private static var configuredColor: UIColor?
+    private static var runtimeHex: String?
+    private static var runtimeColor: UIColor?
+
+    static func configure(_ config: CraftConfig) {
+        configuredLightHex = config.tintColor
+        configuredDarkHex = config.tintColorDark
+        configuredColor = config.resolvedTintColor
+        runtimeHex = nil
+        runtimeColor = nil
+        applyToWindows()
+    }
+
+    static func color(for config: CraftConfig? = nil) -> UIColor? {
+        runtimeColor ?? config?.resolvedTintColor ?? configuredColor
+    }
+
+    static func hasCustomTint(for config: CraftConfig? = nil) -> Bool {
+        color(for: config) != nil
+    }
+
+    static func swiftUIColor(for config: CraftConfig) -> Color? {
+        color(for: config).map { Color($0) }
+    }
+
+    /// Parses a CSS or hex color string, or clears the runtime override when `raw`
+    /// is nil or empty. Returns false rather than silently ignoring invalid input.
+    @discardableResult
+    static func set(_ raw: String?) -> Bool {
+        guard let raw else {
+            runtimeHex = nil
+            runtimeColor = nil
+            applyToWindows()
+            NotificationCenter.default.post(name: .craftTintColorChanged, object: nil)
+            return true
+        }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            runtimeHex = nil
+            runtimeColor = nil
+            applyToWindows()
+            NotificationCenter.default.post(name: .craftTintColorChanged, object: nil)
+            return true
+        }
+        guard let parsed = UIColor(css: trimmed) else {
+            return false
+        }
+        runtimeHex = trimmed
+        runtimeColor = parsed
+        applyToWindows()
+        NotificationCenter.default.post(name: .craftTintColorChanged, object: nil)
+        return true
+    }
+
+    static func currentHex() -> String? {
+        if let runtimeHex { return runtimeHex }
+        let isDark = CraftInterfaceStyleController.currentName() == "dark"
+        return isDark ? (configuredDarkHex ?? configuredLightHex) : (configuredLightHex ?? configuredDarkHex)
+    }
+
+    private static func applyToWindows() {
+        let tint = runtimeColor ?? configuredColor
+        for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
+            for window in scene.windows {
+                window.tintColor = tint
+                apply(tint, to: window.rootViewController)
+            }
+        }
+    }
+
+    private static func apply(_ tint: UIColor?, to controller: UIViewController?) {
+        guard let controller else { return }
+        if controller.isViewLoaded {
+            controller.view.tintColor = tint
+        }
+        if let tabs = controller as? UITabBarController, tabs.isViewLoaded {
+            tabs.tabBar.tintColor = CraftChrome.shared.tint ?? tint ?? tabs.view.tintColor
+        }
+        controller.children.forEach { apply(tint, to: $0) }
+        if let presented = controller.presentedViewController { apply(tint, to: presented) }
+    }
+}
+
 /// Tells the shell when SwiftUI's colour scheme changes: the one appearance
 /// setting with no notification of its own.
 struct CraftColorSchemeObserver: View {
@@ -426,6 +518,7 @@ final class CraftAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificatio
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         let config = CraftConfig.bundled()
         CraftInterfaceStyleController.configure(config)
+        CraftTintColorController.configure(config)
         CraftChromeFonts.configure(config)
         // First, so a crash anywhere in the rest of launch is reported too.
         #if CRAFT_FEATURE_CRASH_REPORTING
@@ -865,7 +958,7 @@ struct CraftApp: App {
                                     observesPage: CraftHybrid.shared.isEnabled || appState.config.renderer != "native",
                                     lockupLayout: appState.config.splashLockup)
                 }
-                .tint(appState.config.tintColor.flatMap { UIColor(hex: $0) }.map { Color($0) })
+                .tint(appState.tintColor)
                 .preferredColorScheme(appState.appearanceScheme)
                 .environmentObject(appState)
                 .onOpenURL { url in
@@ -1705,6 +1798,7 @@ private struct CraftTabBarContent: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var itemsWidth: CGFloat = 0
     @State private var scrubActive = false
+    @State private var appTintColor: Color? = CraftTintColorController.color().map { Color($0) }
     // Dynamic Type, relative to the styles UIKit's own bar uses. The bar is
     // capped at the largest standard size (below), as UITabBar is; past that
     // a long press shows the large content viewer instead.
@@ -1737,6 +1831,7 @@ private struct CraftTabBarContent: View {
             }
     }
     var body: some View {
+        Group {
         if !chrome.tabs.isEmpty {
             HStack(spacing: 8) {
                 bar
@@ -1792,6 +1887,13 @@ private struct CraftTabBarContent: View {
                 .accessibilityHidden(!chrome.tabBarVisible)
                 .animation(.easeInOut(duration: reduceMotion ? 0.12 : 0.24), value: chrome.tabBarVisible)
                 .ignoresSafeArea(.keyboard)
+        }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .craftTintColorChanged)) { _ in
+            appTintColor = CraftTintColorController.color().map { Color($0) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .craftColorSchemeChanged)) { _ in
+            appTintColor = CraftTintColorController.color().map { Color($0) }
         }
     }
 
@@ -1933,7 +2035,7 @@ private struct CraftTabBarContent: View {
     }
 
     private var selectedColor: Color {
-        chrome.tint.map { Color($0) } ?? Color.primary
+        chrome.tint.map { Color($0) } ?? appTintColor ?? Color.primary
     }
 
     /// Live styling belongs to the icon, leaving selection and the caption clear.
@@ -2674,7 +2776,9 @@ class DeepLinkManager {
 class AppState: ObservableObject {
     @Published var config: CraftConfig
     @Published private(set) var appearanceScheme: ColorScheme?
+    @Published private(set) var tintColor: Color?
     private var appearanceObserver: NSObjectProtocol?
+    private var tintObserver: NSObjectProtocol?
 
     init() {
         if let configURL = Bundle.main.url(forResource: "craft.config", withExtension: "json"),
@@ -2684,6 +2788,7 @@ class AppState: ObservableObject {
             self.config = CraftConfig()
         }
         self.appearanceScheme = CraftInterfaceStyleController.colorScheme(for: config)
+        self.tintColor = CraftTintColorController.swiftUIColor(for: config)
         appearanceObserver = NotificationCenter.default.addObserver(
             forName: .craftColorSchemeChanged,
             object: nil,
@@ -2691,6 +2796,15 @@ class AppState: ObservableObject {
         ) { [weak self] _ in
             guard let self else { return }
             self.appearanceScheme = CraftInterfaceStyleController.colorScheme(for: self.config)
+            self.tintColor = CraftTintColorController.swiftUIColor(for: self.config)
+        }
+        tintObserver = NotificationCenter.default.addObserver(
+            forName: .craftTintColorChanged,
+            object: nil,
+            queue: .main,
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.tintColor = CraftTintColorController.swiftUIColor(for: self.config)
         }
         // Before the first frame: the hybrid start screen, and the tab bar
         // from the config, are decided here, if the app delegate has not
@@ -2701,6 +2815,9 @@ class AppState: ObservableObject {
     deinit {
         if let appearanceObserver {
             NotificationCenter.default.removeObserver(appearanceObserver)
+        }
+        if let tintObserver {
+            NotificationCenter.default.removeObserver(tintObserver)
         }
     }
 }
@@ -2821,6 +2938,8 @@ struct CraftConfig: Codable {
     var backgroundColor: String = "#1a1a2e"
     /// Default native control and selected-tab tint, independent of page chrome.
     var tintColor: String? = nil
+    /// Default native control and selected-tab tint while in Dark Mode; `tintColor` if unset (#698).
+    var tintColorDark: String? = nil
     /// CSS font stacks for the app's own chrome (navigation titles, tab and
     /// bar button labels): the first family packaged with the app wins, and a
     /// generic one (`system-ui`, `sans-serif`) keeps the system face.
@@ -3151,6 +3270,17 @@ extension CraftConfig {
         let light = UIColor(hex: backgroundColor) ?? .black
         guard let darkHex = backgroundColorDark, let dark = UIColor(hex: darkHex) else { return light }
         return UIColor { traits in traits.userInterfaceStyle == .dark ? dark : light }
+    }
+
+    /// Default native control and selected-tab tint, resolved per trait when
+    /// `tintColorDark` is configured so Light/Dark switches repaint cleanly (#698).
+    var resolvedTintColor: UIColor? {
+        let light = tintColor.flatMap { UIColor(hex: $0) }
+        let dark = tintColorDark.flatMap { UIColor(hex: $0) }
+        if let light, let dark {
+            return UIColor { traits in traits.userInterfaceStyle == .dark ? dark : light }
+        }
+        return light ?? dark
     }
 }
 
@@ -4055,6 +4185,24 @@ struct CraftWebView: UIViewRepresentable {
                 resolveCallback(callbackId, result: true)
             case "getAppearance":
                 resolveCallback(callbackId, result: CraftInterfaceStyleController.currentName())
+            case "setTintColor":
+                let rawValue = body["color"]
+                let color: String?
+                if rawValue == nil || rawValue is NSNull {
+                    color = nil
+                } else if let str = rawValue as? String {
+                    color = str
+                } else {
+                    rejectCallback(callbackId, error: "setTintColor needs a color string or null", code: "INVALID_ARGUMENT")
+                    return
+                }
+                guard CraftTintColorController.set(color) else {
+                    rejectCallback(callbackId, error: "setTintColor needs a valid CSS or hex color, or null", code: "INVALID_ARGUMENT")
+                    return
+                }
+                resolveCallback(callbackId, result: true)
+            case "getTintColor":
+                resolveCallback(callbackId, result: CraftTintColorController.currentHex() ?? NSNull())
             case "chromeSetUnderPageColor":
                 // What shows past the page's edges when it rubber-bands.
                 if #available(iOS 15.0, *), let webView, let css = body["color"] as? String, let color = UIColor(css: css) {
@@ -7304,6 +7452,12 @@ struct CraftWebView: UIViewRepresentable {
                     },
                     getAppearance: function() {
                         return craft._invoke('getAppearance', {});
+                    },
+                    setTintColor: function(color) {
+                        return craft._invoke('setTintColor', {color: color === undefined ? null : color});
+                    },
+                    getTintColor: function() {
+                        return craft._invoke('getTintColor', {});
                     }
                 });
                 // Feedback, as on Android and the web, where there is no
