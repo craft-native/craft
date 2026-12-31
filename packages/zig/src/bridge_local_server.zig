@@ -114,12 +114,15 @@ pub const LocalServerBridge = struct {
     }
 
     fn stopServer(_: *Self) !void {
+        _ = server_generation.fetchAdd(1, .acq_rel);
         const fd = server_socket.swap(-1, .acq_rel);
         if (fd != -1) {
+            _ = shutdown(fd, 2); // SHUT_RDWR wakes threads blocked in accept() on macOS/BSD
             _ = close(fd);
         }
         const client_fd = active_client_socket.swap(-1, .acq_rel);
         if (client_fd != -1) {
+            _ = shutdown(client_fd, 2);
             _ = close(client_fd);
         }
     }
@@ -153,8 +156,8 @@ pub const LocalServerBridge = struct {
         var header_buf: [512]u8 = undefined;
         const header = try std.fmt.bufPrint(&header_buf, "HTTP/1.1 {d} OK\r\nContent-Type: {s}\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n", .{ parsed.value.status, parsed.value.contentType, parsed.value.body.len });
         const send_flags: c_int = if (builtin.os.tag == .linux) 0x4000 else 0; // MSG_NOSIGNAL on Linux
-        _ = send(client_fd, header.ptr, header.len, send_flags);
-        _ = send(client_fd, parsed.value.body.ptr, parsed.value.body.len, send_flags);
+        sendAll(client_fd, header, send_flags);
+        sendAll(client_fd, parsed.value.body, send_flags);
 
         bridge_error.sendResultToJS(self.allocator, "respond", "{\"ok\":true}");
     }
@@ -203,6 +206,7 @@ extern "c" fn accept(fd: c_int, addr: ?*anyopaque, addrlen: ?*c_uint) c_int;
 extern "c" fn setsockopt(fd: c_int, level: c_int, name: c_int, value: *const anyopaque, len: c_uint) c_int;
 extern "c" fn getsockname(fd: c_int, addr: *anyopaque, addrlen: *c_uint) c_int;
 extern "c" fn close(fd: c_int) c_int;
+extern "c" fn shutdown(fd: c_int, how: c_int) c_int;
 extern "c" fn read(fd: c_int, buf: [*]u8, len: usize) isize;
 extern "c" fn send(fd: c_int, buf: [*]const u8, len: usize, flags: c_int) isize;
 extern "c" fn pthread_create(thread: *?*anyopaque, attr: ?*anyopaque, start: *const fn (?*anyopaque) callconv(.c) ?*anyopaque, arg: ?*anyopaque) c_int;
@@ -222,24 +226,40 @@ fn inAddrLoopback() u32 {
 }
 
 var server_socket = std.atomic.Value(c_int).init(-1);
+var server_generation = std.atomic.Value(u64).init(0);
 var bound_port = std.atomic.Value(u16).init(0);
 var active_client_socket = std.atomic.Value(c_int).init(-1);
 
+fn sendAll(fd: c_int, data: []const u8, flags: c_int) void {
+    var sent: usize = 0;
+    while (sent < data.len) {
+        const n = send(fd, data.ptr + sent, data.len - sent, flags);
+        if (n <= 0) break;
+        sent += @intCast(n);
+    }
+}
+
 fn spawnAcceptThread() void {
+    const gen = server_generation.fetchAdd(1, .acq_rel) + 1;
     var thread: ?*anyopaque = null;
-    if (pthread_create(&thread, null, acceptLoop, null) == 0) {
+    if (pthread_create(&thread, null, acceptLoop, @ptrFromInt(gen)) == 0) {
         _ = pthread_detach(thread);
     }
 }
 
-fn acceptLoop(_: ?*anyopaque) callconv(.c) ?*anyopaque {
-    while (true) {
+fn acceptLoop(arg: ?*anyopaque) callconv(.c) ?*anyopaque {
+    const my_gen: u64 = @intFromPtr(arg);
+    while (server_generation.load(.acquire) == my_gen) {
         const srv = server_socket.load(.acquire);
         if (srv == -1) break;
         const client = accept(srv, null, null);
         if (client < 0) {
-            if (server_socket.load(.acquire) == -1) break;
+            if (server_socket.load(.acquire) == -1 or server_generation.load(.acquire) != my_gen) break;
             continue;
+        }
+        if (server_generation.load(.acquire) != my_gen) {
+            _ = close(client);
+            break;
         }
 
         // Guard against slowloris / stalled TCP connections hanging the accept loop,
@@ -260,14 +280,22 @@ fn acceptLoop(_: ?*anyopaque) callconv(.c) ?*anyopaque {
             }
         }
 
-        var buf: [4096]u8 = undefined;
-        const n = read(client, &buf, buf.len);
-        if (n <= 0) {
+        // Loop read() up to 32 KiB until end of HTTP headers so long OAuth/OIDC
+        // callbacks or segmented TCP packets are never truncated at 4 KiB.
+        var buf: [32768]u8 = undefined;
+        var total_read: usize = 0;
+        while (total_read < buf.len) {
+            const n = read(client, buf[total_read..].ptr, buf.len - total_read);
+            if (n <= 0) break;
+            total_read += @intCast(n);
+            if (std.mem.indexOf(u8, buf[0..total_read], "\r\n\r\n") != null) break;
+        }
+        if (total_read == 0) {
             _ = close(client);
             continue;
         }
 
-        const text = buf[0..@intCast(n)];
+        const text = buf[0..total_read];
         const eol = std.mem.indexOf(u8, text, "\r\n") orelse {
             _ = close(client);
             continue;
@@ -301,8 +329,8 @@ fn acceptLoop(_: ?*anyopaque) callconv(.c) ?*anyopaque {
             var hdr: [128]u8 = undefined;
             const hdr_text = std.fmt.bufPrint(&hdr, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n", .{default_body.len}) catch "HTTP/1.1 200 OK\r\n\r\n";
             const send_flags: c_int = if (builtin.os.tag == .linux) 0x4000 else 0; // MSG_NOSIGNAL on Linux
-            _ = send(stale, hdr_text.ptr, hdr_text.len, send_flags);
-            _ = send(stale, default_body.ptr, default_body.len, send_flags);
+            sendAll(stale, hdr_text, send_flags);
+            sendAll(stale, default_body, send_flags);
             _ = close(stale);
         }
     }
