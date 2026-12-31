@@ -185,6 +185,8 @@ export interface CraftConfig {
   backgroundColor?: string
   /** Default tint for native controls and selected tabs, as #RRGGBB. */
   tintColor?: string
+  /** Default tint for native controls and selected tabs in Dark Mode, as #RRGGBB. */
+  tintColorDark?: string
   /**
    * CSS font stack for the native chrome's labels (tab bar, bar buttons); the
    * first family packaged in `nativeFonts` wins, a generic one keeps the system face.
@@ -2095,6 +2097,8 @@ export async function init(options: InitOptions): Promise<void> {
   }
   if (config.tintColor !== undefined && !/^#[0-9a-f]{6}$/i.test(config.tintColor))
     throw new Error('iOS tintColor must be a #RRGGBB color')
+  if (config.tintColorDark !== undefined && !/^#[0-9a-f]{6}$/i.test(config.tintColorDark))
+    throw new Error('iOS tintColorDark must be a #RRGGBB color')
   const selection = config.tabBar?.selection
   if (selection?.cornerRadius !== undefined && (!Number.isFinite(selection.cornerRadius) || selection.cornerRadius < 0))
     throw new Error('iOS tabBar.selection.cornerRadius must be a finite non-negative number')

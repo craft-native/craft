@@ -1195,3 +1195,23 @@ describe('craft.scheduledWorkouts', () => {
     expect(service).toMatch(/#if targetEnvironment\(simulator\)\n\s+if UserDefaults\.standard\.bool\(forKey: "CraftFakeWorkoutScheduler"\)/)
   })
 })
+
+describe('craft.app.setTintColor (#698)', () => {
+  it('posts setTintColor and getTintColor to native and supports resetting with null', async () => {
+    const { craft, last, answer } = loadPage()
+    const set = craft.app.setTintColor('#00b8a9')
+    expect(last('setTintColor')).toMatchObject({ color: '#00b8a9' })
+    answer('setTintColor', true)
+    expect(await set).toBe(true)
+
+    const current = craft.app.getTintColor()
+    expect(last('getTintColor')).toBeDefined()
+    answer('getTintColor', '#00b8a9')
+    expect(await current).toBe('#00b8a9')
+
+    const cleared = craft.app.setTintColor(null)
+    expect(last('setTintColor')).toMatchObject({ color: null })
+    answer('setTintColor', true)
+    expect(await cleared).toBe(true)
+  })
+})

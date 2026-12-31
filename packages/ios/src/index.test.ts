@@ -327,16 +327,25 @@ writeFileSync(join(dir, 'ios-permissions.json'), JSON.stringify({ version: 1, ma
   it('generates static tab-bar selection appearance and validates its shape', async () => {
     const output = createTempDir('craft-ios-tab-bar-appearance-')
     await init({ name: 'Tab Bar', output, runtimeDir: null, config: {
-      tintColor: '#dd0f15', tabBar: { selection: { cornerRadius: 8, color: '#123456' } },
+      tintColor: '#dd0f15', tintColorDark: '#ff8a3d', tabBar: { selection: { cornerRadius: 8, color: '#123456' } },
     } })
     const config = JSON.parse(readFileSync(join(output, 'craft.config.json'), 'utf8'))
     const swift = readFileSync(join(output, 'Sources', 'TabBarApp.swift'), 'utf8')
     const hybrid = readFileSync(join(output, 'Sources', 'CraftHybrid.swift'), 'utf8')
+    const nativeScreen = readFileSync(join(import.meta.dir, '..', 'templates', 'CraftNativeScreen.swift'), 'utf8')
     expect(config.tabBar).toEqual({ selection: { cornerRadius: 8, color: '#123456' } })
     expect(config.tintColor).toBe('#dd0f15')
+    expect(config.tintColorDark).toBe('#ff8a3d')
     expect(swift).toContain('var tintColor: String? = nil')
-    expect(hybrid).toContain('chrome.tint ?? config.tintColor.flatMap { UIColor(hex: $0) } ?? view.tintColor')
+    expect(swift).toContain('var tintColorDark: String? = nil')
+    expect(swift).toContain('enum CraftTintColorController')
+    expect(swift).toContain('case "setTintColor":')
+    expect(swift).toContain('case "getTintColor":')
+    expect(hybrid).toContain('chrome.tint ?? CraftTintColorController.color(for: config) ?? view.tintColor')
+    expect(nativeScreen).toContain('craftNativeSetTintColor')
+    expect(nativeScreen).toContain('craftNativeGetTintColor')
     await expect(init({ name: 'Invalid Tint', output: join(output, 'invalid-tint'), runtimeDir: null, config: { tintColor: 'red' } })).rejects.toThrow('tintColor must be a #RRGGBB color')
+    await expect(init({ name: 'Invalid Dark Tint', output: join(output, 'invalid-dark-tint'), runtimeDir: null, config: { tintColorDark: 'amber' } })).rejects.toThrow('tintColorDark must be a #RRGGBB color')
     expect(swift).toContain('private(set) var tabSelectionColor: UIColor?')
     expect(swift).toContain('appearance: CraftConfig.TabBar? = nil')
     expect(swift).toContain('chrome.tabSelectionColor.map { Color($0) }')
