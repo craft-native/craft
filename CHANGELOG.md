@@ -1,5 +1,19 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.623...v0.0.624)
+
+## 🚀 Features
+
+- **macos**: implement native RenderSurface view and craft.renderSurface bridge ([823c00d](https://github.com/craft-native/craft/commit/823c00d)) _(by Chris)_
+
+## 🐛 Bug Fixes
+
+- **package**: slugify Linux display names, wire desktop categories, FUSE-free AppImage, and WiX v4 MSI ([8ee892a](https://github.com/craft-native/craft/commit/8ee892a)) _(by Chris)_
+
+## Contributors
+
+- _Chris_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.622...v0.0.623)
 
 ## ⚡ Performance Improvements
