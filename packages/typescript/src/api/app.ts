@@ -774,6 +774,30 @@ class AppManager {
     return this._call('getAppearance')
   }
 
+  /**
+   * Update the native app tint color (iOS tab bar and system controls) at runtime.
+   * Pass null to restore the configured or system default tint.
+   */
+  async setTintColor(color: string | null): Promise<void> {
+    const nativeApp = typeof window !== 'undefined' ? (window as any).craft?.app : null
+    if (nativeApp?.setTintColor) {
+      await nativeApp.setTintColor(color)
+      return
+    }
+    await this._call('setTintColor', { color })
+  }
+
+  /**
+   * Read the active native app tint color, or null when using the system default.
+   */
+  async getTintColor(): Promise<string | null> {
+    const nativeApp = typeof window !== 'undefined' ? (window as any).craft?.app : null
+    if (nativeApp?.getTintColor) {
+      return await nativeApp.getTintColor()
+    }
+    return this._call('getTintColor')
+  }
+
   // ==========================================================================
   // Power Management
   // ==========================================================================

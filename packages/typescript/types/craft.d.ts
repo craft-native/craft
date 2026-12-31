@@ -528,6 +528,16 @@ export interface CraftBridge {
      * follows it — so `system` is never answered, only what it resolved to.
      */
     getAppearance(): Promise<'light' | 'dark'>;
+    /**
+     * Update the app tint color (tab bar and system controls) at runtime, or
+     * pass `null` to restore the configured/system tint. Rejects on invalid colors.
+     */
+    setTintColor?(color: string | null): Promise<void>;
+    /**
+     * The active runtime or configured tint color, or `null` when using the
+     * system default.
+     */
+    getTintColor?(): Promise<string | null>;
   };
 
   /**
