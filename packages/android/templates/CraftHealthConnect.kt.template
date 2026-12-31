@@ -159,6 +159,22 @@ class CraftHealthConnect(
                     "walking" -> ExerciseSessionRecord.EXERCISE_TYPE_WALKING
                     "hiking" -> ExerciseSessionRecord.EXERCISE_TYPE_HIKING
                     "cycling" -> ExerciseSessionRecord.EXERCISE_TYPE_BIKING
+                    "swimming" -> ExerciseSessionRecord.EXERCISE_TYPE_SWIMMING_OPEN_WATER
+                    "rowing" -> ExerciseSessionRecord.EXERCISE_TYPE_ROWING
+                    "elliptical" -> ExerciseSessionRecord.EXERCISE_TYPE_ELLIPTICAL
+                    "stairClimbing" -> ExerciseSessionRecord.EXERCISE_TYPE_STAIR_CLIMBING
+                    "yoga" -> ExerciseSessionRecord.EXERCISE_TYPE_YOGA
+                    "pilates" -> ExerciseSessionRecord.EXERCISE_TYPE_PILATES
+                    "strength" -> ExerciseSessionRecord.EXERCISE_TYPE_STRENGTH_TRAINING
+                    "hiit" -> ExerciseSessionRecord.EXERCISE_TYPE_HIGH_INTENSITY_INTERVAL_TRAINING
+                    "crossTraining" -> ExerciseSessionRecord.EXERCISE_TYPE_BOOT_CAMP
+                    "crossCountrySkiing" -> ExerciseSessionRecord.EXERCISE_TYPE_SKIING
+                    "skiing" -> ExerciseSessionRecord.EXERCISE_TYPE_SKIING
+                    "paddling" -> ExerciseSessionRecord.EXERCISE_TYPE_PADDLING
+                    "climbing" -> ExerciseSessionRecord.EXERCISE_TYPE_ROCK_CLIMBING
+                    "dance" -> ExerciseSessionRecord.EXERCISE_TYPE_DANCING
+                    "mobility" -> ExerciseSessionRecord.EXERCISE_TYPE_STRETCHING
+                    "other" -> ExerciseSessionRecord.EXERCISE_TYPE_OTHER_WORKOUT
                     else -> throw IllegalArgumentException("Unsupported workout type")
                 }
                 val records = mutableListOf<androidx.health.connect.client.records.Record>()

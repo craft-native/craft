@@ -3548,7 +3548,7 @@ export interface HealthDataSaveResult {
   id: string
 }
 
-export type HealthWorkoutType = 'running' | 'walking' | 'hiking' | 'cycling'
+export type HealthWorkoutType = HealthWorkoutActivity
 
 export interface HealthWorkoutLocation {
   latitude: number

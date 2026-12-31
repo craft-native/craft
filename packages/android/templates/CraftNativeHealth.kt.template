@@ -1103,6 +1103,11 @@ internal class CraftNativeHealth(
             "elliptical" to ExerciseSessionRecord.EXERCISE_TYPE_ELLIPTICAL,
             "stairClimbing" to ExerciseSessionRecord.EXERCISE_TYPE_STAIR_CLIMBING,
             "crossTraining" to ExerciseSessionRecord.EXERCISE_TYPE_BOOT_CAMP,
+            "crossCountrySkiing" to ExerciseSessionRecord.EXERCISE_TYPE_SKIING,
+            "skiing" to ExerciseSessionRecord.EXERCISE_TYPE_SKIING,
+            "paddling" to ExerciseSessionRecord.EXERCISE_TYPE_PADDLING,
+            "climbing" to ExerciseSessionRecord.EXERCISE_TYPE_ROCK_CLIMBING,
+            "dance" to ExerciseSessionRecord.EXERCISE_TYPE_DANCING,
             "mobility" to ExerciseSessionRecord.EXERCISE_TYPE_STRETCHING,
             "other" to ExerciseSessionRecord.EXERCISE_TYPE_OTHER_WORKOUT,
         )

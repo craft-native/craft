@@ -330,6 +330,22 @@ final class CraftHealth {
         case "walking": activityType = .walking
         case "hiking": activityType = .hiking
         case "cycling": activityType = .cycling
+        case "swimming": activityType = .swimming
+        case "rowing": activityType = .rowing
+        case "elliptical": activityType = .elliptical
+        case "stairClimbing": activityType = .stairClimbing
+        case "yoga": activityType = .yoga
+        case "pilates": activityType = .pilates
+        case "strength": activityType = .traditionalStrengthTraining
+        case "hiit": activityType = .highIntensityIntervalTraining
+        case "crossTraining": activityType = .crossTraining
+        case "crossCountrySkiing": activityType = .crossCountrySkiing
+        case "skiing": activityType = .downhillSkiing
+        case "paddling": activityType = .paddleSports
+        case "climbing": activityType = .climbing
+        case "dance": activityType = .cardioDance
+        case "mobility": activityType = .flexibility
+        case "other": activityType = .other
         default:
             completion(.failure(CraftHealthError(message: "Unsupported workout type")))
             return
