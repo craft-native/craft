@@ -1,5 +1,22 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.624...v0.0.625)
+
+## 🚀 Features
+
+- **ts**: expose craft.app.setTintColor and getTintColor in SDK ([661c838](https://github.com/craft-native/craft/commit/661c838)) _(by glennmichael123)_ ([#698](https://github.com/craft-native/craft/issues/698))
+- **ios**: validate tintColorDark config and test setTintColor bridge ([63521dc](https://github.com/craft-native/craft/commit/63521dc)) _(by glennmichael123)_ ([#698](https://github.com/craft-native/craft/issues/698))
+- **ios**: support runtime setTintColor and dark-mode tintColorDark ([81de857](https://github.com/craft-native/craft/commit/81de857)) _(by glennmichael123)_ ([#698](https://github.com/craft-native/craft/issues/698))
+
+## 🐛 Bug Fixes
+
+- **zig**: mirror tintColorDark and setTintColor ratchet in iOS conformance ([ce0478b](https://github.com/craft-native/craft/commit/ce0478b)) _(by glennmichael123)_ ([#698](https://github.com/craft-native/craft/issues/698))
+- **macos**: build tree-order key-view loop across renders and updates ([915f828](https://github.com/craft-native/craft/commit/915f828)) _(by glennmichael123)_ ([#700](https://github.com/craft-native/craft/issues/700), [hqorgs/analyticshq#104](https://github.com/hqorgs/analyticshq/issues/104))
+
+## Contributors
+
+- _glennmichael123_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.623...v0.0.624)
 
 ## 🚀 Features
