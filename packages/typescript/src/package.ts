@@ -31,7 +31,37 @@ import * as zlib from 'zlib'
 import { createTempDir, removeTempDir } from './temp-dir.js'
 
 /** Runtime packages required by the default Linux DEB, including notify-send. */
-export const DEFAULT_DEB_DEPENDENCIES = ['libgtk-3-0', 'libwebkit2gtk-4.1-37', 'libnotify-bin'] as const
+export const DEFAULT_DEB_DEPENDENCIES = ['libgtk-3-0', 'libwebkit2gtk-4.1-0', 'libnotify-bin'] as const
+
+const SAFE_LINUX_PACKAGE_NAME_RE = /^[a-z0-9._+-]+$/
+
+/**
+ * Derive a valid Debian / RPM / AppImage package and executable slug from a
+ * display name (e.g. `"The Settlers III Remake"` -> `"the-settlers-iii-remake"`).
+ * When an explicit `packageName` is provided it is validated strictly without
+ * rewriting so typos or unsafe characters fail loudly.
+ */
+export function linuxPackageSlug(name: string, explicitPackageName?: string): string {
+  if (explicitPackageName !== undefined) {
+    validatePackageName(explicitPackageName, 'Linux package name')
+    const normalized = explicitPackageName.toLowerCase()
+    if (!SAFE_LINUX_PACKAGE_NAME_RE.test(normalized)) {
+      throw new Error(`Linux package name must match ${SAFE_LINUX_PACKAGE_NAME_RE} (got: ${normalized})`)
+    }
+    return normalized
+  }
+  validatePackageName(name, 'Linux package name')
+  const slug = name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._+-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '')
+  if (!slug || !SAFE_LINUX_PACKAGE_NAME_RE.test(slug)) {
+    throw new Error(`Linux package name must produce a valid slug matching ${SAFE_LINUX_PACKAGE_NAME_RE} (got: ${JSON.stringify(name)})`)
+  }
+  return slug
+}
 
 const PACKAGE_NAME_FORBIDDEN_RE = /[/\\\u0000\r\n"'$`]/
 
@@ -331,6 +361,9 @@ export interface PackageConfig {
 
   /** Linux-specific options */
   linux?: {
+    /** Explicit lowercase package/binary slug (defaults to a slugified version of `name`). */
+    packageName?: string
+
     /** Create DEB package */
     deb?: boolean
 
@@ -756,20 +789,31 @@ async function packageLinux(config: PackageConfig, outDir: string): Promise<Pack
   const { name, version } = config
   const opts = config.linux || {}
   const linuxArch = normalizeLinuxArch(opts.arch)
+  let pkgSlug: string
+  try {
+    pkgSlug = linuxPackageSlug(name, opts.packageName)
+  }
+  catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    return [{ success: false, platform: 'linux', format: 'linux', error: message }]
+  }
 
   // Create DEB
   if (opts.deb !== false) {
     const debResult = await createDEB({
       name,
+      packageName: pkgSlug,
       version,
       arch: linuxArch.debArch,
       binaryPath: config.binaryPath,
-      outputPath: join(outDir, `${name}_${version}_${linuxArch.debArch}.deb`),
+      outputPath: join(outDir, `${pkgSlug}_${version}_${linuxArch.debArch}.deb`),
       description: config.description || '',
       maintainer: config.author || 'Unknown',
       // The Linux notification bridge invokes notify-send. An installed app
       // needs its provider even on a minimal desktop without it preinstalled.
       dependencies: opts.debDependencies || [...DEFAULT_DEB_DEPENDENCIES],
+      categories: opts.categories,
+      iconPath: config.iconPath,
       urlSchemes: opts.urlSchemes,
       launchUrl: opts.launchUrl,
     })
@@ -786,12 +830,16 @@ async function packageLinux(config: PackageConfig, outDir: string): Promise<Pack
   if (opts.rpm) {
     const rpmResult = await createRPM({
       name,
+      packageName: pkgSlug,
       version,
       arch: linuxArch.rpmArch,
       binaryPath: config.binaryPath,
-      outputPath: join(outDir, `${name}-${version}-1.${linuxArch.rpmArch}.rpm`),
+      outputPath: join(outDir, `${pkgSlug}-${version}-1.${linuxArch.rpmArch}.rpm`),
       description: config.description || '',
       requires: opts.rpmDependencies || ['gtk3', 'webkit2gtk3'],
+      categories: opts.categories,
+      urlSchemes: opts.urlSchemes,
+      launchUrl: opts.launchUrl,
     })
     results.push({
       success: rpmResult.success,
@@ -806,11 +854,15 @@ async function packageLinux(config: PackageConfig, outDir: string): Promise<Pack
   if (opts.appImage) {
     const appImageResult = await createAppImage({
       name,
+      packageName: pkgSlug,
       version,
       arch: linuxArch.appImageArch,
       binaryPath: config.binaryPath,
-      outputPath: join(outDir, `${name}-${version}-${linuxArch.appImageArch}.AppImage`),
+      outputPath: join(outDir, `${pkgSlug}-${version}-${linuxArch.appImageArch}.AppImage`),
       iconPath: config.iconPath,
+      categories: opts.categories,
+      urlSchemes: opts.urlSchemes,
+      launchUrl: opts.launchUrl,
     })
     results.push({
       success: appImageResult.success,
@@ -915,7 +967,14 @@ function desktopExecArgument(value: string): string {
   return `"${value.replaceAll('%', '%%').replaceAll('\\', '\\\\').replaceAll('"', '\\"').replaceAll('$', '\\$').replaceAll('`', '\\`')}"`
 }
 
-export function linuxDesktopEntry(name: string, binaryName: string, urlSchemes: readonly string[] = [], launchUrl?: string): string {
+export function linuxDesktopEntry(
+  name: string,
+  binaryName: string,
+  urlSchemes: readonly string[] = [],
+  launchUrl?: string,
+  categories?: readonly string[],
+  icon?: string,
+): string {
   validatePackageName(name, 'Desktop entry name')
   validatePackageName(binaryName, 'Desktop entry binary name')
   if (/\s/.test(binaryName)) {
@@ -923,13 +982,18 @@ export function linuxDesktopEntry(name: string, binaryName: string, urlSchemes: 
   }
   const schemes = uniqueUrlSchemes(urlSchemes)
   const page = launchUrl ? ` --url ${desktopExecArgument(launchPageUrl(launchUrl))}` : ''
+  const cleanCategories = (categories ?? [])
+    .map(c => c.replace(/[\r\n;]+/g, '').trim())
+    .filter(Boolean)
+  const categoryLine = `${(cleanCategories.length ? cleanCategories : ['Utility']).join(';')};`
+  const iconLine = icon ? `Icon=${icon}\n` : ''
   return `[Desktop Entry]
 Type=Application
 Name=${name}
 Exec=/usr/bin/${binaryName}${page}${schemes.length ? ' --deep-link %u' : ''}
 Terminal=false
-Categories=Utility;
-${schemes.length ? `MimeType=${schemes.map(scheme => `x-scheme-handler/${scheme.toLowerCase()};`).join('')}\n` : ''}`
+Categories=${categoryLine}
+${iconLine}${schemes.length ? `MimeType=${schemes.map(scheme => `x-scheme-handler/${scheme.toLowerCase()};`).join('')}\n` : ''}`
 }
 
 /**
@@ -1660,6 +1724,80 @@ export function windowsExecutableName(name: string): string {
  * catch exactly that contradiction, and `light -sval` below turns validation
  * off, so nothing ever reported it.
  */
+export function renderWixV4Source(opts: Pick<MSIOptions, 'name' | 'version' | 'manufacturer' | 'architecture' | 'urlSchemes' | 'launchUrl'>, sourceName: string, additionalFileNames: string[] = []): string {
+  if (!/^[0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?$/.test(opts.version)) throw new Error(`MSI version must have 3 or 4 numeric parts: ${opts.version}`)
+  const id = wixIdentifier(opts.name)
+  const manufacturer = opts.manufacturer.trim() || 'Unknown'
+  const upgradeCode = deterministicGuid(`${manufacturer}/${opts.name}`)
+  const programFilesFolder = opts.architecture === 'x86' ? 'ProgramFilesFolder' : 'ProgramFiles64Folder'
+  const notificationAppId = windowsNotificationAppId(opts.name, manufacturer)
+  const schemes = uniqueUrlSchemes(opts.urlSchemes || [])
+  const page = opts.launchUrl ? ` --url &quot;${xml(wixFormatted(launchPageUrl(opts.launchUrl)))}&quot;` : ''
+  const formattedName = xml(wixFormatted(opts.name))
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="${xml(opts.name)}" Language="1033" Version="${opts.version}" Manufacturer="${xml(manufacturer)}" UpgradeCode="${upgradeCode}" Scope="perMachine" InstallerVersion="500">
+    <MajorUpgrade AllowDowngrades="yes" />
+    <MediaTemplate EmbedCab="yes" />
+    <StandardDirectory Id="${programFilesFolder}">
+      <Directory Id="INSTALLFOLDER" Name="${xml(opts.name)}">
+        <Component Id="${id}Executable" Guid="*">
+          <File Id="${id}File" Source="${xml(sourceName)}" KeyPath="yes">
+            <Shortcut Id="${id}StartMenuShortcut" Directory="ProgramMenuFolder" Name="${xml(opts.name)}" WorkingDirectory="INSTALLFOLDER"${page ? ` Arguments="${page.trim()}"` : ''}>
+              <ShortcutProperty Key="System.AppUserModel.ID" Value="${notificationAppId}" />
+            </Shortcut>
+          </File>
+        </Component>
+        <Component Id="${id}NotificationIdentity" Guid="*">
+          <File Id="${id}NotificationIdentityFile" Source="${WINDOWS_NOTIFICATION_ID_FILE}" KeyPath="yes" />
+        </Component>
+${additionalFileNames.map((name, index) => `        <Component Id="${id}Extra${index}" Guid="*">
+          <File Id="${id}ExtraFile${index}" Source="${xml(name)}" KeyPath="yes" />
+        </Component>`).join('\n')}
+${schemes.map((scheme, index) => `        <Component Id="${id}Protocol${index}" Guid="${deterministicGuid(`${manufacturer}/${opts.name}/protocol/${scheme.toLowerCase()}`)}">
+          <RegistryKey Root="HKLM" Key="Software\\Classes\\${xml(scheme.toLowerCase())}">
+            <RegistryValue Type="string" Value="URL:${formattedName} Protocol" KeyPath="yes" />
+            <RegistryValue Type="string" Name="URL Protocol" Value="" />
+            <RegistryKey Key="shell\\open\\command">
+              <RegistryValue Type="string" Value="&quot;[#${id}File]&quot;${page} --deep-link &quot;%1&quot;" />
+            </RegistryKey>
+          </RegistryKey>
+        </Component>`).join('\n')}
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+    <Feature Id="ProductFeature" Title="${xml(opts.name)}" Level="1">
+      <ComponentRef Id="${id}Executable" />
+      <ComponentRef Id="${id}NotificationIdentity" />
+${additionalFileNames.map((_, index) => `      <ComponentRef Id="${id}Extra${index}" />`).join('\n')}
+${schemes.map((_, index) => `      <ComponentRef Id="${id}Protocol${index}" />`).join('\n')}
+    </Feature>
+  </Package>
+</Wix>
+`
+}
+
+export function resolveWixToolset(env: NodeJS.ProcessEnv = process.env): { kind: 'v3'; candle: string; light: string } | { kind: 'v4'; wix: string } {
+  const v3Dirs = [
+    env.WIX ? join(env.WIX, 'bin') : undefined,
+    'C:\\Program Files (x86)\\WiX Toolset v3.14\\bin',
+    'C:\\Program Files (x86)\\WiX Toolset v3.11\\bin',
+  ].filter((d): d is string => Boolean(d))
+  for (const dir of v3Dirs) {
+    const candle = join(dir, 'candle.exe')
+    const light = join(dir, 'light.exe')
+    if (existsSync(candle) && existsSync(light)) return { kind: 'v3', candle, light }
+  }
+  const probe = (cmd: string): boolean => {
+    const res = spawnSync(cmd, ['--version'], { stdio: 'ignore', windowsHide: true })
+    return res.error === undefined && res.status !== null
+  }
+  if (probe('wix.exe') || probe('wix')) return { kind: 'v4', wix: probe('wix.exe') ? 'wix.exe' : 'wix' }
+  const dotnetWix = env.USERPROFILE ? join(env.USERPROFILE, '.dotnet', 'tools', 'wix.exe') : undefined
+  if (dotnetWix && existsSync(dotnetWix)) return { kind: 'v4', wix: dotnetWix }
+  return { kind: 'v3', candle: 'candle.exe', light: 'light.exe' }
+}
+
 export function candleArguments(architecture: 'x86' | 'x64' | 'arm64', wixobjPath: string, wxsPath: string): string[] {
   return ['-nologo', '-arch', architecture, '-out', wixobjPath, wxsPath]
 }
@@ -1684,10 +1822,17 @@ async function createMSI(opts: MSIOptions): Promise<{ success: boolean; outputPa
     copyFileSync(opts.binaryPath, sourcePath)
     writeFileSync(join(tempDir, WINDOWS_NOTIFICATION_ID_FILE), windowsNotificationAppId(opts.name, opts.manufacturer))
     for (const file of additionalFiles) copyFileSync(file.path, join(tempDir, file.name))
-    writeFileSync(wxsPath, renderWixSource(opts, binaryName, additionalFiles.map(file => file.name)))
+    const toolset = resolveWixToolset()
     activeTool = 'WiX Toolset'
-    await runCommand('candle.exe', candleArguments(opts.architecture, wixobjPath, wxsPath), tempDir)
-    await runCommand('light.exe', ['-nologo', '-sval', '-out', opts.outputPath, wixobjPath], tempDir)
+    if (toolset.kind === 'v4') {
+      writeFileSync(wxsPath, renderWixV4Source(opts, binaryName, additionalFiles.map(file => file.name)))
+      await runCommand(toolset.wix, ['build', '-arch', opts.architecture, '-o', opts.outputPath, wxsPath], tempDir)
+    }
+    else {
+      writeFileSync(wxsPath, renderWixSource(opts, binaryName, additionalFiles.map(file => file.name)))
+      await runCommand(toolset.candle, candleArguments(opts.architecture, wixobjPath, wxsPath), tempDir)
+      await runCommand(toolset.light, ['-nologo', '-sval', '-out', opts.outputPath, wixobjPath], tempDir)
+    }
     if (opts.certificatePath) {
       if (opts.certificatePassword) {
         // Never pass a PFX password on argv (`/p <password>` leaks to process listings).
@@ -1765,6 +1910,7 @@ async function createZIP(opts: {
  */
 async function createDEB(opts: {
   name: string
+  packageName?: string
   version: string
   arch?: 'amd64' | 'arm64'
   binaryPath: string
@@ -1772,6 +1918,8 @@ async function createDEB(opts: {
   description: string
   maintainer: string
   dependencies: string[]
+  categories?: string[]
+  iconPath?: string
   urlSchemes?: string[]
   launchUrl?: string
 }): Promise<{ success: boolean; outputPath?: string; error?: string }> {
@@ -1783,13 +1931,8 @@ async function createDEB(opts: {
       // Validate inputs that get interpolated into the DEBIAN/control file.
       // dpkg's control file is line-oriented; newlines or `,` in fields, or
       // `/` in the package name, corrupt the manifest.
-      const sanitizedName = opts.name.toLowerCase()
-      const safeDebName = /^[a-z0-9._+-]+$/
+      const sanitizedName = linuxPackageSlug(opts.name, opts.packageName)
       const safeVersion = /^[A-Za-z0-9._+-]+$/
-      if (!safeDebName.test(sanitizedName)) {
-        resolve({ success: false, error: `DEB package name must match ${safeDebName} (got: ${sanitizedName})` })
-        return
-      }
       if (!safeVersion.test(opts.version)) {
         resolve({ success: false, error: `DEB version must match ${safeVersion} (got: ${opts.version})` })
         return
@@ -1804,7 +1947,15 @@ async function createDEB(opts: {
           return
         }
       }
-      const desktopContent = linuxDesktopEntry(opts.name, sanitizedName, opts.urlSchemes, opts.launchUrl)
+      const hasIcon = Boolean(opts.iconPath && existsSync(opts.iconPath))
+      const desktopContent = linuxDesktopEntry(
+        opts.name,
+        sanitizedName,
+        opts.urlSchemes,
+        opts.launchUrl,
+        opts.categories,
+        hasIcon ? sanitizedName : undefined,
+      )
 
       // Create DEB package structure
       const tempDir = createTempDir('craft-deb-')
@@ -1821,6 +1972,11 @@ async function createDEB(opts: {
       const binaryName = sanitizedName
       copyFileSync(opts.binaryPath, join(binDir, binaryName))
       chmodSync(join(binDir, binaryName), 0o755)
+      if (hasIcon && opts.iconPath) {
+        const iconDir = join(tempDir, 'usr', 'share', 'icons', 'hicolor', '256x256', 'apps')
+        mkdirSync(iconDir, { recursive: true })
+        copyFileSync(opts.iconPath, join(iconDir, `${binaryName}.png`))
+      }
 
       // Create control file. Every field has been sanitized above.
       const debArch = opts.arch || normalizeLinuxArch().debArch
@@ -1916,12 +2072,16 @@ export function rpmSpec(options: { name: string, version: string, summary: strin
 
 async function createRPM(opts: {
   name: string
+  packageName?: string
   version: string
   arch?: 'x86_64' | 'aarch64'
   binaryPath: string
   outputPath: string
   description: string
   requires: string[]
+  categories?: string[]
+  urlSchemes?: string[]
+  launchUrl?: string
 }): Promise<{ success: boolean; outputPath?: string; error?: string }> {
   return new Promise((resolve) => {
     let buildRoot: string | undefined
@@ -1933,10 +2093,7 @@ async function createRPM(opts: {
       // spec. Reject early with a clear message.
       const safePackageName = /^[a-z0-9._+-]+$/i
       const safeVersion = /^[A-Za-z0-9._+-]+$/
-      const sanitizedName = opts.name.toLowerCase()
-      if (!safePackageName.test(sanitizedName)) {
-        return resolve({ success: false, error: `RPM package name must match ${safePackageName} (got: ${sanitizedName})` })
-      }
+      const sanitizedName = linuxPackageSlug(opts.name, opts.packageName)
       if (!safeVersion.test(opts.version)) {
         return resolve({ success: false, error: `RPM version must match ${safeVersion} (got: ${opts.version})` })
       }
@@ -2029,11 +2186,15 @@ async function createRPM(opts: {
  */
 async function createAppImage(opts: {
   name: string
+  packageName?: string
   version: string
   arch?: 'x86_64' | 'aarch64'
   binaryPath: string
   outputPath: string
   iconPath?: string
+  categories?: string[]
+  urlSchemes?: string[]
+  launchUrl?: string
 }): Promise<{ success: boolean; outputPath?: string; error?: string }> {
   return new Promise((resolve) => {
     // Hoisted for the same reason as createDEB's staging tree.
@@ -2041,10 +2202,11 @@ async function createAppImage(opts: {
 
     try {
       validatePackageName(opts.name, 'AppImage name')
+      const binaryName = linuxPackageSlug(opts.name, opts.packageName)
       // Create AppDir structure
       const appDir = createTempDir('craft-appimage-')
       staging = appDir
-      const appDirPath = join(appDir, `${opts.name}.AppDir`)
+      const appDirPath = join(appDir, `${binaryName}.AppDir`)
       const binDir = join(appDirPath, 'usr', 'bin')
       const shareDir = join(appDirPath, 'usr', 'share')
 
@@ -2052,7 +2214,6 @@ async function createAppImage(opts: {
       mkdirSync(shareDir, { recursive: true })
 
       // Copy binary
-      const binaryName = opts.name.toLowerCase()
       copyFileSync(opts.binaryPath, join(binDir, binaryName))
       chmodSync(join(binDir, binaryName), 0o755)
 
@@ -2068,15 +2229,21 @@ exec "\${HERE}/usr/bin/${binaryName}" "$@"
 
       // Create .desktop file with quoted Exec per FreeDesktop Desktop Entry spec
       // (escapes `%` -> `%%` as well as quotes/backslashes/shell chars).
+      const cleanCategories = (opts.categories ?? [])
+        .map(c => c.replace(/[\r\n;]+/g, '').trim())
+        .filter(Boolean)
+      const categoryLine = `${(cleanCategories.length ? cleanCategories : ['Utility']).join(';')};`
+      const schemes = uniqueUrlSchemes(opts.urlSchemes || [])
+      const page = opts.launchUrl ? ` --url ${desktopExecArgument(launchPageUrl(opts.launchUrl))}` : ''
       const quotedExec = desktopExecArgument(binaryName)
       const desktopContent = `[Desktop Entry]
 Type=Application
 Name=${opts.name}
-Exec=${quotedExec}
+Exec=${quotedExec}${page}${schemes.length ? ' --deep-link %u' : ''}
 Terminal=false
-Categories=Utility;
+Categories=${categoryLine}
 Icon=${binaryName}
-`
+${schemes.length ? `MimeType=${schemes.map(scheme => `x-scheme-handler/${scheme.toLowerCase()};`).join('')}\n` : ''}`
       writeFileSync(join(appDirPath, `${binaryName}.desktop`), desktopContent)
 
       // Copy or create icon
@@ -2098,9 +2265,10 @@ Icon=${binaryName}
 
       const appImageArch = opts.arch || normalizeLinuxArch().appImageArch
 
-      // Use appimagetool if available (drain stdout/stderr to avoid 64 KB pipe deadlocks)
+      // Use appimagetool if available (drain stdout/stderr to avoid 64 KB pipe deadlocks).
+      // Default APPIMAGE_EXTRACT_AND_RUN=1 so FUSE-less CI containers succeed out of the box.
       const proc = spawn('appimagetool', [appDirPath, opts.outputPath], {
-        env: { ...process.env, ARCH: appImageArch },
+        env: { APPIMAGE_EXTRACT_AND_RUN: '1', ...process.env, ARCH: appImageArch },
       })
       let output = ''
       const appendOutput = (chunk: Buffer): void => {
