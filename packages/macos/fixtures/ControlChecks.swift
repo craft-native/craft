@@ -75,6 +75,7 @@ final class EscapeClosingWindow: NSWindow, CraftMacEscapeClosing {
         emptyPillChecks(renderer)
         outlineClipChecks(renderer)
         fieldFocusChecks(renderer, window)
+        keyViewLoopChecks(runtime)
         require(runtime.errors.isEmpty, "The renderer reported an unsupported control: \(runtime.errors)")
         print("PASS native drawings, segmented controls, sliders and date pickers, tables, split views, suggestions")
     }
@@ -220,6 +221,267 @@ final class EscapeClosingWindow: NSWindow, CraftMacEscapeClosing {
         require(secret.fieldFocusRing.map { !$0.isHidden } == true, "A custom-bordered secure field showed no ring")
         window.makeFirstResponder(nil)
         require(secret.fieldFocusRing?.isHidden == true, "The ring stayed after the window dropped keyboard focus")
+    }
+
+    /// Explicit tree-order key-view loop: wraps cleanly across Pressables and native controls,
+    /// joins late-mounted controls, survives popover unmounts without trapping focus, and links
+    /// Settings search fields to sidebar and pane controls (#700).
+    static func keyViewLoopChecks(_ runtime: CraftMacRuntime) {
+        func sendTab(in win: NSWindow, shift: Bool = false) {
+            let chars = shift ? "\u{19}" : "\t"
+            let flags: NSEvent.ModifierFlags = shift ? [.shift] : []
+            let event = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                windowNumber: win.windowNumber, context: nil,
+                characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: 48
+            )!
+            win.sendEvent(event)
+        }
+        func focusedControl(in win: NSWindow) -> NSView? {
+            guard let responder = win.firstResponder as? NSView else { return nil }
+            if let editor = responder as? NSTextView, editor.isFieldEditor, let owner = editor.delegate as? NSView {
+                return owner
+            }
+            return responder
+        }
+        func press(_ id: String, _ label: String) -> [String: Any] {
+            node(id, "Pressable", ["width": 100, "height": 28], [
+                node("\(id)-txt", "Text", [:], props: ["text": label]),
+            ], props: ["testID": id, "accessibilityLabel": label], events: ["onPress": "press-\(id)"])
+        }
+
+        let renderer = CraftMacRenderer(runtime: runtime)
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 640, height: 420), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = renderer.root
+        renderer.window = window
+        renderer.root.frame = CGRect(x: 0, y: 0, width: 640, height: 420)
+
+        func dashboard(showPopover: Bool, showCompare: Bool) -> [String: Any] {
+            var sidebarChildren: [Any] = [press("switcher", "Site Switcher")]
+            if showPopover {
+                sidebarChildren.append(node("popover-panel", "View", ["flexDirection": "column"], [
+                    node("popover-filter", "TextInput", ["width": 160, "height": 24], props: ["placeholder": "Filter sites", "value": ""]),
+                    press("popover-site-a", "AnalyticsHQ"),
+                ]))
+            }
+            sidebarChildren.append(press("meter", "Pageviews this month"))
+
+            var chartChildren: [Any] = [press("toggle-views", "Pageviews")]
+            if showCompare {
+                chartChildren.append(press("toggle-compare", "Compare"))
+            }
+            chartChildren.append(press("toggle-visitors", "Visitors"))
+
+            return node("root", "View", ["flexGrow": 1, "flexDirection": "row"], [
+                node("sidebar-col", "View", ["width": 200, "flexDirection": "column"], sidebarChildren),
+                node("main-scroll", "ScrollView", ["flexGrow": 1, "flexDirection": "column"], [
+                    node("heading", "Text", [:], props: ["text": "Dashboard"]),
+                    node("range-seg", "SegmentedControl", ["width": 160, "height": 24], props: ["options": ["7d", "30d"], "selectedIndex": 0]),
+                    press("btn-refresh", "Refresh"),
+                    node("chart-row", "View", ["flexDirection": "row"], chartChildren),
+                ]),
+            ])
+        }
+
+        // 1. Initial dashboard: Pressables + native controls chain in tree order and wrap both ways.
+        renderer.render(dashboard(showPopover: false, showCompare: false))
+        window.layoutIfNeeded(); renderer.root.layoutSubtreeIfNeeded()
+        require(!window.autorecalculatesKeyViewLoop, "Renderer must keep autorecalculatesKeyViewLoop disabled")
+
+        let switcher = renderer.boxes["switcher"]!
+        let meter = renderer.boxes["meter"]!
+        let rangeSeg = renderer.boxes["range-seg"]!.control!
+        let refresh = renderer.boxes["btn-refresh"]!
+        let viewsToggle = renderer.boxes["toggle-views"]!
+        let visitorsToggle = renderer.boxes["toggle-visitors"]!
+
+        require(window.initialFirstResponder === switcher, "Window initialFirstResponder did not point to first control")
+        require(switcher.nextKeyView === meter, "Site switcher did not link to sidebar meter")
+        require(meter.nextKeyView === rangeSeg, "Sidebar meter did not link to segmented control")
+        require(rangeSeg.nextKeyView === refresh, "Segmented control did not link to Refresh pressable")
+        require(refresh.nextKeyView === viewsToggle, "Refresh did not link to Pageviews toggle")
+        require(viewsToggle.nextKeyView === visitorsToggle, "Pageviews toggle did not link to Visitors toggle")
+        require(visitorsToggle.nextKeyView === switcher, "Last chart toggle did not wrap back to site switcher")
+
+        // Real Tab events walk every reachable control (never stopping on Text or NSScroller) and wrap.
+        window.makeFirstResponder(nil)
+        var visitedForward: [NSView] = []
+        let expectedReachable: [NSView] = [switcher, meter, rangeSeg, refresh, viewsToggle, visitorsToggle].filter(\.canBecomeKeyView)
+        require(expectedReachable.count >= 5, "Expected at least 5 focusable Pressables in dashboard")
+        for _ in 0..<(expectedReachable.count + 1) {
+            sendTab(in: window, shift: false)
+            guard let focused = focusedControl(in: window) else {
+                return require(false, "Tab lost focus while traversing dashboard")
+            }
+            visitedForward.append(focused)
+        }
+        require(Array(visitedForward.prefix(expectedReachable.count)) == expectedReachable,
+                "Forward Tab order did not match rendered tree order")
+        require(visitedForward.last === expectedReachable.first, "Forward Tab did not wrap at the last chart toggle")
+
+        // Shift+Tab wraps backwards from the first control to the last control.
+        sendTab(in: window, shift: true)
+        require(focusedControl(in: window) === expectedReachable.last, "Shift+Tab on first control did not wrap to last control")
+
+        // 2. Late mount via targeted update(): :if-gated Compare toggle joins the loop immediately.
+        let chartWithCompare = node("chart-row", "View", ["flexDirection": "row"], [
+            press("toggle-views", "Pageviews"),
+            press("toggle-compare", "Compare"),
+            press("toggle-visitors", "Visitors"),
+        ])
+        require(
+            renderer.update(["chart-row"], parentOf: { $0 == "chart-row" ? "main-scroll" : ($0 == "main-scroll" ? "root" : nil) }, node: { $0 == "chart-row" ? chartWithCompare : nil }),
+            "Targeted update for late-mounted Compare toggle failed"
+        )
+        let compare = renderer.boxes["toggle-compare"]!
+        require(viewsToggle.nextKeyView === compare && compare.nextKeyView === visitorsToggle,
+                "Late-mounted Compare toggle did not join the key-view loop in tree order")
+        require(window.makeFirstResponder(viewsToggle), "Could not focus Pageviews toggle")
+        sendTab(in: window, shift: false)
+        require(focusedControl(in: window) === compare, "Tab did not reach late-mounted Compare toggle")
+        sendTab(in: window, shift: false)
+        require(focusedControl(in: window) === visitorsToggle, "Tab did not advance past Compare to Visitors")
+
+        // 3. Popover mount + unmount + sweep(): focus never traps on the site switcher.
+        renderer.render(dashboard(showPopover: true, showCompare: true))
+        let popFilter = renderer.boxes["popover-filter"]!.control as! NSTextField
+        let popItem = renderer.boxes["popover-site-a"]!
+        require(switcher.nextKeyView === popFilter && popFilter.nextKeyView === popItem && popItem.nextKeyView === meter,
+                "Mounted popover controls did not join the loop after the site switcher")
+        require(window.makeFirstResponder(popFilter), "Could not focus input inside popover")
+        require(focusedControl(in: window) === popFilter, "Popover input did not take first responder")
+
+        // Unmount popover via targeted update and let sweep() remove discarded views from superview.
+        let closedSidebar = node("sidebar-col", "View", ["width": 200, "flexDirection": "column"], [
+            press("switcher", "Site Switcher"),
+            press("meter", "Pageviews this month"),
+        ])
+        require(
+            renderer.update(["sidebar-col"], parentOf: { $0 == "sidebar-col" ? "root" : nil }, node: { $0 == "sidebar-col" ? closedSidebar : nil }),
+            "Targeted update closing popover failed"
+        )
+        var swept = false
+        DispatchQueue.main.async { swept = true }
+        let sweepDeadline = Date(timeIntervalSinceNow: 0.5)
+        while !swept && Date() < sweepDeadline {
+            _ = NSApp.nextEvent(matching: .any, until: Date(timeIntervalSinceNow: 0.01), inMode: .default, dequeue: true)
+            RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.01))
+        }
+        require(
+            swept && popFilter.window == nil && popItem.window == nil && popItem.superview == nil,
+            "Sweep did not detach discarded popover views: swept=\(swept) popFilter.window=\(String(describing: popFilter.window)) popItem.window=\(String(describing: popItem.window)) popItem.superview=\(String(describing: popItem.superview)) inBoxes=\(renderer.boxes["popover-site-a"] != nil)"
+        )
+        require(focusedControl(in: window) == nil, "Closing popover left a discarded control as first responder")
+        require(switcher.nextKeyView === meter && meter.previousKeyView === switcher,
+                "Closing popover broke the key-view links around the site switcher")
+        sendTab(in: window, shift: false)
+        require(focusedControl(in: window) === switcher, "Tab after closing popover did not land on site switcher")
+        sendTab(in: window, shift: false)
+        require(focusedControl(in: window) === meter, "Tab trapped focus on site switcher after popover closed")
+        sendTab(in: window, shift: true)
+        require(focusedControl(in: window) === switcher, "Shift+Tab from meter did not return to site switcher")
+        sendTab(in: window, shift: true)
+        require(focusedControl(in: window) === visitorsToggle, "Shift+Tab on site switcher did not wrap after popover closed")
+
+        // 4. Settings window: NSSearchField + Sidebar + SplitView + TabView + pane controls + Modal sheet.
+        let settingsRenderer = CraftMacRenderer(runtime: runtime)
+        let settingsWindow = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 680, height: 420), styleMask: [.titled], backing: .buffered, defer: false)
+        settingsWindow.isReleasedWhenClosed = false
+        settingsWindow.contentView = settingsRenderer.root
+        settingsRenderer.window = settingsWindow
+        settingsRenderer.root.frame = CGRect(x: 0, y: 0, width: 680, height: 420)
+
+        func settingsTree(showModal: Bool) -> [String: Any] {
+            var rootChildren: [Any] = [
+                node("settings-split", "SplitView", ["flexGrow": 1], [
+                    node("settings-left", "View", ["flexDirection": "column"], [
+                        node("settings-search", "TextInput", ["width": 180, "height": 24], props: ["type": "search", "placeholder": "Search settings", "value": ""]),
+                        node("settings-sidebar", "Sidebar", ["flexGrow": 1], props: ["sections": [["id": "general", "label": "General"], ["id": "themes", "label": "Themes"]], "selected": "general"]),
+                    ], props: ["minSize": 180, "collapsible": true]),
+                    node("settings-tabs", "TabView", ["flexGrow": 1], [
+                        node("tab-general", "View", ["flexDirection": "column"], [
+                            press("pane-reset", "Reset defaults"),
+                            node("pane-switch", "Switch", ["width": 44, "height": 24], props: ["value": true]),
+                            node("pane-input", "TextInput", ["width": 200, "height": 24], props: ["placeholder": "API host", "value": ""]),
+                        ], props: ["tabId": "general", "label": "General"]),
+                        node("tab-themes", "View", ["flexDirection": "column"], [
+                            press("pane-theme-btn", "Pick theme"),
+                        ], props: ["tabId": "themes", "label": "Themes"]),
+                    ], props: ["tabs": [["id": "general", "label": "General"], ["id": "themes", "label": "Themes"]], "selectedTab": "general"]),
+                ], props: ["animateCollapse": false]),
+            ]
+            if showModal {
+                rootChildren.append(node("confirm-modal", "Modal", ["flexDirection": "column"], [
+                    press("modal-cancel", "Cancel"),
+                    press("modal-confirm", "Confirm"),
+                ], props: ["title": "Confirm", "visible": true]))
+            }
+            return node("settings-root", "View", ["flexGrow": 1], rootChildren)
+        }
+
+        settingsRenderer.render(settingsTree(showModal: false))
+        settingsWindow.layoutIfNeeded(); settingsRenderer.root.layoutSubtreeIfNeeded()
+
+        let searchField = settingsRenderer.boxes["settings-search"]!.control as! NSSearchField
+        let sidebarOutline = (settingsRenderer.boxes["settings-sidebar"]!.control as! CraftMacSidebar).outline
+        let paneReset = settingsRenderer.boxes["pane-reset"]!
+        let paneSwitch = settingsRenderer.boxes["pane-switch"]!.control!
+        let paneInput = settingsRenderer.boxes["pane-input"]!.control as! NSTextField
+
+        require(searchField.nextKeyView === sidebarOutline, "Settings search field did not link to sidebar outline")
+        require(sidebarOutline.nextKeyView === paneReset, "Settings sidebar did not link to pane control")
+        require(paneReset.nextKeyView === paneSwitch && paneSwitch.nextKeyView === paneInput && paneInput.nextKeyView === searchField,
+                "Settings pane controls did not wrap back to search field")
+
+        // Tab from empty window reaches search field, then leaves search field cleanly and wraps back.
+        settingsWindow.makeFirstResponder(nil)
+        sendTab(in: settingsWindow, shift: false)
+        require(focusedControl(in: settingsWindow) === searchField, "Tab from Settings window did not reach search field")
+        sendTab(in: settingsWindow, shift: false)
+        require(focusedControl(in: settingsWindow) === sidebarOutline, "Tab got stuck in Settings search field")
+        sendTab(in: settingsWindow, shift: false)
+        require(focusedControl(in: settingsWindow) === paneReset, "Tab from Settings sidebar did not reach pane Pressable")
+        sendTab(in: settingsWindow, shift: false)
+        let afterReset = focusedControl(in: settingsWindow)
+        require(afterReset === (paneSwitch.canBecomeKeyView ? paneSwitch : paneInput),
+                "Tab from Settings pane Pressable did not advance to next control")
+        if afterReset === paneSwitch {
+            sendTab(in: settingsWindow, shift: false)
+            require(focusedControl(in: settingsWindow) === paneInput, "Tab did not reach Settings pane text input")
+        }
+        sendTab(in: settingsWindow, shift: false)
+        require(focusedControl(in: settingsWindow) === searchField, "Tab from last Settings control did not wrap to search field")
+
+        // Switching tabs updates the loop to the newly visible tab pane.
+        let tabView = settingsRenderer.boxes["settings-tabs"]!.control as! CraftMacTabView
+        tabView.selectTabViewItem(at: 1)
+        let themeBtn = settingsRenderer.boxes["pane-theme-btn"]!
+        require(sidebarOutline.nextKeyView === themeBtn && themeBtn.nextKeyView === searchField,
+                "Switching TabView did not rebuild the key-view loop for the active tab")
+
+        // Collapsing the sidebar pane removes its controls from the loop and expanding restores them.
+        let split = settingsRenderer.boxes["settings-split"]!.control as! CraftMacSplit
+        split.setCollapsed(0, true)
+        require(settingsWindow.initialFirstResponder === themeBtn && themeBtn.nextKeyView == nil,
+                "Collapsing sidebar pane left hidden sidebar controls in the key-view loop")
+        split.setCollapsed(0, false)
+        require(searchField.nextKeyView === sidebarOutline && sidebarOutline.nextKeyView === themeBtn && themeBtn.nextKeyView === searchField,
+                "Expanding sidebar pane did not restore sidebar controls to the key-view loop")
+
+        // Modal sheet gets its own isolated key-view loop without disturbing the parent window's loop.
+        settingsRenderer.render(settingsTree(showModal: true))
+        guard let sheetPanel = settingsRenderer.sheets["confirm-modal"] else {
+            return require(false, "Modal sheet panel was not created")
+        }
+        let modalCancel = settingsRenderer.boxes["modal-cancel"]!
+        let modalConfirm = settingsRenderer.boxes["modal-confirm"]!
+        require(sheetPanel.initialFirstResponder === modalCancel, "Modal sheet initialFirstResponder was not set")
+        require(modalCancel.nextKeyView === modalConfirm && modalConfirm.nextKeyView === modalCancel,
+                "Modal sheet controls did not form an isolated circular loop")
+        require(searchField.nextKeyView === sidebarOutline, "Showing a modal sheet corrupted the parent window key-view loop")
+        settingsRenderer.render(settingsTree(showModal: false))
+        require(settingsRenderer.sheets["confirm-modal"] == nil, "Dismissing modal did not close sheet")
     }
 
     /// A strip of tabs beside the traffic lights: AppKit must not inset it by the title bar it sits under.

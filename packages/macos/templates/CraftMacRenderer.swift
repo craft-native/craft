@@ -329,10 +329,16 @@ final class CraftMacFlow: NSView {
     var boxes: [CraftMacBox] = []
     var style: [String: Any] = [:]
     var componentScope = false
+    /// Called when this flow moves into or out of a window so the renderer can link its key-view loop (#700).
+    var onWindowChange: (() -> Void)?
     /// Set by `CraftMacBox.layout()` immediately after calling `layoutBoxes(in:)` so AppKit's
     /// follow-up `layout()` call in the same pass does not run `layoutBoxes` a second time.
     var skipNextLayoutCall = false
     override var isFlipped: Bool { true }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        onWindowChange?()
+    }
     override func layout() {
         super.layout()
         if skipNextLayoutCall {
@@ -1177,7 +1183,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         return result
     }
     override var isFlipped: Bool { true }
-    private var isPressable: Bool { ["Pressable", "TouchableOpacity", "TouchableHighlight"].contains(kind) }
+    var isPressable: Bool { ["Pressable", "TouchableOpacity", "TouchableHighlight"].contains(kind) }
     private var isPressDisabled: Bool {
         props["disabled"] as? Bool == true || (props["accessibilityState"] as? [String: Any])?["disabled"] as? Bool == true
     }
@@ -1193,7 +1199,11 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         }
     }
     override func becomeFirstResponder() -> Bool {
-        if isPressable { updatePressFocus(pointer: NSApp.currentEvent?.type == .leftMouseDown) }
+        if isPressable {
+            let pointer = NSApp.currentEvent?.type == .leftMouseDown
+            updatePressFocus(pointer: pointer)
+            if !pointer { scrollToVisible(bounds) }
+        }
         return super.becomeFirstResponder()
     }
     override var focusRingMaskBounds: NSRect { isPressable ? bounds : super.focusRingMaskBounds }
@@ -3863,6 +3873,7 @@ final class CraftMacTabView: NSTabView, NSTabViewDelegate {
             pane.box.needsLayout = true
         }
         guard !isUpdating else { return }
+        box?.renderer?.rebuildKeyViewLoop()
         let index = indexOfTabViewItem(item)
         let id = item.identifier as? String ?? ""
         let payload: [String: Any] = ["index": index, "value": id, "id": id, "label": item.label]
@@ -4681,7 +4692,10 @@ final class CraftMacSplit: NSSplitView, NSSplitViewDelegate {
             reportedCollapse[box.id] = collapsed
             collapseChanges.append((index, collapsed))
         }
-        if !collapseChanges.isEmpty { save() }
+        if !collapseChanges.isEmpty {
+            save()
+            box?.renderer?.rebuildKeyViewLoop()
+        }
         for (index, collapsed) in collapseChanges {
             self.box?.fire("onCollapseChange", ["index": index, "collapsed": collapsed, "nativeEvent": ["index": index, "collapsed": collapsed]])
         }
@@ -4918,6 +4932,7 @@ final class CraftMacTable: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     }
     func tableView(_ tableView: NSTableView, didAdd rowView: NSTableRowView, forRow row: Int) {
         if autoHeights { measure(row: row) }
+        box?.renderer?.scheduleKeyViewLoopRebuild()
     }
     func tableView(_ tableView: NSTableView, isGroupRow row: Int) -> Bool { Self.isHeader(rows[row]) }
     func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { !Self.isHeader(rows[row]) && box?.props["selectionMode"] as? String != "none" }
@@ -4939,6 +4954,7 @@ final class CraftMacTable: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
             guard let shown = rowView.view(atColumn: index) as? CraftMacBox, live[shown.id] === shown else { continue }
             live.removeValue(forKey: shown.id); box?.renderer?.release(shown)
         }
+        box?.renderer?.scheduleKeyViewLoopRebuild()
     }
     func tableView(_ tableView: NSTableView, typeSelectStringFor tableColumn: NSTableColumn?, row: Int) -> String? {
         let props = rows[row]["props"] as? [String: Any] ?? [:]
@@ -5695,11 +5711,19 @@ final class CraftMacRunningAnimation {
 }
 
 final class CraftMacRenderer {
+    private struct WeakKeyView { weak var view: NSView? }
     let runtime: CraftMacRuntime
     let root = CraftMacFlow()
     var boxes: [String: CraftMacBox] = [:]
-    weak var window: NSWindow?
+    weak var window: NSWindow? {
+        didSet {
+            if window !== oldValue { rebuildKeyViewLoop() }
+        }
+    }
     var sheets: [String: NSPanel] = [:]
+    /// Last linked key-view loop per window, kept weakly so unmounted views can be unlinked before `sweep()` (#700).
+    private var keyViewLoops: [ObjectIdentifier: [WeakKeyView]] = [:]
+    private var keyViewRebuildScheduled = false
     /// The screen's RenderSurfaces by name, for `craft.renderSurface.present` (#578).
     let renderSurfaces = CraftMacRenderSurfaces()
     /// Pending and active `craft.animation.next()` state (#664).
@@ -5717,7 +5741,10 @@ final class CraftMacRenderer {
     /// Leaving a window walks a view's whole subtree, every control in it hearing so, and a batch that
     /// replaced a list's rows spent most of its time on the rows it dropped, before any new row showed.
     private var leaving: [CraftMacBox] = []
-    init(runtime: CraftMacRuntime) { self.runtime = runtime }
+    init(runtime: CraftMacRuntime) {
+        self.runtime = runtime
+        root.onWindowChange = { [weak self] in self?.rebuildKeyViewLoop() }
+    }
 
     private static func snapshotImage(of view: NSView) -> NSImage? {
         guard view.window != nil, view.bounds.width > 0, view.bounds.height > 0,
@@ -6527,6 +6554,7 @@ final class CraftMacRenderer {
             }
         }
         synchronizeSheets(modals)
+        rebuildKeyViewLoop()
         processLiveRegions()
         if let window { NSAccessibility.post(element: window, notification: .layoutChanged) }
         CATransaction.commit()
@@ -6560,6 +6588,10 @@ final class CraftMacRenderer {
 
     private func dismissSheet(_ id: String) {
         guard let panel = sheets.removeValue(forKey: id) else { return }
+        if let previous = keyViewLoops.removeValue(forKey: ObjectIdentifier(panel)) {
+            for entry in previous { entry.view?.nextKeyView = nil }
+        }
+        panel.initialFirstResponder = nil
         window?.endSheet(panel)
         panel.close()
     }
@@ -6635,10 +6667,208 @@ final class CraftMacRenderer {
             scroll.contentView.scroll(to: CGPoint(x: x, y: y)); scroll.reflectScrolledClipView(scroll.contentView)
         }
         root.needsLayout = false
+        rebuildKeyViewLoop()
         processLiveRegions()
         if let window { NSAccessibility.post(element: window, notification: .layoutChanged) }
         CATransaction.commit()
         if animationTransaction != nil { commitAnimatedChange() }
+    }
+
+    /// Coalesces key-view loop rebuilds triggered by asynchronous table row realization or removal (#700).
+    func scheduleKeyViewLoopRebuild() {
+        guard !keyViewRebuildScheduled else { return }
+        keyViewRebuildScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.keyViewRebuildScheduled = false
+            self.rebuildKeyViewLoop()
+        }
+    }
+
+    /// Links focusable views in rendered tree order into a closed key-view loop for the main window
+    /// and any open modal sheets, keeping `autorecalculatesKeyViewLoop` off so AppKit's geometric pass
+    /// never skips `Pressable` views or inserts scroll bars (#700).
+    func rebuildKeyViewLoop() {
+        if let targetWindow = root.window {
+            var views: [NSView] = []
+            var seen = Set<ObjectIdentifier>()
+            for top in root.boxes {
+                Self.collectKeyViews(from: top, in: targetWindow, skipModals: true, into: &views, seen: &seen)
+            }
+            applyKeyViewLoop(views, to: targetWindow)
+        }
+        for (id, panel) in sheets {
+            guard let modal = boxes[id] else { continue }
+            var views: [NSView] = []
+            var seen = Set<ObjectIdentifier>()
+            Self.collectKeyViews(from: modal, in: panel, skipModals: false, into: &views, seen: &seen)
+            applyKeyViewLoop(views, to: panel)
+        }
+    }
+
+    private static func isKeyViewCandidate(_ view: NSView, in targetWindow: NSWindow) -> Bool {
+        view.window === targetWindow && !view.isHiddenOrHasHiddenAncestor && view.alphaValue > 0.001
+    }
+
+    private static func keyView(of box: CraftMacBox, in targetWindow: NSWindow) -> NSView? {
+        if box.isPressable {
+            return box.acceptsFirstResponder && isKeyViewCandidate(box, in: targetWindow) ? box : nil
+        }
+        guard box.props["accessibilityHidden"] as? Bool != true,
+              box.props["disabled"] as? Bool != true,
+              let control = box.control else {
+            return nil
+        }
+        if box.kind == "Text" { return nil }
+        if box.kind == "TextInput" {
+            if let text = (control as? NSScrollView)?.documentView as? NSTextView {
+                return text.isEditable && text.acceptsFirstResponder && isKeyViewCandidate(text, in: targetWindow) ? text : nil
+            }
+            if let field = control as? NSTextField {
+                return field.isEnabled && field.isEditable && isKeyViewCandidate(field, in: targetWindow) ? field : nil
+            }
+            return nil
+        }
+        if let picker = control as? CraftMacFontPicker {
+            let button = picker.selectButton
+            return button.isEnabled && isKeyViewCandidate(button, in: targetWindow) ? button : nil
+        }
+        if let sidebar = control as? CraftMacSidebar {
+            let outline = sidebar.outline
+            return outline.isEnabled && isKeyViewCandidate(outline, in: targetWindow) ? outline : nil
+        }
+        if let table = control as? CraftMacTable {
+            guard box.props["selectionMode"] as? String != "none" else { return nil }
+            let view = table.table
+            return view.isEnabled && isKeyViewCandidate(view, in: targetWindow) ? view : nil
+        }
+        if let native = control as? NSControl {
+            guard native.isEnabled, isKeyViewCandidate(native, in: targetWindow) else { return nil }
+            if let field = native as? NSTextField {
+                return field.isEditable ? field : nil
+            }
+            return native
+        }
+        if let terminal = control as? CraftMacTerminalView {
+            return terminal.acceptsFirstResponder && isKeyViewCandidate(terminal, in: targetWindow) ? terminal : nil
+        }
+        #if CRAFT_MAPS
+        if let map = control as? CraftMacMapView {
+            return map.acceptsFirstResponder && isKeyViewCandidate(map, in: targetWindow) ? map : nil
+        }
+        #endif
+        #if CRAFT_WEBKIT
+        if let host = control as? CraftMacWebHost,
+           let web = host.subviews.first(where: { !$0.isHidden && isKeyViewCandidate($0, in: targetWindow) }) {
+            return web
+        }
+        #endif
+        return nil
+    }
+
+    private static func collectKeyViews(
+        from box: CraftMacBox,
+        in targetWindow: NSWindow,
+        skipModals: Bool,
+        into list: inout [NSView],
+        seen: inout Set<ObjectIdentifier>
+    ) {
+        if skipModals && box.kind == "Modal" { return }
+        guard box.window === targetWindow, !box.isHidden, box.alphaValue > 0.001 else { return }
+        if let view = keyView(of: box, in: targetWindow), seen.insert(ObjectIdentifier(view)).inserted {
+            list.append(view)
+        }
+        if let flow = box.flow {
+            for child in flow.boxes {
+                collectKeyViews(from: child, in: targetWindow, skipModals: skipModals, into: &list, seen: &seen)
+            }
+        } else if let split = box.control as? CraftMacSplit {
+            for pane in split.panes where !pane.isHidden && !split.isSubviewCollapsed(pane) {
+                collectKeyViews(from: pane.box, in: targetWindow, skipModals: skipModals, into: &list, seen: &seen)
+            }
+        } else if let tabs = box.control as? CraftMacTabView {
+            if let pane = tabs.selectedTabViewItem?.view as? CraftMacTabPane, !pane.isHidden {
+                collectKeyViews(from: pane.box, in: targetWindow, skipModals: skipModals, into: &list, seen: &seen)
+            }
+        } else if let table = box.control as? CraftMacTable {
+            for row in 0..<table.table.numberOfRows {
+                guard let rowView = table.table.rowView(atRow: row, makeIfNecessary: false), !rowView.isHidden else { continue }
+                for col in 0..<rowView.numberOfColumns {
+                    if let cell = rowView.view(atColumn: col) as? CraftMacBox {
+                        collectKeyViews(from: cell, in: targetWindow, skipModals: skipModals, into: &list, seen: &seen)
+                    }
+                }
+            }
+        }
+    }
+
+    private static func isKeyViewLoopIntact(_ views: [NSView]) -> Bool {
+        if views.isEmpty { return true }
+        if views.count == 1 { return views[0].nextKeyView == nil }
+        for index in 0..<views.count {
+            if views[index].nextKeyView !== views[(index + 1) % views.count] { return false }
+        }
+        return true
+    }
+
+    private func applyKeyViewLoop(_ views: [NSView], to targetWindow: NSWindow) {
+        if targetWindow.autorecalculatesKeyViewLoop {
+            targetWindow.autorecalculatesKeyViewLoop = false
+        }
+        let windowKey = ObjectIdentifier(targetWindow)
+        let previous = (keyViewLoops[windowKey] ?? []).compactMap(\.view)
+        let validIds = Set(views.map { ObjectIdentifier($0) })
+
+        // Resign first responder if the focused view (or a field editor's owning text field)
+        // belongs to this window's content and was just hidden, disabled, or unmounted.
+        if let responder = targetWindow.firstResponder as? NSView {
+            let owner: NSView
+            if let editor = responder as? NSTextView, editor.isFieldEditor, let delegateView = editor.delegate as? NSView {
+                owner = delegateView
+            } else {
+                owner = responder
+            }
+            if let content = targetWindow.contentView,
+               owner.isDescendant(of: content) || owner.window == nil {
+                var cursor: NSView? = owner
+                var stillValid = false
+                while let view = cursor {
+                    if validIds.contains(ObjectIdentifier(view)) && !view.isHiddenOrHasHiddenAncestor && view.window === targetWindow {
+                        stillValid = true
+                        break
+                    }
+                    if view === content { break }
+                    cursor = view.superview
+                }
+                if !stillValid && (owner.window !== targetWindow || owner.isHiddenOrHasHiddenAncestor || previous.contains(where: { $0 === owner })) {
+                    targetWindow.makeFirstResponder(nil)
+                }
+            }
+        }
+
+        if previous.count == views.count,
+           zip(previous, views).allSatisfy({ $0 === $1 }),
+           targetWindow.initialFirstResponder === views.first,
+           Self.isKeyViewLoopIntact(views) {
+            return
+        }
+
+        for old in previous {
+            old.nextKeyView = nil
+        }
+
+        if views.isEmpty {
+            targetWindow.initialFirstResponder = nil
+        } else if views.count == 1 {
+            views[0].nextKeyView = nil
+            targetWindow.initialFirstResponder = views[0]
+        } else {
+            for index in 0..<views.count {
+                views[index].nextKeyView = views[(index + 1) % views.count]
+            }
+            targetWindow.initialFirstResponder = views[0]
+        }
+        keyViewLoops[windowKey] = views.map(WeakKeyView.init)
     }
 
     private enum LiveRegionPriority {
