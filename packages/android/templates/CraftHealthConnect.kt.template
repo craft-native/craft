@@ -153,7 +153,9 @@ class CraftHealthConnect(
                 val start = Instant.ofEpochMilli(data.getLong("startDate"))
                 val end = Instant.ofEpochMilli(data.getLong("endDate"))
                 require(end.isAfter(start)) { "Workout endDate must be after startDate" }
-                val zone = ZoneId.systemDefault().rules.getOffset(start)
+                val rules = ZoneId.systemDefault().rules
+                val startZone = rules.getOffset(start)
+                val endZone = rules.getOffset(end)
                 val exerciseType = when (data.getString("type")) {
                     "running" -> ExerciseSessionRecord.EXERCISE_TYPE_RUNNING
                     "walking" -> ExerciseSessionRecord.EXERCISE_TYPE_WALKING
@@ -180,9 +182,9 @@ class CraftHealthConnect(
                 val records = mutableListOf<androidx.health.connect.client.records.Record>()
                 records.add(ExerciseSessionRecord(
                     startTime = start,
-                    startZoneOffset = zone,
+                    startZoneOffset = startZone,
                     endTime = end,
-                    endZoneOffset = zone,
+                    endZoneOffset = endZone,
                     exerciseType = exerciseType,
                     title = activity.applicationInfo.loadLabel(activity.packageManager).toString(),
                     metadata = Metadata.manualEntry(clientRecordId = activityId)
@@ -190,18 +192,18 @@ class CraftHealthConnect(
                 val distance = data.optDouble("distanceMeters", 0.0)
                 if (distance > 0) records.add(DistanceRecord(
                     startTime = start,
-                    startZoneOffset = zone,
+                    startZoneOffset = startZone,
                     endTime = end,
-                    endZoneOffset = zone,
+                    endZoneOffset = endZone,
                     distance = Length.meters(distance),
                     metadata = Metadata.manualEntry(clientRecordId = "$activityId-distance")
                 ))
                 val calories = data.optDouble("activeEnergyCalories", 0.0)
                 if (calories > 0) records.add(ActiveCaloriesBurnedRecord(
                     startTime = start,
-                    startZoneOffset = zone,
+                    startZoneOffset = startZone,
                     endTime = end,
-                    endZoneOffset = zone,
+                    endZoneOffset = endZone,
                     energy = Energy.kilocalories(calories),
                     metadata = Metadata.manualEntry(clientRecordId = "$activityId-energy")
                 ))

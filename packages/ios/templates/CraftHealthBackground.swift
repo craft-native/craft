@@ -12,6 +12,8 @@ struct CraftHealthBackgroundSample: Codable {
     var category: Int?
     var workoutActivity: UInt?
     var durationSeconds: Double?
+    var distanceMeters: Double?
+    var activeEnergyCalories: Double?
 }
 
 struct CraftHealthBackgroundPage {
@@ -86,7 +88,9 @@ final class CraftHealthBackground {
         var cancel: (() -> Void)?
         var deadline: DispatchWorkItem?
         var dirty = false
+        var pages = 0
     }
+    private static let maxPagesPerWake = 8
     private let readTimeout: TimeInterval
     private let source: CraftHealthBackgroundSource
     private let persistence: CraftHealthBackgroundPersistence
@@ -184,8 +188,9 @@ final class CraftHealthBackground {
                     try self.persistence.save(next)
                     self.state = next
                     self.errors.removeValue(forKey: type)
+                    read.pages += 1
                     if !page.samples.isEmpty || !page.deleted.isEmpty { self.emit(type) }
-                    if page.more || read.dirty { self.next(type, read) }
+                    if (page.more || read.dirty) && read.pages < Self.maxPagesPerWake { self.next(type, read) }
                     else { self.finish(type, read) }
                 } catch {
                     self.errors[type] = "Health delivery could not be persisted; anchor retained for retry"
@@ -282,7 +287,13 @@ private final class CraftHealthKitBackgroundSource: CraftHealthBackgroundSource 
                 return value
             }
         } catch { completion(.failure(error)); return {} }
-        let query = HKAnchoredObjectQuery(type: sample, predicate: nil, anchor: saved, limit: 250) { _, samples, deleted, anchor, error in
+        // On the very first background read (no saved anchor yet), bound the
+        // initial query to the last 30 days so multi-year Apple Health histories
+        // do not thrash the 20s wake budget or fill the 8 MiB delivery outbox.
+        let initialPredicate: NSPredicate? = saved == nil
+            ? HKQuery.predicateForSamples(withStart: Date().addingTimeInterval(-30 * 24 * 60 * 60), end: nil, options: [])
+            : nil
+        let query = HKAnchoredObjectQuery(type: sample, predicate: initialPredicate, anchor: saved, limit: 250) { _, samples, deleted, anchor, error in
             let answer: Result<CraftHealthBackgroundPage, Error>
             do {
                 if let error { throw error }
@@ -294,7 +305,22 @@ private final class CraftHealthKitBackgroundSource: CraftHealthBackgroundSource 
                         record.value = quantity.quantity.doubleValue(for: spec.unit)
                         record.unit = spec.unit.unitString
                     } else if let category = sample as? HKCategorySample { record.category = category.value }
-                    else if let workout = sample as? HKWorkout { record.workoutActivity = workout.workoutActivityType.rawValue; record.durationSeconds = workout.duration }
+                    else if let workout = sample as? HKWorkout {
+                        record.workoutActivity = workout.workoutActivityType.rawValue
+                        record.durationSeconds = workout.duration
+                        if let meters = workout.totalDistance?.doubleValue(for: .meter()), meters > 0 {
+                            record.distanceMeters = meters
+                        }
+                        if #available(iOS 16.0, *) {
+                            if let energyType = HKQuantityType.quantityType(forIdentifier: .activeEnergyBurned),
+                               let calories = workout.statistics(for: energyType)?.sumQuantity()?.doubleValue(for: .kilocalorie()),
+                               calories > 0 {
+                                record.activeEnergyCalories = calories
+                            }
+                        } else if let calories = workout.totalEnergyBurned?.doubleValue(for: .kilocalorie()), calories > 0 {
+                            record.activeEnergyCalories = calories
+                        }
+                    }
                     return record
                 }
                 answer = .success(CraftHealthBackgroundPage(anchor: data, samples: records, deleted: (deleted ?? []).map { $0.uuid.uuidString }, more: records.count + (deleted?.count ?? 0) >= 250))

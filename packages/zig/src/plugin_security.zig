@@ -166,7 +166,7 @@ pub const Plugin = struct {
     memory_used: usize = 0,
     file_handles: usize = 0,
     network_connections: usize = 0,
-    execution_start: ?i64 = null,
+    execution_start: ?std.time.Instant = null,
 
     pub fn init(
         allocator: std.mem.Allocator,
@@ -207,7 +207,7 @@ pub const Plugin = struct {
     }
 
     pub fn checkMemoryLimit(self: *Plugin, bytes: usize) !void {
-        if (self.memory_used + bytes > self.sandbox_config.max_memory) {
+        if (bytes > self.sandbox_config.max_memory -| self.memory_used) {
             return error.MemoryLimitExceeded;
         }
         self.memory_used += bytes;
@@ -248,14 +248,14 @@ pub const Plugin = struct {
     }
 
     pub fn startExecution(self: *Plugin) !void {
-        self.execution_start = std.time.milliTimestamp();
+        self.execution_start = try std.time.Instant.now();
     }
 
     pub fn checkExecutionTimeout(self: *const Plugin) !void {
         if (self.execution_start) |start| {
-            const now = std.time.milliTimestamp();
-            const elapsed = @as(u64, @intCast(now - start));
-            if (elapsed > self.sandbox_config.max_execution_time) {
+            const now = try std.time.Instant.now();
+            const elapsed_ms = now.since(start) / std.time.ns_per_ms;
+            if (elapsed_ms > self.sandbox_config.max_execution_time) {
                 return error.ExecutionTimeout;
             }
         }
@@ -266,10 +266,12 @@ pub const Plugin = struct {
     }
 
     fn buildSignedPayload(self: *const Plugin, plugin_data: []const u8) ![]u8 {
+        _ = plugin_data;
+        const perm_bits: u64 = @intCast(self.permissions.permissions.bits.mask);
         return std.fmt.allocPrint(
             self.allocator,
-            "{s}:{s}:{s}:{d}:",
-            .{ self.id, self.name, self.version, @as(u64, @bitCast(self.permissions.bits)) },
+            "{d}:{s}|{d}:{s}|{d}:{s}|{d}|",
+            .{ self.id.len, self.id, self.name.len, self.name, self.version.len, self.version, perm_bits },
         ) catch |err| return err;
     }
 

@@ -174,6 +174,7 @@ internal class CraftNativeHealth(
             "pauseWorkout" -> answer(completion) { pauseWorkout() }
             "resumeWorkout" -> answer(completion) { resumeWorkout() }
             "endWorkout" -> answer(completion) { endWorkout() }
+            "discardWorkout" -> answer(completion) { discardWorkout() }
             else -> deliver(completion, CraftNativeCapabilityResult(code = "UNKNOWN_ACTION", message = "Unsupported Health method: $method"))
         }
     }
@@ -319,6 +320,16 @@ internal class CraftNativeHealth(
             .put("workoutId", saved.optString("id", workout.id))
             .put("endDate", now.ms())
             .put("durationSeconds", duration)
+    }
+
+    private fun discardWorkout(): Any {
+        val workout = synchronized(workoutLock) {
+            val current = liveWorkout.getAndSet(null) ?: throw HealthFailure("NO_WORKOUT", "No live workout is running")
+            current.state = "stopped"
+            current
+        }
+        emitWorkoutState(workout, "stopped")
+        return true
     }
 
     private fun emitWorkoutState(workout: LiveWorkout, state: String, date: Instant = Instant.now()) {
@@ -1229,6 +1240,7 @@ internal class CraftNativeHealth(
         fun writePermissions(type: String): Set<String> = when (type) {
             "activeEnergy" -> setOf(HealthPermission.getWritePermission(ActiveCaloriesBurnedRecord::class))
             "distance" -> setOf(HealthPermission.getWritePermission(DistanceRecord::class))
+            "bodyMass" -> setOf(HealthPermission.getWritePermission(WeightRecord::class))
             "workouts" -> setOf(
                 HealthPermission.getWritePermission(ExerciseSessionRecord::class),
                 HealthPermission.getWritePermission(ActiveCaloriesBurnedRecord::class),
