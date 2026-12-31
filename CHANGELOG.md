@@ -1,5 +1,15 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.622...v0.0.623)
+
+## ⚡ Performance Improvements
+
+- **macos**: split-pane component boundaries, frame no-ops, O(1) live regions ([3d08990](https://github.com/craft-native/craft/commit/3d08990)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.621...v0.0.622)
 
 ## ⚡ Performance Improvements
