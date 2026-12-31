@@ -1,5 +1,21 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.625...v0.0.626)
+
+## 🚀 Features
+
+- **health**: expand HealthWorkoutType write support to all 20 sports across TS, iOS, and Android ([fbb282e](https://github.com/craft-native/craft/commit/fbb282e)) _(by Chris Breuer)_
+
+## 🐛 Bug Fixes
+
+- **fs,android,local-server**: harden symlinks, I/O loops, SQLite, GPS stop ([460ee3f](https://github.com/craft-native/craft/commit/460ee3f)) _(by Chris Breuer)_
+- **zig**: keep milliTimestamp compatibility while guarding clock step-back ([3509a47](https://github.com/craft-native/craft/commit/3509a47)) _(by Chris Breuer)_
+- **security,health**: harden Zig origin/plugin checks, offline queue, and iOS/Android health ([7ff2472](https://github.com/craft-native/craft/commit/7ff2472)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.624...v0.0.625)
 
 ## 🚀 Features
