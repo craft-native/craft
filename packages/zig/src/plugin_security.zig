@@ -166,7 +166,7 @@ pub const Plugin = struct {
     memory_used: usize = 0,
     file_handles: usize = 0,
     network_connections: usize = 0,
-    execution_start: ?std.time.Instant = null,
+    execution_start: ?i64 = null,
 
     pub fn init(
         allocator: std.mem.Allocator,
@@ -248,14 +248,16 @@ pub const Plugin = struct {
     }
 
     pub fn startExecution(self: *Plugin) !void {
-        self.execution_start = try std.time.Instant.now();
+        self.execution_start = std.time.milliTimestamp();
     }
 
     pub fn checkExecutionTimeout(self: *const Plugin) !void {
         if (self.execution_start) |start| {
-            const now = try std.time.Instant.now();
-            const elapsed_ms = now.since(start) / std.time.ns_per_ms;
-            if (elapsed_ms > self.sandbox_config.max_execution_time) {
+            const now = std.time.milliTimestamp();
+            // Guard against backward NTP/wall-clock jumps so `@intCast` never panics.
+            if (now <= start) return;
+            const elapsed: u64 = @intCast(now - start);
+            if (elapsed > self.sandbox_config.max_execution_time) {
                 return error.ExecutionTimeout;
             }
         }
