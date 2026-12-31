@@ -1091,6 +1091,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         (control as? CraftMacFontPicker)?.teardown()
         (control as? CraftMacSplit)?.teardown()
         (control as? CraftMacTerminalView)?.teardown()
+        (control as? CraftMacRenderSurfaceView)?.teardown()
         #if CRAFT_MAPS
         // Its moves, photo downloads and marker handlers go with it.
         (control as? CraftMacMapView)?.destroy()
@@ -1331,6 +1332,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             control = well
         case "FontPicker": control = CraftMacFontPicker(box: self)
         case "Terminal": control = CraftMacTerminalView(box: self)
+        case "RenderSurface": control = CraftMacRenderSurfaceView(box: self)
         case "Svg": control = CraftMacSvgView()
         #if CRAFT_MAPS
         case "Map": control = CraftMacMapView(box: self)
@@ -1639,6 +1641,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         if let well = control as? NSColorWell { configureColorWell(well, label: label, identifier: identifier) }
         if let fontPicker = control as? CraftMacFontPicker { fontPicker.configure(props, label: label, identifier: identifier) }
         if let terminal = control as? CraftMacTerminalView { terminal.configure(props) }
+        if let surface = control as? CraftMacRenderSurfaceView { surface.configure(props: props, events: events) }
         if let segments = control as? NSSegmentedControl { configureSegments(segments, font: boxFont()) }
         if let slider = control as? NSSlider { configureSlider(slider) }
         if let picker = control as? NSDatePicker { configureDatePicker(picker) }
@@ -5697,6 +5700,8 @@ final class CraftMacRenderer {
     var boxes: [String: CraftMacBox] = [:]
     weak var window: NSWindow?
     var sheets: [String: NSPanel] = [:]
+    /// The screen's RenderSurfaces by name, for `craft.renderSurface.present` (#578).
+    let renderSurfaces = CraftMacRenderSurfaces()
     /// Pending and active `craft.animation.next()` state (#664).
     var animationTransaction: CraftMacAnimationTransaction?
     var runningAnimation: CraftMacRunningAnimation?
@@ -7075,4 +7080,411 @@ final class CraftMacSuggestions: NSObject, NSTableViewDataSource, NSTableViewDel
         cell.addSubview(title); cell.textField = title
         return cell
     }
+}
+
+/// The screen's RenderSurfaces by their `surface` name, shared between the
+/// AppKit main thread and the screen's ZigJS thread (#578).
+final class CraftMacRenderSurfaces {
+    private let lock = NSLock()
+    private var byName: [String: CraftMacRenderSurfaceView] = [:]
+
+    func view(_ name: String) -> CraftMacRenderSurfaceView? {
+        lock.lock(); defer { lock.unlock() }
+        return byName[name]
+    }
+
+    func register(_ name: String, _ view: CraftMacRenderSurfaceView) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if let holder = byName[name], holder !== view { return false }
+        byName[name] = view
+        return true
+    }
+
+    func unregister(_ name: String, _ view: CraftMacRenderSurfaceView) {
+        lock.lock(); if byName[name] === view { byName.removeValue(forKey: name) }; lock.unlock()
+    }
+}
+
+/// Native AppKit framebuffer surface for `<RenderSurface>` on macOS (#578).
+/// Accepts `width × height` 0xAARRGGBB Uint32 frames (little-endian BGRA in memory)
+/// from `craft.renderSurface.present` / `presentRegion` and composites directly
+/// onto its Core Animation layer with nearest or linear filtering.
+final class CraftMacRenderSurfaceView: NSView {
+    static let maximumSide = 8192
+    private static let colorSpace = CGColorSpaceCreateDeviceRGB()
+
+    struct Frame { let words: Data; let width: Int; let height: Int }
+
+    override var isFlipped: Bool { true }
+    weak var box: CraftMacBox?
+    private(set) var name = ""
+    private var opaqueSurface = true
+    private var linearFilter = false {
+        didSet {
+            guard linearFilter != oldValue else { return }
+            applyLayerFilter()
+        }
+    }
+    private var events: [String: String] = [:]
+    private weak var registry: CraftMacRenderSurfaces?
+    private var holdsName = false
+
+    private let lock = NSLock()
+    private var presentable = false
+    private var pending: Frame?
+    private var drawScheduled = false
+    private var shown: Frame?
+    private var reportedReady = false
+    private var reportedMetrics: [String: Any]?
+    private var destroyed = false
+    private(set) var drawnFrames = 0
+
+    // Pointer / gesture tracking for macOS mouse & trackpad input.
+    private var downPoint: CGPoint?
+    private var lastDragPoint: CGPoint?
+    private var lastDragTime: TimeInterval = 0
+    private var panning = false
+    private var longPressed = false
+    private var longPressWork: DispatchWorkItem?
+    private var pinchScale: Double = 1.0
+
+    init(box: CraftMacBox) {
+        self.box = box
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.contentsGravity = .resize
+        layer?.isOpaque = true
+        applyLayerFilter()
+    }
+
+    required init?(coder: NSCoder) { fatalError("RenderSurface is created from STX") }
+
+    private func applyLayerFilter() {
+        let filter: CALayerContentsFilter = linearFilter ? .linear : .nearest
+        layer?.magnificationFilter = filter
+        layer?.minificationFilter = filter
+    }
+
+    private func fire(_ event: String, _ payload: [String: Any] = [:]) {
+        guard !destroyed, let handler = events[event], !handler.isEmpty else { return }
+        box?.fireHandler(handler, payload)
+    }
+
+    func configure(props: [String: Any], events: [String: String]) {
+        self.events = events
+        let nextName = (props["surface"] as? String) ?? (props["name"] as? String) ?? ""
+        let nextOpaque: Bool
+        if let flag = props["opaque"] as? Bool { nextOpaque = flag }
+        else if let text = props["opaque"] as? String { nextOpaque = text.lowercased() != "false" }
+        else { nextOpaque = true }
+        let nextLinear = (props["linear"] as? Bool) == true || (props["filter"] as? String)?.lowercased() == "linear"
+
+        let targetRegistry = box?.renderer?.renderSurfaces
+        if nextName != name || targetRegistry !== registry {
+            if holdsName { registry?.unregister(name, self) }
+            name = nextName
+            registry = targetRegistry
+            holdsName = !nextName.isEmpty && (targetRegistry?.register(nextName, self) ?? false)
+            if !holdsName {
+                setPresentable(false)
+                if !nextName.isEmpty {
+                    fire("onError", ["code": "DUPLICATE", "message": "Another RenderSurface on this screen is already named \(nextName)"])
+                }
+            } else if reportedMetrics != nil {
+                setPresentable(true)
+            }
+        }
+        opaqueSurface = nextOpaque
+        layer?.isOpaque = nextOpaque
+        linearFilter = nextLinear
+        updateMetrics()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        updateMetrics()
+        if window != nil { redrawShown() }
+    }
+
+    override func layout() {
+        super.layout()
+        updateMetrics()
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        updateMetrics()
+    }
+
+    private func setPresentable(_ value: Bool) {
+        lock.lock(); presentable = value; lock.unlock()
+    }
+
+    private func updateMetrics() {
+        guard !destroyed else { return }
+        let scale = Double(window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
+        let pixelWidth = min(Self.maximumSide, Int((bounds.width * scale).rounded(.up)))
+        let pixelHeight = min(Self.maximumSide, Int((bounds.height * scale).rounded(.up)))
+        guard window != nil, pixelWidth > 0, pixelHeight > 0 else { return }
+        layer?.contentsScale = CGFloat(scale)
+        let metrics: [String: Any] = [
+            "width": Double(bounds.width),
+            "height": Double(bounds.height),
+            "scale": scale,
+            "pixelWidth": pixelWidth,
+            "pixelHeight": pixelHeight,
+        ]
+        if let reported = reportedMetrics, NSDictionary(dictionary: reported).isEqual(to: metrics) { return }
+        reportedMetrics = metrics
+        let first = !reportedReady
+        reportedReady = true
+        setPresentable(holdsName)
+        fire(first ? "onReady" : "onResize", metrics)
+        redrawShown()
+    }
+
+    /// Thread-safe frame submission from the script thread.
+    func submit(_ frame: Frame) -> Bool {
+        lock.lock()
+        guard presentable else { lock.unlock(); return false }
+        pending = frame
+        let shouldSchedule = !drawScheduled
+        if shouldSchedule { drawScheduled = true }
+        lock.unlock()
+        if shouldSchedule {
+            DispatchQueue.main.async { [weak self] in self?.drawPending() }
+        }
+        return true
+    }
+
+    /// Thread-safe dirty-rectangle submission from the script thread.
+    func submitRegion(_ region: Data, x: Int, y: Int, width: Int, height: Int) -> Bool {
+        lock.lock()
+        guard presentable else { lock.unlock(); return false }
+        guard let base = pending ?? shown else { lock.unlock(); return false }
+        let frameW = base.width, frameH = base.height
+        guard x >= 0, y >= 0, width > 0, height > 0, x + width <= frameW, y + height <= frameH else {
+            lock.unlock(); return false
+        }
+        var updated = base.words
+        updated.withUnsafeMutableBytes { dstRaw in
+            region.withUnsafeBytes { srcRaw in
+                guard let dst = dstRaw.baseAddress?.assumingMemoryBound(to: UInt32.self),
+                      let src = srcRaw.baseAddress?.assumingMemoryBound(to: UInt32.self) else { return }
+                for row in 0..<height {
+                    let dstOffset = (y + row) * frameW + x
+                    let srcOffset = row * width
+                    dst.advanced(by: dstOffset).update(from: src.advanced(by: srcOffset), count: width)
+                }
+            }
+        }
+        pending = Frame(words: updated, width: frameW, height: frameH)
+        let shouldSchedule = !drawScheduled
+        if shouldSchedule { drawScheduled = true }
+        lock.unlock()
+        if shouldSchedule {
+            DispatchQueue.main.async { [weak self] in self?.drawPending() }
+        }
+        return true
+    }
+
+    private func drawPending() {
+        lock.lock()
+        let next = pending
+        pending = nil
+        drawScheduled = false
+        lock.unlock()
+        guard !destroyed, let frame = next else { return }
+        shown = frame
+        render(frame)
+    }
+
+    private func redrawShown() {
+        guard !destroyed, let frame = shown else { return }
+        render(frame)
+    }
+
+    private func render(_ frame: Frame) {
+        let bytesPerRow = frame.width * 4
+        guard frame.words.count >= bytesPerRow * frame.height else { return }
+        guard let provider = CGDataProvider(data: frame.words as CFData) else { return }
+        let alphaInfo: CGImageAlphaInfo = opaqueSurface ? .noneSkipFirst : .premultipliedFirst
+        let bitmapInfo = CGBitmapInfo(rawValue: alphaInfo.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        guard let image = CGImage(
+            width: frame.width,
+            height: frame.height,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: bytesPerRow,
+            space: Self.colorSpace,
+            bitmapInfo: bitmapInfo,
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: linearFilter,
+            intent: .defaultIntent
+        ) else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer?.contents = image
+        CATransaction.commit()
+        drawnFrames += 1
+    }
+
+    private func surfacePointPayload(_ point: CGPoint) -> [String: Any] {
+        let scale = Double(window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
+        let w = max(1.0, Double(bounds.width))
+        let h = max(1.0, Double(bounds.height))
+        let x = Double(point.x)
+        let y = Double(point.y)
+        return [
+            "x": x,
+            "y": y,
+            "nx": x / w,
+            "ny": y / h,
+            "pixelX": x * scale,
+            "pixelY": y * scale,
+            "width": Double(bounds.width),
+            "height": Double(bounds.height),
+            "scale": scale,
+        ]
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        downPoint = point
+        lastDragPoint = point
+        lastDragTime = event.timestamp
+        panning = false
+        longPressed = false
+        longPressWork?.cancel()
+        if events["onLongPress"] != nil {
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, !self.destroyed, !self.panning, let origin = self.downPoint else { return }
+                self.longPressed = true
+                var payload = self.surfacePointPayload(origin)
+                payload["phase"] = "began"
+                self.fire("onLongPress", payload)
+            }
+            longPressWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: work)
+        }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let origin = downPoint else { return }
+        let point = convert(event.locationInWindow, from: nil)
+        let tx = Double(point.x - origin.x)
+        let ty = Double(point.y - origin.y)
+        if !panning && hypot(tx, ty) < 3.0 { return }
+        let wasPanning = panning
+        if !wasPanning {
+            longPressWork?.cancel()
+            longPressWork = nil
+            panning = true
+        }
+        let prev = lastDragPoint ?? origin
+        let dx = Double(point.x - prev.x)
+        let dy = Double(point.y - prev.y)
+        let dt = max(0.001, event.timestamp - lastDragTime)
+        lastDragPoint = point
+        lastDragTime = event.timestamp
+        var payload = surfacePointPayload(point)
+        payload["dx"] = dx
+        payload["dy"] = dy
+        payload["tx"] = tx
+        payload["ty"] = ty
+        payload["vx"] = dx / dt
+        payload["vy"] = dy / dt
+        payload["phase"] = wasPanning ? "changed" : "began"
+        fire("onPan", payload)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        longPressWork?.cancel()
+        longPressWork = nil
+        let point = convert(event.locationInWindow, from: nil)
+        defer {
+            downPoint = nil
+            lastDragPoint = nil
+            panning = false
+            longPressed = false
+        }
+        if panning, let origin = downPoint {
+            var payload = surfacePointPayload(point)
+            payload["dx"] = 0.0
+            payload["dy"] = 0.0
+            payload["tx"] = Double(point.x - origin.x)
+            payload["ty"] = Double(point.y - origin.y)
+            payload["vx"] = 0.0
+            payload["vy"] = 0.0
+            payload["phase"] = "ended"
+            fire("onPan", payload)
+            return
+        }
+        if longPressed {
+            var payload = surfacePointPayload(point)
+            payload["phase"] = "ended"
+            fire("onLongPress", payload)
+            return
+        }
+        let payload = surfacePointPayload(point)
+        if event.clickCount >= 2, events["onDoubleTap"] != nil {
+            fire("onDoubleTap", payload)
+        } else {
+            fire("onTap", payload)
+            fire("onPress", payload)
+        }
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        var payload = surfacePointPayload(point)
+        payload["phase"] = "began"
+        fire("onLongPress", payload)
+    }
+
+    override func magnify(with event: NSEvent) {
+        guard events["onPinch"] != nil else { super.magnify(with: event); return }
+        let point = convert(event.locationInWindow, from: nil)
+        let deltaScale = max(0.01, 1.0 + Double(event.magnification))
+        if event.phase == .began { pinchScale = 1.0 }
+        pinchScale = max(0.01, pinchScale * deltaScale)
+        var payload = surfacePointPayload(point)
+        payload["pinchScale"] = pinchScale
+        payload["deltaScale"] = deltaScale
+        payload["velocity"] = 0.0
+        payload["phase"] = event.phase == .began ? "began" : (event.phase == .ended || event.phase == .cancelled ? "ended" : "changed")
+        fire("onPinch", payload)
+        if event.phase == .ended || event.phase == .cancelled { pinchScale = 1.0 }
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        guard events["onPinch"] != nil, abs(event.scrollingDeltaY) > 0.1 else { super.scrollWheel(with: event); return }
+        let point = convert(event.locationInWindow, from: nil)
+        let clamped = max(-24.0, min(24.0, Double(event.scrollingDeltaY)))
+        let deltaScale = exp(clamped * 0.012)
+        var payload = surfacePointPayload(point)
+        payload["pinchScale"] = deltaScale
+        payload["deltaScale"] = deltaScale
+        payload["velocity"] = Double(event.scrollingDeltaY)
+        payload["phase"] = "changed"
+        fire("onPinch", payload)
+    }
+
+    func teardown() {
+        guard !destroyed else { return }
+        destroyed = true
+        longPressWork?.cancel()
+        longPressWork = nil
+        setPresentable(false)
+        if holdsName {
+            registry?.unregister(name, self)
+            holdsName = false
+        }
+        registry = nil
+        shown = nil
+        layer?.contents = nil
+    }
+
+    deinit { teardown() }
 }

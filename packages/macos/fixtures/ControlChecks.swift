@@ -1511,7 +1511,28 @@ final class EscapeClosingWindow: NSWindow, CraftMacEscapeClosing {
         fullSplit.toggleSidebar(nil)
         require(!items[0].isCollapsed, "Second toggleSidebar did not re-expand full-height sidebar")
 
+        // 4. Native RenderSurface view, registration, frame submission, and resize (#578)
+        runtime.events.removeAll()
+        renderer.render(node("root", "View", ["flexGrow": 1], [
+            node("surface-main", "RenderSurface", ["flexGrow": 1], props: ["surface": "settlement", "filter": "nearest", "opaque": true], events: ["onReady": "surfaceReady", "onResize": "surfaceResize", "onError": "surfaceError"]),
+            node("surface-dup", "RenderSurface", ["width": 40, "height": 40], props: ["surface": "settlement"], events: ["onError": "dupError"]),
+        ]))
+        renderer.root.frame = CGRect(x: 0, y: 0, width: 320, height: 240)
+        renderer.root.needsLayout = true
+        renderer.root.layoutSubtreeIfNeeded()
+        require(runtime.errors.isEmpty, "RenderSurface produced unsupported control error: \(runtime.errors)")
+        let surfaceView = renderer.boxes["surface-main"]!.control as! CraftMacRenderSurfaceView
+        require(renderer.renderSurfaces.view("settlement") === surfaceView, "RenderSurface did not register by surface name")
+        require(runtime.events.contains { $0.0 == "surfaceReady" }, "RenderSurface did not emit onReady when laid out in window: \(runtime.events)")
+        require(runtime.events.contains { $0.0 == "dupError" && ($0.1["code"] as? String) == "DUPLICATE" }, "Duplicate RenderSurface did not emit DUPLICATE error")
+        let pixels = Data([0xFF, 0x80, 0x40, 0xFF, 0x10, 0x20, 0x30, 0xFF, 0xAA, 0xBB, 0xCC, 0xFF, 0x01, 0x02, 0x03, 0xFF])
+        require(surfaceView.submit(.init(words: pixels, width: 2, height: 2)), "RenderSurface rejected valid frame submission")
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        require(surfaceView.drawnFrames >= 1, "RenderSurface did not draw submitted frame to its CALayer")
+        require(surfaceView.submitRegion(Data([0xFF, 0xFF, 0xFF, 0xFF]), x: 0, y: 0, width: 1, height: 1), "RenderSurface rejected valid presentRegion update")
+
         renderer.render(node("root", "View", ["flexGrow": 1], []))
+        require(renderer.renderSurfaces.view("settlement") == nil, "RenderSurface was not unregistered on teardown")
         renderer.root.frame = CGRect(x: 0, y: 0, width: 400, height: 400)
     }
 }
