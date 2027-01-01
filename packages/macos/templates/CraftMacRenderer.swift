@@ -1093,6 +1093,9 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         pointerDragging = false
         suggestions?.close()
         suggestions = nil
+        fieldFocusObservation = nil
+        observedFocusWindow = nil
+        inputWasFocused = false
         if let well = control as? NSColorWell, well.isActive { well.deactivate() }
         (control as? CraftMacFontPicker)?.teardown()
         (control as? CraftMacSplit)?.teardown()
@@ -1814,6 +1817,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
                 field.cell?.setAccessibilityLabel(fieldLabel)
             }
         }
+        watchFieldFocus()
     }
 
     private func applyImageContent(_ image: NSImageView, decoded: NSImage?) {
@@ -2213,27 +2217,62 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
 
     /// A text field whose box draws its own rounded border gives up AppKit's rectangular focus ring, so the box draws
     /// the system ring along its own corners while the field, or the field editor working for it, has keyboard focus.
+    /// TextInput boxes with an `onFocus` handler also watch `window.firstResponder` so `onFocus` fires immediately on
+    /// keyboard focus entry (matching `onBlur`) instead of waiting for the first keystroke.
     var drawsFieldFocus = false {
         didSet { if drawsFieldFocus != oldValue { watchFieldFocus() } }
     }
     private(set) var fieldFocusRing: CAShapeLayer?
     private var fieldFocusObservation: NSKeyValueObservation?
+    private weak var observedFocusWindow: NSWindow?
+    private var inputWasFocused = false
+
+    private var watchesFieldFocus: Bool {
+        drawsFieldFocus || (kind == "TextInput" && events["onFocus"] != nil)
+    }
 
     private func watchFieldFocus() {
-        fieldFocusObservation = nil
-        if drawsFieldFocus, let window {
-            fieldFocusObservation = window.observe(\.firstResponder, options: [.initial, .new]) { [weak self] _, _ in self?.updateFieldFocus() }
-        } else { updateFieldFocus() }
+        if watchesFieldFocus, let window {
+            if observedFocusWindow !== window || fieldFocusObservation == nil {
+                fieldFocusObservation = nil
+                observedFocusWindow = window
+                fieldFocusObservation = window.observe(\.firstResponder, options: [.initial, .new]) { [weak self] _, _ in self?.updateFieldFocus() }
+            } else {
+                updateFieldFocus()
+            }
+        } else {
+            fieldFocusObservation = nil
+            observedFocusWindow = nil
+            updateFieldFocus()
+        }
+    }
+
+    private var isInputFocused: Bool {
+        guard let responder = window?.firstResponder else { return false }
+        if let field = control as? NSTextField {
+            if responder === field { return true }
+            guard let editor = responder as? NSTextView, editor.isFieldEditor else { return false }
+            return field.currentEditor() === editor
+        }
+        if let text = (control as? NSScrollView)?.documentView as? NSTextView {
+            return responder === text
+        }
+        return false
     }
 
     var hasFieldFocus: Bool {
-        guard drawsFieldFocus, let field = control as? NSTextField, let responder = window?.firstResponder else { return false }
-        if responder === field { return true }
-        guard let editor = responder as? NSTextView, editor.isFieldEditor else { return false }
-        return field.currentEditor() === editor
+        drawsFieldFocus && isInputFocused
     }
 
     func updateFieldFocus() {
+        let focused = isInputFocused
+        if focused && !inputWasFocused, kind == "TextInput", events["onFocus"] != nil {
+            let text = (control as? NSTextField)?.stringValue
+                ?? ((control as? NSScrollView)?.documentView as? NSTextView)?.string
+                ?? ""
+            fire("onFocus", ["text": text, "value": text])
+        }
+        inputWasFocused = focused
         guard hasFieldFocus else { fieldFocusRing?.isHidden = true; return }
         let ring: CAShapeLayer
         if let existing = fieldFocusRing { ring = existing } else {

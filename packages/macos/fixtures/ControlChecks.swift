@@ -74,7 +74,7 @@ final class EscapeClosingWindow: NSWindow, CraftMacEscapeClosing {
         pillClipChecks(renderer)
         emptyPillChecks(renderer)
         outlineClipChecks(renderer)
-        fieldFocusChecks(renderer, window)
+        fieldFocusChecks(renderer, runtime, window)
         keyViewLoopChecks(runtime)
         require(runtime.errors.isEmpty, "The renderer reported an unsupported control: \(runtime.errors)")
         print("PASS native drawings, segmented controls, sliders and date pickers, tables, split views, suggestions")
@@ -186,36 +186,59 @@ final class EscapeClosingWindow: NSWindow, CraftMacEscapeClosing {
 
     /// A text field in a box that draws its own rounded border gives up AppKit's bezel and rectangular ring. Keyboard focus
     /// must stay visible: the box draws the system ring along its corners, inside its clipped bounds, and only while focused.
-    static func fieldFocusChecks(_ renderer: CraftMacRenderer, _ window: NSWindow) {
+    /// TextInput fields also fire `onFocus` on focus entry (paired with `onBlur`), without duplicating across re-renders (#699).
+    static func fieldFocusChecks(_ renderer: CraftMacRenderer, _ runtime: CraftMacRuntime, _ window: NSWindow) {
         let boxed: [String: Any] = ["width": 200, "height": 72, "padding": 10, "borderWidth": 1, "borderRadius": 10, "borderColor": "#cccccc"]
         func screen() -> [String: Any] {
             node("root", "View", ["flexGrow": 1, "flexDirection": "column", "alignItems": "flex-start", "gap": 8], [
-                node("composer", "TextInput", boxed, props: ["placeholder": "Reply", "value": ""]),
-                node("plain-input", "TextInput", ["width": 200, "height": 28], props: ["placeholder": "Plain", "value": ""]),
+                node("composer", "TextInput", boxed, props: ["placeholder": "Reply", "value": "draft"], events: ["onFocus": "hComposerFocus"]),
+                node("plain-input", "TextInput", ["width": 200, "height": 28], props: ["placeholder": "Plain", "value": "hello"], events: ["onFocus": "hPlainFocus"]),
                 node("secret", "TextInput", boxed, props: ["placeholder": "Key", "value": "", "secureTextEntry": true]),
+                node("borderless", "TextInput", boxed, props: ["placeholder": "Frameless", "value": "", "bordered": false]),
+                node("notes", "TextInput", ["width": 200, "height": 64], props: ["placeholder": "Notes", "value": "body", "multiline": true], events: ["onFocus": "hNotesFocus"]),
             ])
         }
+        runtime.events.removeAll()
         renderer.render(screen())
         renderer.root.window?.layoutIfNeeded(); renderer.root.layoutSubtreeIfNeeded()
         let composer = renderer.boxes["composer"]!, plain = renderer.boxes["plain-input"]!, secret = renderer.boxes["secret"]!
+        let borderless = renderer.boxes["borderless"]!, notes = renderer.boxes["notes"]!
         let field = composer.control as! NSTextField
         require(field.focusRingType == .none && !field.isBordered, "A custom-bordered field drew AppKit's bezel or ring over the box's border")
         require(composer.drawsFieldFocus && !plain.drawsFieldFocus, "Only a field whose box draws its border should have the box draw its ring")
+        require(!borderless.drawsFieldFocus && (borderless.control as? NSTextField)?.focusRingType == NSFocusRingType.none, "A field with bordered: false must keep no focus ring")
         require(composer.fieldFocusRing?.isHidden ?? true, "The ring showed before the field had keyboard focus")
+        require(runtime.events.isEmpty, "onFocus fired before any field received keyboard focus")
 
         require(window.makeFirstResponder(field), "The custom-bordered field could not take keyboard focus")
         require(composer.hasFieldFocus, "The box did not see its field editor as focus")
         guard let ring = composer.fieldFocusRing, !ring.isHidden, let path = ring.path else { return require(false, "Keyboard focus on a custom-bordered field showed no ring") }
         require(ring.lineWidth == 3 && ring.strokeColor != nil, "The focus ring is not the system's 3 point stroke")
         require(composer.bounds.contains(path.boundingBox.insetBy(dx: -1.5, dy: -1.5)), "The ring is drawn outside the box, where the box clips it: \(path.boundingBox)")
+        let composerFocuses = runtime.events.filter { $0.0 == "hComposerFocus" }
+        require(composerFocuses.count == 1 && composerFocuses.first?.1["text"] as? String == "draft" && composerFocuses.first?.1["value"] as? String == "draft", "Custom-bordered TextInput did not fire onFocus with its current text: \(runtime.events)")
 
         renderer.render(screen())
         renderer.root.window?.layoutIfNeeded(); renderer.root.layoutSubtreeIfNeeded()
         require(!(composer.fieldFocusRing?.isHidden ?? true), "Rendering the screen again hid the ring of the focused field")
+        require(runtime.events.filter { $0.0 == "hComposerFocus" }.count == 1, "Re-rendering a focused field fired onFocus a second time")
 
         require(window.makeFirstResponder(plain.control), "The plain field could not take keyboard focus")
         require(composer.fieldFocusRing?.isHidden == true, "The ring stayed after focus moved to another field")
         require((plain.control as? NSTextField)?.focusRingType != NSFocusRingType.none, "A plain field lost AppKit's own focus ring")
+        let plainFocuses = runtime.events.filter { $0.0 == "hPlainFocus" }
+        require(plainFocuses.count == 1 && plainFocuses.first?.1["text"] as? String == "hello", "Plain TextInput did not fire onFocus on keyboard focus entry")
+
+        require(window.makeFirstResponder(field), "The custom-bordered field could not regain keyboard focus")
+        require(runtime.events.filter { $0.0 == "hComposerFocus" }.count == 2, "Refocusing a blurred TextInput did not fire onFocus again")
+
+        require(window.makeFirstResponder(borderless.control), "The bordered: false field could not take keyboard focus")
+        require(borderless.fieldFocusRing?.isHidden ?? true, "A bordered: false field drew a focus ring")
+
+        let notesView = (notes.control as! NSScrollView).documentView as! NSTextView
+        require(window.makeFirstResponder(notesView), "The multiline TextInput could not take keyboard focus")
+        let notesFocuses = runtime.events.filter { $0.0 == "hNotesFocus" }
+        require(notesFocuses.count == 1 && notesFocuses.first?.1["text"] as? String == "body", "Multiline TextInput did not fire onFocus on keyboard focus entry")
 
         require(window.makeFirstResponder(secret.control), "The secure field could not take keyboard focus")
         require(secret.fieldFocusRing.map { !$0.isHidden } == true, "A custom-bordered secure field showed no ring")
