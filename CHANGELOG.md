@@ -1,5 +1,20 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.626...v0.0.627)
+
+## 🚀 Features
+
+- **macos**: fire TextInput onFocus on keyboard focus entry ([95a14b0](https://github.com/craft-native/craft/commit/95a14b0)) _(by glennmichael123)_ ([#699](https://github.com/craft-native/craft/issues/699))
+
+## 🐛 Bug Fixes
+
+- **ios**: defer modal presents and stop SafeAreaView scroll loop ([94c5f9b](https://github.com/craft-native/craft/commit/94c5f9b)) _(by glennmichael123)_ ([#697](https://github.com/craft-native/craft/issues/697), [#692](https://github.com/craft-native/craft/issues/692))
+- **android**: stub stopService in location-recording-provider fixture ([b8afe61](https://github.com/craft-native/craft/commit/b8afe61)) _(by glennmichael123)_
+
+## Contributors
+
+- _glennmichael123_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.625...v0.0.626)
 
 ## 🚀 Features

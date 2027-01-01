@@ -1,6 +1,6 @@
 {
   "name": "craft-examples",
-  "version": "0.0.626",
+  "version": "0.0.627",
   "private": true,
   "type": "module",
   "description": "TypeScript examples for Craft",
