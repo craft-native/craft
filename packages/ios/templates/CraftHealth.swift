@@ -187,6 +187,7 @@ final class CraftHealth {
             case "bodyMass":
                 if let massType = HKQuantityType.quantityType(forIdentifier: .bodyMass) {
                     readTypes.insert(massType)
+                    if !readOnly { shareTypes.insert(massType) }
                 }
             case "sleep":
                 if let sleepType = HKObjectType.categoryType(forIdentifier: .sleepAnalysis) {
@@ -330,6 +331,22 @@ final class CraftHealth {
         case "walking": activityType = .walking
         case "hiking": activityType = .hiking
         case "cycling": activityType = .cycling
+        case "swimming": activityType = .swimming
+        case "rowing": activityType = .rowing
+        case "elliptical": activityType = .elliptical
+        case "stairClimbing": activityType = .stairClimbing
+        case "yoga": activityType = .yoga
+        case "pilates": activityType = .pilates
+        case "strength": activityType = .traditionalStrengthTraining
+        case "hiit": activityType = .highIntensityIntervalTraining
+        case "crossTraining": activityType = .crossTraining
+        case "crossCountrySkiing": activityType = .crossCountrySkiing
+        case "skiing": activityType = .downhillSkiing
+        case "paddling": activityType = .paddleSports
+        case "climbing": activityType = .climbing
+        case "dance": activityType = .cardioDance
+        case "mobility": activityType = .flexibility
+        case "other": activityType = .other
         default:
             completion(.failure(CraftHealthError(message: "Unsupported workout type")))
             return
@@ -343,6 +360,7 @@ final class CraftHealth {
         }
         let start = Date(timeIntervalSince1970: startValue / 1000)
         let end = Date(timeIntervalSince1970: endValue / 1000)
+        let indoor = (body["indoor"] as? Bool) ?? false
         let workout = HKWorkout(
             activityType: activityType,
             start: start,
@@ -350,7 +368,7 @@ final class CraftHealth {
             workoutEvents: nil,
             totalEnergyBurned: energy,
             totalDistance: distance,
-            metadata: [HKMetadataKeyExternalUUID: activityId, HKMetadataKeyIndoorWorkout: false]
+            metadata: [HKMetadataKeyExternalUUID: activityId, HKMetadataKeyIndoorWorkout: indoor]
         )
 
         healthStore.save(workout) { [weak self] success, error in
@@ -427,14 +445,32 @@ final class CraftHealth {
         return statistics.averageQuantity()?.doubleValue(for: unit)
     }
 
-    private static let healthDayFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = .current
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter
-    }()
+    /// Thread-safe, timezone-aware local calendar day formatting (`yyyy-MM-dd`)
+    /// safe to call from HealthKit background query queues.
+    private static func formatLocalDay(_ date: Date) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone.autoupdatingCurrent
+        let parts = calendar.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
+    }
+
+    /// Merge overlapping time intervals `[start, end)` and return total seconds.
+    private static func mergedIntervalSeconds(_ intervals: [(Date, Date)]) -> Double {
+        let valid = intervals.filter { $0.1 > $0.0 }.sorted { $0.0 < $1.0 }
+        guard var currentStart = valid.first?.0, var currentEnd = valid.first?.1 else { return 0 }
+        var total: Double = 0
+        for (s, e) in valid.dropFirst() {
+            if s <= currentEnd {
+                if e > currentEnd { currentEnd = e }
+            } else {
+                total += currentEnd.timeIntervalSince(currentStart)
+                currentStart = s
+                currentEnd = e
+            }
+        }
+        total += currentEnd.timeIntervalSince(currentStart)
+        return total
+    }
 
     /// A stable name for a workout's activity, independent of the SDK's
     /// raw values, so a page can map it to its own sports.
@@ -548,15 +584,31 @@ final class CraftHealth {
                     return
                 }
                 // Time in bed and time awake are not sleep; every asleep
-                // stage (and the older single "asleep" value) is.
+                // stage (and the older single "asleep" value) is. Merge
+                // overlapping intervals per wake day so multi-source or
+                // staged+unspecified HealthKit records are never double-counted.
                 let awake: Set<Int> = [HKCategoryValueSleepAnalysis.inBed.rawValue, HKCategoryValueSleepAnalysis.awake.rawValue]
-                var secondsByDay: [String: Double] = [:]
+                let firstDay = Self.formatLocalDay(start)
+                let lastDay = Self.formatLocalDay(end)
+                var stagedByDay: [String: [(Date, Date)]] = [:]
+                var fallbackByDay: [String: [(Date, Date)]] = [:]
+                let unspecifiedValue = HKCategoryValueSleepAnalysis.asleepUnspecified.rawValue
                 for sample in samples as? [HKCategorySample] ?? [] where !awake.contains(sample.value) {
-                    let day = Self.healthDayFormatter.string(from: sample.endDate)
-                    secondsByDay[day, default: 0] += sample.endDate.timeIntervalSince(sample.startDate)
+                    guard sample.endDate > sample.startDate else { continue }
+                    let day = Self.formatLocalDay(sample.endDate)
+                    guard day >= firstDay && day <= lastDay else { continue }
+                    if sample.value == unspecifiedValue {
+                        fallbackByDay[day, default: []].append((sample.startDate, sample.endDate))
+                    } else {
+                        stagedByDay[day, default: []].append((sample.startDate, sample.endDate))
+                    }
                 }
-                let days = secondsByDay.keys.sorted().map { day -> [String: Any] in
-                    ["date": day, "value": (secondsByDay[day]! / 3600 * 100).rounded() / 100, "unit": "hr"]
+                let allDays = Set(stagedByDay.keys).union(fallbackByDay.keys).sorted()
+                let days = allDays.compactMap { day -> [String: Any]? in
+                    let intervals = stagedByDay[day] ?? fallbackByDay[day] ?? []
+                    let seconds = Self.mergedIntervalSeconds(intervals)
+                    guard seconds > 0 else { return nil }
+                    return ["date": day, "value": (seconds / 3600 * 100).rounded() / 100, "unit": "hr"]
                 }
                 completion(.success(days))
             }
@@ -585,7 +637,7 @@ final class CraftHealth {
             collection?.enumerateStatistics(from: start, to: end) { statistics, _ in
                 guard let value = Self.statisticValue(statistics, options: spec.options, unit: spec.unit) else { return }
                 days.append([
-                    "date": Self.healthDayFormatter.string(from: statistics.startDate),
+                    "date": Self.formatLocalDay(statistics.startDate),
                     "value": value,
                     "unit": spec.unit.unitString,
                 ])

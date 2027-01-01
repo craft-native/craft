@@ -264,10 +264,15 @@ pub const FSBridge = struct {
         };
         defer self.allocator.free(content);
 
-        const bytes_read = file.readPositional(io_context.get(), &.{content}, 0) catch |err| {
-            self.sendFSError(callback_id, "readFile", path, err);
-            return;
-        };
+        var bytes_read: usize = 0;
+        while (bytes_read < size) {
+            const n = file.readPositional(io_context.get(), &.{content[bytes_read..]}, bytes_read) catch |err| {
+                self.sendFSError(callback_id, "readFile", path, err);
+                return;
+            };
+            if (n == 0) break;
+            bytes_read += n;
+        }
 
         // Only send the bytes we actually read. Previously we sent the full
         // `content` allocation, so any short read would leak uninitialized
@@ -336,23 +341,52 @@ pub const FSBridge = struct {
         if (comptime std.ascii.eqlIgnoreCase(@tagName(builtin.mode), "debug"))
             std.debug.print("[FSBridge] appendFile: {s}\n", .{path});
 
-        const file = std.Io.Dir.cwd().openFile(io_context.get(), path, .{ .mode = .write_only }) catch |err| {
-            self.sendFSError(callback_id, "appendFile", path, err);
-            return;
-        };
-        defer file.close(io_context.get());
-
-        // Seek to end before writing so `appendFile` actually appends.
-        // Previously `writeStreamingAll` started at offset 0 and overwrote
-        // the existing file prefix — a silent data-loss bug.
-        const file_stat = file.stat(io_context.get()) catch |err| {
-            self.sendFSError(callback_id, "appendFile", path, err);
-            return;
-        };
-        _ = file.writePositional(io_context.get(), &.{content}, file_stat.size) catch |err| {
-            self.sendFSError(callback_id, "appendFile", path, err);
-            return;
-        };
+        if (comptime builtin.os.tag == .macos or builtin.os.tag == .linux) {
+            const path_z = @import("memory.zig").dupeZ(self.allocator, u8, path) catch |err| {
+                self.sendFSError(callback_id, "appendFile", path, err);
+                return;
+            };
+            defer self.allocator.free(path_z);
+            const o_wronly: c_int = 1;
+            const o_append: c_int = if (builtin.os.tag == .macos) 0x0008 else 0x0400;
+            const fd = c_fs.open(path_z.ptr, o_wronly | o_append);
+            if (fd < 0) {
+                self.sendFSError(callback_id, "appendFile", path, error.FileNotFound);
+                return;
+            }
+            defer _ = c_fs.close(fd);
+            var written: usize = 0;
+            while (written < content.len) {
+                const n = c_fs.write(fd, content.ptr + written, content.len - written);
+                if (n <= 0) {
+                    self.sendFSError(callback_id, "appendFile", path, error.InputOutput);
+                    return;
+                }
+                written += @intCast(n);
+            }
+        } else {
+            const file = std.Io.Dir.cwd().openFile(io_context.get(), path, .{ .mode = .write_only }) catch |err| {
+                self.sendFSError(callback_id, "appendFile", path, err);
+                return;
+            };
+            defer file.close(io_context.get());
+            const file_stat = file.stat(io_context.get()) catch |err| {
+                self.sendFSError(callback_id, "appendFile", path, err);
+                return;
+            };
+            var written: usize = 0;
+            while (written < content.len) {
+                const n = file.writePositional(io_context.get(), &.{content[written..]}, file_stat.size + written) catch |err| {
+                    self.sendFSError(callback_id, "appendFile", path, err);
+                    return;
+                };
+                if (n == 0) {
+                    self.sendFSError(callback_id, "appendFile", path, error.InputOutput);
+                    return;
+                }
+                written += n;
+            }
+        }
 
         self.sendFSSuccess(callback_id, "appendFile");
     }
@@ -1085,6 +1119,12 @@ pub const FSBridge = struct {
             std.log.debug("JS eval failed for FS error callback: {}", .{eval_err});
         };
     }
+};
+
+const c_fs = struct {
+    extern "c" fn open(path: [*:0]const u8, flags: c_int, ...) c_int;
+    extern "c" fn write(fd: c_int, buf: [*]const u8, count: usize) isize;
+    extern "c" fn close(fd: c_int) c_int;
 };
 
 const global_state = @import("global_state.zig");

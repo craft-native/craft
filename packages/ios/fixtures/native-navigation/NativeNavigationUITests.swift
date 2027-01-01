@@ -2053,4 +2053,72 @@ final class NativeNavigationUITests: XCTestCase {
         send.tap()
         XCTAssertTrue(waitForLabel(app.staticTexts["feedback-sent"], "Sent: 1"))
     }
+
+    func testLiquidGlassTabBarDragSelectsTargetTab() {
+        let app = XCUIApplication()
+        app.launch()
+        let bar = app.tabBars.firstMatch
+        XCTAssertTrue(bar.waitForExistence(timeout: 15), "system tab bar must exist")
+        XCTAssertTrue(app.staticTexts["home-title"].waitForExistence(timeout: 15))
+
+        let labels = ["Home", "Details", "Third", "Fourth", "Fifth"]
+        func selectedTabs() -> [String] {
+            labels.filter { bar.buttons[$0].isSelected }
+        }
+        func dragTab(from startLabel: String, to endLabel: String) {
+            let fromButton = bar.buttons[startLabel]
+            let toButton = bar.buttons[endLabel]
+            XCTAssertTrue(fromButton.waitForExistence(timeout: 5), "missing tab \(startLabel)")
+            XCTAssertTrue(toButton.waitForExistence(timeout: 5), "missing tab \(endLabel)")
+            let start = fromButton.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            let end = toButton.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            start.press(forDuration: 0.15, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.05)
+        }
+
+        XCTAssertEqual(selectedTabs(), ["Home"])
+
+        // 1. Continuous Find My-style drag across tabs on full-width bar (Home -> Fifth).
+        dragTab(from: "Home", to: "Fifth")
+        let fifthSelected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "selected == true"), object: bar.buttons["Fifth"])
+        XCTAssertEqual(XCTWaiter.wait(for: [fifthSelected], timeout: 10), .completed, "dragging from Home to Fifth did not select Fifth; selected=\(selectedTabs())")
+        XCTAssertTrue(app.staticTexts["summary-title"].waitForExistence(timeout: 10))
+        XCTAssertEqual(selectedTabs(), ["Fifth"], "exactly one tab must carry .selected after drag Home -> Fifth")
+
+        // 2. Drag between two accessory-free tabs (Fifth -> Third) must not accumulate .selected traits (#694).
+        dragTab(from: "Fifth", to: "Third")
+        let thirdSelected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "selected == true"), object: bar.buttons["Third"])
+        XCTAssertEqual(XCTWaiter.wait(for: [thirdSelected], timeout: 10), .completed, "dragging from Fifth to Third did not select Third; selected=\(selectedTabs())")
+        XCTAssertEqual(selectedTabs(), ["Third"], "exactly one tab must carry .selected after drag Fifth -> Third")
+
+        // 3. Plain tap back to Home clears Third's .selected trait.
+        bar.buttons["Home"].tap()
+        let homeSelected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "selected == true"), object: bar.buttons["Home"])
+        XCTAssertEqual(XCTWaiter.wait(for: [homeSelected], timeout: 10), .completed)
+        XCTAssertEqual(selectedTabs(), ["Home"], "exactly one tab must carry .selected after tapping Home")
+
+        // 4. Drag Home -> Fifth again and then Fifth -> Details.
+        dragTab(from: "Home", to: "Fifth")
+        let fifthSelectedAgain = XCTNSPredicateExpectation(predicate: NSPredicate(format: "selected == true"), object: bar.buttons["Fifth"])
+        XCTAssertEqual(XCTWaiter.wait(for: [fifthSelectedAgain], timeout: 10), .completed)
+        XCTAssertEqual(selectedTabs(), ["Fifth"], "exactly one tab must carry .selected after repeat drag")
+
+        // 5. Reverse drag across tabs (Fifth -> Details).
+        dragTab(from: "Fifth", to: "Details")
+        let detailsSelected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "selected == true"), object: bar.buttons["Details"])
+        XCTAssertEqual(XCTWaiter.wait(for: [detailsSelected], timeout: 10), .completed, "dragging from Fifth to Details did not select Details; selected=\(selectedTabs())")
+        XCTAssertTrue(app.staticTexts["details-title"].waitForExistence(timeout: 10))
+        XCTAssertEqual(selectedTabs(), ["Details"], "exactly one tab must carry .selected after reverse drag")
+
+        // 6. Narrow tab bar with layout: 'beside', then drag across the narrowed bar (Details -> Fourth).
+        let besideToggle = app.buttons["details-beside-accessory"]
+        XCTAssertTrue(besideToggle.waitForExistence(timeout: 10))
+        besideToggle.tap()
+        let accessory = app.buttons["craft-tab-accessory"]
+        XCTAssertTrue(accessory.waitForExistence(timeout: 10))
+        dragTab(from: "Details", to: "Fourth")
+        let fourthSelected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "selected == true"), object: bar.buttons["Fourth"])
+        XCTAssertEqual(XCTWaiter.wait(for: [fourthSelected], timeout: 10), .completed, "dragging on layout:beside narrowed bar did not select Fourth; selected=\(selectedTabs())")
+        XCTAssertEqual(selectedTabs(), ["Fourth"], "exactly one tab must carry .selected after beside-bar drag")
+        XCTAssertFalse(app.webViews.firstMatch.exists)
+    }
 }

@@ -128,6 +128,7 @@ class SharedPreferences {
 class Context(val filesDir: File, var permissionGranted: Boolean = true) {
     private val prefsMap = mutableMapOf<String, SharedPreferences>()
     val startedServices = mutableListOf<Intent>()
+    val stoppedServices = mutableListOf<Intent>()
     val foregroundServices = mutableListOf<Intent>()
 
     fun getSharedPreferences(name: String, @Suppress("UNUSED_PARAMETER") mode: Int): SharedPreferences =
@@ -135,6 +136,7 @@ class Context(val filesDir: File, var permissionGranted: Boolean = true) {
     fun <T> getSystemService(@Suppress("UNUSED_PARAMETER") cls: Class<T>): T? = null
     fun registerReceiver(@Suppress("UNUSED_PARAMETER") receiver: Any?, @Suppress("UNUSED_PARAMETER") filter: IntentFilter): Intent? = null
     fun startService(intent: Intent) { startedServices += intent }
+    fun stopService(intent: Intent): Boolean { stoppedServices += intent; return true }
 
     companion object {
         const val MODE_PRIVATE = 0
@@ -247,6 +249,7 @@ fun main() {
         // 6. Stop recording, then fail a new start while unavailable: completed recording remains recoverable.
         val stopped = JSONObject(CraftLocationRecordingStore.perform(context, "stopRecording", JSONObject().put("expectedId", "rec-1").toString()))
         check(stopped.getBoolean("ok") && !CraftLocationRecordingStore.isActive(context)) { "expected stop success: $stopped" }
+        check(context.stoppedServices.size == 1) { "expected stopService to be called once on stopRecording" }
         GoogleApiAvailability.shared.status = ConnectionResult.SERVICE_MISSING
         val failedRestart = JSONObject(CraftLocationRecordingStore.perform(context, "startRecording", JSONObject().put("recordingId", "rec-2").toString()))
         check(!failedRestart.getBoolean("ok") && failedRestart.getString("code") == "POSITION_UNAVAILABLE") { "expected restart failure: $failedRestart" }

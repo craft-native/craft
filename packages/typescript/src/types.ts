@@ -810,6 +810,12 @@ export interface CraftAppAPI {
 
     /** Read the app's effective Light/Dark appearance. */
     getAppearance(): Promise<'light' | 'dark'>
+
+    /** Update the iOS app tint color (tab bar and system controls) at runtime; pass null to restore config/default. */
+    setTintColor?(color: string | null): Promise<void>
+
+    /** Read the active iOS app tint color hex/CSS value, or null when using the system default. */
+    getTintColor?(): Promise<string | null>
 }
 
 /**

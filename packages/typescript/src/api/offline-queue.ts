@@ -205,33 +205,41 @@ export function createOfflineQueue<TPayload = unknown>(
     return hydrationPromise
   }
 
+  const itemRevisions = new Map<string, number>()
+
   async function flush(): Promise<{ succeeded: number; failed: number; remaining: number }> {
     if (destroyed || paused || flushing) {
       return { succeeded: 0, failed: 0, remaining: items.length }
     }
-    if (!hydrated) await hydrate()
-    if (items.length === 0) {
-      return { succeeded: 0, failed: 0, remaining: 0 }
-    }
-
-    if (retryTimer !== null) {
-      clearTimeout(retryTimer)
-      retryTimer = null
-    }
 
     flushing = true
-    lastError = null
-    emitStatus()
-
     let succeeded = 0
     let failed = 0
 
     try {
+      if (!hydrated) await hydrate()
+      if (destroyed || paused || items.length === 0) {
+        return { succeeded: 0, failed: 0, remaining: items.length }
+      }
+
+      if (retryTimer !== null) {
+        clearTimeout(retryTimer)
+        retryTimer = null
+      }
+
+      lastError = null
+      emitStatus()
+
       while (!destroyed && !paused && items.length > 0) {
         const current = items[0]
+        const startedRevision = itemRevisions.get(current.id) ?? 0
         try {
           await options.executor(current)
-          removeItemById(current.id)
+          const latestRevision = itemRevisions.get(current.id) ?? 0
+          if (latestRevision === startedRevision) {
+            removeItemById(current.id)
+            itemRevisions.delete(current.id)
+          }
           succeeded++
           lastFlushedAt = Date.now()
           await persist()
@@ -246,6 +254,7 @@ export function createOfflineQueue<TPayload = unknown>(
 
           if (current.attempts >= maxRetries) {
             removeItemById(current.id)
+            itemRevisions.delete(current.id)
             await persist()
             options.onDeadLetter?.(current, err)
             emitStatus()
@@ -270,7 +279,7 @@ export function createOfflineQueue<TPayload = unknown>(
       emitStatus()
     }
 
-    return { succeeded, failed, remaining: items.length }
+    return { succeeded: succeeded, failed: failed, remaining: items.length }
   }
 
   const offNetwork = autoFlush
@@ -289,6 +298,7 @@ export function createOfflineQueue<TPayload = unknown>(
         const existing = items.find(i => i.idempotencyKey === opts.idempotencyKey)
         if (existing) {
           existing.payload = payload
+          itemRevisions.set(existing.id, (itemRevisions.get(existing.id) ?? 0) + 1)
           await persist()
           emitStatus()
           return existing
@@ -302,6 +312,7 @@ export function createOfflineQueue<TPayload = unknown>(
         createdAt: Date.now(),
         attempts: 0,
       }
+      itemRevisions.set(action.id, 0)
       items.push(action)
       await persist()
       emitStatus()

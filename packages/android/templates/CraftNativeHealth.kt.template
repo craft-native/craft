@@ -174,6 +174,7 @@ internal class CraftNativeHealth(
             "pauseWorkout" -> answer(completion) { pauseWorkout() }
             "resumeWorkout" -> answer(completion) { resumeWorkout() }
             "endWorkout" -> answer(completion) { endWorkout() }
+            "discardWorkout" -> answer(completion) { discardWorkout() }
             else -> deliver(completion, CraftNativeCapabilityResult(code = "UNKNOWN_ACTION", message = "Unsupported Health method: $method"))
         }
     }
@@ -319,6 +320,16 @@ internal class CraftNativeHealth(
             .put("workoutId", saved.optString("id", workout.id))
             .put("endDate", now.ms())
             .put("durationSeconds", duration)
+    }
+
+    private fun discardWorkout(): Any {
+        val workout = synchronized(workoutLock) {
+            val current = liveWorkout.getAndSet(null) ?: throw HealthFailure("NO_WORKOUT", "No live workout is running")
+            current.state = "stopped"
+            current
+        }
+        emitWorkoutState(workout, "stopped")
+        return true
     }
 
     private fun emitWorkoutState(workout: LiveWorkout, state: String, date: Instant = Instant.now()) {
@@ -1103,6 +1114,11 @@ internal class CraftNativeHealth(
             "elliptical" to ExerciseSessionRecord.EXERCISE_TYPE_ELLIPTICAL,
             "stairClimbing" to ExerciseSessionRecord.EXERCISE_TYPE_STAIR_CLIMBING,
             "crossTraining" to ExerciseSessionRecord.EXERCISE_TYPE_BOOT_CAMP,
+            "crossCountrySkiing" to ExerciseSessionRecord.EXERCISE_TYPE_SKIING,
+            "skiing" to ExerciseSessionRecord.EXERCISE_TYPE_SKIING,
+            "paddling" to ExerciseSessionRecord.EXERCISE_TYPE_PADDLING,
+            "climbing" to ExerciseSessionRecord.EXERCISE_TYPE_ROCK_CLIMBING,
+            "dance" to ExerciseSessionRecord.EXERCISE_TYPE_DANCING,
             "mobility" to ExerciseSessionRecord.EXERCISE_TYPE_STRETCHING,
             "other" to ExerciseSessionRecord.EXERCISE_TYPE_OTHER_WORKOUT,
         )
@@ -1224,6 +1240,7 @@ internal class CraftNativeHealth(
         fun writePermissions(type: String): Set<String> = when (type) {
             "activeEnergy" -> setOf(HealthPermission.getWritePermission(ActiveCaloriesBurnedRecord::class))
             "distance" -> setOf(HealthPermission.getWritePermission(DistanceRecord::class))
+            "bodyMass" -> setOf(HealthPermission.getWritePermission(WeightRecord::class))
             "workouts" -> setOf(
                 HealthPermission.getWritePermission(ExerciseSessionRecord::class),
                 HealthPermission.getWritePermission(ActiveCaloriesBurnedRecord::class),

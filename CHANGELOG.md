@@ -1,5 +1,96 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.625...v0.0.626)
+
+## 🚀 Features
+
+- **health**: expand HealthWorkoutType write support to all 20 sports across TS, iOS, and Android ([fbb282e](https://github.com/craft-native/craft/commit/fbb282e)) _(by Chris Breuer)_
+
+## 🐛 Bug Fixes
+
+- **fs,android,local-server**: harden symlinks, I/O loops, SQLite, GPS stop ([460ee3f](https://github.com/craft-native/craft/commit/460ee3f)) _(by Chris Breuer)_
+- **zig**: keep milliTimestamp compatibility while guarding clock step-back ([3509a47](https://github.com/craft-native/craft/commit/3509a47)) _(by Chris Breuer)_
+- **security,health**: harden Zig origin/plugin checks, offline queue, and iOS/Android health ([7ff2472](https://github.com/craft-native/craft/commit/7ff2472)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.624...v0.0.625)
+
+## 🚀 Features
+
+- **ts**: expose craft.app.setTintColor and getTintColor in SDK ([661c838](https://github.com/craft-native/craft/commit/661c838)) _(by glennmichael123)_ ([#698](https://github.com/craft-native/craft/issues/698))
+- **ios**: validate tintColorDark config and test setTintColor bridge ([63521dc](https://github.com/craft-native/craft/commit/63521dc)) _(by glennmichael123)_ ([#698](https://github.com/craft-native/craft/issues/698))
+- **ios**: support runtime setTintColor and dark-mode tintColorDark ([81de857](https://github.com/craft-native/craft/commit/81de857)) _(by glennmichael123)_ ([#698](https://github.com/craft-native/craft/issues/698))
+
+## 🐛 Bug Fixes
+
+- **zig**: mirror tintColorDark and setTintColor ratchet in iOS conformance ([ce0478b](https://github.com/craft-native/craft/commit/ce0478b)) _(by glennmichael123)_ ([#698](https://github.com/craft-native/craft/issues/698))
+- **macos**: build tree-order key-view loop across renders and updates ([915f828](https://github.com/craft-native/craft/commit/915f828)) _(by glennmichael123)_ ([#700](https://github.com/craft-native/craft/issues/700), [hqorgs/analyticshq#104](https://github.com/hqorgs/analyticshq/issues/104))
+
+## Contributors
+
+- _glennmichael123_
+
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.623...v0.0.624)
+
+## 🚀 Features
+
+- **macos**: implement native RenderSurface view and craft.renderSurface bridge ([823c00d](https://github.com/craft-native/craft/commit/823c00d)) _(by Chris)_
+
+## 🐛 Bug Fixes
+
+- **package**: slugify Linux display names, wire desktop categories, FUSE-free AppImage, and WiX v4 MSI ([8ee892a](https://github.com/craft-native/craft/commit/8ee892a)) _(by Chris)_
+
+## Contributors
+
+- _Chris_
+
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.622...v0.0.623)
+
+## ⚡ Performance Improvements
+
+- **macos**: split-pane component boundaries, frame no-ops, O(1) live regions ([3d08990](https://github.com/craft-native/craft/commit/3d08990)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.621...v0.0.622)
+
+## ⚡ Performance Improvements
+
+- **macos**: layout boundaries, O(K) mutation check, and per-route bundles ([75baa58](https://github.com/craft-native/craft/commit/75baa58)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.620...v0.0.621)
+
+## ⚡ Performance Improvements
+
+- **macos**: skip unchanged subtrees in O(1) via mutation versions ([aa4309e](https://github.com/craft-native/craft/commit/aa4309e)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.619...v0.0.620)
+
+## 🚀 Features
+
+- **macos**: prewarm and reuse secondary windows across close/reopen ([20543ed](https://github.com/craft-native/craft/commit/20543ed)) _(by glennmichael123)_ ([#693](https://github.com/craft-native/craft/issues/693), [#695](https://github.com/craft-native/craft/issues/695))
+
+## 🐛 Bug Fixes
+
+- **ios**: clear stale tab selected traits and support Liquid Glass drag ([8fd0e29](https://github.com/craft-native/craft/commit/8fd0e29)) _(by glennmichael123)_ ([#694](https://github.com/craft-native/craft/issues/694))
+
+## Contributors
+
+- _glennmichael123_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.618...v0.0.619)
 
 ## 🐛 Bug Fixes

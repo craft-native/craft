@@ -38,13 +38,19 @@ pub fn parseURL(raw: []const u8) ?URL {
         };
     }
 
+    // Reject backslashes, ASCII control chars, whitespace, or userinfo (@) in
+    // the authority so WHATWG URL parsers in WebViews cannot diverge from
+    // parseURL() (e.g. https://evil.com\@trusted.example/).
     const after_slashes = no_query[2..];
     const path_start = std.mem.indexOfScalar(u8, after_slashes, '/');
     const authority = if (path_start) |i| after_slashes[0..i] else after_slashes;
     const path = if (path_start) |i| after_slashes[i..] else "/";
 
-    // Strip userinfo if present (user:pass@host)
-    const hostport = if (std.mem.lastIndexOfScalar(u8, authority, '@')) |at| authority[at + 1 ..] else authority;
+    for (authority) |ch| {
+        if (ch == '\\' or ch == '@' or ch <= 0x20 or ch == 0x7f) return null;
+    }
+
+    const hostport = authority;
 
     // Handle IPv6 bracketed host: [::1]:8080
     if (hostport.len > 0 and hostport[0] == '[') {
@@ -62,11 +68,14 @@ pub fn parseURL(raw: []const u8) ?URL {
 
     if (std.mem.lastIndexOfScalar(u8, hostport, ':')) |pcolon| {
         const host = hostport[0..pcolon];
+        if (host.len == 0 and (std.ascii.eqlIgnoreCase(scheme, "http") or std.ascii.eqlIgnoreCase(scheme, "https"))) return null;
         const port_str = hostport[pcolon + 1 ..];
         const port = std.fmt.parseInt(u64, port_str, 10) catch return null;
         if (port == 0 or port > 65535) return null;
         return .{ .scheme = scheme, .host = host, .port = port, .path = path };
     }
+
+    if (hostport.len == 0 and (std.ascii.eqlIgnoreCase(scheme, "http") or std.ascii.eqlIgnoreCase(scheme, "https"))) return null;
 
     return .{ .scheme = scheme, .host = hostport, .port = 0, .path = path };
 }
@@ -131,4 +140,13 @@ test "parseURL extracts scheme, host, port, and path" {
     const url3 = parseURL("about:blank").?;
     try std.testing.expectEqualStrings("about", url3.scheme);
     try std.testing.expectEqualStrings("blank", url3.path);
+}
+
+test "parseURL rejects backslash, userinfo, control chars, and empty http hosts" {
+    try std.testing.expect(parseURL("https://evil.com\\@app.example/") == null);
+    try std.testing.expect(parseURL("https://app.example\\@evil.com/") == null);
+    try std.testing.expect(parseURL("https://user:pass@app.example/") == null);
+    try std.testing.expect(parseURL("https:///path") == null);
+    try std.testing.expect(parseURL("https://:443/path") == null);
+    try std.testing.expect(parseURL("https://app.example\t/path") == null);
 }

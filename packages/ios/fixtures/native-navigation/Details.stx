@@ -82,6 +82,12 @@ function useAddMenu() {
   } })
 }
 
+function useBesideAccessory() {
+  globalThis.craft.navigation.setOptions({ tabAccessory: {
+    path: '/capabilities', title: 'Add', symbol: 'plus', layout: 'beside',
+  } })
+}
+
 onDestroy(() => globalThis.craft.storage.setSync('native-navigation-details-destroyed', `${name}/${count()}`))
 
 globalThis.craft.navigation.setOptions({
@@ -102,6 +108,7 @@ globalThis.craft.navigation.setOptions({
     <View class="flex-row">
       <Button class="flex-1" testID="details-increment" @click="incrementDetails()">Increment details</Button>
       <Button class="flex-1" testID="details-add-menu" @click="useAddMenu()">Add menu</Button>
+      <Button class="flex-1" testID="details-beside-accessory" @click="useBesideAccessory()">Beside</Button>
     </View>
     <Text testID="people-count" :text="'People: ' + people().length + '; events: ' + listEvents" />
     <ScrollView

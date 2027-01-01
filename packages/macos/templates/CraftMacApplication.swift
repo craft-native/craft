@@ -530,11 +530,33 @@ final class CraftMacScene: NSObject, NSWindowDelegate {
     }
     /// The content size the screen started with, which the window corrects once it shows.
     let startedViewport: CGSize
+    /// Whether closing this window hides it (`orderOut`) instead of disposing its runtime.
+    var keepAlive: Bool
+    /// Whether this scene was prewarmed off-screen before its first visible open.
+    private(set) var prewarmed: Bool
+    /// Whether this scene may order itself front when its first tree draws.
+    var autoShow: Bool
+    /// True when the window opened immediately with an already-drawn tree (no `firstTreeGrace` wait).
+    private(set) var showWasImmediate = false
     private var shown = false
+    private var forceClose = false
+    private var tornDown = false
     /// How long a window waits for its screen's first tree before it opens without it.
     static let firstTreeGrace: TimeInterval = 0.5
+
+    static func resolveKeepAlive(name: String, isPanel: Bool, hasStatusItem: Bool, prewarmed: Bool, options: [String: Any]) -> Bool {
+        if let behavior = (options["closeBehavior"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            if behavior == "hide" { return true }
+            if behavior == "dispose" || behavior == "close" || behavior == "destroy" { return false }
+        }
+        if let keep = options["keepAlive"] as? Bool { return keep }
+        if let reusable = options["reusable"] as? Bool { return reusable }
+        return name == "main" || isPanel || hasStatusItem || prewarmed || name.lowercased() == "settings"
+    }
+
     /// `runtime` is the screen already started for this window (the main one starts before AppKit has
     /// launched); without one the screen starts here, and evaluates its bundle while the window is made.
+    /// With `hidden: true` the scene and runtime render off-screen without ordering the window front.
     init(name: String, route: String, options: [String: Any], application: CraftMacApplication, runtime prepared: CraftMacRuntime? = nil, hidden: Bool = false) {
         CraftTrace.mark("scene \(name)")
         self.name = name
@@ -552,6 +574,10 @@ final class CraftMacScene: NSObject, NSWindowDelegate {
         let lights = options["trafficLights"] as? [Any] ?? (name == "main" ? application.trafficLights : nil)
         trafficLights = lights.flatMap { values in values.count == 2 ? number(values[0]).flatMap { x in number(values[1]).map { CGPoint(x: x, y: $0) } } : nil }
         isPanel = options["panel"] as? Bool == true
+        let startHidden = hidden || isPanel || (options["hidden"] as? Bool == true) || (options["preload"] as? Bool == true)
+        prewarmed = !isPanel && (hidden || (options["hidden"] as? Bool == true) || (options["preload"] as? Bool == true))
+        autoShow = !startHidden
+        keepAlive = Self.resolveKeepAlive(name: name, isPanel: isPanel, hasStatusItem: false, prewarmed: prewarmed, options: options)
         let resizable = options["resizable"] as? Bool != false
         var style: NSWindow.StyleMask = isPanel ? [.borderless] : [.titled, .closable, .miniaturizable]
         if !isPanel && resizable { style.insert(.resizable) }
@@ -601,25 +627,19 @@ final class CraftMacScene: NSObject, NSWindowDelegate {
             applyToolbar(style: options["toolbarStyle"] as? String, config: options["toolbar"] as? [String: Any])
         }
         if let autosave = Self.autosaveName(name: name, application: application) { window.setFrameAutosaveName(autosave) }
+        if startHidden && !isPanel { window.isExcludedFromWindowsMenu = true }
         // Whatever the screen drew while the window was made is in it before it shows. A screen that has not
         // drawn yet gets a moment to, so the window opens with its content rather than blank.
         runtime.attach(self)
-        // A window made ahead of time (`craft.desktop.preloadWindow`) draws its screen hidden and shows when it opens.
-        if !hidden { reveal() }
-    }
-
-    /// Shows the window once its screen's first tree is drawn, or after `firstTreeGrace` without it.
-    func reveal() {
-        if runtime.hasDrawn { show() } else {
-            runtime.whenDrawn { [weak self] in self?.show() }
-            DispatchQueue.main.asyncAfter(deadline: .now() + Self.firstTreeGrace) { [weak self] in self?.show() }
+        if autoShow {
+            if runtime.hasDrawn {
+                showWasImmediate = true
+                show()
+            } else {
+                runtime.whenDrawn { [weak self] in self?.show() }
+                DispatchQueue.main.asyncAfter(deadline: .now() + Self.firstTreeGrace) { [weak self] in self?.show() }
+            }
         }
-    }
-    /// Tears down a window made ahead of time that never opened. It was never shown, so nothing hears it close.
-    func discard() {
-        window.delegate = nil
-        runtime.dispose()
-        window.close()
     }
 
     /// Attaches or updates a native `NSToolbar` and `NSWindow.ToolbarStyle` on this scene (#676).
@@ -713,9 +733,10 @@ final class CraftMacScene: NSObject, NSWindowDelegate {
     /// it opens without the zoom AppKit plays for a new window, which runs a display link and draws it in
     /// over several frames. Later showings animate as usual.
     func show() {
-        // A popover panel shows when its item is clicked, not when its screen first draws.
-        guard !shown, !isPanel else { return }
+        // A popover panel or prewarmed hidden window shows when opened, not when its screen first draws.
+        guard !shown, !isPanel, autoShow else { return }
         shown = true
+        window.isExcludedFromWindowsMenu = false
         let behavior = window.animationBehavior
         window.animationBehavior = .none
         CraftTrace.span("window ordered front") { window.makeKeyAndOrderFront(nil) }
@@ -727,6 +748,52 @@ final class CraftMacScene: NSObject, NSWindowDelegate {
         if abs(size.width - startedViewport.width) >= 0.5 || abs(size.height - startedViewport.height) >= 0.5 {
             reportedViewportWidth = size.width
             runtime.send("VIEWPORT", ["width": Double(size.width), "height": Double(size.height)])
+        }
+    }
+
+    /// Shows or brings forward an existing warm scene (prewarmed off-screen or hidden on close) without
+    /// rebuilding its runtime when the route matches.
+    func present(route: String?, options: [String: Any]) {
+        if let title = options["title"] as? String, !title.isEmpty {
+            window.title = title
+        }
+        if options["closeBehavior"] != nil || options["keepAlive"] != nil || options["reusable"] != nil {
+            keepAlive = Self.resolveKeepAlive(name: name, isPanel: isPanel, hasStatusItem: statusItem != nil, prewarmed: prewarmed, options: options)
+        }
+        if !isPanel, (options["toolbarStyle"] != nil || options["toolbar"] != nil) {
+            applyToolbar(style: options["toolbarStyle"] as? String, config: options["toolbar"] as? [String: Any])
+        }
+        if !shown && !isPanel && (options["width"] != nil || options["height"] != nil) {
+            let size = Self.contentSize(options: options, application: application ?? CraftMacApplication.shared, name: name)
+            if abs(size.width - startedViewport.width) >= 0.5 || abs(size.height - startedViewport.height) >= 0.5 {
+                window.setContentSize(size)
+                window.center()
+                reportedViewportWidth = size.width
+                runtime.send("VIEWPORT", ["width": Double(size.width), "height": Double(size.height)])
+            }
+        }
+        if let route, !route.isEmpty, route != currentEntry.screen {
+            let params = options["params"] as? [String: Any] ?? [:]
+            let path = options["routeURL"] as? String ?? route
+            swapScreen(CraftMacNavigationEntry(screen: route, params: params, path: path))
+        } else if let params = options["params"] as? [String: Any], !params.isEmpty {
+            currentEntry = CraftMacNavigationEntry(screen: currentEntry.screen, params: params, path: options["routeURL"] as? String ?? currentEntry.path)
+            runtime.send("CRAFT_EVENT", ["event": "craftDesktopWindowReopened", "detail": ["name": name, "route": currentEntry.screen, "params": params]])
+        }
+        if !isPanel { window.isExcludedFromWindowsMenu = false }
+        if !shown {
+            autoShow = true
+            if runtime.hasDrawn {
+                showWasImmediate = true
+                show()
+            } else {
+                runtime.whenDrawn { [weak self] in self?.show() }
+                DispatchQueue.main.asyncAfter(deadline: .now() + Self.firstTreeGrace) { [weak self] in self?.show() }
+            }
+        } else {
+            showWasImmediate = runtime.hasDrawn
+            window.makeKeyAndOrderFront(nil)
+            placeTrafficLights()
         }
     }
 
@@ -852,20 +919,34 @@ final class CraftMacScene: NSObject, NSWindowDelegate {
     func windowDidResize(_ notification: Notification) { placeTrafficLights(); reportViewport() }
     func windowDidExitFullScreen(_ notification: Notification) { placeTrafficLights(); reportViewport() }
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        if name == "main" || statusItem != nil { sender.orderOut(nil); return false }
+        if !forceClose && (keepAlive || name == "main" || statusItem != nil) {
+            popoverController.closeAll()
+            CraftMacFontPanelCoordinator.shared.close(token: ObjectIdentifier(self))
+            sender.orderOut(nil)
+            return false
+        }
         return true
     }
-    func windowWillClose(_ notification: Notification) {
+    func forceCloseAndDispose() {
+        forceClose = true
+        window.close()
+        tearDownScene()
+    }
+    private func tearDownScene() {
+        guard !tornDown else { return }
+        tornDown = true
         popoverController.closeAll()
         CraftMacFontPanelCoordinator.shared.close(token: ObjectIdentifier(self))
         runtime.dispose()
-        CraftMacApplication.shared.scenes.removeValue(forKey: name)
+        if CraftMacApplication.shared.scenes[name] === self {
+            CraftMacApplication.shared.scenes.removeValue(forKey: name)
+        }
         // The app's other windows and __app runtime learn it is gone (its tabs closed with it), so none waits on it.
         for other in CraftMacApplication.shared.allRuntimes where other !== runtime { other.send("CRAFT_EVENT", ["event": "craftDesktopWindowClosed", "detail": ["name": name]]) }
         CraftMacApplication.shared.quitReady(scene: name)
-        // A window kept ready is made again once this one is torn down, so it opens warm again.
-        let name = self.name
-        DispatchQueue.main.asyncAfter(deadline: .now() + CraftMacApplication.preparedWindowRestart) { CraftMacApplication.shared.prepareWindow(name) }
+    }
+    func windowWillClose(_ notification: Notification) {
+        tearDownScene()
     }
     private func updatePrimaryButtons() {
         for box in renderer.boxes.values where box.props["variant"] as? String == "primary" {
@@ -893,58 +974,15 @@ final class CraftMacMenuTarget: NSObject {
 extension CraftMacApplication: UNUserNotificationCenterDelegate {}
 #endif
 
-/// Secondary windows made before they open (`craft.desktop.preloadWindow`). Opening a window used to start
-/// its screen then: the window waited while the bundle was evaluated, the screen mounted and its tree was laid
-/// out. A window made ahead of time does all of that hidden, so opening it only shows it, if it opens with the
-/// route and params it was made for. A window asked for is kept ready: once it closes, the next one is made,
-/// so every open is warm, not only the first.
-struct CraftMacPreparedWindows<Prepared: AnyObject> {
-    /// What a window was made for. A window opened with other params or another route is made anew.
-    struct Wanted {
-        let route: String
-        let options: [String: Any]
-        func matches(route other: String, options otherOptions: [String: Any]) -> Bool {
-            route == other
-                && options["routeURL"] as? String == otherOptions["routeURL"] as? String
-                && (options["params"] as? [String: Any] ?? [:]) as NSDictionary == (otherOptions["params"] as? [String: Any] ?? [:]) as NSDictionary
-        }
-    }
-    private(set) var wanted: [String: Wanted] = [:]
-    private var ready: [String: (wanted: Wanted, prepared: Prepared)] = [:]
-    var prepared: [Prepared] { ready.values.map(\.prepared) }
-
-    /// Keeps `name` ready with this route and these options. Returns the window made for other ones, for the
-    /// caller to discard.
-    mutating func want(_ name: String, route: String, options: [String: Any]) -> Prepared? {
-        let next = Wanted(route: route, options: options)
-        wanted[name] = next
-        guard let current = ready[name], !current.wanted.matches(route: route, options: options) else { return nil }
-        ready[name] = nil
-        return current.prepared
-    }
-    /// What to make for `name`: nothing when it was not asked for or one is already waiting.
-    func toStart(_ name: String) -> Wanted? { ready[name] == nil ? wanted[name] : nil }
-    mutating func store(_ name: String, _ prepared: Prepared) {
-        guard let wanted = wanted[name] else { return }
-        ready[name] = (wanted, prepared)
-    }
-    /// The window waiting for `name`, if it was made for this route and these params; `stale` is one that was
-    /// not, for the caller to discard. Either way none is left waiting.
-    mutating func take(_ name: String, route: String, options: [String: Any]) -> (prepared: Prepared?, stale: Prepared?) {
-        guard let current = ready.removeValue(forKey: name) else { return (nil, nil) }
-        return current.wanted.matches(route: route, options: options) ? (current.prepared, nil) : (nil, current.prepared)
-    }
-    mutating func removeAll() -> [Prepared] {
-        let all = prepared
-        ready.removeAll(); wanted.removeAll()
-        return all
-    }
-}
-
 final class CraftMacApplication: NSObject, NSApplicationDelegate {
     static let shared = CraftMacApplication()
     var appName = "Craft"
     var bundle = ""
+    /// Optional per-route bundle directory (`__runtime.js` + `<Route>.js`).
+    var routesDirectory: URL?
+    var sharedRuntimeScript: String?
+    private var routeScripts: [String: String] = [:]
+    private let routeScriptLock = NSLock()
     var initialRoute = "Main"
     var routes: [String: String] = [:]
     var localePrefixes: [String] = []
@@ -963,9 +1001,12 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
     /// `menuBarOnly` in `craft-app.json` (`--menu-bar-only`): no Dock icon and no window at launch; the app
     /// lives in its status items, and opens windows when a screen asks.
     var menuBarOnly = false
-    /// `statusItems` and `globalShortcuts` in `craft-app.json`: made and registered at launch.
+    /// `statusItems`, `globalShortcuts`, and `prewarmWindows` in `craft-app.json`: registered at launch.
     var declaredStatusItems: [[String: Any]] = []
     var declaredShortcuts: [[String: Any]] = []
+    var declaredPrewarmWindows: [[String: Any]] = []
+    private var didScheduleDeclaredPrewarm = false
+    static let preloadReadyGrace: TimeInterval = 2.0
     let hotKeys = CraftMacHotKeys()
     var statusItems: [String: CraftMacStatusItem] = [:]
     /// Links and files other apps opened with this one, waiting for a screen to take them (`takeOpenedURLs`).
@@ -992,10 +1033,6 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
     var preparedMain: CraftMacRuntime?
     /// The appearance it started with, which AppKit could not be asked yet.
     var preparedColorScheme = ""
-    /// Other windows made, hidden, before they open (`craft.desktop.preloadWindow`).
-    var preparedWindows = CraftMacPreparedWindows<CraftMacScene>()
-    /// How long after a kept-ready window closes its next one is made: after its own is torn down.
-    static let preparedWindowRestart: TimeInterval = 1
     var mainOptions: [String: Any] { mainWindowOptions.merging(["title": appName]) { _, new in new } }
     /// Launch finished, and why the agent issued no session, if it did not (shown once both are known).
     var launched = false
@@ -1012,7 +1049,7 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
     static var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "" }
 
     var allRuntimes: [CraftMacRuntime] {
-        scenes.values.map(\.runtime) + preparedWindows.prepared.map(\.runtime) + [preparedMain, appRuntime].compactMap { $0 }
+        scenes.values.map(\.runtime) + [preparedMain, appRuntime].compactMap { $0 }
     }
     /// Makes the updater before any screen starts, so a screen's first `craft.updater.status()` is already true.
     func prepareUpdater() {
@@ -1116,6 +1153,7 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
             NSApp.activate(ignoringOtherApps: true)
             open(name: "main", route: initialRoute, options: mainOptions)
         }
+        scheduleDeclaredPrewarm()
         if preparedColorScheme != (CraftMacColor.isDark ? "dark" : "light") { appearanceChanged() }
         #if DEBUG || CRAFT_TEST_DRIVER
         startTestDriver()
@@ -1206,10 +1244,11 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
         panelCloseObservers.removeAll()
         preparedMain?.dispose()
         preparedMain = nil
-        preparedWindows.removeAll().forEach { $0.discard() }
         appRuntime?.dispose()
         appRuntime = nil
-        scenes.values.forEach { $0.runtime.dispose() }
+        let activeScenes = Array(scenes.values)
+        scenes.removeAll()
+        activeScenes.forEach { $0.runtime.dispose() }
         #if CRAFT_UPDATER
         updater?.stop()
         #endif
@@ -1246,41 +1285,127 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
         pendingQuit = nil
         NSApp.reply(toApplicationShouldTerminate: true)
     }
-    func open(name: String, route: String, options: [String: Any]) {
-        if let scene = scenes[name] { scene.window.makeKeyAndOrderFront(nil); return }
-        if name != "main" {
-            // A window made ahead of time for this route and these params only has to show.
-            let taken = preparedWindows.take(name, route: route, options: options)
-            taken.stale?.discard()
-            if let scene = taken.prepared {
-                CraftTrace.mark("scene \(name) (prepared)")
-                scenes[name] = scene
-                scene.reveal()
-                return
+    private func explicitWindowRoute(_ options: [String: Any]) -> String? {
+        if let route = options["route"] as? String, !route.isEmpty {
+            return matchRoute(route)?.screen ?? route
+        }
+        if let url = options["url"] as? String, !url.isEmpty {
+            return matchRoute(url)?.screen ?? url
+        }
+        return nil
+    }
+    private func resolveWindowName(_ options: [String: Any], fallbackRoute: String) -> String {
+        if let name = options["name"] as? String, !name.isEmpty { return name }
+        if let route = options["route"] as? String, !route.isEmpty { return route }
+        if !fallbackRoute.isEmpty { return fallbackRoute }
+        return "window"
+    }
+    private func scheduleDeclaredPrewarm() {
+        guard !didScheduleDeclaredPrewarm, !declaredPrewarmWindows.isEmpty else { return }
+        didScheduleDeclaredPrewarm = true
+        let start: () -> Void = { [weak self] in
+            guard let self else { return }
+            for raw in self.declaredPrewarmWindows {
+                let route = self.explicitWindowRoute(raw) ?? self.initialRoute
+                let name = self.resolveWindowName(raw, fallbackRoute: route)
+                guard name != "main" else { continue }
+                self.preloadWindow(name: name, route: route, options: raw, reply: nil)
             }
+        }
+        if !menuBarOnly, let main = scenes["main"] {
+            var started = false
+            let kick: () -> Void = {
+                guard !started else { return }
+                started = true
+                DispatchQueue.main.async(execute: start)
+            }
+            main.runtime.whenDrawn(kick)
+            DispatchQueue.main.asyncAfter(deadline: .now() + CraftMacScene.firstTreeGrace, execute: kick)
+        } else {
+            DispatchQueue.main.async(execute: start)
+        }
+    }
+    func preloadWindow(name: String, route: String, options: [String: Any], reply: (([String: Any]) -> Void)?) {
+        let scene: CraftMacScene
+        let alreadyWarm: Bool
+        if let existing = scenes[name] {
+            scene = existing
+            alreadyWarm = true
+            if !existing.window.isVisible, !route.isEmpty, route != existing.currentEntry.screen {
+                let params = options["params"] as? [String: Any] ?? [:]
+                let path = options["routeURL"] as? String ?? route
+                existing.swapScreen(CraftMacNavigationEntry(screen: route, params: params, path: path))
+            }
+        } else {
+            alreadyWarm = false
+            let prepared = name == "main" ? preparedMain : nil
+            if prepared != nil { preparedMain = nil }
+            scene = CraftMacScene(name: name, route: route, options: options, application: self, runtime: prepared, hidden: true)
+            scenes[name] = scene
+        }
+        guard let reply else { return }
+        var finished = false
+        let settle: () -> Void = { [weak scene] in
+            guard !finished else { return }
+            finished = true
+            reply([
+                "name": name,
+                "prewarmed": true,
+                "alreadyWarm": alreadyWarm,
+                "hasDrawn": scene?.runtime.hasDrawn ?? false,
+            ])
+        }
+        if scene.runtime.hasDrawn {
+            settle()
+        } else {
+            scene.runtime.whenDrawn(settle)
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.preloadReadyGrace, execute: settle)
+        }
+    }
+    func open(name: String, route: String?, options: [String: Any]) {
+        let resolvedRoute = route ?? initialRoute
+        if options["preload"] as? Bool == true || options["hidden"] as? Bool == true {
+            if scenes[name] == nil {
+                preloadWindow(name: name, route: resolvedRoute, options: options, reply: nil)
+            }
+            return
+        }
+        if let scene = scenes[name] {
+            scene.present(route: route, options: options)
+            return
         }
         let prepared = name == "main" ? preparedMain : nil
         if prepared != nil { preparedMain = nil }
-        scenes[name] = CraftMacScene(name: name, route: route, options: options, application: self, runtime: prepared)
+        scenes[name] = CraftMacScene(name: name, route: resolvedRoute, options: options, application: self, runtime: prepared)
     }
-    /// Makes a window now, hidden, its screen started and drawn, so `open` only shows it
-    /// (`craft.desktop.preloadWindow`), and keeps one ready after each close. The main window has its own
-    /// (`prepareMainScreen`). The window is made with these options; `open` matches on route and params only.
-    func preloadWindow(name: String, route: String, options: [String: Any]) {
-        guard name != "main" else { return }
-        preparedWindows.want(name, route: route, options: options)?.discard()
-        prepareWindow(name)
+    /// Scripts to evaluate for `route`: `[__runtime.js, <route>.js]` when built with per-route bundles,
+    /// falling back to the single-file `bundle`.
+    func scriptsForRoute(_ route: String) -> [String] {
+        if let dir = routesDirectory {
+            routeScriptLock.lock()
+            let runtime = sharedRuntimeScript
+            var routeCode = routeScripts[route]
+            routeScriptLock.unlock()
+            if routeCode == nil {
+                let candidate = dir.appendingPathComponent("\(route).js")
+                if let loaded = try? String(contentsOf: candidate, encoding: .utf8) {
+                    routeScriptLock.lock()
+                    routeScripts[route] = loaded
+                    routeScriptLock.unlock()
+                    routeCode = loaded
+                }
+            }
+            if let routeCode {
+                return runtime.map { [$0, routeCode] } ?? [routeCode]
+            }
+        }
+        return [bundle]
     }
-    /// Makes the window kept ready for `name`, unless it is open or one is already waiting.
-    func prepareWindow(_ name: String) {
-        guard scenes[name] == nil, let wanted = preparedWindows.toStart(name) else { return }
-        CraftTrace.mark("prepare \(name)")
-        preparedWindows.store(name, CraftMacScene(name: name, route: wanted.route, options: wanted.options, application: self, hidden: true))
-    }
+
     /// A screen's thread and context, its bundle evaluated as soon as the thread can.
     func startScreen(route: String, options: [String: Any], viewport: CGSize, colorScheme: String, headless: Bool = false) -> CraftMacRuntime {
         let runtime = CraftMacRuntime(route: route, params: options["params"] as? [String: Any] ?? [:], routeURL: options["routeURL"] as? String, network: network, colorScheme: colorScheme, headless: headless, sessionTokenKey: sessionTokenKey)
-        runtime.load(bundle, viewport: viewport)
+        runtime.load(scripts: scriptsForRoute(route), viewport: viewport)
         return runtime
     }
 
@@ -1434,8 +1559,7 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
         CATransaction.begin(); CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
         let scheme = CraftMacColor.isDark ? "dark" : "light"
-        // Windows made ahead of time are drawn in the new appearance too, so they open right.
-        for scene in Array(scenes.values) + preparedWindows.prepared {
+        for scene in scenes.values {
             // AppKit lays the title bar out again for the new appearance, after this returns.
             scene.placeTrafficLights()
             DispatchQueue.main.async { [weak scene] in scene?.placeTrafficLights() }
@@ -1592,14 +1716,38 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
         let options = args.first as? [String: Any] ?? [:]
         switch method {
         case "openWindow":
-            let name = options["name"] as? String ?? options["route"] as? String ?? "window"
-            let route = options["route"] as? String ?? initialRoute
-            open(name: name, route: route, options: options); reply(["name": name])
-        case "preloadWindow":
-            let name = options["name"] as? String ?? options["route"] as? String ?? "window"
-            let route = options["route"] as? String ?? initialRoute
-            preloadWindow(name: name, route: route, options: options); reply(["name": name])
-        case "closeWindow": scene?.window.performClose(nil); reply(NSNull())
+            let requestedRoute = explicitWindowRoute(options)
+            let name = resolveWindowName(options, fallbackRoute: requestedRoute ?? initialRoute)
+            open(name: name, route: requestedRoute, options: options); reply(["name": name])
+        case "preloadWindow", "prewarmWindow", "preload":
+            let route = explicitWindowRoute(options) ?? initialRoute
+            let name = resolveWindowName(options, fallbackRoute: route)
+            preloadWindow(name: name, route: route, options: options) { result in reply(result) }
+        case "preloadScreen":
+            let rawRoute = (args.first as? String) ?? (options["route"] as? String) ?? ""
+            guard !rawRoute.isEmpty else { reply(false); return }
+            let matched = matchRoute(rawRoute)
+            let route = matched?.screen ?? rawRoute
+            let name = (options["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? route.lowercased()
+            var prewarmOptions = options
+            prewarmOptions["name"] = name
+            prewarmOptions["route"] = route
+            if let matched, !matched.params.isEmpty, prewarmOptions["params"] == nil {
+                prewarmOptions["params"] = matched.params
+            }
+            preloadWindow(name: name, route: route, options: prewarmOptions) { result in
+                reply((result["hasDrawn"] as? Bool) ?? true)
+            }
+        case "closeWindow":
+            let targetName = options["name"] as? String
+            let target = targetName.flatMap { scenes[$0] } ?? scene
+            let dispose = (options["force"] as? Bool == true) || (options["dispose"] as? Bool == true)
+            if dispose, let target {
+                target.forceCloseAndDispose()
+            } else {
+                target?.window.performClose(nil)
+            }
+            reply(NSNull())
         case "focus":
             if let identifier = args.first as? String,
                let box = scene?.renderer.boxes.values.first(where: { ($0.props["testID"] as? String ?? $0.props["testId"] as? String ?? $0.id) == identifier }),
@@ -2031,7 +2179,14 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
         }
         let scene = scenes[action["window"] as? String ?? "main"]
         guard let scene else { return ["ok": false, "error": "Window not found"] }
-        if kind == "close" { scene.window.performClose(nil); return ["ok": true] }
+        if kind == "close" {
+            if action["force"] as? Bool == true || action["dispose"] as? Bool == true {
+                scene.forceCloseAndDispose()
+            } else {
+                scene.window.performClose(nil)
+            }
+            return ["ok": true]
+        }
         if kind == "resize", let width = number(action["width"]), let height = number(action["height"]), width.isFinite, height.isFinite {
             scene.window.setContentSize(CGSize(width: max(scene.window.minSize.width, width), height: max(scene.window.minSize.height, height)))
             scene.renderer.root.layoutSubtreeIfNeeded()
@@ -2172,7 +2327,7 @@ final class CraftMacApplication: NSObject, NSApplicationDelegate {
                 return node
             }
             func classes(_ view: NSView) -> [String] { [String(describing: type(of: view))] + view.subviews.flatMap(classes) }
-            return ["name": scene.name, "title": scene.window.title, "route": scene.runtime.route, "contextClass": String(describing: ZigJSContext.self), "nodes": nodes, "viewClasses": classes(scene.renderer.root), "viewportWidth": Double(scene.reportedViewportWidth), "errors": scene.runtime.errors, "shown": scene.window.isVisible, "panel": scene.isPanel]
+            return ["name": scene.name, "title": scene.window.title, "route": scene.runtime.route, "contextClass": String(describing: ZigJSContext.self), "nodes": nodes, "viewClasses": classes(scene.renderer.root), "viewportWidth": Double(scene.reportedViewportWidth), "errors": scene.runtime.errors, "shown": scene.window.isVisible, "panel": scene.isPanel, "hasDrawn": scene.runtime.hasDrawn, "keepAlive": scene.keepAlive, "prewarmed": scene.prewarmed, "showWasImmediate": scene.showWasImmediate, "runtimeId": scene.runtime.instanceId]
         }
         let webViews = windows.reduce(0) { count, window in count + ((window["viewClasses"] as? [String] ?? []).filter { $0.contains("WKWebView") || $0 == "WebView" }.count) }
         return ["renderer": "appkit", "scriptEngine": "zig-js", "appearance": CraftMacColor.isDark ? "dark" : "light", "windows": windows, "webViews": webViews, "menu": testMenu, "updater": updaterStatus(),
@@ -2465,7 +2620,7 @@ final class CraftMacStatusItem: NSObject {
 
     func remove() {
         stopWatchingOutside()
-        if let scene { scene.statusItem = nil; scene.window.orderOut(nil); scene.window.close() }
+        if let scene { scene.statusItem = nil; scene.window.orderOut(nil); scene.forceCloseAndDispose() }
         NSStatusBar.system.removeStatusItem(item)
     }
     deinit { stopWatchingOutside() }
@@ -2525,10 +2680,22 @@ final class CraftMacStatusItem: NSObject {
             guard let parsed = URL(string: rawApiUrl), ["http", "https"].contains(parsed.scheme?.lowercased() ?? ""), parsed.host != nil else { throw NSError(domain: "Craft", code: 1, userInfo: [NSLocalizedDescriptionKey: "--api-url must name the application's HTTP agent"] ) }
             api = parsed
         }
-        let bundledScreens = Bundle.main.path(forResource: "native-screen", ofType: "js") ?? ""
+        let bundledScreens = Bundle.main.path(forResource: "native-screens", ofType: nil)
+            ?? Bundle.main.path(forResource: "native-screen", ofType: "js")
+            ?? ""
         let bundlePath = argument("--native-bundle", fallback: bundledScreens, allowFlag: allowCliOverrides)
         guard !bundlePath.isEmpty else { throw NSError(domain: "Craft", code: 2, userInfo: [NSLocalizedDescriptionKey: "--native-bundle must name a compiled STX bundle"] ) }
-        application.bundle = try String(contentsOfFile: bundlePath, encoding: .utf8)
+        var isDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: bundlePath, isDirectory: &isDir), isDir.boolValue {
+            let dirURL = URL(fileURLWithPath: bundlePath, isDirectory: true)
+            application.routesDirectory = dirURL
+            let runtimeURL = dirURL.appendingPathComponent("__runtime.js")
+            if FileManager.default.fileExists(atPath: runtimeURL.path) {
+                application.sharedRuntimeScript = try String(contentsOf: runtimeURL, encoding: .utf8)
+            }
+        } else {
+            application.bundle = try String(contentsOfFile: bundlePath, encoding: .utf8)
+        }
         application.appName = argument("--title", key: "title", fallback: "Craft")
         application.initialRoute = argument("--route", key: "route", fallback: "Main")
         application.routes = packaged["routes"] as? [String: String] ?? [:]
@@ -2545,6 +2712,7 @@ final class CraftMacStatusItem: NSObject {
             application.appScriptRoute = "__app"
         } else if packaged["nativeApp"] == nil,
                   application.routes["__app"] != nil || application.routes.values.contains("__app")
+                    || (application.routesDirectory.map { FileManager.default.fileExists(atPath: $0.appendingPathComponent("__app.js").path) } ?? false)
                     || application.bundle.contains("\"__app\"") || application.bundle.contains("'__app'") {
             application.appScriptRoute = "__app"
         }
@@ -2554,6 +2722,19 @@ final class CraftMacStatusItem: NSObject {
         application.menuBarOnly = (allowCliOverrides && CommandLine.arguments.contains("--menu-bar-only")) || packaged["menuBarOnly"] as? Bool == true
         application.declaredStatusItems = packaged["statusItems"] as? [[String: Any]] ?? []
         application.declaredShortcuts = packaged["globalShortcuts"] as? [[String: Any]] ?? []
+        if let rawPrewarm = packaged["prewarmWindows"] ?? packaged["preloadWindows"] {
+            if let list = rawPrewarm as? [[String: Any]] {
+                application.declaredPrewarmWindows = list
+            } else if let mixed = rawPrewarm as? [Any] {
+                application.declaredPrewarmWindows = mixed.compactMap { entry in
+                    if let dict = entry as? [String: Any] { return dict }
+                    if let route = entry as? String, !route.isEmpty {
+                        return ["name": route.lowercased(), "route": route]
+                    }
+                    return nil
+                }
+            }
+        }
         application.trafficLights = trafficLightInset(flag: argument("--traffic-lights"), packaged: packaged["trafficLights"])
         for (flag, key) in [("--width", "width"), ("--height", "height"), ("--min-width", "minWidth"), ("--min-height", "minHeight")] {
             if let value = Double(argument(flag, key: key)), value.isFinite, value > 0 { application.mainWindowOptions[key] = value }

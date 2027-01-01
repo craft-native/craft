@@ -1,15 +1,23 @@
 import { afterAll, afterEach, describe, expect, it } from 'bun:test'
 import { chmodSync, statSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { attachedDevice, candleArguments, codesignArguments, createDiskImage, DEFAULT_DEB_DEPENDENCIES, detachDiskImage, dmgCapacityMegabytes, dmgCreateArguments, formatPackagingCommandError, linuxDesktopEntry, macOSInfoPlist, macOSRuntimeExecutablePath, notarytoolArguments, packageApp, pkgbuildArguments, pkgbuildComponentPlist, productbuildArguments, renderWixSource, rpmSpec, shouldRetryHdiutil, urlTypesEntry, WINDOWS_NOTIFICATION_ID_FILE, windowsArchitecture, windowsExecutableName, windowsNotificationAppId } from './package.js'
+import { attachedDevice, candleArguments, codesignArguments, createDiskImage, DEFAULT_DEB_DEPENDENCIES, detachDiskImage, dmgCapacityMegabytes, dmgCreateArguments, formatPackagingCommandError, linuxDesktopEntry, linuxPackageSlug, macOSInfoPlist, macOSRuntimeExecutablePath, notarytoolArguments, packageApp, pkgbuildArguments, pkgbuildComponentPlist, productbuildArguments, renderWixSource, renderWixV4Source, rpmSpec, shouldRetryHdiutil, urlTypesEntry, WINDOWS_NOTIFICATION_ID_FILE, windowsArchitecture, windowsExecutableName, windowsNotificationAppId } from './package.js'
 import { createTempDir, removeAllTempDirs, removeTempDir } from './temp-dir'
 
 // Every scratch directory this file made goes when the file is done (#357).
 afterAll(removeAllTempDirs)
 
 describe('Linux DEB runtime dependencies', () => {
-  it('installs the notify-send provider used by the desktop notification bridge', () => {
+  it('installs the notify-send provider and valid WebKit2GTK 4.1 package', () => {
     expect(DEFAULT_DEB_DEPENDENCIES).toContain('libnotify-bin')
+    expect(DEFAULT_DEB_DEPENDENCIES).toContain('libwebkit2gtk-4.1-0')
+  })
+
+  it('derives clean Linux package slugs from display names with spaces and honors explicit slugs', () => {
+    expect(linuxPackageSlug('The Settlers III Remake')).toBe('the-settlers-iii-remake')
+    expect(linuxPackageSlug('The Settlers III Remake', 'settlers3')).toBe('settlers3')
+    expect(() => linuxPackageSlug('The Settlers III Remake', 'bad name')).toThrow('Linux package name')
+    expect(() => linuxPackageSlug('../escape')).toThrow('path traversal')
   })
 })
 
@@ -22,10 +30,35 @@ describe('Linux DEB URI schemes', () => {
     expect(() => linuxDesktopEntry('Craft', 'craft', ['not a scheme'])).toThrow('Invalid URL scheme')
   })
 
+  it('supports custom FreeDesktop categories and icons on display names with spaces', () => {
+    const entry = linuxDesktopEntry('The Settlers III Remake', 'the-settlers-iii-remake', ['settlers3'], undefined, ['Game', 'StrategyGame'], 'the-settlers-iii-remake')
+    expect(entry).toContain('Name=The Settlers III Remake')
+    expect(entry).toContain('Exec=/usr/bin/the-settlers-iii-remake --deep-link %u')
+    expect(entry).toContain('Categories=Game;StrategyGame;')
+    expect(entry).toContain('Icon=the-settlers-iii-remake')
+    expect(entry).toContain('MimeType=x-scheme-handler/settlers3;')
+  })
+
   it('loads the packaged page before delivering a cold URI', () => {
     const entry = linuxDesktopEntry('Craft', 'craft', ['craft-test'], 'https://example.test/app?tab=one%20two')
     expect(entry).toContain('Exec=/usr/bin/craft --url "https://example.test/app?tab=one%%20two" --deep-link %u')
     expect(() => linuxDesktopEntry('Craft', 'craft', [], 'javascript:alert(1)')).toThrow('Unsupported packaged app launch URL')
+  })
+})
+
+describe('Windows WiX v4 MSI source', () => {
+  it('renders a deterministic WiX v4 package manifest with companion files and protocol schemes', () => {
+    const xml = renderWixV4Source(
+      { name: 'The Settlers III Remake', version: '0.2.1', manufacturer: 'Stacks.js', architecture: 'x64', urlSchemes: ['settlers3'] },
+      'The Settlers III Remake.exe',
+      ['craft-runtime.exe', 'WebView2Loader.dll'],
+    )
+    expect(xml).toContain('xmlns="http://wixtoolset.org/schemas/v4/wxs"')
+    expect(xml).toContain('<Package Name="The Settlers III Remake"')
+    expect(xml).toContain('<StandardDirectory Id="ProgramFiles64Folder">')
+    expect(xml).toContain('Source="craft-runtime.exe"')
+    expect(xml).toContain('Source="WebView2Loader.dll"')
+    expect(xml).toContain('Key="Software\\Classes\\settlers3"')
   })
 })
 

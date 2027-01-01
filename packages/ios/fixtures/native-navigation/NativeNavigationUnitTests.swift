@@ -1,5 +1,6 @@
 import Combine
 import Security
+import SwiftUI
 import UIKit
 import WebKit
 import XCTest
@@ -862,9 +863,9 @@ final class NativeNavigationUnitTests: XCTestCase {
         // 5. Switch to another tab (which installs a shelf accessory) and back to Today.
         let items = try XCTUnwrap(shell.viewControllers)
         if items.count > 1 {
-            XCTAssertFalse(shell.tabBarController(shell, shouldSelect: items[1]))
-            await displayWait("switched to second tab") { self.shell.selectedViewController === items[1] }
-            XCTAssertFalse(shell.tabBarController(shell, shouldSelect: home))
+            if shell.tabBarController(shell, shouldSelect: items[1]) { shell.selectedViewController = items[1] }
+            await displayWait("switched to second tab") { self.shell.selectedViewController === self.stack("/details") }
+            if shell.tabBarController(shell, shouldSelect: home) { shell.selectedViewController = home }
             await displayWait("returned to root with beside accessory") {
                 self.shell.selectedViewController === home
                     && chrome.tabAccessory?.accessoryLayout == "beside"
@@ -1027,14 +1028,19 @@ final class NativeNavigationUnitTests: XCTestCase {
     func testSystemTabTapUsesCraftRoutingAndRetainsTheOtherStack() async throws {
         let home = try XCTUnwrap(stack("/"))
         let items = try XCTUnwrap(shell.viewControllers)
-        XCTAssertFalse(shell.tabBarController(shell, shouldSelect: items[1]))
+        let detailsWasMounted = stack("/details") === items[1]
+        let allowedDetails = shell.tabBarController(shell, shouldSelect: items[1])
+        XCTAssertEqual(allowedDetails, detailsWasMounted, "mounted native stacks allow UIKit selection; placeholders defer swap to Craft")
+        if allowedDetails { shell.selectedViewController = items[1] }
         await displayWait("system-selected details stack") { self.stack("/details") === self.shell.selectedViewController }
         let details = try XCTUnwrap(stack("/details"))
         XCTAssertTrue(details.tabBarController === shell)
         XCTAssertTrue(stack("/") === home)
-        XCTAssertFalse(shell.tabBarController(shell, shouldSelect: home))
+        XCTAssertTrue(shell.tabBarController(shell, shouldSelect: home), "returning to a mounted native stack lets UIKit complete its Liquid Glass transition")
+        shell.selectedViewController = home
         XCTAssertTrue(shell.selectedViewController === home)
         XCTAssertTrue(stack("/details") === details)
+        XCTAssertFalse(shell.tabBarController(shell, shouldSelect: home), "reselecting the current tab stays owned by Craft")
     }
 
 #if compiler(>=6.2)
@@ -2895,6 +2901,312 @@ final class NativeNavigationUnitTests: XCTestCase {
         let body = try XCTUnwrap(find("body-list", in: home.view) as? UIScrollView)
         XCTAssertNil(home.contentScrollView(for: .top), "a ScrollView below a fixed header must not claim the top navigation bar")
         XCTAssertTrue(home.contentScrollView(for: .bottom) === body, "a full-height ScrollView reaching the tab bar still tracks the bottom chrome")
+    }
+
+    func testCraftTabBarVoiceOverSelectedTraitClearsOnTabAndAccessorySwitch() async throws {
+        let chrome = CraftChrome.shared
+        let previousTabs = chrome.tabs
+        let previousSelected = chrome.selected
+        let previousVisible = chrome.tabBarVisible
+        let previousAccessory = chrome.tabAccessory
+        let previousPath = chrome.visiblePath
+
+        let host = UIHostingController(rootView: CraftTabBarView())
+        shell.addChild(host)
+        host.view.frame = CGRect(x: 0, y: shell.view.bounds.height - 100, width: shell.view.bounds.width, height: 100)
+        shell.view.addSubview(host.view)
+        host.didMove(toParent: shell)
+        defer {
+            host.willMove(toParent: nil)
+            host.view.removeFromSuperview()
+            host.removeFromParent()
+            chrome.tabs = previousTabs
+            chrome.selected = previousSelected
+            chrome.tabBarVisible = previousVisible
+            chrome.tabAccessory = previousAccessory
+            chrome.visiblePath = previousPath
+        }
+
+        chrome.tabs = [
+            CraftChrome.Tab(id: "/overview", title: "Overview", symbol: "house", badge: nil),
+            CraftChrome.Tab(id: "/domains", title: "Domains", symbol: "globe", badge: nil),
+            CraftChrome.Tab(id: "/quotas", title: "Quotas", symbol: "gauge", badge: nil),
+            CraftChrome.Tab(id: "/settings", title: "Settings", symbol: "gearshape", badge: nil),
+        ]
+        chrome.selected = "/overview"
+        chrome.visiblePath = nil
+        chrome.tabBarVisible = true
+        chrome.updateTabAccessory(["path": "/compose", "title": "Compose", "symbol": "square.and.pencil", "layout": "beside"], owner: host)
+
+        // Simulate SwiftUI's cumulative add/remove trait model across the #694
+        // sequence (Overview -> Domains -> Settings -> Compose -> Settings):
+        // adding traits accumulates across renders unless paired with remove.
+        var accumulatedTraits: [String: AccessibilityTraits] = [:]
+        func applyRenderPass() {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            for tab in chrome.tabs {
+                let isSelected = tab.id == chrome.highlightedTab
+                let spec = CraftChrome.tabAccessibilityTraits(selected: isSelected)
+                var current = accumulatedTraits[tab.id] ?? []
+                current.formUnion(spec.add)
+                current.subtract(spec.remove)
+                accumulatedTraits[tab.id] = current
+            }
+            if let accessory = chrome.tabAccessory {
+                let isSelected = chrome.accessorySelected(accessory)
+                let spec = CraftChrome.accessoryAccessibilityTraits(selected: isSelected)
+                var current = accumulatedTraits[accessory.id] ?? []
+                current.formUnion(spec.add)
+                current.subtract(spec.remove)
+                accumulatedTraits[accessory.id] = current
+            }
+        }
+        func selectedIds() -> [String] {
+            let allIds = chrome.tabs.map(\.id) + (chrome.tabAccessory.map { [$0.id] } ?? [])
+            return allIds.filter { accumulatedTraits[$0]?.contains(.isSelected) == true }
+        }
+
+        applyRenderPass()
+        XCTAssertEqual(selectedIds(), ["/overview"])
+
+        chrome.selected = "/domains"
+        applyRenderPass()
+        XCTAssertEqual(selectedIds(), ["/domains"], "switching to Domains must remove .isSelected from Overview (#694)")
+        XCTAssertTrue(accumulatedTraits["/overview"]?.contains(.isButton) == true)
+
+        chrome.selected = "/settings"
+        applyRenderPass()
+        XCTAssertEqual(selectedIds(), ["/settings"], "switching to Settings must leave .isSelected on Settings only (#694)")
+        XCTAssertFalse(accumulatedTraits["/overview"]?.contains(.isSelected) == true)
+        XCTAssertFalse(accumulatedTraits["/domains"]?.contains(.isSelected) == true)
+
+        chrome.visiblePath = "/compose"
+        applyRenderPass()
+        XCTAssertEqual(selectedIds(), ["/compose"], "selecting the accessory must remove .isSelected from tabs")
+
+        chrome.visiblePath = nil
+        applyRenderPass()
+        XCTAssertEqual(selectedIds(), ["/settings"], "deselecting the accessory must remove .isSelected from the accessory (#694)")
+        XCTAssertFalse(accumulatedTraits["/compose"]?.contains(.isSelected) == true)
+    }
+
+    func testCraftTabBarScrubTargetsAndInteractiveLifecycleRespectRTLAndReduceMotion() {
+        let chrome = CraftChrome.shared
+        let previousTabs = chrome.tabs
+        let previousSelected = chrome.selected
+        defer {
+            chrome.cancelTabBarScrub()
+            chrome.tabs = previousTabs
+            chrome.selected = previousSelected
+        }
+
+        // Pure target math: LTR, RTL, edge clamping, and Reduce Motion snapping.
+        let ltrStart = CraftChrome.tabBarScrubTarget(locationX: 40, barWidth: 320, tabCount: 4, isRightToLeft: false, reduceMotion: false)
+        XCTAssertEqual(ltrStart?.index, 0)
+        XCTAssertEqual(ltrStart?.position ?? -1, 0.0, accuracy: 0.001)
+
+        let ltrMid = CraftChrome.tabBarScrubTarget(locationX: 160, barWidth: 320, tabCount: 4, isRightToLeft: false, reduceMotion: false)
+        XCTAssertEqual(ltrMid?.index, 2)
+        XCTAssertEqual(ltrMid?.position ?? -1, 1.5, accuracy: 0.001)
+
+        let ltrClampedRight = CraftChrome.tabBarScrubTarget(locationX: 500, barWidth: 320, tabCount: 4, isRightToLeft: false, reduceMotion: false)
+        XCTAssertEqual(ltrClampedRight?.index, 3)
+        XCTAssertEqual(ltrClampedRight?.position ?? -1, 3.0, accuracy: 0.001)
+
+        let rtlLeading = CraftChrome.tabBarScrubTarget(locationX: 280, barWidth: 320, tabCount: 4, isRightToLeft: true, reduceMotion: false)
+        XCTAssertEqual(rtlLeading?.index, 0)
+        XCTAssertEqual(rtlLeading?.position ?? -1, 0.0, accuracy: 0.001)
+
+        let rtlTrailing = CraftChrome.tabBarScrubTarget(locationX: 40, barWidth: 320, tabCount: 4, isRightToLeft: true, reduceMotion: false)
+        XCTAssertEqual(rtlTrailing?.index, 3)
+        XCTAssertEqual(rtlTrailing?.position ?? -1, 3.0, accuracy: 0.001)
+
+        let reducedMid = CraftChrome.tabBarScrubTarget(locationX: 140, barWidth: 320, tabCount: 4, isRightToLeft: false, reduceMotion: true)
+        XCTAssertEqual(reducedMid?.index, 1)
+        XCTAssertEqual(reducedMid?.position ?? -1, 1.0, accuracy: 0.001, "Reduce Motion must snap indicator cleanly to discrete slot index")
+
+        XCTAssertNil(CraftChrome.tabBarScrubTarget(locationX: 40, barWidth: 0, tabCount: 4, isRightToLeft: false))
+        XCTAssertNil(CraftChrome.tabBarScrubTarget(locationX: 40, barWidth: 320, tabCount: 0, isRightToLeft: false))
+
+        // Interactive scrub lifecycle: live indicator updates without invalidating CraftChrome,
+        // selection haptics on each tab crossing, and commit on release.
+        chrome.tabs = [
+            CraftChrome.Tab(id: "/", title: "Home", symbol: "house", badge: nil),
+            CraftChrome.Tab(id: "/details", title: "Details", symbol: "doc.text", badge: nil),
+            CraftChrome.Tab(id: "/third", title: "Third", symbol: "chart.bar", badge: nil),
+            CraftChrome.Tab(id: "/fourth", title: "Fourth", symbol: "heart", badge: nil),
+        ]
+        chrome.selected = "/"
+
+        var chromeInvalidations = 0
+        let chromeSub = chrome.objectWillChange.sink { chromeInvalidations += 1 }
+        defer { chromeSub.cancel() }
+
+        let hapticsBefore = chrome.tabBarScrubHapticCount
+        chrome.updateTabBarScrub(locationX: 40, barWidth: 320, isRightToLeft: false, reduceMotion: false)
+        XCTAssertTrue(chrome.tabSwipeProgress.isScrubbing)
+        XCTAssertEqual(chrome.tabSwipePosition ?? -1, 0.0, accuracy: 0.001)
+        XCTAssertEqual(chrome.tabBarScrubHapticCount, hapticsBefore)
+
+        chrome.updateTabBarScrub(locationX: 120, barWidth: 320, isRightToLeft: false, reduceMotion: false)
+        XCTAssertEqual(chrome.tabSwipePosition ?? -1, 1.0, accuracy: 0.001)
+        XCTAssertEqual(chrome.tabBarScrubHapticCount, hapticsBefore + 1)
+
+        chrome.updateTabBarScrub(locationX: 200, barWidth: 320, isRightToLeft: false, reduceMotion: false)
+        XCTAssertEqual(chrome.tabSwipePosition ?? -1, 2.0, accuracy: 0.001)
+        XCTAssertEqual(chrome.tabBarScrubHapticCount, hapticsBefore + 2)
+
+        chrome.updateTabBarScrub(locationX: 280, barWidth: 320, isRightToLeft: false, reduceMotion: false)
+        XCTAssertEqual(chrome.tabSwipePosition ?? -1, 3.0, accuracy: 0.001)
+        XCTAssertEqual(chrome.tabBarScrubHapticCount, hapticsBefore + 3)
+        XCTAssertEqual(chromeInvalidations, 0, "live tab-bar scrubbing must update only tabSwipeProgress")
+
+        // Commit on tab 3 ("/fourth").
+        chrome.endTabBarScrub(locationX: 280, barWidth: 320, isRightToLeft: false, reduceMotion: false)
+        XCTAssertFalse(chrome.tabSwipeProgress.isScrubbing)
+        XCTAssertNil(chrome.tabSwipePosition)
+        XCTAssertEqual(chrome.selected, "/fourth")
+
+        // Scrubbing away in RTL and releasing on index 0 ("/") selects "/".
+        chrome.updateTabBarScrub(locationX: 40, barWidth: 320, isRightToLeft: true, reduceMotion: false)
+        chrome.updateTabBarScrub(locationX: 280, barWidth: 320, isRightToLeft: true, reduceMotion: false)
+        chrome.endTabBarScrub(locationX: 280, barWidth: 320, isRightToLeft: true, reduceMotion: false)
+        XCTAssertEqual(chrome.selected, "/")
+
+        // Scrubbing away and returning to starting tab leaves selection unchanged.
+        chrome.updateTabBarScrub(locationX: 120, barWidth: 320, isRightToLeft: false, reduceMotion: true)
+        XCTAssertEqual(chrome.tabSwipePosition ?? -1, 1.0, accuracy: 0.001)
+        chrome.endTabBarScrub(locationX: 40, barWidth: 320, isRightToLeft: false, reduceMotion: true)
+        XCTAssertEqual(chrome.selected, "/")
+        XCTAssertNil(chrome.tabSwipePosition)
+    }
+
+    func testRuntimeTintColorUpdatesTabBarAndDarkVariantResolves() {
+        defer { CraftTintColorController.configure(CraftHybrid.shared.config) }
+
+        var themedConfig = CraftConfig()
+        themedConfig.tintColor = "#1d4ed8"
+        themedConfig.tintColorDark = "#f59e0b"
+        let resolved = try? XCTUnwrap(themedConfig.resolvedTintColor)
+        XCTAssertNotNil(resolved)
+        if let resolved {
+            var lr: CGFloat = 0, lg: CGFloat = 0, lb: CGFloat = 0, la: CGFloat = 0
+            resolved.resolvedColor(with: UITraitCollection(userInterfaceStyle: .light)).getRed(&lr, green: &lg, blue: &lb, alpha: &la)
+            XCTAssertEqual(lr, 0x1d / 255.0, accuracy: 0.01)
+            XCTAssertEqual(lg, 0x4e / 255.0, accuracy: 0.01)
+            XCTAssertEqual(lb, 0xd8 / 255.0, accuracy: 0.01)
+
+            var dr: CGFloat = 0, dg: CGFloat = 0, db: CGFloat = 0, da: CGFloat = 0
+            resolved.resolvedColor(with: UITraitCollection(userInterfaceStyle: .dark)).getRed(&dr, green: &dg, blue: &db, alpha: &da)
+            XCTAssertEqual(dr, 0xf5 / 255.0, accuracy: 0.01)
+            XCTAssertEqual(dg, 0x9e / 255.0, accuracy: 0.01)
+            XCTAssertEqual(db, 0x0b / 255.0, accuracy: 0.01)
+        }
+
+        // Runtime tint updates UITabBarController, window tint, and rejects invalid strings.
+        CraftTintColorController.configure(themedConfig)
+        XCTAssertTrue(CraftTintColorController.set("#00b8a9"))
+        XCTAssertEqual(CraftTintColorController.currentHex(), "#00b8a9")
+
+        var tr: CGFloat = 0, tg: CGFloat = 0, tb: CGFloat = 0, ta: CGFloat = 0
+        shell.tabBar.tintColor.resolvedColor(with: shell.traitCollection).getRed(&tr, green: &tg, blue: &tb, alpha: &ta)
+        XCTAssertEqual(tr, 0x00 / 255.0, accuracy: 0.01)
+        XCTAssertEqual(tg, 0xb8 / 255.0, accuracy: 0.01)
+        XCTAssertEqual(tb, 0xa9 / 255.0, accuracy: 0.01)
+
+        // Invalid color strings fail cleanly without overwriting the active tint.
+        XCTAssertFalse(CraftTintColorController.set("not-a-color"))
+        XCTAssertFalse(CraftTintColorController.set("bad-hex"))
+        XCTAssertEqual(CraftTintColorController.currentHex(), "#00b8a9")
+
+        // Clearing with nil restores the configured light/dark tint.
+        XCTAssertTrue(CraftTintColorController.set(nil))
+        let expectedConfigHex = CraftInterfaceStyleController.currentName() == "dark" ? "#f59e0b" : "#1d4ed8"
+        XCTAssertEqual(CraftTintColorController.currentHex(), expectedConfigHex)
+    }
+
+    func testPresenterDefersPresentationWhileModalIsDismissing() async throws {
+        // Reproduces craft#697: dismissing a sheet and immediately presenting
+        // a share sheet, alert, or browser while UIKit is mid-dismissal must
+        // defer until dismissal finishes instead of silently dropping it.
+        let modal = UIViewController()
+        modal.modalPresentationStyle = .pageSheet
+        modal.view.backgroundColor = .systemBackground
+        shell.present(modal, animated: false)
+        await displayWait("initial modal is presented") {
+            self.shell.presentedViewController === modal && !modal.isBeingPresented
+        }
+
+        // Start an animated dismissal, then immediately ask CraftPresenter to
+        // present the follow-up controller in the same turn.
+        shell.dismiss(animated: true)
+        XCTAssertTrue(modal.isBeingDismissed, "dismiss(animated: true) should enter isBeingDismissed synchronously")
+
+        let followUp = UIViewController()
+        followUp.modalPresentationStyle = .pageSheet
+        followUp.view.backgroundColor = .systemGroupedBackground
+        var failed = false
+        let accepted = CraftPresenter.present(followUp, from: modal.view, root: shell) {
+            failed = true
+        }
+        XCTAssertTrue(accepted, "CraftPresenter must accept presentation while a modal is dismissing")
+
+        await displayWait("deferred follow-up controller presents after dismissal") {
+            self.shell.presentedViewController === followUp && !followUp.isBeingPresented
+        }
+        XCTAssertFalse(failed)
+
+        shell.dismiss(animated: false)
+        await displayWait("follow-up controller dismissed") {
+            self.shell.presentedViewController == nil
+        }
+    }
+
+    func testNonRootSafeAreaViewWrappingScrollViewSettlesWithoutLayoutLoop() async throws {
+        // Reproduces craft#692: a non-root SafeAreaView wrapping a ScrollView
+        // inside a plain root View must not oscillate rootStack between safe-area
+        // and edge-to-edge constraints on every viewDidLayoutSubviews pass.
+        let nav = try XCTUnwrap(stack("/"))
+        let screen = try XCTUnwrap(nav.topViewController as? CraftNativeScreenController)
+        screen.render([
+            "id": "root-view",
+            "type": "View",
+            "style": ["flex": 1, "flexDirection": "column"],
+            "children": [[
+                "id": "inner-safe-area",
+                "type": "SafeAreaView",
+                "style": ["flex": 1, "flexDirection": "column"],
+                "children": [[
+                    "id": "nested-scroll",
+                    "type": "ScrollView",
+                    "props": ["testID": "nested-safe-scroll"],
+                    "style": ["flex": 1],
+                    "children": (0..<30).map { ["id": "row-\($0)", "type": "Text", "props": ["text": "Row \($0)"]] },
+                ]],
+            ]],
+        ])
+        await renderFrames()
+        await renderFrames()
+
+        func findScroll(_ view: UIView) -> UIScrollView? {
+            if let scroll = view as? UIScrollView, scroll.accessibilityIdentifier == "nested-safe-scroll" { return scroll }
+            for child in view.subviews {
+                if let match = findScroll(child) { return match }
+            }
+            return nil
+        }
+        let scroll = try XCTUnwrap(findScroll(screen.view))
+        XCTAssertGreaterThan(scroll.bounds.height, 100, "nested ScrollView should keep a positive laid-out height")
+        XCTAssertEqual(scroll.contentInsetAdjustmentBehavior, .never, "non-root SafeAreaView subtree should stay inside the safe area")
+
+        let passesAfterSettle = screen.layoutPassCount
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(
+            screen.layoutPassCount,
+            passesAfterSettle,
+            "non-root SafeAreaView wrapping ScrollView triggered repeated viewDidLayoutSubviews passes (\(screen.layoutPassCount - passesAfterSettle) extra)"
+        )
     }
 }
 

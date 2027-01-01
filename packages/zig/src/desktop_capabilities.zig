@@ -268,25 +268,70 @@ pub fn isPathWithinRoot(root: []const u8, candidate: []const u8) bool {
 
 /// Resolve a filesystem path via libc `realpath` when available, falling back
 /// to resolving the nearest existing ancestor + remaining normalized suffix
-/// (so creating a new file inside an allowed directory works safely while
-/// still defeating symlink escapes).
+/// while still chasing symlinks (including dangling symlinks) so creating a new
+/// file inside an allowed directory works safely without escaping `fs_roots`.
 pub fn resolveCanonicalPath(allocator: std.mem.Allocator, path: []const u8) ![]u8 {
+    return resolveCanonicalPathDepth(allocator, path, 0);
+}
+
+fn resolveCanonicalPathDepth(allocator: std.mem.Allocator, path: []const u8, depth: u8) anyerror![]u8 {
+    if (depth > 40) return error.InvalidPath;
     if (path.len == 0 or std.mem.indexOfScalar(u8, path, 0) != null) return error.InvalidPath;
 
     if (builtin.os.tag == .macos or builtin.os.tag == .linux) {
         if (realpathAlloc(allocator, path)) |resolved| {
             return resolved;
         }
-        // Target may not exist yet (e.g. writeFile / mkdir). Walk up to the
-        // nearest existing parent directory and resolve it via realpath.
-        const norm = try normalizeLexicalPath(allocator, path);
-        defer allocator.free(norm);
+        // Target (or a symlink target) may not exist yet. First normalize lexically
+        // and anchor relative paths against realpath(".").
+        const norm_rel = try normalizeLexicalPath(allocator, path);
+        defer allocator.free(norm_rel);
 
-        var split_idx = norm.len;
+        const abs_norm = if (norm_rel.len > 0 and norm_rel[0] == '/')
+            try allocator.dupe(u8, norm_rel)
+        else blk: {
+            const cwd_real = realpathAlloc(allocator, ".") orelse return error.InvalidPath;
+            defer allocator.free(cwd_real);
+            const joined = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ std.mem.trimEnd(u8, cwd_real, "/"), norm_rel });
+            defer allocator.free(joined);
+            break :blk try normalizeLexicalPath(allocator, joined);
+        };
+        defer allocator.free(abs_norm);
+
+        // Walk prefixes from root so any symlink component (including a dangling
+        // symlink whose target does not yet exist) is expanded and re-resolved.
+        var cursor: usize = 1;
+        while (cursor <= abs_norm.len) {
+            const next_slash = std.mem.indexOfScalarPos(u8, abs_norm, cursor, '/') orelse abs_norm.len;
+            const prefix = abs_norm[0..next_slash];
+            if (readlinkAlloc(allocator, prefix)) |link_target| {
+                defer allocator.free(link_target);
+                const rest = if (next_slash < abs_norm.len) abs_norm[next_slash + 1 ..] else "";
+                const parent_slash = std.mem.lastIndexOfScalar(u8, prefix, '/') orelse 0;
+                const parent_dir = if (parent_slash == 0) "/" else prefix[0..parent_slash];
+                const expanded = if (link_target.len > 0 and link_target[0] == '/')
+                    (if (rest.len > 0)
+                        try std.fmt.allocPrint(allocator, "{s}/{s}", .{ std.mem.trimEnd(u8, link_target, "/"), rest })
+                    else
+                        try allocator.dupe(u8, link_target))
+                else
+                    (if (rest.len > 0)
+                        try std.fmt.allocPrint(allocator, "{s}/{s}/{s}", .{ std.mem.trimEnd(u8, parent_dir, "/"), link_target, rest })
+                    else
+                        try std.fmt.allocPrint(allocator, "{s}/{s}", .{ std.mem.trimEnd(u8, parent_dir, "/"), link_target }));
+                defer allocator.free(expanded);
+                return resolveCanonicalPathDepth(allocator, expanded, depth + 1);
+            }
+            if (next_slash == abs_norm.len) break;
+            cursor = next_slash + 1;
+        }
+
+        // No dangling symlink found; resolve nearest existing parent via realpath.
+        var split_idx = abs_norm.len;
         while (split_idx > 0) {
-            if (std.mem.lastIndexOfScalar(u8, norm[0..split_idx], '/')) |slash| {
-                const parent = if (slash == 0) "/" else norm[0..slash];
-                const suffix = norm[slash + 1 ..];
+            if (std.mem.lastIndexOfScalar(u8, abs_norm[0..split_idx], '/')) |slash| {
+                const parent = if (slash == 0) "/" else abs_norm[0..slash];
+                const suffix = abs_norm[slash + 1 ..];
                 if (realpathAlloc(allocator, parent)) |resolved_parent| {
                     defer allocator.free(resolved_parent);
                     if (suffix.len == 0) return allocator.dupe(u8, resolved_parent);
@@ -298,13 +343,7 @@ pub fn resolveCanonicalPath(allocator: std.mem.Allocator, path: []const u8) ![]u
                 break;
             }
         }
-        // Relative path whose parent wasn't absolute: resolve "." and join.
-        if (realpathAlloc(allocator, ".")) |cwd_real| {
-            defer allocator.free(cwd_real);
-            const joined = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ std.mem.trimEnd(u8, cwd_real, "/"), norm });
-            defer allocator.free(joined);
-            return normalizeLexicalPath(allocator, joined);
-        }
+        return allocator.dupe(u8, abs_norm);
     } else if (builtin.os.tag == .windows) {
         if (windowsFullPathAlloc(allocator, path)) |full| {
             defer allocator.free(full);
@@ -317,7 +356,18 @@ pub fn resolveCanonicalPath(allocator: std.mem.Allocator, path: []const u8) ![]u
 }
 
 extern "c" fn realpath(path: [*:0]const u8, resolved_path: ?[*]u8) ?[*:0]u8;
+extern "c" fn readlink(path: [*:0]const u8, buf: [*]u8, bufsiz: usize) isize;
 extern "c" fn free(ptr: ?*anyopaque) void;
+
+fn readlinkAlloc(allocator: std.mem.Allocator, path: []const u8) ?[]u8 {
+    const path_z = @import("memory.zig").dupeZ(allocator, u8, path) catch return null;
+    defer allocator.free(path_z);
+    var buf: [4096]u8 = undefined;
+    const n = readlink(path_z.ptr, &buf, buf.len);
+    if (n < 0) return null;
+    const len: usize = @intCast(n);
+    return allocator.dupe(u8, buf[0..len]) catch null;
+}
 
 extern "kernel32" fn GetFullPathNameW(
     lpFileName: [*:0]const u16,

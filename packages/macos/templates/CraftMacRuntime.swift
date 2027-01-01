@@ -236,7 +236,7 @@ final class CraftMacScriptThread: Thread {
 final class CraftMacRuntime {
     /// What this host offers a screen. `web` (tabs in a `<WebView>`) only in a build made with `webkit: true`.
     static var capabilities: [String] {
-        var list = ["desktop", "toolbar", "popover", "fontPanel", "statusItem", "globalShortcuts", "navigation", "browser", "share", "fetch", "eventStream", "webSocket", "storage", "secureStorage", "secureStorageSetIfAbsent", "snapshots", "crypto", "clipboard", "dialog", "linking", "haptics", "animation", "animationTimeline", "power", "window", "preloadWindow"]
+        var list = ["desktop", "toolbar", "popover", "fontPanel", "statusItem", "globalShortcuts", "navigation", "browser", "share", "fetch", "eventStream", "webSocket", "storage", "secureStorage", "secureStorageSetIfAbsent", "snapshots", "crypto", "clipboard", "dialog", "linking", "haptics", "animation", "animationTimeline", "power", "window", "preloadWindow", "renderSurface"]
         #if CRAFT_AUDIO
         list.append("audio")
         #endif
@@ -254,6 +254,15 @@ final class CraftMacRuntime {
         #endif
         return list
     }
+    private static let instanceLock = NSLock()
+    private static var nextInstanceId = 0
+    private static func allocateInstanceId() -> Int {
+        instanceLock.lock()
+        defer { instanceLock.unlock() }
+        nextInstanceId += 1
+        return nextInstanceId
+    }
+    let instanceId: Int = CraftMacRuntime.allocateInstanceId()
     let route: String
     let routeURL: String?
     let network: CraftMacNetwork
@@ -315,6 +324,13 @@ final class CraftMacRuntime {
     private var stopped = false
     // Main thread only.
     private(set) weak var scene: CraftMacScene?
+    /// Thread-safe bridge to the attached renderer's RenderSurfaces registry (#578).
+    private let renderSurfacesLock = NSLock()
+    private weak var activeRenderSurfaces: CraftMacRenderSurfaces?
+    private func currentRenderSurfaces() -> CraftMacRenderSurfaces? {
+        renderSurfacesLock.lock(); defer { renderSurfacesLock.unlock() }
+        return activeRenderSurfaces
+    }
     /// What the screen drew or asked of AppKit before its window existed, done when it attaches.
     private var held: [() -> Void] = []
     /// The screen's first tree is in its views; `whenDrawn` work waits for it.
@@ -424,8 +440,10 @@ final class CraftMacRuntime {
         context.setObject(updaterCall, forKeyedSubscript: "craftNativeUpdater" as NSString)
         let fontPanelCall: @convention(block) (String, String, Int) -> Void = { [weak self] method, optionsJSON, callId in
             guard let self else { return }
-            DispatchQueue.main.async {
-                self.whenAttached {
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.whenAttached { [weak self] in
+                    guard let self else { return }
                     let parsed = (try? JSONSerialization.jsonObject(with: Data(optionsJSON.utf8))) as? [String: Any] ?? [:]
                     switch method {
                     case "open":
@@ -466,6 +484,87 @@ final class CraftMacRuntime {
         context.setObject(snapshotRemove, forKeyedSubscript: "craftNativeSnapshotRemove" as NSString)
         context.setObject(snapshotClear, forKeyedSubscript: "craftNativeSnapshotClear" as NSString)
         context.setObject(snapshotKeys, forKeyedSubscript: "craftNativeSnapshotKeys" as NSString)
+        // `craft.renderSurface.present(surface, pixels, width, height)` & `presentRegion` (#578):
+        // copies 0xAARRGGBB Uint32Array words directly out of the ZigJS typed array buffer without JSON serialization.
+        let presentSurface: @convention(block) (ZigJSValue, ZigJSValue, ZigJSValue, ZigJSValue) -> Any = { [weak self] name, pixels, width, height in
+            guard let context = ZigJSContext.current() else { return false }
+            func raise(_ code: String, _ message: String) -> Any {
+                let error = ZigJSValue(newErrorFromMessage: "\(code): \(message)", in: context)
+                error?.setValue(code, forProperty: "code")
+                context.exception = error
+                return NSNull()
+            }
+            func typeError(_ message: String) -> Any {
+                context.exception = context.objectForKeyedSubscript("TypeError")?.construct(withArguments: [message])
+                return NSNull()
+            }
+            guard name.isString, let key = name.toString(), !key.isEmpty else { return typeError("renderSurface.present needs a surface name") }
+            let side = Double(CraftMacRenderSurfaceView.maximumSide)
+            guard width.isNumber, height.isNumber else { return typeError("renderSurface.present needs a width and a height") }
+            let w = width.toDouble(), h = height.toDouble()
+            guard w.isFinite, h.isFinite, w >= 1, h >= 1, w <= side, h <= side, w.rounded() == w, h.rounded() == h else {
+                return typeError("renderSurface.present needs a whole width and height from 1 to 8192")
+            }
+            let ctx = context.jsGlobalContextRef
+            var exception: JSValueRef?
+            guard JSValueGetTypedArrayType(ctx, pixels.jsValueRef, &exception) == kJSTypedArrayTypeUint32Array,
+                  let array = JSValueToObject(ctx, pixels.jsValueRef, &exception) else {
+                return typeError("renderSurface.present needs a Uint32Array of 0xAARRGGBB words")
+            }
+            let count = JSObjectGetTypedArrayLength(ctx, array, &exception)
+            guard count >= Int(w) * Int(h) else {
+                return typeError("renderSurface.present was given \(count) words; \(Int(w)) by \(Int(h)) needs \(Int(w) * Int(h))")
+            }
+            guard let surface = self?.currentRenderSurfaces()?.view(key) else {
+                return raise("NOT_FOUND", "No RenderSurface named \(key) on this screen")
+            }
+            guard let buffer = JSObjectGetTypedArrayBytesPtr(ctx, array, &exception) else {
+                return typeError("renderSurface.present could not read its pixels")
+            }
+            let offset = JSObjectGetTypedArrayByteOffset(ctx, array, &exception)
+            return surface.submit(.init(words: Data(bytes: buffer.advanced(by: offset), count: Int(w) * Int(h) * 4), width: Int(w), height: Int(h)))
+        }
+        let presentSurfaceRegion: @convention(block) (ZigJSValue, ZigJSValue, ZigJSValue, ZigJSValue, ZigJSValue, ZigJSValue) -> Any = { [weak self] name, pixels, xVal, yVal, width, height in
+            guard let context = ZigJSContext.current() else { return false }
+            func raise(_ code: String, _ message: String) -> Any {
+                let error = ZigJSValue(newErrorFromMessage: "\(code): \(message)", in: context)
+                error?.setValue(code, forProperty: "code")
+                context.exception = error
+                return NSNull()
+            }
+            func typeError(_ message: String) -> Any {
+                context.exception = context.objectForKeyedSubscript("TypeError")?.construct(withArguments: [message])
+                return NSNull()
+            }
+            guard name.isString, let key = name.toString(), !key.isEmpty else { return typeError("renderSurface.presentRegion needs a surface name") }
+            guard xVal.isNumber, yVal.isNumber, width.isNumber, height.isNumber else { return typeError("renderSurface.presentRegion needs x, y, width, and height") }
+            let x = xVal.toDouble(), y = yVal.toDouble(), w = width.toDouble(), h = height.toDouble()
+            let side = Double(CraftMacRenderSurfaceView.maximumSide)
+            guard x.isFinite, y.isFinite, w.isFinite, h.isFinite, x >= 0, y >= 0, w >= 1, h >= 1, w <= side, h <= side,
+                  x.rounded() == x, y.rounded() == y, w.rounded() == w, h.rounded() == h else {
+                return typeError("renderSurface.presentRegion bounds must be valid non-negative integers")
+            }
+            let ctx = context.jsGlobalContextRef
+            var exception: JSValueRef?
+            guard JSValueGetTypedArrayType(ctx, pixels.jsValueRef, &exception) == kJSTypedArrayTypeUint32Array,
+                  let array = JSValueToObject(ctx, pixels.jsValueRef, &exception) else {
+                return typeError("renderSurface.presentRegion needs a Uint32Array of 0xAARRGGBB words")
+            }
+            let count = JSObjectGetTypedArrayLength(ctx, array, &exception)
+            guard count >= Int(w) * Int(h) else {
+                return typeError("renderSurface.presentRegion was given \(count) words; \(Int(w)) by \(Int(h)) needs \(Int(w) * Int(h))")
+            }
+            guard let surface = self?.currentRenderSurfaces()?.view(key) else {
+                return raise("NOT_FOUND", "No RenderSurface named \(key) on this screen")
+            }
+            guard let buffer = JSObjectGetTypedArrayBytesPtr(ctx, array, &exception) else {
+                return typeError("renderSurface.presentRegion could not read its pixels")
+            }
+            let offset = JSObjectGetTypedArrayByteOffset(ctx, array, &exception)
+            return surface.submitRegion(Data(bytes: buffer.advanced(by: offset), count: Int(w) * Int(h) * 4), x: Int(x), y: Int(y), width: Int(w), height: Int(h))
+        }
+        context.setObject(presentSurface, forKeyedSubscript: "craftNativeRenderSurfacePresent" as NSString)
+        context.setObject(presentSurfaceRegion, forKeyedSubscript: "craftNativeRenderSurfacePresentRegion" as NSString)
         context.setObject(post, forKeyedSubscript: "craftNativePostMessage" as NSString)
         if CraftTrace.enabled {
             context.setObject(tracePost, forKeyedSubscript: "craftNativeTracePost" as NSString)
@@ -494,6 +593,10 @@ final class CraftMacRuntime {
             : function(text) { craftNativePostMessage(text); };
         __stxNativeBridge.onMessage = function(callback) { globalThis.__stxNativeCallback = callback; };
         globalThis.craft = globalThis.craft || {};
+        craft.renderSurface = {
+            present: function(surface, pixels, width, height) { return craftNativeRenderSurfacePresent(surface, pixels, width, height); },
+            presentRegion: function(surface, pixels, x, y, width, height) { return craftNativeRenderSurfacePresentRegion(surface, pixels, x, y, width, height); }
+        };
         craft.storage = {
             getSync: function(key) { var raw = craftNativeStorageGet(String(key)); if (raw === null || raw === undefined) return null; try { return JSON.parse(raw); } catch (e) { return raw; } },
             setSync: function(key, value) { craftNativeStorageSet(String(key), JSON.stringify(value === undefined ? null : value)); }
@@ -619,6 +722,12 @@ final class CraftMacRuntime {
                 intervals.set(id, setTimeout(tick, Math.max(1, Number(delay) || 0))); return id;
             };
             globalThis.clearInterval = function(id) { clearTimeout(intervals.get(id)); intervals.delete(id); };
+            if (typeof globalThis.requestAnimationFrame !== 'function') {
+                globalThis.requestAnimationFrame = function(callback) {
+                    return setTimeout(function() { if (typeof callback === 'function') callback(Date.now()); }, 16);
+                };
+                globalThis.cancelAnimationFrame = function(id) { clearTimeout(id); };
+            }
         })();
         """)
     }
@@ -626,11 +735,19 @@ final class CraftMacRuntime {
     /// Evaluates the screen's bundle on its thread, knowing the window's content size first: `md:`/`lg:`
     /// classes and `matchMedia` are right on the first frame, before the window exists.
     func load(_ bundle: String, viewport: CGSize) {
+        load(scripts: [bundle], viewport: viewport)
+    }
+
+    /// Evaluates one or more scripts in order (e.g. a shared runtime prelude followed by a route bundle).
+    func load(scripts: [String], viewport: CGSize) {
         thread.run {
             guard let context = self.context else { return }
             context.evaluateScript("__stxNativeBridge.viewportWidth = \(Double(viewport.width)); __stxNativeBridge.viewportHeight = \(Double(viewport.height));")
             self.startProfileIfAsked()
-            CraftTrace.span("bundle evaluated") { context.evaluateScript(bundle); ZJSContextRunMicrotasks(context) }
+            CraftTrace.span("bundle evaluated") {
+                for script in scripts where !script.isEmpty { context.evaluateScript(script) }
+                ZJSContextRunMicrotasks(context)
+            }
         }
     }
 
@@ -645,6 +762,7 @@ final class CraftMacRuntime {
     /// deliveries from this screen cannot mutate the replacement renderer (#673).
     func detachScene() {
         self.drawingScene?.renderer.finishActiveAnimation()
+        renderSurfacesLock.lock(); activeRenderSurfaces = nil; renderSurfacesLock.unlock()
         self.scene = nil
         self.held.removeAll()
         self.drawn.removeAll()
@@ -654,6 +772,7 @@ final class CraftMacRuntime {
     func attach(_ scene: CraftMacScene) {
         guard !isDisposed, scene.runtime === self else { held.removeAll(); return }
         self.scene = scene
+        renderSurfacesLock.lock(); activeRenderSurfaces = scene.renderer.renderSurfaces; renderSurfacesLock.unlock()
         let waiting = held; held.removeAll()
         for work in waiting {
             guard !isDisposed, self.scene === scene, scene.runtime === self else { break }
@@ -878,15 +997,22 @@ final class CraftMacRuntime {
             guard let tree = payload["document"] as? [String: Any] else { return }
             CraftTrace.span("  native RENDER") {
                 document.replace(with: tree)
-                drawingScene?.renderer.render(tree)
+                drawingScene?.renderer.render(tree, versionOf: document.nodeVersion)
             }
             if !hasDrawn { hasDrawn = true; let waiting = drawn; drawn.removeAll(); waiting.forEach { $0() } }
         case "MUTATE":
-            do { try CraftTrace.span("  native MUTATE \((payload["mutations"] as? [Any])?.count ?? 0)", atLeast: 1) {
+            do { try CraftTrace.span("  native MUTATE \((payload["operations"] as? [Any])?.count ?? 0)", atLeast: 1) {
                 let result = try document.apply(payload)
                 // Drawn where it changed; the whole tree only when the batch reshaped it.
-                if result.requiresFullRender || drawingScene?.renderer.update(result.affectedNodeIds, parentOf: document.parentId(of:), node: document.node) != true,
-                   let tree = result.document { drawingScene?.renderer.render(tree) }
+                if result.requiresFullRender || drawingScene?.renderer.update(
+                    result.affectedNodeIds,
+                    parentOf: document.parentId(of:),
+                    node: document.node,
+                    versionOf: document.nodeVersion,
+                    childIdsOf: document.childIds(of:),
+                    shallowNode: document.shallowNode
+                ) != true,
+                   let tree = result.document { drawingScene?.renderer.render(tree, versionOf: document.nodeVersion) }
                 send("MUTATION_ACK", ["version": 1, "batchId": result.batchId, "revision": result.revision])
             } } catch let error as CraftNativeMutationFailure {
                 send("MUTATION_ERROR", ["version": 1, "batchId": payload["batchId"] ?? "", "code": error.code, "message": error.message])

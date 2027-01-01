@@ -9942,7 +9942,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         CraftInterfaceStyleController.apply(to: self, config: config)
         navigationItem.title = routeName ?? config.appName
         view.backgroundColor = config.resolvedBackgroundColor
-        if let tint = config.tintColor.flatMap({ UIColor(hex: $0) }) { view.tintColor = tint }
+        if let tint = CraftTintColorController.color(for: config) { view.tintColor = tint }
         rootStack.axis = .vertical
         rootStack.alignItems = "stretch"
         rootStack.translatesAutoresizingMaskIntoConstraints = false
@@ -10295,8 +10295,13 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         node.children.forEach { refreshTraitDefaults(in: $0) }
     }
 
+    /// Counts layout passes so unit tests can verify constraint tracking settles
+    /// without oscillating across viewDidLayoutSubviews calls.
+    private(set) var layoutPassCount = 0
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        layoutPassCount += 1
         // Containment, bar visibility and accessory insets can change after
         // rendering. Recheck once the scroll viewport has its actual frame.
         trackContentScrollView()
@@ -10914,6 +10919,26 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
             DispatchQueue.main.sync { value = CraftInterfaceStyleController.currentName() }
             return value
         }
+        let setTintColor: @convention(block) (JSValue?) -> Bool = { value in
+            let parsed: String?
+            if value == nil || value!.isNull || value!.isUndefined {
+                parsed = nil
+            } else if value!.isString {
+                parsed = value!.toString()
+            } else {
+                return false
+            }
+            if Thread.isMainThread { return CraftTintColorController.set(parsed) }
+            var accepted = false
+            DispatchQueue.main.sync { accepted = CraftTintColorController.set(parsed) }
+            return accepted
+        }
+        let getTintColor: @convention(block) () -> String? = {
+            if Thread.isMainThread { return CraftTintColorController.currentHex() }
+            var value: String?
+            DispatchQueue.main.sync { value = CraftTintColorController.currentHex() }
+            return value
+        }
         let setOptions: @convention(block) (String) -> Void = { [weak self] json in
             guard let data = json.data(using: .utf8),
                   let options = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
@@ -10928,6 +10953,8 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         jsContext.setObject(secureGet, forKeyedSubscript: "craftNativeSecureGet" as NSString)
         jsContext.setObject(setAppearance, forKeyedSubscript: "craftNativeSetAppearance" as NSString)
         jsContext.setObject(getAppearance, forKeyedSubscript: "craftNativeGetAppearance" as NSString)
+        jsContext.setObject(setTintColor, forKeyedSubscript: "craftNativeSetTintColor" as NSString)
+        jsContext.setObject(getTintColor, forKeyedSubscript: "craftNativeGetTintColor" as NSString)
         jsContext.setObject(setOptions, forKeyedSubscript: "craftNativeSetOptions" as NSString)
         // Older native bundles call the page-shaped `craft.dialog` API
         // directly. Keep that API backed by the same capability protocol as
@@ -11396,7 +11423,21 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
                         }
                         return Promise.resolve();
                     },
-                    getAppearance: function() { return Promise.resolve(craftNativeGetAppearance()); }
+                    getAppearance: function() { return Promise.resolve(craftNativeGetAppearance()); },
+                    setTintColor: function(value) {
+                        if (value !== null && value !== undefined && typeof value !== 'string') {
+                            return Promise.reject(new TypeError('craft.app.setTintColor needs a color string or null'));
+                        }
+                        var normalized = (value === null || value === undefined) ? null : String(value);
+                        if (!craftNativeSetTintColor(normalized)) {
+                            return Promise.reject(new Error('craft.app.setTintColor needs a valid CSS or hex color, or null'));
+                        }
+                        return Promise.resolve();
+                    },
+                    getTintColor: function() {
+                        var value = craftNativeGetTintColor();
+                        return Promise.resolve(value === undefined ? null : value);
+                    }
                 });
                 // The signed-in account (CraftSession): the token under
                 // `sessionTokenKey`, and each change of it, which the host
@@ -12150,6 +12191,12 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
             if let list = node.view as? CraftNativeFlatList {
                 return list.isScrollEnabled && (list.collectionViewLayout as? UICollectionViewFlowLayout)?.scrollDirection != .horizontal ? node : nil
             }
+            // A non-root SafeAreaView owns safe-area padding for its subtree.
+            // Walking past it into its child ScrollView would pull rootStack
+            // under the status bar, giving the SafeAreaView non-zero top
+            // safe-area padding, which pushes the ScrollView down and flips
+            // rootStack back inside the safe area on the next layout pass (#692).
+            if node !== renderedRoot, node.view is CraftNativeSafeAreaView { return nil }
             guard paddingInsets(node.style).top == 0,
                   let index = node.children.firstIndex(where: { $0.type != "Modal" && !$0.view.isHidden && $0.view.bounds.height > 0 }) else { return nil }
             for skipped in node.children[..<index] where skipped.type != "Modal" && !skipped.view.isHidden {
@@ -12157,8 +12204,17 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
             }
             return leading(node.children[index])
         }
+        func hasNonRootSafeAreaAncestor(_ target: UIView) -> Bool {
+            var ancestor = target.superview
+            while let current = ancestor, current !== renderedRoot.view, current !== rootStack {
+                if current is CraftNativeSafeAreaView { return true }
+                ancestor = current.superview
+            }
+            return false
+        }
         let scroll = find(renderedRoot)
         let leadingScroll = leading(renderedRoot)
+        let wrappedInNonRootSafeArea = scroll.map(hasNonRootSafeAreaAncestor) ?? false
         // The leading scroll view owns the top inset; the empty SafeAreaViews
         // it passed give theirs up, and get it back when it no longer leads
         // (the header gained content, or the scroll view left the screen).
@@ -12182,8 +12238,10 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         // in the bar's space. So does a screen that starts with its scroll
         // view: its content scrolls up under the bar behind iOS's scroll edge
         // effect, rather than over the bar's back button. Other screens stay
-        // inside the safe area.
-        let edgeToEdge = scroll != nil && (prefersLargeTitle == true || scroll === leadingScroll?.view)
+        // inside the safe area. A scroll view wrapped in a non-root
+        // SafeAreaView stays inside the safe area on both edges so the child
+        // SafeAreaView does not oscillate rootStack constraints (#692).
+        let edgeToEdge = scroll != nil && !wrappedInNonRootSafeArea && (prefersLargeTitle == true || scroll === leadingScroll?.view)
         let fullEdgeToEdge = rootIsSafeAreaView || contentEdgeToEdge
         let topEdgeToEdge = fullEdgeToEdge || edgeToEdge
         // Bottom clearance does not depend on the leading-scroll rule for
@@ -12195,7 +12253,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         // Use UIKit's automatic inset for tab/accessory clearance, rather
         // than adding a second explicit inset (also owned by keyboard code).
         var tabbedScroll = false
-        if let scroll, scroll.bounds.height > 0,
+        if let scroll, !wrappedInNonRootSafeArea, scroll.bounds.height > 0,
            let tabBar = tabBarController?.tabBar, !tabBar.isHidden, tabBar.alpha > 0,
            let window = view.window, tabBar.window === window,
            tabBar.convert(tabBar.bounds, to: view).intersects(view.bounds) {
@@ -12448,6 +12506,14 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
                 self?.sendAppearance()
             })
         }
+        lifecycleObservers.append(NotificationCenter.default.addObserver(
+            forName: .craftTintColorChanged,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.view.tintColor = CraftTintColorController.color(for: self.config)
+        })
         // The app script has no screen for the keyboard to cover.
         if !isAppScript {
             lifecycleObservers.append(NotificationCenter.default.addObserver(

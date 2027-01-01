@@ -36,12 +36,29 @@ enum CraftPresenter {
     }
 
     /// The controller on top of everything already presented.
-    static func topViewController() -> UIViewController? {
-        var top = keyWindow()?.rootViewController
+    static func topViewController(from root: UIViewController? = nil) -> UIViewController? {
+        var top = root ?? keyWindow()?.rootViewController
         while let presented = top?.presentedViewController, !presented.isBeingDismissed {
             top = presented
         }
         return top
+    }
+
+    /// True when `top` (or an ancestor/dismissing child) is currently inside a
+    /// UIKit transition that would cause an immediate `present(_:animated:)`
+    /// call to be dropped.
+    private static func activeTransition(for top: UIViewController) -> (inFlight: Bool, coordinator: UIViewControllerTransitionCoordinator?) {
+        if let presented = top.presentedViewController, presented.isBeingDismissed {
+            return (true, presented.transitionCoordinator ?? top.transitionCoordinator)
+        }
+        var cursor: UIViewController? = top
+        while let node = cursor {
+            if node.isBeingPresented || node.isBeingDismissed || node.transitionCoordinator != nil {
+                return (true, node.transitionCoordinator)
+            }
+            cursor = node.parent
+        }
+        return (false, nil)
     }
 
     /// Present over whatever is on screen. A controller that shows as a
@@ -50,6 +67,13 @@ enum CraftPresenter {
     /// arrow; iPadOS raises an exception for a popover with neither. False
     /// when nothing can present, so the caller answers rather than waiting.
     ///
+    /// When the top controller is mid-dismissal or mid-transition (for example,
+    /// opening a share sheet immediately after dismissing a modal), UIKit
+    /// silently drops synchronous `present(_:animated:)` calls. Wait for the
+    /// active transition to finish and re-resolve the top controller before
+    /// presenting; invoke `onFailure` on the main queue if a deferred
+    /// presentation still cannot occur.
+    ///
     /// Only where the presentation really is a popover. A `.actionSheet`
     /// always carries a `popoverPresentationController`, phone included, and
     /// from iOS 26 configuring it is enough to make the phone present the
@@ -57,20 +81,71 @@ enum CraftPresenter {
     /// as UIKit never draws one in a popover. A compact screen is left alone
     /// and gets the standard sheet, with its Cancel.
     @discardableResult
-    static func present(_ controller: UIViewController, from view: UIView?, anchor: CGRect? = nil) -> Bool {
-        guard let top = topViewController() else { return false }
-        let asPopover = (view ?? top.view)?.traitCollection.horizontalSizeClass == .regular
-        if asPopover, let popover = controller.popoverPresentationController {
-            let source = view ?? top.view!
-            popover.sourceView = source
-            if let anchor {
-                popover.sourceRect = anchor
+    static func present(
+        _ controller: UIViewController,
+        from view: UIView?,
+        anchor: CGRect? = nil,
+        root: UIViewController? = nil,
+        onFailure: (() -> Void)? = nil
+    ) -> Bool {
+        guard let initialTop = topViewController(from: root) else { return false }
+        let passedAnchorView = view != nil
+        weak var anchorView = view
+        weak var explicitRoot = root
+
+        func presentNow(on top: UIViewController) {
+            guard controller.presentingViewController == nil else { return }
+            let attachedAnchor = (anchorView?.window != nil) ? anchorView : nil
+            let asPopover = (attachedAnchor ?? top.view)?.traitCollection.horizontalSizeClass == .regular
+            if asPopover, let popover = controller.popoverPresentationController {
+                let source = attachedAnchor ?? top.view!
+                popover.sourceView = source
+                if let anchor, (!passedAnchorView || attachedAnchor != nil) {
+                    popover.sourceRect = anchor
+                } else {
+                    popover.sourceRect = CGRect(x: source.bounds.midX, y: source.bounds.midY, width: 0, height: 0)
+                    popover.permittedArrowDirections = []
+                }
+            }
+            top.present(controller, animated: true)
+        }
+
+        let initialTransition = activeTransition(for: initialTop)
+        if !initialTransition.inFlight {
+            presentNow(on: initialTop)
+            return true
+        }
+
+        let maxAttempts = 30
+        func retry(attempt: Int) {
+            guard attempt < maxAttempts,
+                  let top = topViewController(from: explicitRoot) else {
+                onFailure?()
+                return
+            }
+            let state = activeTransition(for: top)
+            if !state.inFlight {
+                presentNow(on: top)
+                return
+            }
+            if let coordinator = state.coordinator {
+                coordinator.animate(alongsideTransition: nil) { _ in
+                    DispatchQueue.main.async { retry(attempt: attempt + 1) }
+                }
+            } else if attempt == 0 {
+                DispatchQueue.main.async { retry(attempt: attempt + 1) }
             } else {
-                popover.sourceRect = CGRect(x: source.bounds.midX, y: source.bounds.midY, width: 0, height: 0)
-                popover.permittedArrowDirections = []
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { retry(attempt: attempt + 1) }
             }
         }
-        top.present(controller, animated: true)
+
+        if let coordinator = initialTransition.coordinator {
+            coordinator.animate(alongsideTransition: nil) { _ in
+                DispatchQueue.main.async { retry(attempt: 0) }
+            }
+        } else {
+            DispatchQueue.main.async { retry(attempt: 0) }
+        }
         return true
     }
 
@@ -252,7 +327,7 @@ enum CraftDialogs {
     static func alert(_ body: [String: Any], from view: UIView?, completion: @escaping () -> Void) {
         let alert = UIAlertController(title: text(body, "title"), message: text(body, "message"), preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: text(body, "okLabel") ?? CraftPresenter.systemString("OK"), style: .default) { _ in completion() })
-        if !CraftPresenter.present(alert, from: view) { completion() }
+        if !CraftPresenter.present(alert, from: view, onFailure: completion) { completion() }
     }
 
     /// True when the person confirmed. `destructive` paints the confirming
@@ -266,7 +341,7 @@ enum CraftDialogs {
         ) { _ in completion(true) }
         alert.addAction(confirm)
         alert.preferredAction = body["destructive"] as? Bool == true ? nil : confirm
-        if !CraftPresenter.present(alert, from: view) { completion(false) }
+        if !CraftPresenter.present(alert, from: view, onFailure: { completion(false) }) { completion(false) }
     }
 
     /// The chosen action's id, or nil when the sheet was cancelled. A sheet
@@ -301,7 +376,7 @@ enum CraftDialogs {
         if !hasCancel {
             sheet.addAction(UIAlertAction(title: CraftPresenter.systemString("Cancel"), style: .cancel) { _ in answer(nil) })
         }
-        if !CraftPresenter.present(sheet, from: view, anchor: CraftPresenter.rect(body["anchor"])) { answer(nil) }
+        if !CraftPresenter.present(sheet, from: view, anchor: CraftPresenter.rect(body["anchor"]), onFailure: { answer(nil) }) { answer(nil) }
     }
 }
 
@@ -465,11 +540,13 @@ final class CraftBrowser: NSObject {
         safari.delegate = self
         safariController = safari
         safariCompletion = completion
-        if !CraftPresenter.present(safari, from: view) {
-            safariController = nil
-            safariCompletion = nil
+        let failOpen = { [weak self, weak safari] in
+            guard let self, let safari, self.safariController === safari else { return }
+            self.safariController = nil
+            self.safariCompletion = nil
             completion(["cancelled": true, "error": "Nothing could present the browser"])
         }
+        if !CraftPresenter.present(safari, from: view, onFailure: failOpen) { failOpen() }
     }
 
     private func authenticate(_ url: URL, callbackScheme: String?, completion: @escaping ([String: Any]) -> Void) {

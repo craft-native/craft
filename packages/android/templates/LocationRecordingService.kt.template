@@ -57,7 +57,7 @@ object CraftLocationRecordingStore {
         val temporary = File.createTempFile(".craft-recording-", ".tmp", destination.parentFile)
         try {
             java.io.FileOutputStream(temporary).use { stream -> stream.write(value.toByteArray(Charsets.UTF_8)); stream.fd.sync() }
-            java.nio.file.Files.move(temporary.toPath(), destination.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+            java.nio.file.Files.move(temporary.toPath(), destination.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
         } finally { temporary.delete() }
     }
     private fun expected(options: JSONObject?): String? {
@@ -342,7 +342,7 @@ object CraftLocationRecordingStore {
                 "stopRecording" -> {
                     val stopped = finish(context, options)
                     if (stopped.optString("id") == recordingId(context) && !isActive(context))
-                        context.startService(Intent(context, LocationRecordingService::class.java).setAction(LocationRecordingService.ACTION_STOP).putExtra("recordingId", stopped.optString("id")))
+                        context.stopService(Intent(context, LocationRecordingService::class.java))
                     stopped
                 }
                 "getRecordingState" -> {

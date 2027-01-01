@@ -329,9 +329,22 @@ final class CraftMacFlow: NSView {
     var boxes: [CraftMacBox] = []
     var style: [String: Any] = [:]
     var componentScope = false
+    /// Called when this flow moves into or out of a window so the renderer can link its key-view loop (#700).
+    var onWindowChange: (() -> Void)?
+    /// Set by `CraftMacBox.layout()` immediately after calling `layoutBoxes(in:)` so AppKit's
+    /// follow-up `layout()` call in the same pass does not run `layoutBoxes` a second time.
+    var skipNextLayoutCall = false
     override var isFlipped: Bool { true }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        onWindowChange?()
+    }
     override func layout() {
         super.layout()
+        if skipNextLayoutCall {
+            skipNextLayoutCall = false
+            return
+        }
         layoutBoxes(in: bounds.size)
     }
     func layoutBoxes(in size: CGSize) {
@@ -1012,6 +1025,8 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
     let id: String
     let kind: String
     weak var renderer: CraftMacRenderer?
+    /// Last committed `CraftNativeMutationDocument` subtree version rendered by this box.
+    var renderedVersion: Int?
     var props: [String: Any] = [:], style: [String: Any] = [:], events: [String: String] = [:]
     var flow: CraftMacFlow?
     var control: NSView?
@@ -1078,10 +1093,14 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         pointerDragging = false
         suggestions?.close()
         suggestions = nil
+        fieldFocusObservation = nil
+        observedFocusWindow = nil
+        inputWasFocused = false
         if let well = control as? NSColorWell, well.isActive { well.deactivate() }
         (control as? CraftMacFontPicker)?.teardown()
         (control as? CraftMacSplit)?.teardown()
         (control as? CraftMacTerminalView)?.teardown()
+        (control as? CraftMacRenderSurfaceView)?.teardown()
         #if CRAFT_MAPS
         // Its moves, photo downloads and marker handlers go with it.
         (control as? CraftMacMapView)?.destroy()
@@ -1111,6 +1130,22 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
     /// Re-measures this container at its previously cached keys after a descendant changed.
     /// Returns true when every cached outer size stays identical so ancestors need not re-layout.
     func revalidateCachedMeasurements() -> Bool {
+        // A vertical ScrollView/FlatList/SectionList has a constant outer measurement
+        // independent of its documentView content height; only its inner flow needs layout.
+        if (kind == "ScrollView" || kind == "FlatList" || kind == "SectionList"),
+           !isHorizontalScroll, control is NSScrollView,
+           bounds.width > 0, bounds.height > 0 {
+            flow?.needsLayout = true
+            return true
+        }
+        // A SplitView pane root (whether a plain View or a component wrapper) always
+        // fills its pane's fixed divider-owned bounds; descendant updates inside the
+        // pane cannot change the split's geometry.
+        if control === flow, superview is CraftMacSplitPane,
+           bounds.width > 0, bounds.height > 0 {
+            forgetMeasurements()
+            return true
+        }
         guard let flow, control === flow, componentRoot == nil,
               bounds.width > 0, bounds.height > 0,
               measuredGeneration == CraftMacBox.measureGeneration,
@@ -1129,6 +1164,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         }
         return true
     }
+    private var cachedTextLayout: (text: String, font: NSFont, lines: Int, width: CGFloat, height: CGFloat)?
     private var measuredGeneration = -1
     /// A control's own size (a button, a switch, a picker), asked once rather than at every width the box is
     /// measured at: a button answers through SwiftUI's layout on current macOS. Forgotten with the measurements.
@@ -1150,7 +1186,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         return result
     }
     override var isFlipped: Bool { true }
-    private var isPressable: Bool { ["Pressable", "TouchableOpacity", "TouchableHighlight"].contains(kind) }
+    var isPressable: Bool { ["Pressable", "TouchableOpacity", "TouchableHighlight"].contains(kind) }
     private var isPressDisabled: Bool {
         props["disabled"] as? Bool == true || (props["accessibilityState"] as? [String: Any])?["disabled"] as? Bool == true
     }
@@ -1166,7 +1202,11 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         }
     }
     override func becomeFirstResponder() -> Bool {
-        if isPressable { updatePressFocus(pointer: NSApp.currentEvent?.type == .leftMouseDown) }
+        if isPressable {
+            let pointer = NSApp.currentEvent?.type == .leftMouseDown
+            updatePressFocus(pointer: pointer)
+            if !pointer { scrollToVisible(bounds) }
+        }
         return super.becomeFirstResponder()
     }
     override var focusRingMaskBounds: NSRect { isPressable ? bounds : super.focusRingMaskBounds }
@@ -1305,6 +1345,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             control = well
         case "FontPicker": control = CraftMacFontPicker(box: self)
         case "Terminal": control = CraftMacTerminalView(box: self)
+        case "RenderSurface": control = CraftMacRenderSurfaceView(box: self)
         case "Svg": control = CraftMacSvgView()
         #if CRAFT_MAPS
         case "Map": control = CraftMacMapView(box: self)
@@ -1335,7 +1376,11 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         style = node["style"] as? [String: Any] ?? [:]
         events = node["events"] as? [String: String] ?? [:]
         if panActive && !isPanEnabled { cancelActivePan(handler: previousPanHandler) }
-        isHidden = style["display"] as? String == "none" || props["hidden"] as? Bool == true
+        let nextHidden = style["display"] as? String == "none" || props["hidden"] as? Bool == true
+        if isHidden != nextHidden {
+            isHidden = nextHidden
+            if !nextHidden { needsLayout = true }
+        }
         layer?.borderWidth = number(style["borderWidth"]) ?? 0
         // AppKit views may draw their entire visibleRect, which can extend
         // through adjacent panes on newer macOS releases. Native controls
@@ -1443,8 +1488,8 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             }
         }
         let tooltip = props["tooltip"] as? String ?? props["title"] as? String
-        self.toolTip = tooltip
-        control?.toolTip = tooltip
+        if self.toolTip != tooltip { self.toolTip = tooltip }
+        if let control, control.toolTip != tooltip { control.toolTip = tooltip }
         let size: NSControl.ControlSize
         switch props["controlSize"] as? String {
         case "mini": size = .mini
@@ -1453,40 +1498,52 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         default: size = .regular
         }
         if kind != "Text", let native = control as? NSControl, native.controlSize != size { native.controlSize = size }
-        let fontSize = number(style["fontSize"]) ?? NSFont.systemFontSize(for: size)
-        let weightString = (style["fontWeight"] as? String)?.lowercased() ?? ""
-        let weightValue = number(style["fontWeight"]) ?? CGFloat(Double(weightString) ?? 0)
-        let weight: NSFont.Weight
-        if weightString == "bold" || weightValue >= 700 { weight = .bold }
-        else if weightString == "semibold" || weightValue >= 600 { weight = .semibold }
-        else if weightString == "medium" || weightValue >= 500 { weight = .medium }
-        else if weightString == "light" || (weightValue > 0 && weightValue <= 300) { weight = .light }
-        else { weight = .regular }
-        let family = (style["fontFamily"] as? String)?.lowercased() ?? ""
-        let fontVariant = (style["fontVariant"] as? [String]) ?? []
-        var font: NSFont
-        if family.contains("mono") {
-            font = NSFont.monospacedSystemFont(ofSize: fontSize, weight: weight)
-        } else if fontVariant.contains("tabular-nums") {
-            font = NSFont.monospacedDigitSystemFont(ofSize: fontSize, weight: weight)
-        } else if family == "rounded", let rounded = NSFont.systemFont(ofSize: fontSize, weight: weight).fontDescriptor.withDesign(.rounded) {
-            font = NSFont(descriptor: rounded, size: fontSize) ?? NSFont.systemFont(ofSize: fontSize, weight: weight)
-        } else {
-            font = NSFont.systemFont(ofSize: fontSize, weight: weight)
-        }
-        if (style["fontStyle"] as? String)?.lowercased() == "italic" {
-            font = NSFont(descriptor: font.fontDescriptor.withSymbolicTraits(.italic), size: fontSize) ?? font
+        var resolvedFont: NSFont?
+        func boxFont() -> NSFont {
+            if let cached = resolvedFont { return cached }
+            let fontSize = number(style["fontSize"]) ?? NSFont.systemFontSize(for: size)
+            let weightString = (style["fontWeight"] as? String)?.lowercased() ?? ""
+            let weightValue = number(style["fontWeight"]) ?? CGFloat(Double(weightString) ?? 0)
+            let weight: NSFont.Weight
+            if weightString == "bold" || weightValue >= 700 { weight = .bold }
+            else if weightString == "semibold" || weightValue >= 600 { weight = .semibold }
+            else if weightString == "medium" || weightValue >= 500 { weight = .medium }
+            else if weightString == "light" || (weightValue > 0 && weightValue <= 300) { weight = .light }
+            else { weight = .regular }
+            let family = (style["fontFamily"] as? String)?.lowercased() ?? ""
+            let fontVariant = (style["fontVariant"] as? [String]) ?? []
+            var font: NSFont
+            if family.contains("mono") {
+                font = NSFont.monospacedSystemFont(ofSize: fontSize, weight: weight)
+            } else if fontVariant.contains("tabular-nums") {
+                font = NSFont.monospacedDigitSystemFont(ofSize: fontSize, weight: weight)
+            } else if family == "rounded", let rounded = NSFont.systemFont(ofSize: fontSize, weight: weight).fontDescriptor.withDesign(.rounded) {
+                font = NSFont(descriptor: rounded, size: fontSize) ?? NSFont.systemFont(ofSize: fontSize, weight: weight)
+            } else {
+                font = NSFont.systemFont(ofSize: fontSize, weight: weight)
+            }
+            if (style["fontStyle"] as? String)?.lowercased() == "italic" {
+                font = NSFont(descriptor: font.fontDescriptor.withSymbolicTraits(.italic), size: fontSize) ?? font
+            }
+            resolvedFont = font
+            return font
         }
         if let text = control as? NSTextField, kind == "Text" {
-            text.stringValue = props["text"] as? String ?? nativeText(node)
+            let font = boxFont()
+            let nextText = props["text"] as? String ?? nativeText(node)
+            let nextLines = (props["numberOfLines"] as? NSNumber)?.intValue ?? 0
+            if text.stringValue != nextText || text.font != font || text.maximumNumberOfLines != nextLines {
+                cachedTextLayout = nil
+            }
+            text.stringValue = nextText
             text.font = font; text.textColor = CraftMacColor.parse(style["color"])
             if let line = style["textDecorationLine"] as? String, line == "line-through" || line == "underline" {
                 let attributed = NSMutableAttributedString(string: text.stringValue, attributes: [.font: font, .foregroundColor: CraftMacColor.parse(style["color"]), line == "underline" ? .underlineStyle : .strikethroughStyle: NSUnderlineStyle.single.rawValue])
                 text.attributedStringValue = attributed
             }
             text.alignment = style["textAlign"] as? String == "center" ? .center : style["textAlign"] as? String == "right" ? .right : .left
-            text.maximumNumberOfLines = (props["numberOfLines"] as? NSNumber)?.intValue ?? 0
-            text.lineBreakMode = text.maximumNumberOfLines == 1 ? .byTruncatingTail : .byWordWrapping
+            text.maximumNumberOfLines = nextLines
+            text.lineBreakMode = nextLines == 1 ? .byTruncatingTail : .byWordWrapping
         }
         if let toggle = control as? NSSwitch {
             toggle.state = (props["value"] as? Bool ?? props["checked"] as? Bool ?? false) ? .on : .off
@@ -1494,6 +1551,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             if let label { toggle.setAccessibilityLabel(label) }
         }
         if let button = control as? NSButton, !(button is NSPopUpButton) {
+            let font = boxFont()
             let variant = props["variant"] as? String ?? ""
             let bezelProp = props["bezelStyle"] as? String ?? ""
             let isHelpButton = (kind == "Button" || kind == "Link")
@@ -1531,7 +1589,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             if variant == "danger" { button.contentTintColor = .systemRed }
         }
         if kind == "TextInput" {
-            configureInput(font: font)
+            configureInput(font: boxFont())
             // `autoFocus` takes the keyboard when it turns on (a command bar opening); `selectTextOnFocus` then selects it all.
             let focus = props["autoFocus"] as? Bool == true
             if focus && !wantedFocus {
@@ -1592,11 +1650,12 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         if let sidebar = control as? CraftMacSidebar { sidebar.configure(props) }
         if let split = control as? CraftMacSplit { split.configure(props) }
         if let tabView = control as? CraftMacTabView { tabView.configure(props) }
-        if let nsBox = control as? NSBox { configureGroupBox(nsBox, font: font, label: label, identifier: identifier) }
+        if let nsBox = control as? NSBox { configureGroupBox(nsBox, font: boxFont(), label: label, identifier: identifier) }
         if let well = control as? NSColorWell { configureColorWell(well, label: label, identifier: identifier) }
         if let fontPicker = control as? CraftMacFontPicker { fontPicker.configure(props, label: label, identifier: identifier) }
         if let terminal = control as? CraftMacTerminalView { terminal.configure(props) }
-        if let segments = control as? NSSegmentedControl { configureSegments(segments, font: font) }
+        if let surface = control as? CraftMacRenderSurfaceView { surface.configure(props: props, events: events) }
+        if let segments = control as? NSSegmentedControl { configureSegments(segments, font: boxFont()) }
         if let slider = control as? NSSlider { configureSlider(slider) }
         if let picker = control as? NSDatePicker { configureDatePicker(picker) }
         #if CRAFT_MAPS
@@ -1613,7 +1672,11 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             acceptsDrops = dropTarget
             if dropTarget { registerForDraggedTypes([Self.dragType, .URL, .fileURL]) } else { unregisterDraggedTypes() }
         }
-        updateTrackingAreas()
+        let tracksMove = events["onHoverMove"] != nil || events["onPointerMove"] != nil
+        let wantedHover = style["hoverStyle"] is [String: Any] || style["pressStyle"] is [String: Any] || events["onHoverChange"] != nil || tracksMove
+        if wantedHover != (hoverArea != nil) || (wantedHover && tracksMove != hoverTracksMove) {
+            updateTrackingAreas()
+        }
         applyAppearance(animated: configuredOnce)
         updateSkeletonAnimations()
         updateHoldConfirm()
@@ -1754,6 +1817,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
                 field.cell?.setAccessibilityLabel(fieldLabel)
             }
         }
+        watchFieldFocus()
     }
 
     private func applyImageContent(_ image: NSImageView, decoded: NSImage?) {
@@ -2016,13 +2080,20 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
     /// easing `layer.transform` when `duration > 0` (#664).
     func applyTransform(_ look: [String: Any], duration: CFTimeInterval = 0) {
         guard let layer else { return }
-        let fromTransform = (layer.presentation() ?? layer).transform
         let transforms = look["transform"] as? [[String: Any]] ?? []
         let hasTransformOrigin = look["transformOrigin"] != nil && !(look["transformOrigin"] is NSNull)
         var perspective = CraftMacTransformOrigin.parsePerspective(look["perspective"])
         for entry in transforms {
             if let value = CraftMacTransformOrigin.parsePerspective(entry["perspective"]) { perspective = value }
         }
+        if transforms.isEmpty && !hasTransformOrigin && perspective == nil {
+            if CATransform3DIsIdentity(layer.transform) && layer.anchorPoint == .zero {
+                if duration <= 0 || CATransform3DIsIdentity((layer.presentation() ?? layer).transform) {
+                    return
+                }
+            }
+        }
+        let fromTransform = (layer.presentation() ?? layer).transform
         let targetTransform: CATransform3D
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -2094,6 +2165,9 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
 
     private func ease(_ key: String, to value: CGColor, _ duration: CFTimeInterval) {
         guard let layer else { return }
+        if duration == 0, let current = layer.value(forKey: key), CFGetTypeID(current as CFTypeRef) == CGColor.typeID, (current as! CGColor) == value {
+            return
+        }
         if duration > 0, let from = (layer.presentation() ?? layer).value(forKey: key) {
             let animation = CABasicAnimation(keyPath: key)
             animation.fromValue = from; animation.toValue = value; animation.duration = duration
@@ -2143,27 +2217,62 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
 
     /// A text field whose box draws its own rounded border gives up AppKit's rectangular focus ring, so the box draws
     /// the system ring along its own corners while the field, or the field editor working for it, has keyboard focus.
+    /// TextInput boxes with an `onFocus` handler also watch `window.firstResponder` so `onFocus` fires immediately on
+    /// keyboard focus entry (matching `onBlur`) instead of waiting for the first keystroke.
     var drawsFieldFocus = false {
         didSet { if drawsFieldFocus != oldValue { watchFieldFocus() } }
     }
     private(set) var fieldFocusRing: CAShapeLayer?
     private var fieldFocusObservation: NSKeyValueObservation?
+    private weak var observedFocusWindow: NSWindow?
+    private var inputWasFocused = false
+
+    private var watchesFieldFocus: Bool {
+        drawsFieldFocus || (kind == "TextInput" && events["onFocus"] != nil)
+    }
 
     private func watchFieldFocus() {
-        fieldFocusObservation = nil
-        if drawsFieldFocus, let window {
-            fieldFocusObservation = window.observe(\.firstResponder, options: [.initial, .new]) { [weak self] _, _ in self?.updateFieldFocus() }
-        } else { updateFieldFocus() }
+        if watchesFieldFocus, let window {
+            if observedFocusWindow !== window || fieldFocusObservation == nil {
+                fieldFocusObservation = nil
+                observedFocusWindow = window
+                fieldFocusObservation = window.observe(\.firstResponder, options: [.initial, .new]) { [weak self] _, _ in self?.updateFieldFocus() }
+            } else {
+                updateFieldFocus()
+            }
+        } else {
+            fieldFocusObservation = nil
+            observedFocusWindow = nil
+            updateFieldFocus()
+        }
+    }
+
+    private var isInputFocused: Bool {
+        guard let responder = window?.firstResponder else { return false }
+        if let field = control as? NSTextField {
+            if responder === field { return true }
+            guard let editor = responder as? NSTextView, editor.isFieldEditor else { return false }
+            return field.currentEditor() === editor
+        }
+        if let text = (control as? NSScrollView)?.documentView as? NSTextView {
+            return responder === text
+        }
+        return false
     }
 
     var hasFieldFocus: Bool {
-        guard drawsFieldFocus, let field = control as? NSTextField, let responder = window?.firstResponder else { return false }
-        if responder === field { return true }
-        guard let editor = responder as? NSTextView, editor.isFieldEditor else { return false }
-        return field.currentEditor() === editor
+        drawsFieldFocus && isInputFocused
     }
 
     func updateFieldFocus() {
+        let focused = isInputFocused
+        if focused && !inputWasFocused, kind == "TextInput", events["onFocus"] != nil {
+            let text = (control as? NSTextField)?.stringValue
+                ?? ((control as? NSScrollView)?.documentView as? NSTextView)?.string
+                ?? ""
+            fire("onFocus", ["text": text, "value": text])
+        }
+        inputWasFocused = focused
         guard hasFieldFocus else { fieldFocusRing?.isHidden = true; return }
         let ring: CAShapeLayer
         if let existing = fieldFocusRing { ring = existing } else {
@@ -2640,7 +2749,10 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             }
             if lines != 1, size.height < cap {
                 let fieldWidth = max(1, size.width - textPadding.left - textPadding.right)
-                if let drawn = text.cell?.cellSize(forBounds: CGRect(x: 0, y: 0, width: fieldWidth, height: 1_000_000)).height { size.height = max(size.height, ceil(drawn)) }
+                let drawn: CGFloat? = abs(fieldWidth - contentLimit) < 0.5
+                    ? cellFit?.height
+                    : text.cell?.cellSize(forBounds: CGRect(x: 0, y: 0, width: fieldWidth, height: 1_000_000)).height
+                if let drawn { size.height = max(size.height, ceil(drawn)) }
             }
             if lines > 0 { size.height = min(size.height, cap) }
             if lines == 1 { size.height = max(minSingleHeight, fontSize + 5) }
@@ -2728,6 +2840,10 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         return size
     }
     override func layout() {
+        if isHidden {
+            super.layout()
+            return
+        }
         CATransaction.begin(); CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
         super.layout()
@@ -2750,7 +2866,21 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             if contentWidth > 0, contentHeight > 0 {
                 let singleLine = kind == "TextInput" || text.maximumNumberOfLines == 1
                 let measureWidth = singleLine ? 1_000_000 : contentWidth
-                if let drawn = text.cell?.cellSize(forBounds: CGRect(x: 0, y: 0, width: measureWidth, height: 1_000_000)).height {
+                let font = text.font ?? NSFont.systemFont(ofSize: 13)
+                let drawn: CGFloat?
+                if let cached = cachedTextLayout,
+                   cached.text == text.stringValue,
+                   cached.font == font,
+                   cached.lines == text.maximumNumberOfLines,
+                   abs(cached.width - measureWidth) < 0.01 {
+                    drawn = cached.height
+                } else if let measured = text.cell?.cellSize(forBounds: CGRect(x: 0, y: 0, width: measureWidth, height: 1_000_000)).height {
+                    cachedTextLayout = (text.stringValue, font, text.maximumNumberOfLines, measureWidth, measured)
+                    drawn = measured
+                } else {
+                    drawn = nil
+                }
+                if let drawn {
                     let tightHeight = min(contentHeight, ceil(drawn))
                     if tightHeight < contentHeight {
                         // Vertically center NSTextField inside its box so pills, badges, inputs, and
@@ -2760,16 +2890,19 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
                     }
                 }
             }
-            text.frame = CGRect(x: padding.left, y: y, width: contentWidth, height: fieldHeight)
+            let nextTextFrame = CGRect(x: padding.left, y: y, width: contentWidth, height: fieldHeight)
+            if text.frame != nextTextFrame { text.frame = nextTextFrame }
         } else if let button = control as? NSButton {
             // A button's natural size is its bezel's. macOS 15 keeps a margin around the bezel inside the button's
             // frame, so a frame the size of the box would leave the title that much less room.
-            button.frame = button.frame(forAlignmentRect: bounds)
+            let nextButtonFrame = button.frame(forAlignmentRect: bounds)
+            if button.frame != nextButtonFrame { button.frame = nextButtonFrame }
         } else if let search = control as? NSSearchField {
             // AppKit draws the ends of a search field's border a point outside its frame, and reports no insets for it.
-            search.frame = bounds.insetBy(dx: min(1, bounds.width / 2), dy: 0)
-        } else { control?.frame = bounds }
-        material?.frame = bounds
+            let nextSearchFrame = bounds.insetBy(dx: min(1, bounds.width / 2), dy: 0)
+            if search.frame != nextSearchFrame { search.frame = nextSearchFrame }
+        } else if let control, control.frame != bounds { control.frame = bounds }
+        if let material, material.frame != bounds { material.frame = bounds }
         // A visual effect view ignores its layer's corner radius; a stretchable mask rounds it (as the tray popover does).
         if let material {
             let radius = layer?.cornerRadius ?? 0
@@ -2808,25 +2941,32 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             }
         }
         if let child = componentRoot {
-            child.frame = bounds
+            if child.frame != bounds { child.frame = bounds }
         } else if let scroll = control as? NSScrollView {
             if let flow {
                 if isHorizontalScroll {
                     let height = max(1, scroll.contentSize.height)
                     let fitted = flow.fitting(width: 100_000, stretchChildren: false)
                     let width = max(scroll.contentSize.width, ceil(fitted.width))
-                    flow.frame = CGRect(x: 0, y: 0, width: width, height: max(height, ceil(fitted.height)))
+                    let nextFrame = CGRect(x: 0, y: 0, width: width, height: max(height, ceil(fitted.height)))
+                    if flow.frame != nextFrame { flow.frame = nextFrame }
                     flow.layoutBoxes(in: flow.bounds.size)
+                    flow.skipNextLayoutCall = flow.needsLayout
                     restoreScrollPosition(scroll)
                 } else {
                     let width = max(scroll.contentSize.width, minimumDocumentWidth)
-                    flow.frame = CGRect(x: 0, y: 0, width: width, height: max(scroll.contentSize.height, flow.fitting(width: width).height))
+                    let nextFrame = CGRect(x: 0, y: 0, width: width, height: max(scroll.contentSize.height, flow.fitting(width: width).height))
+                    if flow.frame != nextFrame { flow.frame = nextFrame }
                     flow.layoutBoxes(in: flow.bounds.size)
+                    flow.skipNextLayoutCall = flow.needsLayout
                     restoreScrollPosition(scroll)
                 }
             }
             if let text = scroll.documentView as? NSTextView { text.frame.size.width = scroll.contentSize.width; text.textContainer?.containerSize = CGSize(width: scroll.contentSize.width, height: .greatestFiniteMagnitude) }
-        } else if let flow { flow.layoutBoxes(in: bounds.size) }
+        } else if let flow {
+            flow.layoutBoxes(in: bounds.size)
+            flow.skipNextLayoutCall = flow.needsLayout
+        }
         applyTransform(appearanceStyle)
     }
     // Reveal the requested descendant with the smallest possible scroll, on either axis.
@@ -3772,6 +3912,7 @@ final class CraftMacTabView: NSTabView, NSTabViewDelegate {
             pane.box.needsLayout = true
         }
         guard !isUpdating else { return }
+        box?.renderer?.rebuildKeyViewLoop()
         let index = indexOfTabViewItem(item)
         let id = item.identifier as? String ?? ""
         let payload: [String: Any] = ["index": index, "value": id, "id": id, "label": item.label]
@@ -4590,7 +4731,10 @@ final class CraftMacSplit: NSSplitView, NSSplitViewDelegate {
             reportedCollapse[box.id] = collapsed
             collapseChanges.append((index, collapsed))
         }
-        if !collapseChanges.isEmpty { save() }
+        if !collapseChanges.isEmpty {
+            save()
+            box?.renderer?.rebuildKeyViewLoop()
+        }
         for (index, collapsed) in collapseChanges {
             self.box?.fire("onCollapseChange", ["index": index, "collapsed": collapsed, "nativeEvent": ["index": index, "collapsed": collapsed]])
         }
@@ -4827,6 +4971,7 @@ final class CraftMacTable: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     }
     func tableView(_ tableView: NSTableView, didAdd rowView: NSTableRowView, forRow row: Int) {
         if autoHeights { measure(row: row) }
+        box?.renderer?.scheduleKeyViewLoopRebuild()
     }
     func tableView(_ tableView: NSTableView, isGroupRow row: Int) -> Bool { Self.isHeader(rows[row]) }
     func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { !Self.isHeader(rows[row]) && box?.props["selectionMode"] as? String != "none" }
@@ -4848,6 +4993,7 @@ final class CraftMacTable: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
             guard let shown = rowView.view(atColumn: index) as? CraftMacBox, live[shown.id] === shown else { continue }
             live.removeValue(forKey: shown.id); box?.renderer?.release(shown)
         }
+        box?.renderer?.scheduleKeyViewLoopRebuild()
     }
     func tableView(_ tableView: NSTableView, typeSelectStringFor tableColumn: NSTableColumn?, row: Int) -> String? {
         let props = rows[row]["props"] as? [String: Any] ?? [:]
@@ -5604,11 +5750,21 @@ final class CraftMacRunningAnimation {
 }
 
 final class CraftMacRenderer {
+    private struct WeakKeyView { weak var view: NSView? }
     let runtime: CraftMacRuntime
     let root = CraftMacFlow()
     var boxes: [String: CraftMacBox] = [:]
-    weak var window: NSWindow?
+    weak var window: NSWindow? {
+        didSet {
+            if window !== oldValue { rebuildKeyViewLoop() }
+        }
+    }
     var sheets: [String: NSPanel] = [:]
+    /// Last linked key-view loop per window, kept weakly so unmounted views can be unlinked before `sweep()` (#700).
+    private var keyViewLoops: [ObjectIdentifier: [WeakKeyView]] = [:]
+    private var keyViewRebuildScheduled = false
+    /// The screen's RenderSurfaces by name, for `craft.renderSurface.present` (#578).
+    let renderSurfaces = CraftMacRenderSurfaces()
     /// Pending and active `craft.animation.next()` state (#664).
     var animationTransaction: CraftMacAnimationTransaction?
     var runningAnimation: CraftMacRunningAnimation?
@@ -5624,7 +5780,10 @@ final class CraftMacRenderer {
     /// Leaving a window walks a view's whole subtree, every control in it hearing so, and a batch that
     /// replaced a list's rows spent most of its time on the rows it dropped, before any new row showed.
     private var leaving: [CraftMacBox] = []
-    init(runtime: CraftMacRuntime) { self.runtime = runtime }
+    init(runtime: CraftMacRuntime) {
+        self.runtime = runtime
+        root.onWindowChange = { [weak self] in self?.rebuildKeyViewLoop() }
+    }
 
     private static func snapshotImage(of view: NSView) -> NSImage? {
         guard view.window != nil, view.bounds.width > 0, view.bounds.height > 0,
@@ -6149,15 +6308,28 @@ final class CraftMacRenderer {
         gone.forEach { $0.removeFromSuperview() }
         CATransaction.commit()
     }
+    /// Kinds whose `configure(node)` reads materialized child dictionaries directly.
+    private static func needsFullChildren(_ kind: String, _ props: [String: Any]) -> Bool {
+        if CraftMacBox.wantsTable(kind, props) { return true }
+        switch kind {
+        case "Text", "Button", "Picker", "Select", "MapView",
+             "Svg", "Path", "Circle", "Rect", "Line", "Polygon", "Polyline",
+             "G", "Defs", "LinearGradient", "RadialGradient", "Stop", "TSpan":
+            return true
+        default:
+            return false
+        }
+    }
+
     /// The box for `node`, made or reconfigured, and its children's in order; every id drawn goes into `retained`.
-    func reconcile(_ node: [String: Any], retained: inout Set<String>) -> CraftMacBox {
-        let box = configured(node, retained: &retained)
-        reconcileChildren(of: box, node, retained: &retained)
+    func reconcile(_ node: [String: Any], retained: inout Set<String>, versionOf: (String) -> Int? = { _ in nil }) -> CraftMacBox {
+        let box = configured(node, retained: &retained, versionOf: versionOf)
+        reconcileChildren(of: box, node, retained: &retained, versionOf: versionOf)
         return box
     }
 
     /// The box for `node`, made or reconfigured, without its children.
-    private func configured(_ node: [String: Any], retained: inout Set<String>) -> CraftMacBox {
+    private func configured(_ node: [String: Any], retained: inout Set<String>, versionOf: (String) -> Int? = { _ in nil }) -> CraftMacBox {
         let id = node["id"] as? String ?? "root", kind = node["type"] as? String ?? "View"
         retained.insert(id)
         let props = node["props"] as? [String: Any] ?? [:]
@@ -6165,6 +6337,7 @@ final class CraftMacRenderer {
         // A list that starts or stops asking for a table is drawn by a new box of the other kind.
         if box.isTable != CraftMacBox.wantsTable(kind, props) { release(box); discard(box); box = CraftMacBox(id: id, kind: kind, renderer: self, props: props) }
         boxes[id] = box; box.configure(node)
+        box.renderedVersion = versionOf(id)
         if Self.liveRegionPriority(for: box) != nil {
             liveRegionIds.insert(id)
         } else {
@@ -6173,36 +6346,118 @@ final class CraftMacRenderer {
         return box
     }
 
+    /// Incremental subtree reconciliation using `CraftNativeMutationDocument` monotonic subtree versions:
+    /// unchanged child subtrees are skipped in O(1) without materializing, reconfiguring, or invalidating measurements.
+    private func reconcileIncremental(
+        _ id: String,
+        versionOf: (String) -> Int?,
+        childIdsOf: (String) -> [String]?,
+        shallowNode: (String) -> [String: Any]?,
+        fullNode: (String) -> [String: Any]?,
+        touched: inout Set<String>,
+        dropped: inout Set<String>
+    ) -> CraftMacBox? {
+        let version = versionOf(id)
+        if let existing = boxes[id], let version, existing.renderedVersion == version {
+            return existing
+        }
+        guard let shallow = shallowNode(id) else { return nil }
+        let kind = shallow["type"] as? String ?? "View"
+        let props = shallow["props"] as? [String: Any] ?? [:]
+        if Self.needsFullChildren(kind, props) {
+            guard let full = fullNode(id) else { return nil }
+            var before = Set<String>()
+            if let existing = boxes[id] { collectIds(existing, into: &before) }
+            var retained = Set<String>()
+            let box = reconcile(full, retained: &retained, versionOf: versionOf)
+            touched.formUnion(retained)
+            for goneId in before where !retained.contains(goneId) { dropped.insert(goneId) }
+            return box
+        }
+        let box = configured(shallow, retained: &touched, versionOf: versionOf)
+        let childIds = childIdsOf(id) ?? []
+        if let split = box.control as? CraftMacSplit {
+            let previous = split.boxes
+            var children: [CraftMacBox] = []
+            children.reserveCapacity(childIds.count)
+            var nextIds = Set<String>()
+            for childId in childIds {
+                if let child = reconcileIncremental(childId, versionOf: versionOf, childIdsOf: childIdsOf, shallowNode: shallowNode, fullNode: fullNode, touched: &touched, dropped: &dropped) {
+                    children.append(child)
+                    nextIds.insert(child.id)
+                }
+            }
+            split.setPanes(children)
+            for old in previous where !nextIds.contains(old.id) { collectIds(old, into: &dropped) }
+            return box
+        }
+        if let tabView = box.control as? CraftMacTabView {
+            let previous = tabView.boxes
+            var children: [CraftMacBox] = []
+            children.reserveCapacity(childIds.count)
+            var nextIds = Set<String>()
+            for childId in childIds {
+                if let child = reconcileIncremental(childId, versionOf: versionOf, childIdsOf: childIdsOf, shallowNode: shallowNode, fullNode: fullNode, touched: &touched, dropped: &dropped) {
+                    children.append(child)
+                    nextIds.insert(child.id)
+                }
+            }
+            tabView.setTabs(children, props: box.props)
+            for old in previous where !nextIds.contains(old.id) { collectIds(old, into: &dropped) }
+            return box
+        }
+        guard let flow = box.flow, box.kind != "Button" else { return box }
+        let previous = flow.boxes
+        var children: [CraftMacBox] = []
+        children.reserveCapacity(childIds.count)
+        var nextIds = Set<String>()
+        for childId in childIds {
+            if let child = reconcileIncremental(childId, versionOf: versionOf, childIdsOf: childIdsOf, shallowNode: shallowNode, fullNode: fullNode, touched: &touched, dropped: &dropped) {
+                children.append(child)
+                nextIds.insert(child.id)
+            }
+        }
+        flow.boxes = children
+        for child in children where child.superview !== flow && child.kind != "Modal" { flow.addSubview(child) }
+        for old in previous where !nextIds.contains(old.id) { collectIds(old, into: &dropped) }
+        let raised = children.filter { (number($0.layoutStyle["zIndex"]) ?? 0) > 0 && $0.superview === flow }
+            .sorted { (number($0.layoutStyle["zIndex"]) ?? 0) < (number($1.layoutStyle["zIndex"]) ?? 0) }
+        if !raised.isEmpty, Array(flow.subviews.suffix(raised.count)) != raised {
+            for child in raised { flow.addSubview(child, positioned: .above, relativeTo: nil) }
+        }
+        return box
+    }
+
     /// A box's children in order, then theirs. Each new child joins its parent before its own children are
     /// made, so views join the window one at a time: AppKit takes about twice as long over a whole new
     /// subtree joining at once.
-    private func reconcileChildren(of box: CraftMacBox, _ node: [String: Any], retained: inout Set<String>) {
+    private func reconcileChildren(of box: CraftMacBox, _ node: [String: Any], retained: inout Set<String>, versionOf: (String) -> Int? = { _ in nil }) {
         if let table = box.control as? CraftMacTable {
             table.configure(props: box.props, rows: (node["children"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }, renderer: self, retained: &retained)
             return
         }
         if let split = box.control as? CraftMacSplit {
             let nodes = (node["children"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }
-            let children = nodes.map { configured($0, retained: &retained) }
+            let children = nodes.map { configured($0, retained: &retained, versionOf: versionOf) }
             split.setPanes(children)
-            for (child, childNode) in zip(children, nodes) { reconcileChildren(of: child, childNode, retained: &retained) }
+            for (child, childNode) in zip(children, nodes) { reconcileChildren(of: child, childNode, retained: &retained, versionOf: versionOf) }
             return
         }
         if let tabView = box.control as? CraftMacTabView {
             let nodes = (node["children"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }
-            let children = nodes.map { configured($0, retained: &retained) }
+            let children = nodes.map { configured($0, retained: &retained, versionOf: versionOf) }
             tabView.setTabs(children, props: box.props)
-            for (child, childNode) in zip(children, nodes) { reconcileChildren(of: child, childNode, retained: &retained) }
+            for (child, childNode) in zip(children, nodes) { reconcileChildren(of: child, childNode, retained: &retained, versionOf: versionOf) }
             return
         }
         guard let flow = box.flow, box.kind != "Button" else { return }
         let nodes = (node["children"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }
-        let children = nodes.map { configured($0, retained: &retained) }
+        let children = nodes.map { configured($0, retained: &retained, versionOf: versionOf) }
         // A child dropped here either moves to another parent in this pass (adding it there takes it from
         // here) or is gone, and the caller discards it: it is not taken out of the window twice.
         flow.boxes = children
         for child in children where child.superview !== flow && child.kind != "Modal" { flow.addSubview(child) }
-        for (child, childNode) in zip(children, nodes) { reconcileChildren(of: child, childNode, retained: &retained) }
+        for (child, childNode) in zip(children, nodes) { reconcileChildren(of: child, childNode, retained: &retained, versionOf: versionOf) }
         // `zIndex` draws a child above its siblings (an overlay over a web page), highest last. After the
         // children's own children: a component's zIndex is its root's.
         let raised = children.filter { (number($0.layoutStyle["zIndex"]) ?? 0) > 0 && $0.superview === flow }
@@ -6217,7 +6472,14 @@ final class CraftMacRenderer {
     /// those boxes and the boxes above them measure and lay out again. A hover on one row used to
     /// reconfigure every view in the window and forget every measurement. False when it cannot be
     /// done in place (nothing drawn yet, a sheet, a node changing kind): the caller renders the tree.
-    func update(_ ids: [String], parentOf: (String) -> String?, node nodeFor: (String) -> [String: Any]?) -> Bool {
+    func update(
+        _ ids: [String],
+        parentOf: (String) -> String?,
+        node nodeFor: (String) -> [String: Any]?,
+        versionOf: ((String) -> Int?)? = nil,
+        childIdsOf: ((String) -> [String]?)? = nil,
+        shallowNode: ((String) -> [String: Any]?)? = nil
+    ) -> Bool {
         guard !boxes.isEmpty else { return false }
         var targets: [String] = []
         var targetSet = Set<String>()
@@ -6251,24 +6513,45 @@ final class CraftMacRenderer {
         var seenLayoutRoots = Set<ObjectIdentifier>()
         var needsFullLayout = animationTransaction != nil
         for target in chosen {
-            guard let box = boxes[target], box.window === window, sheets[target] == nil, box.kind != "Modal",
-                  let node = nodeFor(target), (node["type"] as? String ?? "View") == box.kind else {
+            guard let box = boxes[target], box.window === window, sheets[target] == nil, box.kind != "Modal" else {
                 CATransaction.commit()
                 return false
             }
-            var before = Set<String>()
-            collectIds(box, into: &before)
-            var retained = Set<String>()
-            _ = reconcile(node, retained: &retained)
+            var touched = Set<String>()
+            var dropped = Set<String>()
+            if let versionOf, let childIdsOf, let shallowNode {
+                guard let shallow = shallowNode(target), (shallow["type"] as? String ?? "View") == box.kind else {
+                    CATransaction.commit()
+                    return false
+                }
+                _ = reconcileIncremental(
+                    target,
+                    versionOf: versionOf,
+                    childIdsOf: childIdsOf,
+                    shallowNode: shallowNode,
+                    fullNode: nodeFor,
+                    touched: &touched,
+                    dropped: &dropped
+                )
+            } else {
+                guard let node = nodeFor(target), (node["type"] as? String ?? "View") == box.kind else {
+                    CATransaction.commit()
+                    return false
+                }
+                var before = Set<String>()
+                collectIds(box, into: &before)
+                _ = reconcile(node, retained: &touched, versionOf: { id in versionOf?(id) })
+                for id in before where !touched.contains(id) { dropped.insert(id) }
+            }
             // The split owns collapse state even when a signal only redraws the pane.
             if let pane = box.superview as? CraftMacSplitPane, let split = pane.superview as? CraftMacSplit {
                 split.setPanes(split.boxes)
             }
-            for id in before where !retained.contains(id) {
+            for id in dropped where !touched.contains(id) {
                 guard let gone = boxes.removeValue(forKey: id) else { continue }
                 discard(gone)
             }
-            for id in retained {
+            for id in touched {
                 guard let drawn = boxes[id] else { continue }
                 drawn.forgetMeasurements(); drawn.needsLayout = true
                 if drawn.kind == "Modal" { modals.append(drawn) }
@@ -6310,6 +6593,7 @@ final class CraftMacRenderer {
             }
         }
         synchronizeSheets(modals)
+        rebuildKeyViewLoop()
         processLiveRegions()
         if let window { NSAccessibility.post(element: window, notification: .layoutChanged) }
         CATransaction.commit()
@@ -6343,6 +6627,10 @@ final class CraftMacRenderer {
 
     private func dismissSheet(_ id: String) {
         guard let panel = sheets.removeValue(forKey: id) else { return }
+        if let previous = keyViewLoops.removeValue(forKey: ObjectIdentifier(panel)) {
+            for entry in previous { entry.view?.nextKeyView = nil }
+        }
+        panel.initialFirstResponder = nil
         window?.endSheet(panel)
         panel.close()
     }
@@ -6380,7 +6668,7 @@ final class CraftMacRenderer {
         }
     }
 
-    func render(_ document: [String: Any]) {
+    func render(_ document: [String: Any], versionOf: (String) -> Int? = { _ in nil }) {
         CATransaction.begin(); CATransaction.setDisableActions(true)
         var retained = Set<String>()
         var scrolls: [(CraftMacBox, CGPoint, Bool, Int?, String?)] = []
@@ -6392,10 +6680,10 @@ final class CraftMacRenderer {
             scrolls.append((box, CGPoint(x: bounds.minX, y: bounds.minY + scroll.contentView.contentInsets.top), bottom, box.appliedScrollPositionKey, box.appliedScrollTarget))
         } }
         // The top box joins the window before its children are made (see reconcileChildren).
-        let box = configured(document, retained: &retained)
+        let box = configured(document, retained: &retained, versionOf: versionOf)
         root.style = ["flexDirection": "column"]
         root.boxes = [box]; if box.superview !== root { root.addSubview(box) }
-        reconcileChildren(of: box, document, retained: &retained)
+        reconcileChildren(of: box, document, retained: &retained, versionOf: versionOf)
         // Boxes were reconfigured and children replaced: nothing measured before now holds.
         CraftMacBox.measureGeneration &+= 1
         for (id, box) in boxes where !retained.contains(id) {
@@ -6418,10 +6706,208 @@ final class CraftMacRenderer {
             scroll.contentView.scroll(to: CGPoint(x: x, y: y)); scroll.reflectScrolledClipView(scroll.contentView)
         }
         root.needsLayout = false
+        rebuildKeyViewLoop()
         processLiveRegions()
         if let window { NSAccessibility.post(element: window, notification: .layoutChanged) }
         CATransaction.commit()
         if animationTransaction != nil { commitAnimatedChange() }
+    }
+
+    /// Coalesces key-view loop rebuilds triggered by asynchronous table row realization or removal (#700).
+    func scheduleKeyViewLoopRebuild() {
+        guard !keyViewRebuildScheduled else { return }
+        keyViewRebuildScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.keyViewRebuildScheduled = false
+            self.rebuildKeyViewLoop()
+        }
+    }
+
+    /// Links focusable views in rendered tree order into a closed key-view loop for the main window
+    /// and any open modal sheets, keeping `autorecalculatesKeyViewLoop` off so AppKit's geometric pass
+    /// never skips `Pressable` views or inserts scroll bars (#700).
+    func rebuildKeyViewLoop() {
+        if let targetWindow = root.window {
+            var views: [NSView] = []
+            var seen = Set<ObjectIdentifier>()
+            for top in root.boxes {
+                Self.collectKeyViews(from: top, in: targetWindow, skipModals: true, into: &views, seen: &seen)
+            }
+            applyKeyViewLoop(views, to: targetWindow)
+        }
+        for (id, panel) in sheets {
+            guard let modal = boxes[id] else { continue }
+            var views: [NSView] = []
+            var seen = Set<ObjectIdentifier>()
+            Self.collectKeyViews(from: modal, in: panel, skipModals: false, into: &views, seen: &seen)
+            applyKeyViewLoop(views, to: panel)
+        }
+    }
+
+    private static func isKeyViewCandidate(_ view: NSView, in targetWindow: NSWindow) -> Bool {
+        view.window === targetWindow && !view.isHiddenOrHasHiddenAncestor && view.alphaValue > 0.001
+    }
+
+    private static func keyView(of box: CraftMacBox, in targetWindow: NSWindow) -> NSView? {
+        if box.isPressable {
+            return box.acceptsFirstResponder && isKeyViewCandidate(box, in: targetWindow) ? box : nil
+        }
+        guard box.props["accessibilityHidden"] as? Bool != true,
+              box.props["disabled"] as? Bool != true,
+              let control = box.control else {
+            return nil
+        }
+        if box.kind == "Text" { return nil }
+        if box.kind == "TextInput" {
+            if let text = (control as? NSScrollView)?.documentView as? NSTextView {
+                return text.isEditable && text.acceptsFirstResponder && isKeyViewCandidate(text, in: targetWindow) ? text : nil
+            }
+            if let field = control as? NSTextField {
+                return field.isEnabled && field.isEditable && isKeyViewCandidate(field, in: targetWindow) ? field : nil
+            }
+            return nil
+        }
+        if let picker = control as? CraftMacFontPicker {
+            let button = picker.selectButton
+            return button.isEnabled && isKeyViewCandidate(button, in: targetWindow) ? button : nil
+        }
+        if let sidebar = control as? CraftMacSidebar {
+            let outline = sidebar.outline
+            return outline.isEnabled && isKeyViewCandidate(outline, in: targetWindow) ? outline : nil
+        }
+        if let table = control as? CraftMacTable {
+            guard box.props["selectionMode"] as? String != "none" else { return nil }
+            let view = table.table
+            return view.isEnabled && isKeyViewCandidate(view, in: targetWindow) ? view : nil
+        }
+        if let native = control as? NSControl {
+            guard native.isEnabled, isKeyViewCandidate(native, in: targetWindow) else { return nil }
+            if let field = native as? NSTextField {
+                return field.isEditable ? field : nil
+            }
+            return native
+        }
+        if let terminal = control as? CraftMacTerminalView {
+            return terminal.acceptsFirstResponder && isKeyViewCandidate(terminal, in: targetWindow) ? terminal : nil
+        }
+        #if CRAFT_MAPS
+        if let map = control as? CraftMacMapView {
+            return map.acceptsFirstResponder && isKeyViewCandidate(map, in: targetWindow) ? map : nil
+        }
+        #endif
+        #if CRAFT_WEBKIT
+        if let host = control as? CraftMacWebHost,
+           let web = host.subviews.first(where: { !$0.isHidden && isKeyViewCandidate($0, in: targetWindow) }) {
+            return web
+        }
+        #endif
+        return nil
+    }
+
+    private static func collectKeyViews(
+        from box: CraftMacBox,
+        in targetWindow: NSWindow,
+        skipModals: Bool,
+        into list: inout [NSView],
+        seen: inout Set<ObjectIdentifier>
+    ) {
+        if skipModals && box.kind == "Modal" { return }
+        guard box.window === targetWindow, !box.isHidden, box.alphaValue > 0.001 else { return }
+        if let view = keyView(of: box, in: targetWindow), seen.insert(ObjectIdentifier(view)).inserted {
+            list.append(view)
+        }
+        if let flow = box.flow {
+            for child in flow.boxes {
+                collectKeyViews(from: child, in: targetWindow, skipModals: skipModals, into: &list, seen: &seen)
+            }
+        } else if let split = box.control as? CraftMacSplit {
+            for pane in split.panes where !pane.isHidden && !split.isSubviewCollapsed(pane) {
+                collectKeyViews(from: pane.box, in: targetWindow, skipModals: skipModals, into: &list, seen: &seen)
+            }
+        } else if let tabs = box.control as? CraftMacTabView {
+            if let pane = tabs.selectedTabViewItem?.view as? CraftMacTabPane, !pane.isHidden {
+                collectKeyViews(from: pane.box, in: targetWindow, skipModals: skipModals, into: &list, seen: &seen)
+            }
+        } else if let table = box.control as? CraftMacTable {
+            for row in 0..<table.table.numberOfRows {
+                guard let rowView = table.table.rowView(atRow: row, makeIfNecessary: false), !rowView.isHidden else { continue }
+                for col in 0..<rowView.numberOfColumns {
+                    if let cell = rowView.view(atColumn: col) as? CraftMacBox {
+                        collectKeyViews(from: cell, in: targetWindow, skipModals: skipModals, into: &list, seen: &seen)
+                    }
+                }
+            }
+        }
+    }
+
+    private static func isKeyViewLoopIntact(_ views: [NSView]) -> Bool {
+        if views.isEmpty { return true }
+        if views.count == 1 { return views[0].nextKeyView == nil }
+        for index in 0..<views.count {
+            if views[index].nextKeyView !== views[(index + 1) % views.count] { return false }
+        }
+        return true
+    }
+
+    private func applyKeyViewLoop(_ views: [NSView], to targetWindow: NSWindow) {
+        if targetWindow.autorecalculatesKeyViewLoop {
+            targetWindow.autorecalculatesKeyViewLoop = false
+        }
+        let windowKey = ObjectIdentifier(targetWindow)
+        let previous = (keyViewLoops[windowKey] ?? []).compactMap(\.view)
+        let validIds = Set(views.map { ObjectIdentifier($0) })
+
+        // Resign first responder if the focused view (or a field editor's owning text field)
+        // belongs to this window's content and was just hidden, disabled, or unmounted.
+        if let responder = targetWindow.firstResponder as? NSView {
+            let owner: NSView
+            if let editor = responder as? NSTextView, editor.isFieldEditor, let delegateView = editor.delegate as? NSView {
+                owner = delegateView
+            } else {
+                owner = responder
+            }
+            if let content = targetWindow.contentView,
+               owner.isDescendant(of: content) || owner.window == nil {
+                var cursor: NSView? = owner
+                var stillValid = false
+                while let view = cursor {
+                    if validIds.contains(ObjectIdentifier(view)) && !view.isHiddenOrHasHiddenAncestor && view.window === targetWindow {
+                        stillValid = true
+                        break
+                    }
+                    if view === content { break }
+                    cursor = view.superview
+                }
+                if !stillValid && (owner.window !== targetWindow || owner.isHiddenOrHasHiddenAncestor || previous.contains(where: { $0 === owner })) {
+                    targetWindow.makeFirstResponder(nil)
+                }
+            }
+        }
+
+        if previous.count == views.count,
+           zip(previous, views).allSatisfy({ $0 === $1 }),
+           targetWindow.initialFirstResponder === views.first,
+           Self.isKeyViewLoopIntact(views) {
+            return
+        }
+
+        for old in previous {
+            old.nextKeyView = nil
+        }
+
+        if views.isEmpty {
+            targetWindow.initialFirstResponder = nil
+        } else if views.count == 1 {
+            views[0].nextKeyView = nil
+            targetWindow.initialFirstResponder = views[0]
+        } else {
+            for index in 0..<views.count {
+                views[index].nextKeyView = views[(index + 1) % views.count]
+            }
+            targetWindow.initialFirstResponder = views[0]
+        }
+        keyViewLoops[windowKey] = views.map(WeakKeyView.init)
     }
 
     private enum LiveRegionPriority {
@@ -6530,12 +7016,18 @@ final class CraftMacRenderer {
     private func processLiveRegions() {
         guard !liveRegionIds.isEmpty || !liveRegionSnapshots.isEmpty else { return }
         var ordered: [(CraftMacBox, LiveRegionPriority)] = []
-        for top in root.boxes {
-            collectLiveRegions(from: top, into: &ordered)
-        }
-        for id in sheets.keys.sorted() {
-            if let modal = boxes[id] {
-                collectLiveRegions(from: modal, into: &ordered)
+        if liveRegionIds.count == 1, let onlyId = liveRegionIds.first {
+            if let box = boxes[onlyId], let mode = Self.liveRegionPriority(for: box) {
+                ordered.append((box, mode))
+            }
+        } else if !liveRegionIds.isEmpty {
+            for top in root.boxes {
+                collectLiveRegions(from: top, into: &ordered)
+            }
+            for id in sheets.keys.sorted() {
+                if let modal = boxes[id] {
+                    collectLiveRegions(from: modal, into: &ordered)
+                }
             }
         }
 
@@ -6857,4 +7349,411 @@ final class CraftMacSuggestions: NSObject, NSTableViewDataSource, NSTableViewDel
         cell.addSubview(title); cell.textField = title
         return cell
     }
+}
+
+/// The screen's RenderSurfaces by their `surface` name, shared between the
+/// AppKit main thread and the screen's ZigJS thread (#578).
+final class CraftMacRenderSurfaces {
+    private let lock = NSLock()
+    private var byName: [String: CraftMacRenderSurfaceView] = [:]
+
+    func view(_ name: String) -> CraftMacRenderSurfaceView? {
+        lock.lock(); defer { lock.unlock() }
+        return byName[name]
+    }
+
+    func register(_ name: String, _ view: CraftMacRenderSurfaceView) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if let holder = byName[name], holder !== view { return false }
+        byName[name] = view
+        return true
+    }
+
+    func unregister(_ name: String, _ view: CraftMacRenderSurfaceView) {
+        lock.lock(); if byName[name] === view { byName.removeValue(forKey: name) }; lock.unlock()
+    }
+}
+
+/// Native AppKit framebuffer surface for `<RenderSurface>` on macOS (#578).
+/// Accepts `width × height` 0xAARRGGBB Uint32 frames (little-endian BGRA in memory)
+/// from `craft.renderSurface.present` / `presentRegion` and composites directly
+/// onto its Core Animation layer with nearest or linear filtering.
+final class CraftMacRenderSurfaceView: NSView {
+    static let maximumSide = 8192
+    private static let colorSpace = CGColorSpaceCreateDeviceRGB()
+
+    struct Frame { let words: Data; let width: Int; let height: Int }
+
+    override var isFlipped: Bool { true }
+    weak var box: CraftMacBox?
+    private(set) var name = ""
+    private var opaqueSurface = true
+    private var linearFilter = false {
+        didSet {
+            guard linearFilter != oldValue else { return }
+            applyLayerFilter()
+        }
+    }
+    private var events: [String: String] = [:]
+    private weak var registry: CraftMacRenderSurfaces?
+    private var holdsName = false
+
+    private let lock = NSLock()
+    private var presentable = false
+    private var pending: Frame?
+    private var drawScheduled = false
+    private var shown: Frame?
+    private var reportedReady = false
+    private var reportedMetrics: [String: Any]?
+    private var destroyed = false
+    private(set) var drawnFrames = 0
+
+    // Pointer / gesture tracking for macOS mouse & trackpad input.
+    private var downPoint: CGPoint?
+    private var lastDragPoint: CGPoint?
+    private var lastDragTime: TimeInterval = 0
+    private var panning = false
+    private var longPressed = false
+    private var longPressWork: DispatchWorkItem?
+    private var pinchScale: Double = 1.0
+
+    init(box: CraftMacBox) {
+        self.box = box
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.contentsGravity = .resize
+        layer?.isOpaque = true
+        applyLayerFilter()
+    }
+
+    required init?(coder: NSCoder) { fatalError("RenderSurface is created from STX") }
+
+    private func applyLayerFilter() {
+        let filter: CALayerContentsFilter = linearFilter ? .linear : .nearest
+        layer?.magnificationFilter = filter
+        layer?.minificationFilter = filter
+    }
+
+    private func fire(_ event: String, _ payload: [String: Any] = [:]) {
+        guard !destroyed, let handler = events[event], !handler.isEmpty else { return }
+        box?.fireHandler(handler, payload)
+    }
+
+    func configure(props: [String: Any], events: [String: String]) {
+        self.events = events
+        let nextName = (props["surface"] as? String) ?? (props["name"] as? String) ?? ""
+        let nextOpaque: Bool
+        if let flag = props["opaque"] as? Bool { nextOpaque = flag }
+        else if let text = props["opaque"] as? String { nextOpaque = text.lowercased() != "false" }
+        else { nextOpaque = true }
+        let nextLinear = (props["linear"] as? Bool) == true || (props["filter"] as? String)?.lowercased() == "linear"
+
+        let targetRegistry = box?.renderer?.renderSurfaces
+        if nextName != name || targetRegistry !== registry {
+            if holdsName { registry?.unregister(name, self) }
+            name = nextName
+            registry = targetRegistry
+            holdsName = !nextName.isEmpty && (targetRegistry?.register(nextName, self) ?? false)
+            if !holdsName {
+                setPresentable(false)
+                if !nextName.isEmpty {
+                    fire("onError", ["code": "DUPLICATE", "message": "Another RenderSurface on this screen is already named \(nextName)"])
+                }
+            } else if reportedMetrics != nil {
+                setPresentable(true)
+            }
+        }
+        opaqueSurface = nextOpaque
+        layer?.isOpaque = nextOpaque
+        linearFilter = nextLinear
+        updateMetrics()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        updateMetrics()
+        if window != nil { redrawShown() }
+    }
+
+    override func layout() {
+        super.layout()
+        updateMetrics()
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        updateMetrics()
+    }
+
+    private func setPresentable(_ value: Bool) {
+        lock.lock(); presentable = value; lock.unlock()
+    }
+
+    private func updateMetrics() {
+        guard !destroyed else { return }
+        let scale = Double(window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
+        let pixelWidth = min(Self.maximumSide, Int((bounds.width * scale).rounded(.up)))
+        let pixelHeight = min(Self.maximumSide, Int((bounds.height * scale).rounded(.up)))
+        guard window != nil, pixelWidth > 0, pixelHeight > 0 else { return }
+        layer?.contentsScale = CGFloat(scale)
+        let metrics: [String: Any] = [
+            "width": Double(bounds.width),
+            "height": Double(bounds.height),
+            "scale": scale,
+            "pixelWidth": pixelWidth,
+            "pixelHeight": pixelHeight,
+        ]
+        if let reported = reportedMetrics, NSDictionary(dictionary: reported).isEqual(to: metrics) { return }
+        reportedMetrics = metrics
+        let first = !reportedReady
+        reportedReady = true
+        setPresentable(holdsName)
+        fire(first ? "onReady" : "onResize", metrics)
+        redrawShown()
+    }
+
+    /// Thread-safe frame submission from the script thread.
+    func submit(_ frame: Frame) -> Bool {
+        lock.lock()
+        guard presentable else { lock.unlock(); return false }
+        pending = frame
+        let shouldSchedule = !drawScheduled
+        if shouldSchedule { drawScheduled = true }
+        lock.unlock()
+        if shouldSchedule {
+            DispatchQueue.main.async { [weak self] in self?.drawPending() }
+        }
+        return true
+    }
+
+    /// Thread-safe dirty-rectangle submission from the script thread.
+    func submitRegion(_ region: Data, x: Int, y: Int, width: Int, height: Int) -> Bool {
+        lock.lock()
+        guard presentable else { lock.unlock(); return false }
+        guard let base = pending ?? shown else { lock.unlock(); return false }
+        let frameW = base.width, frameH = base.height
+        guard x >= 0, y >= 0, width > 0, height > 0, x + width <= frameW, y + height <= frameH else {
+            lock.unlock(); return false
+        }
+        var updated = base.words
+        updated.withUnsafeMutableBytes { dstRaw in
+            region.withUnsafeBytes { srcRaw in
+                guard let dst = dstRaw.baseAddress?.assumingMemoryBound(to: UInt32.self),
+                      let src = srcRaw.baseAddress?.assumingMemoryBound(to: UInt32.self) else { return }
+                for row in 0..<height {
+                    let dstOffset = (y + row) * frameW + x
+                    let srcOffset = row * width
+                    dst.advanced(by: dstOffset).update(from: src.advanced(by: srcOffset), count: width)
+                }
+            }
+        }
+        pending = Frame(words: updated, width: frameW, height: frameH)
+        let shouldSchedule = !drawScheduled
+        if shouldSchedule { drawScheduled = true }
+        lock.unlock()
+        if shouldSchedule {
+            DispatchQueue.main.async { [weak self] in self?.drawPending() }
+        }
+        return true
+    }
+
+    private func drawPending() {
+        lock.lock()
+        let next = pending
+        pending = nil
+        drawScheduled = false
+        lock.unlock()
+        guard !destroyed, let frame = next else { return }
+        shown = frame
+        render(frame)
+    }
+
+    private func redrawShown() {
+        guard !destroyed, let frame = shown else { return }
+        render(frame)
+    }
+
+    private func render(_ frame: Frame) {
+        let bytesPerRow = frame.width * 4
+        guard frame.words.count >= bytesPerRow * frame.height else { return }
+        guard let provider = CGDataProvider(data: frame.words as CFData) else { return }
+        let alphaInfo: CGImageAlphaInfo = opaqueSurface ? .noneSkipFirst : .premultipliedFirst
+        let bitmapInfo = CGBitmapInfo(rawValue: alphaInfo.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        guard let image = CGImage(
+            width: frame.width,
+            height: frame.height,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: bytesPerRow,
+            space: Self.colorSpace,
+            bitmapInfo: bitmapInfo,
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: linearFilter,
+            intent: .defaultIntent
+        ) else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer?.contents = image
+        CATransaction.commit()
+        drawnFrames += 1
+    }
+
+    private func surfacePointPayload(_ point: CGPoint) -> [String: Any] {
+        let scale = Double(window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
+        let w = max(1.0, Double(bounds.width))
+        let h = max(1.0, Double(bounds.height))
+        let x = Double(point.x)
+        let y = Double(point.y)
+        return [
+            "x": x,
+            "y": y,
+            "nx": x / w,
+            "ny": y / h,
+            "pixelX": x * scale,
+            "pixelY": y * scale,
+            "width": Double(bounds.width),
+            "height": Double(bounds.height),
+            "scale": scale,
+        ]
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        downPoint = point
+        lastDragPoint = point
+        lastDragTime = event.timestamp
+        panning = false
+        longPressed = false
+        longPressWork?.cancel()
+        if events["onLongPress"] != nil {
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, !self.destroyed, !self.panning, let origin = self.downPoint else { return }
+                self.longPressed = true
+                var payload = self.surfacePointPayload(origin)
+                payload["phase"] = "began"
+                self.fire("onLongPress", payload)
+            }
+            longPressWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: work)
+        }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let origin = downPoint else { return }
+        let point = convert(event.locationInWindow, from: nil)
+        let tx = Double(point.x - origin.x)
+        let ty = Double(point.y - origin.y)
+        if !panning && hypot(tx, ty) < 3.0 { return }
+        let wasPanning = panning
+        if !wasPanning {
+            longPressWork?.cancel()
+            longPressWork = nil
+            panning = true
+        }
+        let prev = lastDragPoint ?? origin
+        let dx = Double(point.x - prev.x)
+        let dy = Double(point.y - prev.y)
+        let dt = max(0.001, event.timestamp - lastDragTime)
+        lastDragPoint = point
+        lastDragTime = event.timestamp
+        var payload = surfacePointPayload(point)
+        payload["dx"] = dx
+        payload["dy"] = dy
+        payload["tx"] = tx
+        payload["ty"] = ty
+        payload["vx"] = dx / dt
+        payload["vy"] = dy / dt
+        payload["phase"] = wasPanning ? "changed" : "began"
+        fire("onPan", payload)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        longPressWork?.cancel()
+        longPressWork = nil
+        let point = convert(event.locationInWindow, from: nil)
+        defer {
+            downPoint = nil
+            lastDragPoint = nil
+            panning = false
+            longPressed = false
+        }
+        if panning, let origin = downPoint {
+            var payload = surfacePointPayload(point)
+            payload["dx"] = 0.0
+            payload["dy"] = 0.0
+            payload["tx"] = Double(point.x - origin.x)
+            payload["ty"] = Double(point.y - origin.y)
+            payload["vx"] = 0.0
+            payload["vy"] = 0.0
+            payload["phase"] = "ended"
+            fire("onPan", payload)
+            return
+        }
+        if longPressed {
+            var payload = surfacePointPayload(point)
+            payload["phase"] = "ended"
+            fire("onLongPress", payload)
+            return
+        }
+        let payload = surfacePointPayload(point)
+        if event.clickCount >= 2, events["onDoubleTap"] != nil {
+            fire("onDoubleTap", payload)
+        } else {
+            fire("onTap", payload)
+            fire("onPress", payload)
+        }
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        var payload = surfacePointPayload(point)
+        payload["phase"] = "began"
+        fire("onLongPress", payload)
+    }
+
+    override func magnify(with event: NSEvent) {
+        guard events["onPinch"] != nil else { super.magnify(with: event); return }
+        let point = convert(event.locationInWindow, from: nil)
+        let deltaScale = max(0.01, 1.0 + Double(event.magnification))
+        if event.phase == .began { pinchScale = 1.0 }
+        pinchScale = max(0.01, pinchScale * deltaScale)
+        var payload = surfacePointPayload(point)
+        payload["pinchScale"] = pinchScale
+        payload["deltaScale"] = deltaScale
+        payload["velocity"] = 0.0
+        payload["phase"] = event.phase == .began ? "began" : (event.phase == .ended || event.phase == .cancelled ? "ended" : "changed")
+        fire("onPinch", payload)
+        if event.phase == .ended || event.phase == .cancelled { pinchScale = 1.0 }
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        guard events["onPinch"] != nil, abs(event.scrollingDeltaY) > 0.1 else { super.scrollWheel(with: event); return }
+        let point = convert(event.locationInWindow, from: nil)
+        let clamped = max(-24.0, min(24.0, Double(event.scrollingDeltaY)))
+        let deltaScale = exp(clamped * 0.012)
+        var payload = surfacePointPayload(point)
+        payload["pinchScale"] = deltaScale
+        payload["deltaScale"] = deltaScale
+        payload["velocity"] = Double(event.scrollingDeltaY)
+        payload["phase"] = "changed"
+        fire("onPinch", payload)
+    }
+
+    func teardown() {
+        guard !destroyed else { return }
+        destroyed = true
+        longPressWork?.cancel()
+        longPressWork = nil
+        setPresentable(false)
+        if holdsName {
+            registry?.unregister(name, self)
+            holdsName = false
+        }
+        registry = nil
+        shown = nil
+        layer?.contents = nil
+    }
+
+    deinit { teardown() }
 }
