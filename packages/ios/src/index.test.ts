@@ -2354,7 +2354,8 @@ writeFileSync(join(dir, 'ios-permissions.json'), JSON.stringify({ version: 1, ma
       expect(source).toContain('items.append(CraftShareLink(url: url, title: title))')
       expect(source).not.toContain('if let title = options["title"] as? String, !title.isEmpty { items.append(title) }')
     }
-    expect(services).toContain('CraftPresenter.present(sheet, from: nil, anchor: CraftPresenter.rect(options["anchor"]))')
+    expect(services).toContain('CraftPresenter.present(sheet, from: nil, anchor: CraftPresenter.rect(options["anchor"]), onFailure: failPresent)')
+    expect(ui).toContain('private static func activeTransition(for top: UIViewController)')
     expect(ui).toContain('CFGetTypeID(number) != CFBooleanGetTypeID()')
     expect(ui).toContain('return value.isFinite ? value : nil')
   })
@@ -2917,7 +2918,9 @@ assert(UIAccessibility.spoken == ["queued:Checking", "urgent:Failed"])
     // A screen that starts with its scroll view runs edge to edge, so what
     // scrolls up goes under the bar, not over its back button; the bottom
     // stays unclipped, under the floating tab bar.
-    expect(screen).toContain('let edgeToEdge = scroll != nil && (prefersLargeTitle == true || scroll === leadingScroll?.view)')
+    expect(screen).toContain('let edgeToEdge = scroll != nil && !wrappedInNonRootSafeArea && (prefersLargeTitle == true || scroll === leadingScroll?.view)')
+    expect(screen).toContain('if node !== renderedRoot, node.view is CraftNativeSafeAreaView { return nil }')
+    expect(screen).toContain('if let scroll, !wrappedInNonRootSafeArea, scroll.bounds.height > 0,')
     expect(screen).toContain('view is UIScrollView && overflow != "visible"')
     expect(screen).toContain('leadingScroll.style["overflow"] as? String != "hidden"')
     // Speech: an interrupting cue speaks on a fresh synthesizer (one handed an

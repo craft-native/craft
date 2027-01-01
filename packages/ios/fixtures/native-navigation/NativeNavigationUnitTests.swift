@@ -3125,6 +3125,89 @@ final class NativeNavigationUnitTests: XCTestCase {
         let expectedConfigHex = CraftInterfaceStyleController.currentName() == "dark" ? "#f59e0b" : "#1d4ed8"
         XCTAssertEqual(CraftTintColorController.currentHex(), expectedConfigHex)
     }
+
+    func testPresenterDefersPresentationWhileModalIsDismissing() async throws {
+        // Reproduces craft#697: dismissing a sheet and immediately presenting
+        // a share sheet, alert, or browser while UIKit is mid-dismissal must
+        // defer until dismissal finishes instead of silently dropping it.
+        let modal = UIViewController()
+        modal.modalPresentationStyle = .pageSheet
+        modal.view.backgroundColor = .systemBackground
+        shell.present(modal, animated: false)
+        await displayWait("initial modal is presented") {
+            self.shell.presentedViewController === modal && !modal.isBeingPresented
+        }
+
+        // Start an animated dismissal, then immediately ask CraftPresenter to
+        // present the follow-up controller in the same turn.
+        shell.dismiss(animated: true)
+        XCTAssertTrue(modal.isBeingDismissed, "dismiss(animated: true) should enter isBeingDismissed synchronously")
+
+        let followUp = UIViewController()
+        followUp.modalPresentationStyle = .pageSheet
+        followUp.view.backgroundColor = .systemGroupedBackground
+        var failed = false
+        let accepted = CraftPresenter.present(followUp, from: modal.view, root: shell) {
+            failed = true
+        }
+        XCTAssertTrue(accepted, "CraftPresenter must accept presentation while a modal is dismissing")
+
+        await displayWait("deferred follow-up controller presents after dismissal") {
+            self.shell.presentedViewController === followUp && !followUp.isBeingPresented
+        }
+        XCTAssertFalse(failed)
+
+        shell.dismiss(animated: false)
+        await displayWait("follow-up controller dismissed") {
+            self.shell.presentedViewController == nil
+        }
+    }
+
+    func testNonRootSafeAreaViewWrappingScrollViewSettlesWithoutLayoutLoop() async throws {
+        // Reproduces craft#692: a non-root SafeAreaView wrapping a ScrollView
+        // inside a plain root View must not oscillate rootStack between safe-area
+        // and edge-to-edge constraints on every viewDidLayoutSubviews pass.
+        let nav = try XCTUnwrap(stack("/"))
+        let screen = try XCTUnwrap(nav.topViewController as? CraftNativeScreenController)
+        screen.render([
+            "id": "root-view",
+            "type": "View",
+            "style": ["flex": 1, "flexDirection": "column"],
+            "children": [[
+                "id": "inner-safe-area",
+                "type": "SafeAreaView",
+                "style": ["flex": 1, "flexDirection": "column"],
+                "children": [[
+                    "id": "nested-scroll",
+                    "type": "ScrollView",
+                    "props": ["testID": "nested-safe-scroll"],
+                    "style": ["flex": 1],
+                    "children": (0..<30).map { ["id": "row-\($0)", "type": "Text", "props": ["text": "Row \($0)"]] },
+                ]],
+            ]],
+        ])
+        await renderFrames()
+        await renderFrames()
+
+        func findScroll(_ view: UIView) -> UIScrollView? {
+            if let scroll = view as? UIScrollView, scroll.accessibilityIdentifier == "nested-safe-scroll" { return scroll }
+            for child in view.subviews {
+                if let match = findScroll(child) { return match }
+            }
+            return nil
+        }
+        let scroll = try XCTUnwrap(findScroll(screen.view))
+        XCTAssertGreaterThan(scroll.bounds.height, 100, "nested ScrollView should keep a positive laid-out height")
+        XCTAssertEqual(scroll.contentInsetAdjustmentBehavior, .never, "non-root SafeAreaView subtree should stay inside the safe area")
+
+        let passesAfterSettle = screen.layoutPassCount
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(
+            screen.layoutPassCount,
+            passesAfterSettle,
+            "non-root SafeAreaView wrapping ScrollView triggered repeated viewDidLayoutSubviews passes (\(screen.layoutPassCount - passesAfterSettle) extra)"
+        )
+    }
 }
 
 /// Secure storage an install of v0.0.565 left behind: the page's items (and

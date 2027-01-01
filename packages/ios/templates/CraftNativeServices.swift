@@ -1345,9 +1345,12 @@ enum CraftNativeShare {
                 if let error { finish(.failure(CraftNativeActionError(code: "SHARE_ERROR", message: error.localizedDescription))) }
                 else { finish(.success(completed)) }
             }
-            if !CraftPresenter.present(sheet, from: nil, anchor: CraftPresenter.rect(options["anchor"])) {
+            let failPresent = {
                 if let requestToken, activeSheets[requestToken] === sheet { activeSheets.removeValue(forKey: requestToken) }
                 finish(.failure(CraftNativeActionError(code: "SHARE_ERROR", message: "Unable to present the share sheet")))
+            }
+            if !CraftPresenter.present(sheet, from: nil, anchor: CraftPresenter.rect(options["anchor"]), onFailure: failPresent) {
+                failPresent()
             }
         }
         guard let address = options["image"] as? String, let url = URL(string: address) else {

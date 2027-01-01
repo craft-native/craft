@@ -10295,8 +10295,13 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         node.children.forEach { refreshTraitDefaults(in: $0) }
     }
 
+    /// Counts layout passes so unit tests can verify constraint tracking settles
+    /// without oscillating across viewDidLayoutSubviews calls.
+    private(set) var layoutPassCount = 0
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        layoutPassCount += 1
         // Containment, bar visibility and accessory insets can change after
         // rendering. Recheck once the scroll viewport has its actual frame.
         trackContentScrollView()
@@ -12186,6 +12191,12 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
             if let list = node.view as? CraftNativeFlatList {
                 return list.isScrollEnabled && (list.collectionViewLayout as? UICollectionViewFlowLayout)?.scrollDirection != .horizontal ? node : nil
             }
+            // A non-root SafeAreaView owns safe-area padding for its subtree.
+            // Walking past it into its child ScrollView would pull rootStack
+            // under the status bar, giving the SafeAreaView non-zero top
+            // safe-area padding, which pushes the ScrollView down and flips
+            // rootStack back inside the safe area on the next layout pass (#692).
+            if node !== renderedRoot, node.view is CraftNativeSafeAreaView { return nil }
             guard paddingInsets(node.style).top == 0,
                   let index = node.children.firstIndex(where: { $0.type != "Modal" && !$0.view.isHidden && $0.view.bounds.height > 0 }) else { return nil }
             for skipped in node.children[..<index] where skipped.type != "Modal" && !skipped.view.isHidden {
@@ -12193,8 +12204,17 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
             }
             return leading(node.children[index])
         }
+        func hasNonRootSafeAreaAncestor(_ target: UIView) -> Bool {
+            var ancestor = target.superview
+            while let current = ancestor, current !== renderedRoot.view, current !== rootStack {
+                if current is CraftNativeSafeAreaView { return true }
+                ancestor = current.superview
+            }
+            return false
+        }
         let scroll = find(renderedRoot)
         let leadingScroll = leading(renderedRoot)
+        let wrappedInNonRootSafeArea = scroll.map(hasNonRootSafeAreaAncestor) ?? false
         // The leading scroll view owns the top inset; the empty SafeAreaViews
         // it passed give theirs up, and get it back when it no longer leads
         // (the header gained content, or the scroll view left the screen).
@@ -12218,8 +12238,10 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         // in the bar's space. So does a screen that starts with its scroll
         // view: its content scrolls up under the bar behind iOS's scroll edge
         // effect, rather than over the bar's back button. Other screens stay
-        // inside the safe area.
-        let edgeToEdge = scroll != nil && (prefersLargeTitle == true || scroll === leadingScroll?.view)
+        // inside the safe area. A scroll view wrapped in a non-root
+        // SafeAreaView stays inside the safe area on both edges so the child
+        // SafeAreaView does not oscillate rootStack constraints (#692).
+        let edgeToEdge = scroll != nil && !wrappedInNonRootSafeArea && (prefersLargeTitle == true || scroll === leadingScroll?.view)
         let fullEdgeToEdge = rootIsSafeAreaView || contentEdgeToEdge
         let topEdgeToEdge = fullEdgeToEdge || edgeToEdge
         // Bottom clearance does not depend on the leading-scroll rule for
@@ -12231,7 +12253,7 @@ final class CraftNativeScreenController: UIViewController, UIScrollViewDelegate,
         // Use UIKit's automatic inset for tab/accessory clearance, rather
         // than adding a second explicit inset (also owned by keyboard code).
         var tabbedScroll = false
-        if let scroll, scroll.bounds.height > 0,
+        if let scroll, !wrappedInNonRootSafeArea, scroll.bounds.height > 0,
            let tabBar = tabBarController?.tabBar, !tabBar.isHidden, tabBar.alpha > 0,
            let window = view.window, tabBar.window === window,
            tabBar.convert(tabBar.bounds, to: view).intersects(view.bounds) {
