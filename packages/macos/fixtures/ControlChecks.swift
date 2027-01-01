@@ -75,6 +75,7 @@ final class EscapeClosingWindow: NSWindow, CraftMacEscapeClosing {
         emptyPillChecks(renderer)
         outlineClipChecks(renderer)
         fieldFocusChecks(renderer, runtime, window)
+        multilineTruncationChecks(renderer, window)
         keyViewLoopChecks(runtime)
         require(runtime.errors.isEmpty, "The renderer reported an unsupported control: \(runtime.errors)")
         print("PASS native drawings, segmented controls, sliders and date pickers, tables, split views, suggestions")
@@ -244,6 +245,55 @@ final class EscapeClosingWindow: NSWindow, CraftMacEscapeClosing {
         require(secret.fieldFocusRing.map { !$0.isHidden } == true, "A custom-bordered secure field showed no ring")
         window.makeFirstResponder(nil)
         require(secret.fieldFocusRing?.isHidden == true, "The ring stayed after the window dropped keyboard focus")
+    }
+
+    /// Multiline Text (`numberOfLines > 1`) must enable `truncatesLastVisibleLine` so AppKit draws an
+    /// ellipsis on the final visible line instead of silently clipping overflow (#702).
+    static func multilineTruncationChecks(_ renderer: CraftMacRenderer, _ window: NSWindow) {
+        let url = "https://hooks.very-long-subdomain-name-for-testing-truncation.customer-workspace.example.org/ping"
+        let prose = "A long monitor status summary that wraps across multiple lines and overflows past two lines in a narrow detail panel."
+        func renderSample(_ lines: Int, text: String, extraStyle: [String: Any] = [:]) -> (CraftMacBox, NSTextField) {
+            var textStyle: [String: Any] = ["width": 304, "fontSize": 13, "color": "#111111"]
+            for (k, v) in extraStyle { textStyle[k] = v }
+            renderer.render(node("root", "View", ["flexGrow": 1, "backgroundColor": "#ffffff", "alignItems": "flex-start"], [
+                node("container", "View", ["width": 304], [
+                    node("capped", "Text", textStyle, props: ["text": text, "numberOfLines": lines]),
+                ]),
+            ]))
+            window.layoutIfNeeded(); renderer.root.layoutSubtreeIfNeeded()
+            let box = renderer.boxes["capped"]!
+            return (box, box.control as! NSTextField)
+        }
+
+        let (twoBox, twoField) = renderSample(2, text: url)
+        require(twoField.maximumNumberOfLines == 2, "Expected maximumNumberOfLines == 2, got \(twoField.maximumNumberOfLines)")
+        require(twoField.lineBreakMode == .byWordWrapping, "Multiline Text lost word wrapping")
+        require(twoField.cell?.truncatesLastVisibleLine == true, "Multiline Text (numberOfLines: 2) did not enable truncatesLastVisibleLine (#702)")
+
+        // Render pixels of the actual 2-line URL and verify the ellipsis changes the drawn output
+        // relative to clipping without `truncatesLastVisibleLine`.
+        let withEllipsis = pixels(twoBox).tiffRepresentation
+        twoField.cell?.truncatesLastVisibleLine = false
+        let withoutEllipsis = pixels(twoBox).tiffRepresentation
+        twoField.cell?.truncatesLastVisibleLine = true
+        require(withEllipsis != nil && withoutEllipsis != nil && withEllipsis != withoutEllipsis, "Multiline Text rendered identically with and without truncatesLastVisibleLine; ellipsis was not drawn")
+
+        // Verify decorated multiline Text (attributedStringValue path) and prose also truncate with an ellipsis.
+        let (underlinedBox, underlinedField) = renderSample(2, text: prose, extraStyle: ["textDecorationLine": "underline"])
+        require(underlinedField.cell?.truncatesLastVisibleLine == true, "Decorated multiline Text did not enable truncatesLastVisibleLine")
+        let underlinedWith = pixels(underlinedBox).tiffRepresentation
+        underlinedField.cell?.truncatesLastVisibleLine = false
+        let underlinedWithout = pixels(underlinedBox).tiffRepresentation
+        underlinedField.cell?.truncatesLastVisibleLine = true
+        require(underlinedWith != nil && underlinedWithout != nil && underlinedWith != underlinedWithout, "Decorated multiline Text did not draw a trailing ellipsis")
+
+        // Single-line and uncapped Text must keep their existing modes and clear truncatesLastVisibleLine on update.
+        let (_, threeField) = renderSample(3, text: prose)
+        require(threeField.maximumNumberOfLines == 3 && threeField.cell?.truncatesLastVisibleLine == true, "numberOfLines: 3 did not enable truncatesLastVisibleLine")
+        let (_, singleField) = renderSample(1, text: url)
+        require(singleField.maximumNumberOfLines == 1 && singleField.lineBreakMode == .byTruncatingTail && singleField.cell?.truncatesLastVisibleLine == false, "Single-line Text did not preserve byTruncatingTail with truncatesLastVisibleLine == false")
+        let (_, unlimitedField) = renderSample(0, text: prose)
+        require(unlimitedField.maximumNumberOfLines == 0 && unlimitedField.lineBreakMode == .byWordWrapping && unlimitedField.cell?.truncatesLastVisibleLine == false, "Uncapped Text kept stale truncatesLastVisibleLine == true after switching from multiline")
     }
 
     /// Explicit tree-order key-view loop: wraps cleanly across Pressables and native controls,

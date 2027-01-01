@@ -1531,7 +1531,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
         if let text = control as? NSTextField, kind == "Text" {
             let font = boxFont()
             let nextText = props["text"] as? String ?? nativeText(node)
-            let nextLines = (props["numberOfLines"] as? NSNumber)?.intValue ?? 0
+            let nextLines = max(0, craftNativeNumber(props["numberOfLines"])?.intValue ?? 0)
             if text.stringValue != nextText || text.font != font || text.maximumNumberOfLines != nextLines {
                 cachedTextLayout = nil
             }
@@ -1544,6 +1544,7 @@ final class CraftMacBox: NSView, NSTextFieldDelegate, NSTextViewDelegate, NSDrag
             text.alignment = style["textAlign"] as? String == "center" ? .center : style["textAlign"] as? String == "right" ? .right : .left
             text.maximumNumberOfLines = nextLines
             text.lineBreakMode = nextLines == 1 ? .byTruncatingTail : .byWordWrapping
+            text.cell?.truncatesLastVisibleLine = nextLines > 1
         }
         if let toggle = control as? NSSwitch {
             toggle.state = (props["value"] as? Bool ?? props["checked"] as? Bool ?? false) ? .on : .off
