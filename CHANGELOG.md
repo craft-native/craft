@@ -1,5 +1,18 @@
 # Changelog
 
+[Compare changes](https://github.com/craft-native/craft/compare/v0.0.627...v0.0.628)
+
+## 🐛 Bug Fixes
+
+- **native,security**: harden Keychain/SecurePrefs, BLE, HealthKit, HTTP ([ef16356](https://github.com/craft-native/craft/commit/ef16356)) _(by Chris Breuer)_
+- **macos**: keep split sizes when a screen closes right after a drag ([41b8882](https://github.com/craft-native/craft/commit/41b8882)) _(by Chris Breuer)_
+- **macos**: truncate multiline Text last visible line with ellipsis ([89e3ea7](https://github.com/craft-native/craft/commit/89e3ea7)) _(by glennmichael123)_ ([#702](https://github.com/craft-native/craft/issues/702))
+
+## Contributors
+
+- _Chris Breuer_
+- _glennmichael123_
+
 [Compare changes](https://github.com/craft-native/craft/compare/v0.0.626...v0.0.627)
 
 ## 🚀 Features
