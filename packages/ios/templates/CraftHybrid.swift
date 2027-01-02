@@ -307,31 +307,52 @@ enum CraftHybridKeychain {
 
     static func set(_ key: String, value: String?) {
         defer { CraftKeychain.forget(account: key) }
-        // Always scope deletes by kSecAttrService so unrelated app/third-party Keychain items are never touched.
-        let deleteServices = Array(Set([webService, nativeService, legacyNativeService]))
-        for service in deleteServices {
-            SecItemDelete([
-                kSecClass as String: kSecClassGenericPassword,
-                kSecAttrService as String: service,
-                kSecAttrAccount as String: key,
-            ] as CFDictionary)
+        guard let value else {
+            // Always scope deletes by kSecAttrService so unrelated app/third-party Keychain items are never touched.
+            let deleteServices = Array(Set([webService, nativeService, legacyNativeService]))
+            for service in deleteServices {
+                SecItemDelete([
+                    kSecClass as String: kSecClassGenericPassword,
+                    kSecAttrService as String: service,
+                    kSecAttrAccount as String: key,
+                ] as CFDictionary)
+            }
+            CraftSecureItems.deleteLegacy(account: key)
+            return
         }
-        // And the copies v0.0.565 wrote (no service, and the old native
-        // service), which readers fall back to until the launch migration has
-        // moved them: a sign-out must not leave one to come back.
-        CraftSecureItems.deleteLegacy(account: key)
-        CraftKeychain.forget(account: key)
-        guard let value else { return }
+        let encoded = Data(value.utf8)
+        let attrs: [String: Any] = [
+            kSecValueData as String: encoded,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]
+        var allWritten = true
         for service in [webService, nativeService] {
-            let add: [String: Any] = [
+            let match: [String: Any] = [
                 kSecClass as String: kSecClassGenericPassword,
                 kSecAttrService as String: service,
                 kSecAttrAccount as String: key,
-                kSecValueData as String: Data(value.utf8),
-                kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
             ]
-            let status = SecItemAdd(add as CFDictionary, nil)
-            if status != errSecSuccess { NSLog("[craft hybrid] could not share %@ with native screens (%d)", key, status) }
+            var status = SecItemUpdate(match as CFDictionary, attrs as CFDictionary)
+            if status == errSecItemNotFound {
+                var add = match
+                add[kSecValueData as String] = encoded
+                add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+                status = SecItemAdd(add as CFDictionary, nil)
+            }
+            if status != errSecSuccess {
+                allWritten = false
+                NSLog("[craft hybrid] could not share %@ with native screens (%d)", key, status)
+            }
+        }
+        if allWritten {
+            if legacyNativeService != webService && legacyNativeService != nativeService {
+                SecItemDelete([
+                    kSecClass as String: kSecClassGenericPassword,
+                    kSecAttrService as String: legacyNativeService,
+                    kSecAttrAccount as String: key,
+                ] as CFDictionary)
+            }
+            CraftSecureItems.deleteLegacy(account: key)
         }
     }
 }

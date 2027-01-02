@@ -244,7 +244,7 @@ final class CraftBluetooth: NSObject, CBCentralManagerDelegate, CBPeripheralDele
         guard peripheral === self.peripheral else { return }
         writer = service.characteristics?.first(where: { $0.uuid == writeUUID })
         notifier = service.characteristics?.first(where: { $0.uuid == notifyUUID })
-        guard error == nil, let writer, let notifier, writer.properties.contains(.write) || writer.properties.contains(.writeWithoutResponse), notifier.properties.contains(.notify) else {
+        guard error == nil, let writer, let notifier, writer.properties.contains(.write) || writer.properties.contains(.writeWithoutResponse), notifier.properties.contains(.notify) || notifier.properties.contains(.indicate) else {
             settleConnect(.failure(CraftBluetoothError(message: "The selected GATT channel is missing", code: "UNSUPPORTED_DEVICE"))); disconnect(); return
         }
         peripheral.setNotifyValue(true, for: notifier)

@@ -206,11 +206,22 @@ internal class CraftBluetooth(private val context: Context) {
             val service = serviceId?.let(peer::getService)
             writer = writeId?.let { service?.getCharacteristic(it) }; notifier = notifyId?.let { service?.getCharacteristic(it) }
             val write = writer; val notify = notifier
-            if (status != BluetoothGatt.GATT_SUCCESS || write == null || notify == null || write.properties and (BluetoothGattCharacteristic.PROPERTY_WRITE or BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) == 0 || notify.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY == 0) { failConnection("UNSUPPORTED_DEVICE", "The selected GATT channel is missing"); return@post }
-            val descriptor = notify.getDescriptor(UUID.fromString("00002902-0000-1000-8000-00805f9b34fb"))
+            val canWrite = write != null && (write.properties and (BluetoothGattCharacteristic.PROPERTY_WRITE or BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0)
+            val hasNotify = notify != null && (notify.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY != 0)
+            val hasIndicate = notify != null && (notify.properties and BluetoothGattCharacteristic.PROPERTY_INDICATE != 0)
+            if (status != BluetoothGatt.GATT_SUCCESS || !canWrite || (!hasNotify && !hasIndicate)) { failConnection("UNSUPPORTED_DEVICE", "The selected GATT channel is missing"); return@post }
+            val descriptor = notify!!.getDescriptor(UUID.fromString("00002902-0000-1000-8000-00805f9b34fb"))
             if (descriptor == null || !peer.setCharacteristicNotification(notify, true)) { failConnection("CONNECT_FAILED", "Could not subscribe to the device"); return@post }
-            descriptor.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-            if (!peer.writeDescriptor(descriptor)) failConnection("CONNECT_FAILED", "Could not enable notifications")
+            val cccdValue = if (hasNotify) BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE else BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
+            val subscribed = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                peer.writeDescriptor(descriptor, cccdValue) == BluetoothStatusCodes.SUCCESS
+            } else {
+                @Suppress("DEPRECATION")
+                descriptor.value = cccdValue
+                @Suppress("DEPRECATION")
+                peer.writeDescriptor(descriptor)
+            }
+            if (!subscribed) failConnection("CONNECT_FAILED", "Could not enable notifications")
         } }
         override fun onDescriptorWrite(peer: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) { handler.post {
             if (peer !== gatt || descriptor.characteristic !== notifier) return@post
@@ -225,8 +236,7 @@ internal class CraftBluetooth(private val context: Context) {
                 finishExchange(failure("WRITE_FAILED", "Bluetooth write failed"))
             } else finishWrite(CraftNativeCapabilityResult(true))
         } }
-        override fun onCharacteristicChanged(peer: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
-            val bytes = characteristic.value?.copyOf() ?: return
+        private fun handleCharacteristicChanged(peer: BluetoothGatt, characteristic: BluetoothGattCharacteristic, bytes: ByteArray) {
             handler.post {
                 if (peer !== gatt || characteristic !== notifier) return@post
                 if (streaming) {
@@ -241,6 +251,16 @@ internal class CraftBluetooth(private val context: Context) {
                 if (bytes.size > 4096) finishExchange(failure("INVALID_RESPONSE", "Bluetooth response is too large"))
                 else finishExchange(CraftNativeCapabilityResult(JSONArray(bytes.map { it.toInt() and 255 })))
             }
+        }
+        override fun onCharacteristicChanged(peer: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray) {
+            handleCharacteristicChanged(peer, characteristic, value.copyOf())
+        }
+        @Deprecated("Deprecated in Android 13")
+        @Suppress("DEPRECATION")
+        override fun onCharacteristicChanged(peer: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) return
+            val bytes = characteristic.value?.copyOf() ?: return
+            handleCharacteristicChanged(peer, characteristic, bytes)
         }
     }
     private fun byteArray(options: JSONObject, name: String, max: Int): ByteArray {
@@ -298,12 +318,28 @@ internal class CraftBluetooth(private val context: Context) {
         if (writeDone != null) { done(failure("BUSY", "A Bluetooth write is running")); return }
         val bytes = byteArray(options, "bytes", 182)
         require(bytes.size <= mtu - 3)
-        write.writeType = if (write.properties and BluetoothGattCharacteristic.PROPERTY_WRITE != 0) BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT else BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+        val writeType = if (write.properties and BluetoothGattCharacteristic.PROPERTY_WRITE != 0) BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT else BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+        val enqueue = {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                peer.writeCharacteristic(write, bytes, writeType) == BluetoothStatusCodes.SUCCESS
+            } else {
+                @Suppress("DEPRECATION")
+                write.writeType = writeType
+                @Suppress("DEPRECATION")
+                write.value = bytes
+                @Suppress("DEPRECATION")
+                peer.writeCharacteristic(write)
+            }
+        }
+        if (writeType == BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE) {
+            if (enqueue()) done(CraftNativeCapabilityResult(true))
+            else done(failure("WRITE_FAILED", "Bluetooth write queue is busy"))
+            return
+        }
         writeDone = done
         writeToken = requestToken
         writeTimer = timer(10000) { finishWrite(failure("TIMEOUT", "Bluetooth write timed out")); disconnect() }
-        write.value = bytes
-        if (!peer.writeCharacteristic(write)) finishWrite(failure("WRITE_FAILED", "Bluetooth write queue is busy"))
+        if (!enqueue()) finishWrite(failure("WRITE_FAILED", "Bluetooth write queue is busy"))
     }
     fun disconnect() {
         onMain {

@@ -139,8 +139,20 @@ internal class CraftSecurePreferences private constructor(
 
     override fun getString(key: String?, defValue: String?): String? {
         if (key == null) return defValue
-        val encoded = delegate.getString(storageKey(key), null) ?: return defValue
-        return decrypt(key, encoded) ?: defValue
+        val sk = storageKey(key)
+        val encoded = delegate.getString(sk, null) ?: return defValue
+        return try {
+            decrypt(key, encoded) ?: defValue
+        } catch (_: java.security.GeneralSecurityException) {
+            removeStored(delegate.edit(), sk).apply()
+            defValue
+        } catch (_: SecurityException) {
+            removeStored(delegate.edit(), sk).apply()
+            defValue
+        } catch (_: IllegalArgumentException) {
+            removeStored(delegate.edit(), sk).apply()
+            defValue
+        }
     }
 
     override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? {
@@ -187,6 +199,7 @@ internal class CraftSecurePreferences private constructor(
                 } else {
                     inner.putString(sk, encrypt(key, value))
                     inner.putString(nameKey(sk), encryptWithAad("$prefsName:name:$sk", key))
+                    inner.remove(tombstoneKey(sk))
                 }
             }
             return this
@@ -202,6 +215,7 @@ internal class CraftSecurePreferences private constructor(
                     values.forEach { arr.put(it) }
                     inner.putString(sk, encrypt(key, arr.toString()))
                     inner.putString(nameKey(sk), encryptWithAad("$prefsName:name:$sk", key))
+                    inner.remove(tombstoneKey(sk))
                 }
             }
             return this

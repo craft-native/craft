@@ -71,7 +71,10 @@ pub const HttpClient = struct {
             errdefer self.allocator.free(key);
             const value = try self.allocator.dupe(u8, header.value);
             errdefer self.allocator.free(value);
-            try response_headers.put(key, value);
+            if (try response_headers.fetchPut(key, value)) |old| {
+                self.allocator.free(old.key);
+                self.allocator.free(old.value);
+            }
             have_headers = true;
         }
 
@@ -120,6 +123,8 @@ pub const HttpClient = struct {
         defer file.close(io);
 
         const stat = try file.stat(io);
+        const max_upload_bytes: u64 = 100 * 1024 * 1024;
+        if (stat.size > max_upload_bytes) return error.FileTooBig;
         const file_contents = try self.allocator.alloc(u8, @intCast(stat.size));
         defer self.allocator.free(file_contents);
         var total_read: usize = 0;

@@ -2486,16 +2486,21 @@ enum CraftNativeActions {
             guard args.count == 2, let value = args[1] as? String else {
                 return failure("INVALID_ARGUMENT", "SecureStorage.set needs a key and string value")
             }
-            var query = base
-            query[kSecValueData as String] = Data(value.utf8)
-            query[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-            let removed = SecItemDelete(base as CFDictionary)
-            if service != legacyService { _ = SecItemDelete(legacyBase as CFDictionary) }
-            CraftKeychain.forget(account: key)
-            guard removed == errSecSuccess || removed == errSecItemNotFound else {
-                return failure("SECURE_STORAGE_ERROR", "Secure storage could not be replaced (\(removed))")
+            let encoded = Data(value.utf8)
+            let attrs: [String: Any] = [
+                kSecValueData as String: encoded,
+                kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            ]
+            var status = SecItemUpdate(base as CFDictionary, attrs as CFDictionary)
+            if status == errSecItemNotFound {
+                var query = base
+                query[kSecValueData as String] = encoded
+                query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+                status = SecItemAdd(query as CFDictionary, nil)
             }
-            let status = SecItemAdd(query as CFDictionary, nil)
+            if status == errSecSuccess && service != legacyService {
+                _ = SecItemDelete(legacyBase as CFDictionary)
+            }
             CraftKeychain.forget(account: key)
             return status == errSecSuccess ? .success(true) : failure("SECURE_STORAGE_ERROR", "Secure storage could not be written (\(status))")
         case "setIfAbsent":
@@ -2516,7 +2521,7 @@ enum CraftNativeActions {
             }
             var query = base
             query[kSecValueData as String] = Data(value.utf8)
-            query[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
             let status = SecItemAdd(query as CFDictionary, nil)
             CraftKeychain.forget(account: key)
             if status == errSecDuplicateItem { return .success(false) }

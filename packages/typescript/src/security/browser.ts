@@ -446,8 +446,8 @@ function stripHtmlStateMachine(input: string): string {
       i++
     }
 
-    // If the tag never closed, we're at EOF and the unclosed tag is discarded.
-    if (!selfClosing && (tagName === 'script' || tagName === 'style')) {
+    // HTML5 never treats <script/> or <style/> as self-closing raw-text elements.
+    if (tagName === 'script' || tagName === 'style') {
       rawTextTag = tagName
     }
   }
@@ -534,9 +534,20 @@ export const validators = {
    * Validate no script tags (basic XSS prevention).
    */
   noScript: (value: string): boolean => {
-    if (/<\s*script\b/i.test(value)) return false
-    if (/\b(?:javascript|vbscript|data)\s*:/i.test(value)) return false
-    if (/[\s/]on[a-z]+\s*=/i.test(value)) return false
+    const decoded = value
+      .replace(/&#x([0-9a-f]+);?/gi, (_, hex) => {
+        const cp = Number.parseInt(hex, 16)
+        return Number.isInteger(cp) && cp >= 0 && cp <= 0x10FFFF ? String.fromCodePoint(cp) : ''
+      })
+      .replace(/&#([0-9]+);?/g, (_, dec) => {
+        const cp = Number.parseInt(dec, 10)
+        return Number.isInteger(cp) && cp >= 0 && cp <= 0x10FFFF ? String.fromCodePoint(cp) : ''
+      })
+    for (const candidate of [value, decoded]) {
+      if (/<\s*script\b/i.test(candidate)) return false
+      if (/(?:^|[\s"'`=:(])(?:javascript|vbscript|data)\s*:/i.test(candidate.replace(/[\u0000-\u0020]+/g, ' '))) return false
+      if (/(?:[\s/"'`])on[a-z]+\s*=/i.test(candidate)) return false
+    }
     return true
   },
 
@@ -603,6 +614,7 @@ export class RateLimiter {
   constructor(
     private windowMs: number = 60000,
     private maxRequests: number = 100,
+    private maxKeys: number = 4096,
   ) {}
 
   /**
@@ -616,18 +628,25 @@ export class RateLimiter {
     timestamps = timestamps.filter(t => t > windowStart)
 
     if (timestamps.length >= this.maxRequests) {
+      this.requests.delete(key)
       this.requests.set(key, timestamps)
       return false
     }
 
     timestamps.push(now)
+    this.requests.delete(key)
     this.requests.set(key, timestamps)
 
-    if (this.requests.size > 1024 && Math.random() < 0.01) {
+    if (this.requests.size > this.maxKeys) {
       for (const [k, ts] of this.requests) {
         const pruned = ts.filter(t => t > windowStart)
         if (pruned.length === 0) this.requests.delete(k)
         else if (pruned.length !== ts.length) this.requests.set(k, pruned)
+      }
+      while (this.requests.size > this.maxKeys) {
+        const oldest = this.requests.keys().next().value
+        if (oldest === undefined) break
+        this.requests.delete(oldest)
       }
     }
 

@@ -32,6 +32,7 @@ struct CraftHealthBackgroundBatch: Codable {
 
 struct CraftHealthBackgroundState: Codable {
     var anchors: [String: Data] = [:]
+    var predicateStarts: [String: Double]? = nil
     var observedTypes: [String]? = nil
     var batches: [CraftHealthBackgroundBatch] = []
 }
@@ -111,6 +112,7 @@ final class CraftHealthBackground {
     }
 
     func configure(types: [String], frequency: String) {
+        if !Thread.isMainThread { DispatchQueue.main.async { self.configure(types: types, frequency: frequency) }; return }
         stop()
         self.types = Array(Set(types)).sorted()
         self.frequency = frequency
@@ -118,6 +120,7 @@ final class CraftHealthBackground {
     }
 
     func refresh() {
+        if !Thread.isMainThread { DispatchQueue.main.async { self.refresh() }; return }
         if !loaded {
             do { state = try persistence.load(); loaded = true }
             catch { errors["storage"] = "Health delivery state could not be read"; return }
@@ -211,6 +214,7 @@ final class CraftHealthBackground {
     }
 
     func stop() {
+        if !Thread.isMainThread { DispatchQueue.main.async { self.stop() }; return }
         generation = UUID()
         observers.values.forEach { $0() }
         observers.removeAll()
@@ -218,6 +222,7 @@ final class CraftHealthBackground {
     }
 
     func perform(method: String, args: [Any], completion: @escaping (Result<Any, CraftNativeActionError>) -> Void) {
+        if !Thread.isMainThread { DispatchQueue.main.async { self.perform(method: method, args: args, completion: completion) }; return }
         if !loaded { refresh() }
         guard loaded else { completion(.failure(CraftNativeActionError(code: "STORAGE_ERROR", message: "Health delivery state is unavailable"))); return }
         do {
@@ -254,6 +259,7 @@ private final class CraftUnavailableHealthBackgroundSource: CraftHealthBackgroun
 #if CRAFT_PERMISSION_HEALTH
 private final class CraftHealthKitBackgroundSource: CraftHealthBackgroundSource {
     private var store: HKHealthStore? { CraftHealth.shared.healthStore }
+    private var initialCutoffs: [String: Date] = [:]
     private func sampleType(_ name: String) -> HKSampleType? {
         if name == "sleep" { return HKCategoryType.categoryType(forIdentifier: .sleepAnalysis) }
         if name == "workouts" { return HKObjectType.workoutType() }
@@ -287,12 +293,18 @@ private final class CraftHealthKitBackgroundSource: CraftHealthBackgroundSource 
                 return value
             }
         } catch { completion(.failure(error)); return {} }
-        // On the very first background read (no saved anchor yet), bound the
-        // initial query to the last 30 days so multi-year Apple Health histories
-        // do not thrash the 20s wake budget or fill the 8 MiB delivery outbox.
-        let initialPredicate: NSPredicate? = saved == nil
-            ? HKQuery.predicateForSamples(withStart: Date().addingTimeInterval(-30 * 24 * 60 * 60), end: nil, options: [])
-            : nil
+        // Keep the initial 30-day start cutoff consistent across all pages of an
+        // anchor sequence (HealthKit anchors are predicate-bound; switching from
+        // a 30-day predicate to nil on page 2 would pull pre-cutoff history).
+        let cutoff: Date?
+        if saved == nil {
+            let start = Date().addingTimeInterval(-30 * 24 * 60 * 60)
+            initialCutoffs[type] = start
+            cutoff = start
+        } else {
+            cutoff = initialCutoffs[type]
+        }
+        let initialPredicate: NSPredicate? = cutoff.map { HKQuery.predicateForSamples(withStart: $0, end: nil, options: []) }
         let query = HKAnchoredObjectQuery(type: sample, predicate: initialPredicate, anchor: saved, limit: 250) { _, samples, deleted, anchor, error in
             let answer: Result<CraftHealthBackgroundPage, Error>
             do {

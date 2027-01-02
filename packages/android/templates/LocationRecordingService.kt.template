@@ -43,12 +43,14 @@ object CraftLocationRecordingStore {
     private const val FILE = "craft-location-recording.jsonl"
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private fun file(context: Context) = File(context.filesDir, FILE)
-    private fun archive(context: Context, id: String): File {
+    private fun idDigest(id: String): String {
         val digest = java.security.MessageDigest.getInstance("SHA-256").digest(id.toByteArray(Charsets.UTF_8))
-        return File(context.filesDir, "craft-location-completed-${digest.joinToString("") { "%02x".format(it) }}.json")
+        return digest.joinToString("") { "%02x".format(it) }
     }
+    private fun archive(context: Context, id: String): File =
+        File(context.filesDir, "craft-location-completed-${idDigest(id)}.json")
     private fun acknowledged(context: Context, id: String): Boolean {
-        val marker = File(archive(context, id).path.replace("-completed-", "-ack-"))
+        val marker = File(context.filesDir, "craft-location-ack-${idDigest(id)}.json")
         if (!marker.exists()) return false
         if (marker.readText() != id) throw CraftRecordingException("RECORDING_STORAGE_ERROR", "Invalid recording acknowledgement")
         return true
@@ -124,6 +126,14 @@ object CraftLocationRecordingStore {
         if (file(context).exists() && !file(context).delete()) throw CraftRecordingException("RECORDING_STORAGE_ERROR", "Unable to remove acknowledged samples")
         edit(context) { it.remove("id").remove("startedAt").remove("barometer").remove("barometerError").putBoolean("active", false).putBoolean("paused", false) }
         listener = null
+    }
+
+    @Synchronized
+    fun rollbackStart(context: Context, id: String) {
+        if (recordingId(context) != id) return
+        if (file(context).exists()) file(context).delete()
+        CraftRecordingPressure.delete(context, id)
+        edit(context) { it.remove("id").remove("startedAt").remove("barometer").remove("barometerError").remove("powerSaver").putBoolean("active", false).putBoolean("paused", false) }
     }
 
     @Synchronized
@@ -313,7 +323,7 @@ object CraftLocationRecordingStore {
                             if (notificationText != null) putExtra(LocationRecordingService.EXTRA_NOTIFICATION_TEXT, notificationText)
                         }
                     try { ContextCompat.startForegroundService(context, startIntent) }
-                    catch (error: Exception) { finish(context, JSONObject().put("expectedId", id)); throw error }
+                    catch (error: Exception) { rollbackStart(context, id); throw error }
                     state(context)
                 }
                 "setRecordingPowerMode" -> {
