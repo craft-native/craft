@@ -4259,6 +4259,10 @@ final class CraftMacSplit: NSSplitView, NSSplitViewDelegate {
     }
 
     func teardown() {
+        // A screen dismissed right after a drag goes before the delayed save runs, so save now. The view
+        // itself leaves the window later, and must not write over what its replacement saves by then.
+        if reportPending, available > 0 { save() }
+        saveName = nil
         if let controller = splitController {
             for item in controller.splitViewItems { controller.removeSplitViewItem(item) }
             controller.owner = nil

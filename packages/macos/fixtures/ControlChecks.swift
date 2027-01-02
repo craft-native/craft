@@ -1312,7 +1312,9 @@ final class EscapeClosingWindow: NSWindow, CraftMacEscapeClosing {
         require(!split.panes[0].isHidden, "The sidebar item did not expand the sidebar")
 
         // autosaveName: a new split under the same name opens at the saved sizes, collapsed panes included.
-        split.setPosition(240, ofDividerAt: 0); settle()
+        // The screen goes away before the delayed save, as when a window closes right after a drag.
+        settle()
+        split.setPosition(240, ofDividerAt: 0)
         renderer.render(node("root", "View", ["flexGrow": 1])); layout()
         renderer.render(screen(id: "reopened")); layout()
         var (reopened, restored) = panes("reopened")
